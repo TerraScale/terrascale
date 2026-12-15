@@ -41,7 +41,7 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
         };
     }
 
-    protected virtual bool ToastOnly => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create" or "queues/configure" or "channels/broadcast";
+    protected virtual bool ToastOnly => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create" or "queues/configure" or "queues/send" or "channels/broadcast";
 
     protected abstract ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,

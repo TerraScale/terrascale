@@ -183,6 +183,9 @@
             : href;
     }
 
+    private static string MessagingNavHref(string section) =>
+        $"window.tsMessagingHref({DashboardNav.NavHref(DashboardTabs.DatabasesKey)}, {DashboardJson.JsString(section)}, ${DashboardTabs.LoadingSignal})";
+
     private IReadOnlyList<CommandPaletteItem> CommandItems
     {
         get
@@ -200,6 +203,30 @@
                     Keywords: $"{item.Section} {item.Key}",
                     OnClick: DashboardNav.Page,
                     HrefExpression: NavigationHref(item.Key)));
+            }
+
+            if (ActiveProject is { IsPlatform: false })
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: "db-queues",
+                    Label: "Queues & dead letters",
+                    Href: DashboardTabs.PageUrl(DashboardTabs.DatabasesKey, ActiveProjectId),
+                    Group: DashboardTabs.DataSection,
+                    Description: "Inspect queue backlog, retry policy, send messages and replay dead letters",
+                    Icon: "Send",
+                    Keywords: "queues jobs worker dead letters dlq replay retry messaging",
+                    OnClick: DashboardNav.Page,
+                    HrefExpression: MessagingNavHref("queues")));
+                items.Add(new CommandPaletteItem(
+                    Id: "db-realtime",
+                    Label: "Realtime channels & broadcast",
+                    Href: DashboardTabs.PageUrl(DashboardTabs.DatabasesKey, ActiveProjectId),
+                    Group: DashboardTabs.DataSection,
+                    Description: "Inspect WebSocket subscribers, presence and broadcast test events",
+                    Icon: "Activity",
+                    Keywords: "realtime channels websocket presence pubsub broadcast live",
+                    OnClick: DashboardNav.Page,
+                    HrefExpression: MessagingNavHref("realtime")));
             }
 
             foreach (var section in DashboardAuthSections.All.Where(static section => section.Key != DashboardAuthSections.Overview))
@@ -277,6 +304,22 @@
                 Description: "SDK guides and quickstarts",
                 Icon: "BookOpen",
                 Keywords: "docs guide sdk quickstart"));
+            items.Add(new CommandPaletteItem(
+                Id: "dev-queues-docs",
+                Label: "Queues documentation",
+                Href: $"{DashboardUrls.Docs}/realtime#queues",
+                Group: "Developers",
+                Description: "Durable queues, FIFO groups, retries and dead letters",
+                Icon: "Send",
+                Keywords: "docs queues dead letter dlq worker fifo retry"));
+            items.Add(new CommandPaletteItem(
+                Id: "dev-realtime-docs",
+                Label: "Realtime & channels documentation",
+                Href: $"{DashboardUrls.Docs}/realtime#channels",
+                Group: "Developers",
+                Description: "Live queries, SSE change streams, WebSocket channels and presence",
+                Icon: "Activity",
+                Keywords: "docs realtime channels websocket presence broadcast live"));
             items.Add(new CommandPaletteItem(
                 Id: "dev-api",
                 Label: "API reference",

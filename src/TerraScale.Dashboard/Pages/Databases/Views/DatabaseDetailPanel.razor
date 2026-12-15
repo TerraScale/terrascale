@@ -9,6 +9,7 @@
                TierTone="@(Detail.Storage is { } toneStatus ? StorageText.TierTone(toneStatus.Tier) : DashboardTones.Muted)"
                Regions="@ActiveRegions"
                Counts="@Counts"
+               TabTones="@TabTones"
                Info="@Opened.Info"
                TenantDisplayName="@Opened.Tenant?.DisplayName"
                Crumbs="@Model.Crumbs(Opened.Info.Tenant?.TenantId)">
@@ -213,6 +214,13 @@
         [DatabasesRoutes.RealtimeTab] = Detail.Channels.Channels.Count,
     };
 
+    private IReadOnlyDictionary<string, string>? TabTones => Detail.Queues.Dead > 0
+        ? new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [DatabasesRoutes.QueuesTab] = DashboardTones.Danger,
+        }
+        : null;
+
     private string SelectCollectionSchema(string collectionName) =>
         $"if ({DashboardNav.PlainClick}) {{ $_dbTab = 'schema'; }} {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";
 
@@ -221,8 +229,8 @@
 
     private const string TabFromHash =
         "$_dbTab = ['#db-schema', '#databases-schema', '#schema-builder', '#db-collections', '#database-collections'].includes(location.hash) ? 'schema' "
-        + ": ['#db-queues', '#database-queues', '#database-dead-letters'].includes(location.hash) || location.hash.startsWith('#dead-') ? 'queues' "
-        + ": ['#db-realtime', '#database-realtime'].includes(location.hash) || location.hash.startsWith('#database-publish-') ? 'realtime' "
+        + ": ['#db-queues', '#database-queues', '#database-dead-letters'].includes(location.hash) || location.hash.startsWith('#dead-') || location.hash.startsWith('#database-queue-') ? 'queues' "
+        + ": ['#db-realtime', '#database-realtime'].includes(location.hash) || location.hash.startsWith('#database-publish-') || location.hash.startsWith('#database-realtime-') ? 'realtime' "
         + ": ['#db-regions', '#database-regions'].includes(location.hash) ? 'regions' "
         + ": ['#db-backups', '#database-backups'].includes(location.hash) ? 'backups' "
         + ": ['#db-connect', '#database-connect'].includes(location.hash) ? 'connect' "

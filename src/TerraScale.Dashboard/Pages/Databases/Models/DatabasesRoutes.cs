@@ -32,6 +32,7 @@ public static class DatabasesRoutes
     public const string CreateFormId = "databases-create-form";
     public const string BackupFormId = "database-backup-form";
     public const string QueueFormId = "database-queue-form";
+    public const string QueueSendFormId = "database-queue-send-form";
     public const string BroadcastFormId = "database-broadcast-form";
     public const string QueuesTab = "queues";
     public const string RealtimeTab = "realtime";
@@ -86,11 +87,14 @@ public static class DatabasesRoutes
     public static string? FormId(string? form, string projectId, string database = "", string collection = "") =>
         form is null ? null
         : form is CreateFormId or TenantCreateFormId or TenantTypeFormId or SavedViewFormId ? $"{form}-{projectId}"
-        : form is BackupFormId or CollectionFormId or TenantDatabaseFormId or BroadcastFormId or QueueFormId ? $"{form}-{projectId}-{database}"
+        : form is BackupFormId or CollectionFormId or TenantDatabaseFormId or BroadcastFormId or QueueFormId or QueueSendFormId ? $"{form}-{projectId}-{database}"
         : $"{form}-{projectId}-{database}-{collection}";
 
-    public static string RangeUrl(string projectId, string database, string range, string? tenant = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database), (TenantField, tenant), (RangeField, range == DefaultRange ? null : range));
+    public static string RangeUrl(string projectId, string database, string range, string? tenant = null, string? tab = null)
+    {
+        var url = WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database), (TenantField, tenant), (RangeField, range == DefaultRange ? null : range));
+        return tab is { Length: > 0 } and not "overview" ? $"{url}#db-{tab}" : url;
+    }
 
     public static string RangeFragmentUrl(string projectId, string database, string range, string? tenant = null) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseField, database), (TenantField, tenant), (RangeField, range == DefaultRange ? null : range));

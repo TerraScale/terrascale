@@ -405,7 +405,7 @@
 <ApiParameterTable Caption="Send properties" Headers="@PropertyNotesHeaders">
     <tr><td><code>body</code></td><td>Any JSON value up to 256 KiB</td></tr>
     <tr><td><code>delayMs</code> or <code>deliverAt</code></td><td>Hold the message until a delay passes or an ISO 8601 UTC time. Use one of them</td></tr>
-    <tr><td><code>deduplicationId</code></td><td>Up to 128 characters. A repeat send with the same id within 24 hours returns the first message's <code>id</code> with <code>"duplicate": true</code> and enqueues nothing</td></tr>
+    <tr><td><code>deduplicationId</code></td><td>Up to 128 UTF-16 code units. A repeat send with the same id within 24 hours returns the first message's <code>id</code> with <code>"duplicate": true</code> and enqueues nothing</td></tr>
     <tr><td><code>group</code></td><td>Up to 128 characters. Messages that share a group are delivered in the order they were sent. Messages without a group have no ordering guarantee</td></tr>
 </ApiParameterTable>
 <CodeSnippet Title="POST .../queues/{queue}/batch request and response" Language="JSON" Code="@MessagingSnippets.QueueBatch" Id="realtime-code-queue-batch" />
@@ -444,8 +444,14 @@
     <tr><td><code>409</code></td><td><code>lease_lost</code></td><td>The lease expired or the message was already settled</td></tr>
 </ApiParameterTable>
 
+<DocsHeadingAnchor Level="3" Id="messaging-metrics" Text="Monitor messaging activity" />
+<p>Open <strong>Metrics → Messaging</strong> to compare queue requests, realtime requests, errors and response bytes. Select a database or the whole project and choose the last hour, day, week or 30 days. Each point in the analytics API series can include <code>messaging</code> with <code>queueRequests</code>, <code>realtimeRequests</code>, <code>errors</code> and <code>bytesOut</code>.</p>
+<p>A batch of 100 messages adds one request and 100 operations. A long poll includes waiting time in its latency. Realtime covers HTTP calls and connections, including live streams. Socket frames do not add requests. For current subscribers and presence, open the database’s <strong>Realtime</strong> tab. For a backlog, check <strong>Queues</strong> for delayed work, in-flight messages and dead letters.</p>
+
 <DocsHeadingAnchor Level="2" Id="messaging-placement" Text="Placement and tradeoffs" />
 <p>Each database has one authoritative node. Queue operations and transactions that enqueue work run there. Channel sockets connect to a node in a selected region and exchange broadcasts through NATS when configured. Other regions hold asynchronous copies of queue data for recovery, but they never lease or deliver messages themselves.</p>
+<p>With JetStream enabled, a successful send means the database owner committed the message. An <code>Enqueue</code> in a transaction commits with the document changes. The owner publishes a reference to the job when it becomes due and records the handoff after JetStream acknowledges it. Workers receive the body under a database lease. A standalone server without a broker delivers locally.</p>
+<p>During a broker outage, an existing owner may still accept work. Establishing a new owner needs a majority of the ownership replicas. Delivery can pause until the broker recovers. If a receive returns <code>503 queue_broker_unavailable</code>, retry with backoff. If the outcome of a send is uncertain, reuse its <code>deduplicationId</code>. Use the message ID to make external effects idempotent.</p>
 <ul>
     <li><strong>Fails closed.</strong> If the owning node is unreachable, queue requests return <code>503 queue_owner_unavailable</code>, so a message cannot be delivered twice by two regions at once. Retry with backoff.</li>
     <li><strong>Latency follows the owner.</strong> Clients far from the owning region pay the round trip on every queue operation. Choose the database's <DocsLink Href="/docs/architecture">regions</DocsLink> with your workers in mind.</li>

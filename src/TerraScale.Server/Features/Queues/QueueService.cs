@@ -13,28 +13,65 @@ public sealed partial class QueueService : IDisposable
 
     private readonly DocumentEngine _engine;
     private readonly TimeProvider _time;
+    private readonly QueueJetStreamBroker _broker;
     private readonly ConcurrentDictionary<(string DatabaseKey, string Queue), QueueSignal> _signals = new();
     private readonly IDisposable _deleted;
     private readonly IDisposable _restored;
     private readonly CancellationTokenRegistration _stopping;
     private volatile bool _stopped;
 
-    public QueueService(DocumentEngine engine, TimeProvider time, IHostApplicationLifetime lifetime, ReplicationCoordinator replication)
+    public QueueService(
+        DocumentEngine engine,
+        TimeProvider time,
+        IHostApplicationLifetime lifetime,
+        ReplicationCoordinator replication,
+        QueueJetStreamBroker broker)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(lifetime);
+        ArgumentNullException.ThrowIfNull(broker);
         _engine = engine;
         _replication = replication;
         _time = time;
-        _deleted = engine.AddDatabaseDeletedListener(deleted => NotifyDatabase(deleted.DatabaseKey));
-        _restored = engine.AddDatabaseRestoredListener(restored => NotifyDatabase(restored.DatabaseKey));
+        _broker = broker;
+        _deleted = engine.AddDatabaseDeletedListener(deleted =>
+        {
+            _broker.OnDatabaseDeleted(deleted.DatabaseKey);
+            NotifyDatabase(deleted.DatabaseKey);
+        });
+        _restored = engine.AddDatabaseRestoredListener(restored =>
+        {
+            _broker.OnDatabaseRestored(restored.DatabaseKey);
+            NotifyDatabase(restored.DatabaseKey);
+        });
         _stopping = lifetime.ApplicationStopping.Register(static state => ((QueueService)state!).Stop(), this);
     }
+
+    private bool BrokerEnabled => _broker.IsEnabled;
 
     public async ValueTask<QueueOutcome> ExecuteAsync(string databaseKey, QueueCommand command, int waitMs, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(databaseKey);
+        if (BrokerEnabled)
+        {
+            if (command is ReceiveQueueCommand { WaitOnly: false } brokerReceive)
+            {
+                var effectiveWait = _stopped ? 0 : Math.Min(Math.Max(0, waitMs), MaxWaitMs);
+                return await _broker.ReceiveAsync(databaseKey, brokerReceive, effectiveWait, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (command is SettleQueueCommand brokerSettle)
+            {
+                var settled = await _broker.SettleAsync(databaseKey, brokerSettle, cancellationToken).ConfigureAwait(false);
+                if (settled is QueueMutation)
+                {
+                    NotifyLocal(databaseKey, brokerSettle.Queue);
+                }
+                return settled;
+            }
+        }
+
         if (command is ReceiveQueueCommand receive && waitMs > 0 && !_stopped)
         {
             return await ReceiveAsync(databaseKey, receive, Math.Min(waitMs, MaxWaitMs), cancellationToken).ConfigureAwait(false);
@@ -46,6 +83,13 @@ public sealed partial class QueueService : IDisposable
         }
 
         var outcome = await _engine.QueueAsync(databaseKey, command, cancellationToken).ConfigureAwait(false);
+        if (BrokerEnabled && command is ConfigureQueueCommand configured && outcome is QueueStats configuredStats)
+        {
+            await _broker.OnConfiguredAsync(databaseKey, configured.Queue, configuredStats.VisibilitySeconds, cancellationToken).ConfigureAwait(false);
+            NotifyLocal(databaseKey, configured.Queue);
+            return outcome;
+        }
+
         if (Wakes(command, outcome) is { } queue)
         {
             Notify(databaseKey, queue);
@@ -58,6 +102,12 @@ public sealed partial class QueueService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(databaseKey);
         ArgumentNullException.ThrowIfNull(queue);
+        _broker.NotifyOutbox(databaseKey, queue);
+        NotifyLocal(databaseKey, queue);
+    }
+
+    private void NotifyLocal(string databaseKey, string queue)
+    {
         if (_signals.TryGetValue((databaseKey, queue), out var signal))
         {
             signal.Wake();

@@ -21,6 +21,29 @@ public sealed class DatabaseQueueConfigureEndpoint(DashboardTabScopes scopes, Da
             cancellationToken);
 }
 
+public sealed class DatabaseQueueSendEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "queues/send";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.SendQueueMessageAsync(
+            scope.Client,
+            projectId,
+            new SendQueueMessageInput(
+                form[DatabasesRoutes.DatabaseField],
+                form["queue"],
+                form["body"],
+                form["delaySeconds"],
+                form["group"],
+                form["deduplicationId"]),
+            cancellationToken);
+}
+
 public sealed class DatabaseQueueReplayEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
 {
     protected override string ActionPath => "queues/replay";
@@ -35,6 +58,23 @@ public sealed class DatabaseQueueReplayEndpoint(DashboardTabScopes scopes, Datab
             scope.Client,
             projectId,
             new ReplayDeadInput(form[DatabasesRoutes.DatabaseField], form["queue"], form["messageId"]),
+            cancellationToken);
+}
+
+public sealed class DatabaseQueueReplayAllEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "queues/replay-all";
+
+    protected override ValueTask<DatabaseCommandOutcome> RunAsync(
+        DashboardTabScope scope,
+        string projectId,
+        DashboardForm form,
+        WorkspaceView view,
+        CancellationToken cancellationToken) =>
+        DatabasesViewModel.ReplayAllDeadAsync(
+            scope.Client,
+            projectId,
+            new ReplayAllDeadInput(form[DatabasesRoutes.DatabaseField], form["queue"], form["messageIds"]),
             cancellationToken);
 }
 

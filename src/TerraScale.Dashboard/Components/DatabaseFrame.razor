@@ -78,6 +78,8 @@
         {
             var url = DatabasesRoutes.TabUrl(ProjectId, Database, tab.Key, Collection, Binding?.TenantId);
             int? count = Counts is not null && Counts.TryGetValue(tab.Key, out var value) ? value : null;
+            var tabTone = TabTones is not null && TabTones.TryGetValue(tab.Key, out var toneValue) ? toneValue : null;
+            var countClass = tabTone is { Length: > 0 } ? $"ts-tab-count is-{tabTone}" : "ts-tab-count";
             @if (InPage && DatabasesRoutes.IsInPage(tab.Key))
             {
                 var active = $"$_dbTab === '{tab.Key}'";
@@ -92,7 +94,7 @@
                     <span>@tab.Label</span>
                     @if (count is { } total)
                     {
-                        <span class="ts-tab-count">@total</span>
+                        <span class="@countClass">@total</span>
                     }
                 </a>
             }
@@ -106,7 +108,7 @@
                     <span>@tab.Label</span>
                     @if (count is { } total)
                     {
-                        <span class="ts-tab-count">@total</span>
+                        <span class="@countClass">@total</span>
                     }
                 </a>
             }
@@ -143,6 +145,9 @@
 
     [Parameter]
     public IReadOnlyDictionary<string, int>? Counts { get; set; }
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string>? TabTones { get; set; }
 
     [Parameter]
     public RenderFragment? Actions { get; set; }

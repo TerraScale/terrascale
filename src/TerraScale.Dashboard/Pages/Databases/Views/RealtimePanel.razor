@@ -1,56 +1,215 @@
+@using TerraScale.Dashboard.Pages.Analytics.Models
+@inject DashboardOptions Options
+
 @if (Overview.Error is { NeedsAdminRole: true })
 {
     <AdminRoleNotice Id="database-realtime" What="Realtime" />
 }
 else
 {
-    <div class="ts-stack ts-db-messaging" id="database-realtime" data-database="@Detail.Name">
+    var health = Overview.OverallHealth(ApiTraffic);
+    var activityBreakdown = Overview.ActivityBreakdown(out var activityHeading);
+    <div class="ts-stack ts-db-messaging" id="database-realtime" data-database="@Detail.Name"
+         data-signals__ifmissing="{_rtFilter: '', _rtStatus: 'all'}">
+        <div class="ts-row-between ts-messaging-head">
+            <div class="ts-stack-xs">
+                <div class="ts-row ts-messaging-title-row">
+                    <h3 class="card-title">Realtime</h3>
+                    <StatusPill Label="@health.Label" Tone="@health.Tone" Title="@health.Detail" />
+                </div>
+                <p class="card-sub">@health.Detail</p>
+            </div>
+            <div class="ts-row ts-messaging-actions">
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                   href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.RealtimeTab, null, Model.SelectedTenantId)"
+                   data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))"
+                   title="Refresh realtime stats">
+                    @UiIcons.Svg("RefreshCw", 14)
+                    <span>Refresh</span>
+                </a>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"#{PublishId}")" data-on:click__prevent="@FocusPublish">
+                    @UiIcons.Svg("Send", 14)
+                    <span>Test publish</span>
+                </a>
+                @if (Detail.Collections.Count > 0)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections[0].Name)" data-on:click="@DashboardNav.Page">
+                        @UiIcons.Svg("Table", 14)
+                        <span>Live documents</span>
+                    </a>
+                }
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/realtime#channels")" target="_blank" rel="noopener">Docs @UiIcons.Svg("ExternalLink", 13)</a>
+            </div>
+        </div>
+
+        @if (ApiTraffic is { Errors: > 0 } failingTraffic)
+        {
+            var errRate = MessagingText.EndpointErrorRate(failingTraffic) ?? 0d;
+            <div class="@(errRate >= 0.05d ? "ts-callout ts-callout-danger" : "ts-callout ts-callout-warn")" role="status" id="database-realtime-error-alert">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertCircle", 18)</span>
+                <div class="ts-callout-body">
+                    <strong class="ts-callout-title">@($"{DashboardFormat.Count(failingTraffic.Errors)} realtime API failures in the last {Detail.Range}")</strong>
+                    <p class="ts-callout-text">@($"{AnalyticsRoutes.ErrorRate(errRate)} error rate across {DashboardFormat.Count(failingTraffic.Requests)} realtime requests (WebSocket sockets, broadcasts, Live streams and change streams).")</p>
+                </div>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@MetricsUrl" data-on:click="@DashboardNav.Page">Open Metrics</a>
+            </div>
+        }
+
         <MetricSummaryBar Id="database-realtime-metrics" AriaLabel="@($"Realtime totals for {Detail.Name}")">
             <div class="ts-metric-item" id="realtime-metric-channels">
-                <span class="stat-label ts-stat-label">Recent channels</span>
-                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Channels.Count)</strong>
-                <span class="stat-sub ts-stat-sub">Published or subscribed</span>
+                <span class="stat-label ts-stat-label">Active channels</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.ActiveChannels)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@($"{DashboardFormat.Count(Overview.Channels.Count)} recent on this server")</span>
             </div>
             <div class="ts-metric-item" id="realtime-metric-subscribers">
                 <span class="stat-label ts-stat-label">Subscribers</span>
                 <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Subscribers)</strong>
-                <span class="stat-sub ts-stat-sub">Open socket subscriptions</span>
+                <span class="stat-sub ts-stat-sub">Open subscriptions</span>
             </div>
             <div class="ts-metric-item" id="realtime-metric-present">
                 <span class="stat-label ts-stat-label">Present</span>
                 <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Present)</strong>
-                <span class="stat-sub ts-stat-sub">Clients tracking presence</span>
+                <span class="stat-sub ts-stat-sub">Across regions</span>
             </div>
             <div class="ts-metric-item" id="realtime-metric-published">
                 <span class="stat-label ts-stat-label">Published</span>
                 <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Published)</strong>
-                <span class="stat-sub ts-stat-sub">Events sent on this server</span>
+                <span class="stat-sub ts-stat-sub">On this server</span>
+            </div>
+            <div class="ts-metric-item" id="realtime-metric-api">
+                <span class="stat-label ts-stat-label">@($"Realtime API · {Detail.Range}")</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(ApiTraffic is { Requests: > 0 } stat ? DashboardFormat.Compact(stat.Requests) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@ApiMetricSubtitle</span>
             </div>
         </MetricSummaryBar>
 
-        <section class="ts-card card ts-card-flush" aria-labelledby="database-channels-title">
-            <div class="ts-card-header">
-                <h3 class="card-title" id="database-channels-title">Channels</h3>
-                <p class="card-sub">Subscriptions and publishes on this server. Presence also includes members relayed from other regions.</p>
+        @if (Overview.Channels.Count > 0 || ApiTraffic is { Requests: > 0 })
+        {
+            <div class="ts-messaging-analytics-grid ts-messaging-analytics-2" id="database-realtime-analytics">
+                <section class="ts-db-tile" aria-labelledby="realtime-activity-breakdown-title">
+                    <header class="ts-db-tile-head">
+                        <h4 class="ts-db-tile-title" id="realtime-activity-breakdown-title">@activityHeading</h4>
+                        <span class="muted tabular-nums">@Plural(Overview.Channels.Count, "channel", "channels")</span>
+                    </header>
+                    <BreakdownBarList Id="realtime-activity-bars" Items="@activityBreakdown" EmptyMessage="Channel activity appears once clients subscribe, track presence or broadcast." />
+                </section>
+
+                <section class="ts-db-tile" aria-labelledby="realtime-api-tile-title">
+                    <header class="ts-db-tile-head">
+                        <h4 class="ts-db-tile-title" id="realtime-api-tile-title">Realtime API traffic</h4>
+                        <a class="ts-db-tile-link" href="@MetricsUrl" data-on:click="@DashboardNav.Page">Metrics</a>
+                    </header>
+                    <RangeSegmentedControl AriaLabel="Realtime API time range" Id="realtime-api-range">
+                        @foreach (var range in DatabasesRoutes.Ranges)
+                        {
+                            <a class="@(range == Detail.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                               aria-current="@(range == Detail.Range ? "page" : null)"
+                               href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId, DatabasesRoutes.RealtimeTab)"
+                               data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId))">@range</a>
+                        }
+                    </RangeSegmentedControl>
+                    @if (ApiTraffic is { Requests: > 0 } traffic)
+                    {
+                        var errorRate = MessagingText.EndpointErrorRate(traffic) ?? 0d;
+                        <dl class="ts-db-tile-meta">
+                            <div><dt>Requests &amp; connections</dt><dd class="mono">@DashboardFormat.Count(traffic.Requests)</dd></div>
+                            <div>
+                                <dt>Failed</dt>
+                                <dd class="@(traffic.Errors > 0 ? "mono text-danger" : "mono")">@($"{DashboardFormat.Count(traffic.Errors)} ({AnalyticsRoutes.ErrorRate(errorRate)})")</dd>
+                            </div>
+                            <div><dt>Bytes delivered</dt><dd class="mono">@DashboardFormat.Bytes(traffic.BytesOut)</dd></div>
+                        </dl>
+                    }
+                    else
+                    {
+                        <p class="muted ts-meta-text">@($"No realtime API traffic recorded in the last {Detail.Range}.")</p>
+                    }
+                    <p class="muted ts-meta-text">Subscribers and broadcasts are counted on this server. Presence includes members from connected regions.</p>
+                </section>
             </div>
+        }
+
+        <section class="ts-card card ts-card-flush" aria-labelledby="database-channels-title">
+            <div class="ts-card-header ts-row-between">
+                <div>
+                    <h3 class="card-title" id="database-channels-title">Channels</h3>
+                    <p class="card-sub">Ephemeral WebSocket pub/sub and presence on this server. Idle channels clear automatically and never persist history.</p>
+                </div>
+                @if (Overview.Channels.Count > 1)
+                {
+                    <div class="ts-filter-pills" role="group" aria-label="Filter channels by status">
+                        <button type="button" class="ts-filter-pill is-active" data-class:is-active="$_rtStatus === 'all'" data-on:click="$_rtStatus = 'all'">All (@Overview.Channels.Count)</button>
+                        @if (Overview.ActiveChannels > 0)
+                        {
+                            <button type="button" class="ts-filter-pill" data-class:is-active="$_rtStatus === 'active'" data-on:click="$_rtStatus = 'active'">Active (@Overview.ActiveChannels)</button>
+                        }
+                        @if (Overview.QuietChannels > 0)
+                        {
+                            <button type="button" class="ts-filter-pill" data-class:is-active="$_rtStatus === 'quiet'" data-on:click="$_rtStatus = 'quiet'">No listeners (@Overview.QuietChannels)</button>
+                        }
+                    </div>
+                }
+            </div>
+            @if (Overview.Channels.Count > 1)
+            {
+                <div class="ts-messaging-filter-bar">
+                    <TableFilter Signal="_rtFilter" TableId="channels-table" Placeholder="Filter channels by name…" Label="Filter channels" Id="channels-table-filter" />
+                </div>
+            }
             <ErrorBanner Error="@Overview.Error" Id="database-channels-error" />
             <DataTable TItem="ChannelStats" Items="@Overview.Channels" Id="channels-table" Flush="true" Compact="true" Caption="Channels" EmptyIcon="Activity"
-                       EmptyTitle="No recent channels" EmptyMessage="Channels appear after the first publish or subscription. You can still publish a test event below.">
+                       EmptyTitle="No recent channels" EmptyMessage="Channels appear after the first WebSocket subscription or HTTP broadcast. Publish a test event below or connect a socket.">
+                <EmptyActions>
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-on:click="@FocusPublish">
+                        @UiIcons.Svg("Send", 14)
+                        <span>Publish test event</span>
+                    </button>
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"{DashboardUrls.Docs}/realtime#channels")" target="_blank" rel="noopener">Channels guide @UiIcons.Svg("ExternalLink", 13)</a>
+                </EmptyActions>
                 <Header>
                     <th scope="col">Channel</th>
+                    <th scope="col">Status</th>
                     <th scope="col" class="ts-num">Subscribers</th>
                     <th scope="col" class="ts-num">Present</th>
                     <th scope="col" class="ts-num">Published</th>
                     <th scope="col"><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="channel">
-                    <tr data-channel="@channel.Name">
+                    @{
+                        var active = channel.Subscribers > 0 || channel.Present > 0;
+                        var publishShare = Overview.Published > 0 ? Math.Clamp((double)channel.Published / Overview.Published, 0d, 1d) : (double?)null;
+                    }
+                    <tr data-channel="@channel.Name"
+                        data-filter-text="@DashboardFilter.Text(channel.Name, active ? "active" : "no listeners")"
+                        data-active="@(active ? "1" : "0")"
+                        data-show="@ChannelRowShow">
                         <td><CopyPill Value="@channel.Name" Label="channel name" /></td>
+                        <td class="ts-nowrap">
+                            @if (active)
+                            {
+                                <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                            }
+                            else
+                            {
+                                <StatusPill Label="No listeners" Tone="@DashboardTones.Muted" ShowDot="false" Title="No open local subscribers or presence members" />
+                            }
+                        </td>
                         <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Subscribers)</td>
-                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Present)</td>
-                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Published)</td>
+                        <td class="ts-num tabular-nums">
+                            <span title="@(channel.Present > channel.Subscribers ? "Includes presence members relayed from other regions" : "Tracked presence members")">@DashboardFormat.Count(channel.Present)</span>
+                        </td>
+                        <td class="ts-num tabular-nums">
+                            <span>@DashboardFormat.Count(channel.Published)</span>
+                            @if (publishShare is { } share && channel.Published > 0)
+                            {
+                                <span class="muted ts-meta-text">@($" ({DashboardFormat.Percent(share)})")</span>
+                            }
+                        </td>
                         <td class="ts-nowrap">
                             <div class="ts-row-actions">
+                                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                        title="Copy WebSocket subscribe frame"
+                                        data-on:click="@DashboardResponses.CopyString(DashboardJson.JsString(MessagingSnippets.SubscribeFrame(channel.Name)), "Subscribe frame")">Subscribe frame</button>
                                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@UseChannel(channel.Name)">
                                     @UiIcons.Svg("Send", 14)
                                     <span>Test publish</span>
@@ -63,9 +222,17 @@ else
         </section>
 
         <section class="ts-card card" id="@PublishId" aria-labelledby="database-publish-title">
-            <div class="ts-card-header">
-                <h3 class="card-title" id="database-publish-title">Test publish</h3>
-                <p class="card-sub">Broadcast an event to every subscriber of a channel. Nothing is stored, so clients that are offline miss it.</p>
+            <div class="ts-card-header ts-row-between">
+                <div>
+                    <h3 class="card-title" id="database-publish-title">Test publish</h3>
+                    <p class="card-sub">Broadcast an ephemeral event to every subscriber of a channel. Offline clients do not receive past events.</p>
+                </div>
+                <div class="ts-preset-row" role="group" aria-label="Sample event presets">
+                    <span class="muted ts-meta-text">Presets:</span>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplyPreset("test", DefaultPayload)">test</button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplyPreset("ping", PingPayload)">ping</button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplyPreset("notification", NotificationPayload)">notification</button>
+                </div>
             </div>
             <form class="ts-card-body ts-stack-sm" id="@DatabasesRoutes.FormId(DatabasesRoutes.BroadcastFormId, Model.ProjectId, Detail.Name)"
                   action="@Model.ActionUrl("channels/broadcast")" method="post"
@@ -83,17 +250,40 @@ else
                             }
                         </datalist>
                     </FormField>
-                    <FormField Label="Event" For="@($"{PublishId}-event")" Hint="Subscribers receive it as the event name.">
-                        <input class="ts-input input mono" id="@($"{PublishId}-event")" name="event" required maxlength="96" value="test" autocomplete="off" spellcheck="false" />
+                    <FormField Label="Event" For="@EventInputId" Hint="Subscribers receive it as the event name.">
+                        <input class="ts-input input mono" id="@EventInputId" name="event" required maxlength="96" value="test" autocomplete="off" spellcheck="false" />
                     </FormField>
                 </div>
-                <JsonCodeEditor Name="data" Id="@($"{PublishId}-data")" Label="Payload (JSON)" Rows="6" Value="@DefaultPayload"
+                <JsonCodeEditor Name="data" Id="@DataInputId" Label="Payload (JSON)" Rows="6" Value="@DefaultPayload"
                                 Hint="Any JSON value up to 64 KiB." />
-                <div class="ts-row">
+                <div class="ts-row-between">
                     <SubmitButton Busy="@Model.Busy("channel-broadcast", Detail.Name)" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Send" BusyLabel="Publishing…">Publish event</SubmitButton>
+                    @if (Overview.Subscribers == 0)
+                    {
+                        <span class="muted ts-meta-text">0 local subscribers right now — connected relays can reach other regions.</span>
+                    }
                 </div>
             </form>
         </section>
+
+        <details class="ts-disclosure" id="@($"database-realtime-guide-{Detail.Name}")" open="@(Overview.Channels.Count == 0)" data-preserve-attr="open">
+            <summary class="ts-disclosure-summary">
+                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span class="card-title">Subscribe, track presence and broadcast</span>
+                <span class="muted ts-meta-text">WebSocket channels vs Live queries vs durable queues</span>
+            </summary>
+            <div class="ts-disclosure-body ts-stack-sm">
+                <p class="card-sub">Use channels for ephemeral fan-out, cursors, notifications and online presence. Use Live queries to keep document lists in sync over SSE, and use Queues when messages must survive offline consumers.</p>
+                <DocsCodeGroup Id="@($"db-realtime-code-{MessagingText.SafeSignalSuffix(Detail.Name)}")"
+                               AriaLabel="Realtime channel examples"
+                               Tabs="@MessagingSnippets.ChannelTabs(Options.PublicUri, Model.ProjectId, Detail.Name, Overview.Channels.FirstOrDefault()?.Name ?? "room:lobby")" />
+                <div class="ts-row">
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/realtime#channels")" target="_blank" rel="noopener">Channels docs @UiIcons.Svg("ExternalLink", 13)</a>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/realtime#watch-a-query")" target="_blank" rel="noopener">Live queries docs @UiIcons.Svg("ExternalLink", 13)</a>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.QueuesTab, null, Model.SelectedTenantId)" data-on:click="@OpenQueuesTab">Need durable retries? Open Queues</a>
+                </div>
+            </div>
+        </details>
     </div>
 }
 
@@ -106,12 +296,54 @@ else
 
     private const string DefaultPayload = "{\n  \"message\": \"Hello from the console\"\n}";
 
+    private const string PingPayload = "{\n  \"ok\": true,\n  \"source\": \"console\"\n}";
+
+    private const string NotificationPayload = "{\n  \"title\": \"Deployment complete\",\n  \"severity\": \"info\"\n}";
+
+    private const string ChannelRowShow =
+        "(!$_rtFilter.trim() || (el.dataset.filterText || '').includes($_rtFilter.trim().toLowerCase())) "
+        + "&& ($_rtStatus === 'all' || ($_rtStatus === 'active' && el.dataset.active === '1') || ($_rtStatus === 'quiet' && el.dataset.active === '0'))";
+
+    private const string OpenQueuesTab =
+        "if (evt.button === 0 && !evt.metaKey && !evt.ctrlKey && !evt.shiftKey && !evt.altKey) { evt.preventDefault(); $_dbTab = 'queues'; history.replaceState(history.state, '', location.pathname + location.search + '#db-queues'); }";
+
     private ChannelOverview Overview => Detail.Channels;
+
+    private AnalyticsEndpointStat? ApiTraffic => MessagingText.EndpointTraffic(Detail.Analytics, MessagingText.RealtimeEndpointGroup);
 
     private string PublishId => $"database-publish-{Detail.Name}";
 
     private string ChannelInputId => $"{PublishId}-channel";
 
+    private string EventInputId => $"{PublishId}-event";
+
+    private string DataInputId => $"{PublishId}-data";
+
+    private string MetricsUrl => AnalyticsRoutes.PageUrl(Model.ProjectId, Detail.Range, Detail.Name, AnalyticsRoutes.ByRequests, Model.SelectedTenantId);
+
+    private string ApiMetricSubtitle
+    {
+        get
+        {
+            if (ApiTraffic is not { Requests: > 0 } stat)
+            {
+                return $"No realtime traffic in {Detail.Range}";
+            }
+
+            var rate = MessagingText.EndpointErrorRate(stat) ?? 0d;
+            return $"{AnalyticsRoutes.ErrorRate(rate)} errors · {DashboardFormat.Bytes(stat.BytesOut)} out";
+        }
+    }
+
+    private string FocusPublish =>
+        $"const s = document.getElementById({DashboardJson.JsString(PublishId)}); s?.scrollIntoView({{block: 'nearest', behavior: 'smooth'}}); document.getElementById({DashboardJson.JsString(ChannelInputId)})?.focus();";
+
     private string UseChannel(string channel) =>
-        $"const i = document.getElementById({DashboardJson.JsString(ChannelInputId)}); if (i) {{ i.value = {DashboardJson.JsString(channel)}; i.closest('section')?.scrollIntoView({{block: 'nearest', behavior: 'smooth'}}); document.getElementById({DashboardJson.JsString($"{PublishId}-event")})?.focus(); }}";
+        $"const i = document.getElementById({DashboardJson.JsString(ChannelInputId)}); if (i) {{ i.value = {DashboardJson.JsString(channel)}; i.closest('section')?.scrollIntoView({{block: 'nearest', behavior: 'smooth'}}); document.getElementById({DashboardJson.JsString(EventInputId)})?.focus(); }}";
+
+    private string ApplyPreset(string eventName, string payload) =>
+        $"const e = document.getElementById({DashboardJson.JsString(EventInputId)}); if (e) e.value = {DashboardJson.JsString(eventName)}; "
+        + $"const d = document.getElementById({DashboardJson.JsString(DataInputId)}); if (d) {{ d.value = {DashboardJson.JsString(payload)}; d.dispatchEvent(new Event('input', {{bubbles: true}})); }}";
+
+    private static string Plural(long count, string one, string many) => count == 1 ? $"1 {one}" : $"{DashboardFormat.Count(count)} {many}";
 }

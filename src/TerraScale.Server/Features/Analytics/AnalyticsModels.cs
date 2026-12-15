@@ -23,7 +23,12 @@ public sealed record AnalyticsSeriesPoint(
     long BytesOut,
     double P50Ms,
     double P95Ms,
-    double P99Ms);
+    double P99Ms)
+{
+    public MessagingTraffic? Messaging { get; init; }
+}
+
+public sealed record MessagingTraffic(long QueueRequests, long RealtimeRequests, long Errors, long BytesOut);
 
 public sealed record EndpointBreakdownItem(string EndpointGroup, long Requests, long Errors, double P95Ms, long BytesOut);
 

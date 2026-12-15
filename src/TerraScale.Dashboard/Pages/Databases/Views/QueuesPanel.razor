@@ -1,55 +1,89 @@
+@using TerraScale.Dashboard.Pages.Analytics.Models
+@inject DashboardOptions Options
+
 @if (Overview.Error is { NeedsAdminRole: true })
 {
     <AdminRoleNotice Id="database-queues" What="Queues" />
 }
 else if (Overview.Skipped)
 {
-    <EmptyState Title="Queues are paused in cold storage" Message="@($"Return '{Detail.Name}' to active storage to read queue depth and dead letters.")" Icon="Send" Id="database-queues-cold" />
+    <EmptyState Title="Queues are paused in cold storage" Message="@($"Return '{Detail.Name}' to active storage to inspect queue depth, backlog age and dead letters.")" Icon="Send" Id="database-queues-cold">
+        @if (DatabasesModel.CanHydrate(Detail.Storage))
+        {
+            <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@Model.Busy("hydrate", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="RefreshCw" BusyLabel="Hydrating…">Hydrate now</SubmitButton>
+            </form>
+        }
+        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/realtime#queues")" target="_blank" rel="noopener">Queues guide @UiIcons.Svg("ExternalLink", 13)</a>
+    </EmptyState>
 }
 else
 {
-    <div class="ts-stack ts-db-messaging" id="database-queues" data-database="@Detail.Name">
-        <MetricSummaryBar Id="database-queue-metrics" AriaLabel="@($"Queue totals for {Detail.Name}")">
-            <div class="ts-metric-item" id="queue-metric-ready">
-                <span class="stat-label ts-stat-label">Ready</span>
-                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Ready)</strong>
-                <span class="stat-sub ts-stat-sub tabular-nums">@($"Across {Plural(Overview.Queues.Count, "queue", "queues")}")</span>
-            </div>
-            <div class="ts-metric-item" id="queue-metric-delayed">
-                <span class="stat-label ts-stat-label">Delayed</span>
-                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Delayed)</strong>
-                <span class="stat-sub ts-stat-sub">Scheduled or backing off</span>
-            </div>
-            <div class="ts-metric-item" id="queue-metric-inflight">
-                <span class="stat-label ts-stat-label">In flight</span>
-                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.InFlight)</strong>
-                <span class="stat-sub ts-stat-sub">Leased to consumers</span>
-            </div>
-            <div class="ts-metric-item" id="queue-metric-dead">
-                <span class="stat-label ts-stat-label">Dead letters</span>
-                <strong class="@(Overview.Dead > 0 ? "stat-value ts-stat-value tabular-nums text-danger" : "stat-value ts-stat-value tabular-nums")">@DashboardFormat.Count(Overview.Dead)</strong>
-                <span class="stat-sub ts-stat-sub">@(Overview.Dead > 0 ? "Out of attempts, ready to replay" : "No failed messages")</span>
-            </div>
-            <div class="ts-metric-item" id="queue-metric-oldest">
-                <span class="stat-label ts-stat-label">Oldest outstanding</span>
-                <strong class="stat-value ts-stat-value tabular-nums">@MessagingText.Age(Overview.OldestAt, Model.RenderedAt)</strong>
-                <span class="stat-sub ts-stat-sub">Age of the oldest outstanding message</span>
-            </div>
-        </MetricSummaryBar>
-
-        <section class="ts-card card ts-card-flush" aria-labelledby="database-queues-title">
-            <div class="ts-card-header ts-row-between">
-                <div>
-                    <h3 class="card-title" id="database-queues-title">Queues</h3>
-                    <p class="card-sub">Messages are stored durably in this database. Sending to a new name creates its queue with 5 attempts and a 30 s visibility timeout.</p>
+    var health = Overview.OverallHealth(Model.RenderedAt, ApiTraffic);
+    var backlogBreakdown = Overview.BacklogBreakdown();
+    var shareBreakdown = Overview.QueueShareBreakdown(out var shareHeading);
+    <div class="ts-stack ts-db-messaging" id="database-queues" data-database="@Detail.Name"
+         data-signals__ifmissing="{_qFilter: '', _qStatus: 'all', _dlqFilter: '', _dlqQueue: 'all'}">
+        <div class="ts-row-between ts-messaging-head">
+            <div class="ts-stack-xs">
+                <div class="ts-row ts-messaging-title-row">
+                    <h3 class="card-title">Queues</h3>
+                    <StatusPill Label="@health.Label" Tone="@health.Tone" Title="@health.Detail" />
                 </div>
-                <SlideOverForm Id="@($"database-queue-configure-{Detail.Name}")"
+                <p class="card-sub">@health.Detail</p>
+            </div>
+            <div class="ts-row ts-messaging-actions">
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                   href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.QueuesTab, null, Model.SelectedTenantId)"
+                   data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))"
+                   title="Refresh queue stats">
+                    @UiIcons.Svg("RefreshCw", 14)
+                    <span>Refresh</span>
+                </a>
+                <SlideOverForm Id="@SendSlideOverId"
+                               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.QueueSendFormId, Model.ProjectId, Detail.Name)"
+                               Title="Send queue message"
+                               Description="Enqueue a durable JSON message in this database. Sending to a new queue creates it with default retry and visibility settings."
+                               TriggerLabel="Send message"
+                               TriggerIcon="Send"
+                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                               Action="@Model.ActionUrl("queues/send")"
+                               SubmitLabel="Enqueue message"
+                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("queues/send"))">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <FormField Label="Queue name" For="@SendQueueInputId" Hint="Up to 96 letters, digits, underscores, colons or hyphens.">
+                        <input class="ts-input input mono" id="@SendQueueInputId" name="queue" required maxlength="96" pattern="[A-Za-z0-9_:\-]{1,96}"
+                               list="@($"{SendQueueInputId}-options")" value="@Overview.Queues.FirstOrDefault()?.Name" placeholder="emails" autocomplete="off" spellcheck="false" />
+                        <datalist id="@($"{SendQueueInputId}-options")">
+                            @foreach (var queue in Overview.Queues)
+                            {
+                                <option value="@queue.Name"></option>
+                            }
+                        </datalist>
+                    </FormField>
+                    <JsonCodeEditor Name="body" Id="@($"{SendSlideOverId}-body")" Label="Message body (JSON)" Rows="6" Value="@DefaultMessageBody"
+                                    Hint="Any JSON value up to 64 KiB." />
+                    <div class="ts-db-publish-grid">
+                        <FormField Label="Delay (seconds)" For="@($"{SendSlideOverId}-delay")" Hint="Optional initial delay from 0 to 86,400 seconds.">
+                            <input class="ts-input input tabular-nums" id="@($"{SendSlideOverId}-delay")" name="delaySeconds" type="number" min="0" max="86400" step="1" placeholder="0" />
+                        </FormField>
+                        <FormField Label="FIFO group" For="@($"{SendSlideOverId}-group")" Hint="Optional. Only one message per group is leased at a time.">
+                            <input class="ts-input input mono" id="@($"{SendSlideOverId}-group")" name="group" maxlength="96" placeholder="user:ada" autocomplete="off" spellcheck="false" />
+                        </FormField>
+                    </div>
+                    <FormField Label="Deduplication ID" For="@($"{SendSlideOverId}-dedup")" Hint="Optional idempotency key up to 128 characters.">
+                        <input class="ts-input input mono" id="@($"{SendSlideOverId}-dedup")" name="deduplicationId" maxlength="128" placeholder="welcome:ada" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                </SlideOverForm>
+                <SlideOverForm Id="@ConfigureSlideOverId"
                                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.QueueFormId, Model.ProjectId, Detail.Name)"
                                Title="Configure queue"
                                Description="Set retry and lease limits. Existing messages keep their attempt count."
                                TriggerLabel="Configure queue"
                                TriggerIcon="Sliders"
-                               TriggerClass="@(Overview.Queues.Count == 0 ? "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm")"
+                               TriggerClass="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
                                Action="@Model.ActionUrl("queues/configure")"
                                SubmitLabel="Save queue"
                                SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("queues/configure"))">
@@ -59,32 +93,189 @@ else
                     </FormField>
                     @PolicyFields($"queue-configure-{Detail.Name}", MessagingText.DefaultMaxAttempts, MessagingText.DefaultVisibilitySeconds)
                 </SlideOverForm>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/realtime#queues")" target="_blank" rel="noopener">Docs @UiIcons.Svg("ExternalLink", 13)</a>
             </div>
+        </div>
+
+        @if (Overview.Dead > 0)
+        {
+            <div class="ts-callout ts-callout-danger" role="status" id="database-queues-dead-alert">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                <div class="ts-callout-body">
+                    <strong class="ts-callout-title">@($"{Plural(Overview.Dead, "dead-letter message", "dead-letter messages")} across {Plural(Overview.QueuesWithDead, "queue", "queues")}")</strong>
+                    <p class="ts-callout-text">These messages ran out of delivery attempts. Inspect their payloads below and replay them once consumers are ready.</p>
+                </div>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#database-dead-letters" data-on:click__prevent="@JumpToDeadLetters(null)">Inspect dead letters</a>
+            </div>
+        }
+        else if (WaitingQueuesCount > 0)
+        {
+            <div class="ts-callout ts-callout-warn" role="status" id="database-queues-waiting-alert">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 18)</span>
+                <div class="ts-callout-body">
+                    <strong class="ts-callout-title">@($"{Plural(WaitingQueuesCount, "queue has", "queues have")} ready work with no active leases")</strong>
+                    <p class="ts-callout-text">@($"Oldest outstanding message has waited {MessagingText.Age(Overview.OldestAt, Model.RenderedAt)}. Check that workers are polling receive.")</p>
+                </div>
+            </div>
+        }
+
+        <MetricSummaryBar Id="database-queue-metrics" AriaLabel="@($"Queue totals for {Detail.Name}")">
+            <div class="ts-metric-item" id="queue-metric-ready">
+                <span class="stat-label ts-stat-label">Backlog</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Backlog)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@($"{DashboardFormat.Count(Overview.Ready)} ready · {DashboardFormat.Count(Overview.Delayed)} delayed · {DashboardFormat.Count(Overview.InFlight)} in flight")</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-dead">
+                <span class="stat-label ts-stat-label">Dead letters</span>
+                <strong class="@(Overview.Dead > 0 ? "stat-value ts-stat-value tabular-nums text-danger" : "stat-value ts-stat-value tabular-nums")">@DashboardFormat.Count(Overview.Dead)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@DeadMetricSubtitle</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-completion">
+                <span class="stat-label ts-stat-label">Settled rate</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(Overview.CompletionRate is { } rate ? DashboardFormat.Percent(rate) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(Overview.Enqueued > 0 ? $"{DashboardFormat.Compact(Overview.Acknowledged)} acked of {DashboardFormat.Compact(Overview.Enqueued)} sent" : "No messages sent yet")</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-oldest">
+                <span class="stat-label ts-stat-label">Oldest outstanding</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@MessagingText.Age(Overview.OldestAt, Model.RenderedAt)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@(Overview.OldestAt is { } at ? DashboardFormat.Date(at) : "Queue is clear")</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-api">
+                <span class="stat-label ts-stat-label">@($"Queue API · {Detail.Range}")</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@(ApiTraffic is { Requests: > 0 } stat ? DashboardFormat.Compact(stat.Requests) : "—")</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@ApiMetricSubtitle</span>
+            </div>
+        </MetricSummaryBar>
+
+        @if (Overview.Queues.Count > 0 || ApiTraffic is { Requests: > 0 })
+        {
+            <div class="ts-messaging-analytics-grid" id="database-queues-analytics">
+                <section class="ts-db-tile" aria-labelledby="queues-backlog-breakdown-title">
+                    <header class="ts-db-tile-head">
+                        <h4 class="ts-db-tile-title" id="queues-backlog-breakdown-title">Backlog breakdown</h4>
+                        <span class="muted mono tabular-nums">@($"{DashboardFormat.Count(Overview.TotalTracked)} total")</span>
+                    </header>
+                    <BreakdownBarList Id="queues-backlog-bars" Items="@backlogBreakdown" EmptyMessage="Backlog is clear — no ready, delayed, in-flight or dead messages." />
+                </section>
+
+                <section class="ts-db-tile" aria-labelledby="queues-share-breakdown-title">
+                    <header class="ts-db-tile-head">
+                        <h4 class="ts-db-tile-title" id="queues-share-breakdown-title">@shareHeading</h4>
+                        <span class="muted tabular-nums">@Plural(Overview.Queues.Count, "queue", "queues")</span>
+                    </header>
+                    <BreakdownBarList Id="queues-share-bars" Items="@shareBreakdown" EmptyMessage="Queue share appears once messages are enqueued." />
+                </section>
+
+                <section class="ts-db-tile" aria-labelledby="queues-api-tile-title">
+                    <header class="ts-db-tile-head">
+                        <h4 class="ts-db-tile-title" id="queues-api-tile-title">Queue API traffic</h4>
+                        <a class="ts-db-tile-link" href="@MetricsUrl" data-on:click="@DashboardNav.Page">Metrics</a>
+                    </header>
+                    <RangeSegmentedControl AriaLabel="Queue API time range" Id="queues-api-range">
+                        @foreach (var range in DatabasesRoutes.Ranges)
+                        {
+                            <a class="@(range == Detail.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                               aria-current="@(range == Detail.Range ? "page" : null)"
+                               href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId, DatabasesRoutes.QueuesTab)"
+                               data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId))">@range</a>
+                        }
+                    </RangeSegmentedControl>
+                    @if (ApiTraffic is { Requests: > 0 } traffic)
+                    {
+                        var errorRate = MessagingText.EndpointErrorRate(traffic) ?? 0d;
+                        <dl class="ts-db-tile-meta">
+                            <div><dt>Requests</dt><dd class="mono">@DashboardFormat.Count(traffic.Requests)</dd></div>
+                            <div>
+                                <dt>Failed</dt>
+                                <dd class="@(traffic.Errors > 0 ? "mono text-danger" : "mono")">@($"{DashboardFormat.Count(traffic.Errors)} ({AnalyticsRoutes.ErrorRate(errorRate)})")</dd>
+                            </div>
+                            <div><dt>p95 latency</dt><dd class="mono">@(traffic.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(traffic.P95Ms) : "—")</dd></div>
+                            <div><dt>Response bytes</dt><dd class="mono">@DashboardFormat.Bytes(traffic.BytesOut)</dd></div>
+                        </dl>
+                    }
+                    else
+                    {
+                        <p class="muted ts-meta-text">@($"No queue API requests recorded in the last {Detail.Range}.")</p>
+                    }
+                </section>
+            </div>
+        }
+
+        <section class="ts-card card ts-card-flush" aria-labelledby="database-queues-title">
+            <div class="ts-card-header ts-row-between">
+                <div>
+                    <h3 class="card-title" id="database-queues-title">Queue inventory</h3>
+                    <p class="card-sub">Messages live durably inside this database. Sending to a new name creates a queue with 5 attempts and a 30 s visibility timeout.</p>
+                </div>
+                @if (Overview.Queues.Count > 1)
+                {
+                    <div class="ts-filter-pills" role="group" aria-label="Filter queues by status">
+                        <button type="button" class="ts-filter-pill is-active" data-class:is-active="$_qStatus === 'all'" data-on:click="$_qStatus = 'all'">All (@Overview.Queues.Count)</button>
+                        @if (Overview.QueuesWithBacklog > 0)
+                        {
+                            <button type="button" class="ts-filter-pill" data-class:is-active="$_qStatus === 'backlog'" data-on:click="$_qStatus = 'backlog'">Pending (@Overview.QueuesWithBacklog)</button>
+                        }
+                        @if (Overview.QueuesWithDead > 0)
+                        {
+                            <button type="button" class="ts-filter-pill is-danger" data-class:is-active="$_qStatus === 'dead'" data-on:click="$_qStatus = 'dead'">Dead letters (@Overview.QueuesWithDead)</button>
+                        }
+                    </div>
+                }
+            </div>
+            @if (Overview.Queues.Count > 1)
+            {
+                <div class="ts-messaging-filter-bar">
+                    <TableFilter Signal="_qFilter" TableId="queues-table" Placeholder="Filter queues by name…" Label="Filter queues" Id="queues-table-filter" />
+                </div>
+            }
             <ErrorBanner Error="@Overview.Error" Id="database-queues-error" />
 
             <DataTable TItem="QueueStats" Items="@Overview.Queues" Id="queues-table" Flush="true" Compact="true" Caption="Queues" EmptyIcon="Send"
-                       EmptyTitle="No queues yet" EmptyMessage="Send a message from an SDK or a transaction to create a queue, or configure one ahead of time.">
+                       EmptyTitle="No queues yet" EmptyMessage="Send a test message right here, enqueue from an SDK or transaction, or configure retry policy ahead of time.">
+                <EmptyActions>
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@SendSlideOverId">
+                        @UiIcons.Svg("Send", 14)
+                        <span>Send first message</span>
+                    </button>
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="@ConfigureSlideOverId">
+                        @UiIcons.Svg("Sliders", 14)
+                        <span>Configure queue</span>
+                    </button>
+                </EmptyActions>
                 <Header>
                     <th scope="col">Queue</th>
+                    <th scope="col">Health</th>
                     <th scope="col" class="ts-num">Ready</th>
                     <th scope="col" class="ts-num">Delayed</th>
                     <th scope="col" class="ts-num">In flight</th>
                     <th scope="col" class="ts-num">Dead</th>
-                    <th scope="col">Totals</th>
+                    <th scope="col">Lifetime</th>
                     <th scope="col">Policy</th>
                     <th scope="col">Oldest</th>
                     <th scope="col"><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="queue">
-                    <tr data-queue="@queue.Name">
+                    @{
+                        var rowHealth = QueueOverview.QueueHealth(queue, Model.RenderedAt);
+                        var completion = QueueOverview.QueueCompletionRate(queue);
+                        var hasBacklog = QueueOverview.QueueBacklog(queue) > 0;
+                    }
+                    <tr data-queue="@queue.Name"
+                        data-filter-text="@DashboardFilter.Text(queue.Name, rowHealth.Label)"
+                        data-has-backlog="@(hasBacklog ? "1" : "0")"
+                        data-has-dead="@(queue.Dead > 0 ? "1" : "0")"
+                        data-show="@QueueRowShow">
                         <td><CopyPill Value="@queue.Name" Label="queue name" /></td>
+                        <td class="ts-nowrap"><StatusPill Label="@rowHealth.Label" Tone="@rowHealth.Tone" Title="@rowHealth.Detail" /></td>
                         <td class="ts-num tabular-nums">@DashboardFormat.Count(queue.Ready)</td>
                         <td class="ts-num tabular-nums">@DashboardFormat.Count(queue.Delayed)</td>
                         <td class="ts-num tabular-nums">@DashboardFormat.Count(queue.InFlight)</td>
                         <td class="ts-num">
                             @if (queue.Dead > 0)
                             {
-                                <a href="@($"#{DeadAnchor(queue.Name)}")"><StatusPill Label="@DashboardFormat.Count(queue.Dead)" Tone="@DashboardTones.Danger" ShowDot="false" /></a>
+                                <a href="@($"#{DeadAnchor(queue.Name)}")" data-on:click__prevent="@JumpToDeadLetters(queue.Name)" title="@($"Inspect dead letters for {queue.Name}")">
+                                    <StatusPill Label="@DashboardFormat.Count(queue.Dead)" Tone="@DashboardTones.Danger" ShowDot="false" />
+                                </a>
                             }
                             else
                             {
@@ -92,7 +283,13 @@ else
                             }
                         </td>
                         <td>
-                            <span class="ts-nowrap tabular-nums">@($"{DashboardFormat.Count(queue.Enqueued)} sent · {DashboardFormat.Count(queue.Acknowledged)} acked")</span>
+                            <div class="ts-stack-xs">
+                                <span class="ts-nowrap tabular-nums">@($"{DashboardFormat.Compact(queue.Enqueued)} sent · {DashboardFormat.Compact(queue.Acknowledged)} acked")</span>
+                                @if (completion is { } pct)
+                                {
+                                    <span class="muted ts-meta-text tabular-nums">@($"{DashboardFormat.Percent(pct)} settled")</span>
+                                }
+                            </div>
                         </td>
                         <td>
                             <span class="ts-nowrap tabular-nums">@($"{Plural(queue.MaxAttempts, "attempt", "attempts")} · {MessagingText.Visibility(queue.VisibilitySeconds)}")</span>
@@ -109,6 +306,12 @@ else
                         </td>
                         <td class="ts-nowrap">
                             <div class="ts-row-actions">
+                                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                        data-slideover-open="@SendSlideOverId"
+                                        data-on:click="@PrefillSendQueue(queue.Name)">
+                                    @UiIcons.Svg("Send", 14)
+                                    <span>Send</span>
+                                </button>
                                 <SlideOverForm Id="@MessagingText.DomId("queue-edit", Detail.Name, queue.Name)"
                                                FormId="@MessagingText.DomId("queue-edit-form", Detail.Name, queue.Name)"
                                                Title="@($"Configure {queue.Name}")"
@@ -132,10 +335,47 @@ else
         @if (Overview.Dead > 0)
         {
             <section class="ts-card card ts-card-flush" id="database-dead-letters" aria-labelledby="database-dead-letters-title">
-                <div class="ts-card-header">
-                    <h3 class="card-title" id="database-dead-letters-title">Dead letters</h3>
-                    <p class="card-sub">@DeadSubtitle</p>
+                <div class="ts-card-header ts-row-between">
+                    <div>
+                        <h3 class="card-title" id="database-dead-letters-title">Dead letters</h3>
+                        <p class="card-sub">@DeadSubtitle</p>
+                    </div>
+                    <div class="ts-row ts-messaging-actions">
+                        @foreach (var letters in Overview.DeadLetters.Where(static l => l.Messages.Count > 0))
+                        {
+                            var queueName = letters.Queue;
+                            var loadedCount = letters.Messages.Count;
+                            <form action="@Model.ActionUrl("queues/replay-all")" method="post"
+                                  data-show="@($"$_dlqQueue === 'all' || $_dlqQueue === {DashboardJson.JsString(queueName)}")"
+                                  data-indicator="@Model.Busy("queue-replay-all", Detail.Name, queueName)"
+                                  data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("queues/replay-all"), $"Move {Plural(loadedCount, "dead message", "dead messages")} back to ready on '{queueName}'?", $"Replay {queueName} dead letters?", "Replay all", danger: false)">
+                                <input type="hidden" name="db" value="@Detail.Name" />
+                                <input type="hidden" name="queue" value="@queueName" />
+                                <input type="hidden" name="messageIds" value="@(string.Join(",", letters.Messages.Select(static m => m.Id)))" />
+                                <SubmitButton Busy="@Model.Busy("queue-replay-all", Detail.Name, queueName)" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Icon="RefreshCw" BusyLabel="Replaying…">@($"Replay {queueName} ({loadedCount})")</SubmitButton>
+                            </form>
+                        }
+                    </div>
                 </div>
+                @if (Overview.DeadLetters.Count > 1 || DeadRows.Count > 1)
+                {
+                    <div class="ts-messaging-filter-bar ts-row-between">
+                        <TableFilter Signal="_dlqFilter" TableId="dead-letters-table" Placeholder="Filter dead letters by ID, queue, group or payload…" Label="Filter dead letters" Id="dead-letters-filter" />
+                        @if (Overview.DeadLetters.Count > 1)
+                        {
+                            <div class="ts-filter-pills" role="group" aria-label="Filter dead letters by queue">
+                                <button type="button" class="ts-filter-pill is-active" data-class:is-active="$_dlqQueue === 'all'" data-on:click="$_dlqQueue = 'all'">All queues (@DeadRows.Count)</button>
+                                @foreach (var letters in Overview.DeadLetters)
+                                {
+                                    var name = letters.Queue;
+                                    <button type="button" class="ts-filter-pill"
+                                            data-class:is-active="@($"$_dlqQueue === {DashboardJson.JsString(name)}")"
+                                            data-on:click="@($"$_dlqQueue = {DashboardJson.JsString(name)}")">@($"{name} ({letters.Messages.Count})")</button>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
                 @foreach (var letters in Overview.DeadLetters)
                 {
                     <ErrorBanner Error="@letters.Error" Id="@MessagingText.DomId("dead-error", Detail.Name, letters.Queue)" />
@@ -146,15 +386,24 @@ else
                         <th scope="col">Message</th>
                         <th scope="col">Queue</th>
                         <th scope="col" class="ts-num">Attempts</th>
-                        <th scope="col">Body</th>
+                        <th scope="col">Payload</th>
                         <th scope="col"><span class="sr-only">Actions</span></th>
                     </Header>
                     <Row Context="row">
-                        <tr id="@(row.First ? DeadAnchor(row.Queue) : null)" data-dead-id="@row.Message.Id" data-queue="@row.Queue">
+                        @{
+                            var payloadId = MessagingText.DomId("dead-payload", Detail.Name, row.Message.Id);
+                            var pretty = MessagingText.PrettyBody(row.Message.Body);
+                            var maxAttempts = MaxAttemptsByQueue.GetValueOrDefault(row.Queue);
+                        }
+                        <tr id="@(row.First ? DeadAnchor(row.Queue) : null)"
+                            data-dead-id="@row.Message.Id"
+                            data-queue="@row.Queue"
+                            data-filter-text="@DashboardFilter.Text(row.Message.Id, row.Queue, row.Message.Group, MessagingText.FullBody(row.Message.Body))"
+                            data-show="@DeadRowShow">
                             <td>
                                 <div class="ts-stack-xs">
                                     <CopyPill Value="@row.Message.Id" Display="@StorageText.ShortId(row.Message.Id)" Label="message id" />
-                                    <time class="muted tabular-nums" datetime="@row.Message.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(row.Message.EnqueuedAt)</time>
+                                    <time class="muted tabular-nums ts-meta-text" datetime="@row.Message.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture)" title="@DashboardFormat.Date(row.Message.EnqueuedAt)">@($"{MessagingText.Age(row.Message.EnqueuedAt, Model.RenderedAt)} ago · {DashboardFormat.Date(row.Message.EnqueuedAt)}")</time>
                                 </div>
                             </td>
                             <td>
@@ -166,9 +415,22 @@ else
                                     }
                                 </div>
                             </td>
-                            <td class="ts-num tabular-nums">@DashboardFormat.Count(row.Message.Attempt)</td>
+                            <td class="ts-num tabular-nums ts-nowrap">@(maxAttempts > 0 ? $"{DashboardFormat.Count(row.Message.Attempt)} / {DashboardFormat.Count(maxAttempts)}" : DashboardFormat.Count(row.Message.Attempt))</td>
                             <td>
-                                <code class="mono ts-msg-body" title="@MessagingText.FullBody(row.Message.Body)">@MessagingText.Body(row.Message.Body)</code>
+                                <details class="ts-msg-inspect">
+                                    <summary class="ts-msg-inspect-summary">
+                                        <code class="mono ts-msg-body">@MessagingText.Body(row.Message.Body)</code>
+                                        <span class="ts-msg-inspect-toggle">Inspect</span>
+                                    </summary>
+                                    <div class="ts-msg-inspect-body">
+                                        <div class="ts-row-between">
+                                            <span class="muted ts-meta-text">JSON payload</span>
+                                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                                    data-on:click="@DashboardResponses.CopyText($"document.getElementById({DashboardJson.JsString(payloadId)})")">Copy JSON</button>
+                                        </div>
+                                        <pre class="code-block ts-msg-pre" id="@payloadId"><code>@pretty</code></pre>
+                                    </div>
+                                </details>
                             </td>
                             <td class="ts-nowrap">
                                 <div class="ts-row-actions">
@@ -185,6 +447,24 @@ else
                 </DataTable>
             </section>
         }
+
+        <details class="ts-disclosure" id="@($"database-queues-guide-{Detail.Name}")" open="@(Overview.Queues.Count == 0)" data-preserve-attr="open">
+            <summary class="ts-disclosure-summary">
+                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span class="card-title">Send and consume from code</span>
+                <span class="muted ts-meta-text">Atomic with database transactions · automatic dead-lettering</span>
+            </summary>
+            <div class="ts-disclosure-body ts-stack-sm">
+                <p class="card-sub">Enqueue messages from any SDK or inside a database transaction so document writes and jobs commit together. Workers claim leases with long-polling receive and settle with ack, retry or extend.</p>
+                <DocsCodeGroup Id="@($"db-queue-code-{MessagingText.SafeSignalSuffix(Detail.Name)}")"
+                               AriaLabel="Queue SDK examples"
+                               Tabs="@MessagingSnippets.QueueTabs(Options.PublicUri, Model.ProjectId, Detail.Name, Overview.Queues.FirstOrDefault()?.Name ?? "emails")" />
+                <div class="ts-row">
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/realtime#queues")" target="_blank" rel="noopener">Read queues documentation @UiIcons.Svg("ExternalLink", 13)</a>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.RealtimeTab, null, Model.SelectedTenantId)" data-on:click="@OpenRealtimeTab">Need ephemeral pub/sub? Open Realtime</a>
+                </div>
+            </div>
+        </details>
     </div>
 }
 
@@ -195,9 +475,72 @@ else
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
 
+    private const string DefaultMessageBody = "{\n  \"task\": \"welcome\",\n  \"to\": \"ada@example.com\"\n}";
+
+    private const string QueueRowShow =
+        "(!$_qFilter.trim() || (el.dataset.filterText || '').includes($_qFilter.trim().toLowerCase())) "
+        + "&& ($_qStatus === 'all' || ($_qStatus === 'backlog' && el.dataset.hasBacklog === '1') || ($_qStatus === 'dead' && el.dataset.hasDead === '1'))";
+
+    private const string DeadRowShow =
+        "(!$_dlqFilter.trim() || (el.dataset.filterText || '').includes($_dlqFilter.trim().toLowerCase())) "
+        + "&& ($_dlqQueue === 'all' || el.dataset.queue === $_dlqQueue)";
+
+    private const string OpenRealtimeTab =
+        "if (evt.button === 0 && !evt.metaKey && !evt.ctrlKey && !evt.shiftKey && !evt.altKey) { evt.preventDefault(); $_dbTab = 'realtime'; history.replaceState(history.state, '', location.pathname + location.search + '#db-realtime'); }";
+
     private QueueOverview Overview => Detail.Queues;
 
+    private AnalyticsEndpointStat? ApiTraffic => MessagingText.EndpointTraffic(Detail.Analytics, MessagingText.QueuesEndpointGroup);
+
+    private int WaitingQueuesCount => Overview.Queues.Count(queue => QueueOverview.IsWaitingForConsumers(queue, Model.RenderedAt));
+
+    private string SendSlideOverId => $"database-queue-send-{Detail.Name}";
+
+    private string SendQueueInputId => $"queue-send-name-{Detail.Name}";
+
+    private string ConfigureSlideOverId => $"database-queue-configure-{Detail.Name}";
+
+    private string MetricsUrl => AnalyticsRoutes.PageUrl(Model.ProjectId, Detail.Range, Detail.Name, AnalyticsRoutes.ByRequests, Model.SelectedTenantId);
+
+    private string DeadMetricSubtitle
+    {
+        get
+        {
+            if (Overview.Dead <= 0)
+            {
+                return "No failed messages";
+            }
+
+            return Overview.DeadShare is { } share
+                ? $"{Plural(Overview.QueuesWithDead, "queue", "queues")} · {DashboardFormat.Percent(share)} of sent"
+                : $"{Plural(Overview.QueuesWithDead, "queue", "queues")} affected";
+        }
+    }
+
+    private string ApiMetricSubtitle
+    {
+        get
+        {
+            if (ApiTraffic is not { Requests: > 0 } stat)
+            {
+                return $"No API requests in {Detail.Range}";
+            }
+
+            var rate = MessagingText.EndpointErrorRate(stat) ?? 0d;
+            var parts = new List<string> { $"{AnalyticsRoutes.ErrorRate(rate)} errors" };
+            if (stat.P95Ms > 0)
+            {
+                parts.Add($"p95 {AnalyticsRoutes.Milliseconds(stat.P95Ms)}");
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
+
     private sealed record DeadRow(string Queue, QueueDeadMessage Message, bool First);
+
+    private IReadOnlyDictionary<string, int> MaxAttemptsByQueue =>
+        Overview.Queues.ToDictionary(static queue => queue.Name, static queue => queue.MaxAttempts, StringComparer.Ordinal);
 
     private IReadOnlyList<DeadRow> DeadRows =>
         [.. Overview.DeadLetters.SelectMany(static letters => letters.Messages.Select((message, index) => new DeadRow(letters.Queue, message, index == 0)))];
@@ -206,7 +549,7 @@ else
     {
         get
         {
-            var queues = Overview.Queues.Count(static queue => queue.Dead > 0);
+            var queues = Overview.QueuesWithDead;
             var hidden = queues - Overview.DeadLetters.Count;
             return hidden > 0
                 ? $"Messages that ran out of attempts. Showing the first 100 from {MessagingText.MaxDeadQueues} queues; {Plural(hidden, "more queue has", "more queues have")} dead letters. Replay moves a message back to ready."
@@ -215,6 +558,16 @@ else
     }
 
     private string DeadAnchor(string queue) => MessagingText.DomId("dead", Detail.Name, queue);
+
+    private string PrefillSendQueue(string queue) =>
+        $"const i = document.getElementById({DashboardJson.JsString(SendQueueInputId)}); if (i) {{ i.value = {DashboardJson.JsString(queue)}; }}";
+
+    private string JumpToDeadLetters(string? queue)
+    {
+        var filterExpr = queue is { Length: > 0 } ? $"$_dlqQueue = {DashboardJson.JsString(queue)}; " : "$_dlqQueue = 'all'; ";
+        var targetId = queue is { Length: > 0 } ? DeadAnchor(queue) : "database-dead-letters";
+        return $"{filterExpr}document.getElementById({DashboardJson.JsString(targetId)})?.scrollIntoView({{block: 'start', behavior: 'smooth'}});";
+    }
 
     private static string Plural(long count, string one, string many) => count == 1 ? $"1 {one}" : $"{DashboardFormat.Count(count)} {many}";
 

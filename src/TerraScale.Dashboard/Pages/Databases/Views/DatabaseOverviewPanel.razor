@@ -21,6 +21,20 @@
 
     <ErrorBanner Error="@Detail.AnalyticsError" Id="database-analytics-error" />
 
+    @if (!Model.IsPlatformDatabase(Detail.Name) && Detail.Queues.Dead > 0)
+    {
+        <div class="ts-callout ts-callout-danger" role="status" id="database-overview-dead-alert">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@($"{DashboardFormat.Count(Detail.Queues.Dead)} dead-letter {(Detail.Queues.Dead == 1 ? "message" : "messages")} in queues")</strong>
+                <p class="ts-callout-text">@($"Across {DashboardFormat.Count(Detail.Queues.QueuesWithDead)} {(Detail.Queues.QueuesWithDead == 1 ? "queue" : "queues")}. Inspect payloads and replay them from the Queues tab.")</p>
+            </div>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+               href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.QueuesTab, null, Model.SelectedTenantId)"
+               data-on:click="@OpenTab(DatabasesRoutes.QueuesTab)">Inspect queues</a>
+        </div>
+    }
+
     <div class="ts-db-kpis" id="database-metrics" role="list" aria-label="@($"Summary metrics for {Detail.Name}")">
         <div role="listitem">
             <StatCard Label="Requests" Value="@DashboardFormat.Count(Requests)" Icon="LineChart" Subtitle="@RequestsSubtitle" Tone="@DashboardTones.Accent" Id="database-kpi-operations" />
@@ -208,6 +222,78 @@
                 <div><dt>Schedule</dt><dd>@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Automatic" : "Manual")</dd></div>
             </dl>
         </section>
+
+        @if (!Model.IsPlatformDatabase(Detail.Name))
+        {
+            var queueHealth = Detail.Queues.OverallHealth(Model.RenderedAt, QueueTraffic);
+            var realtimeHealth = Detail.Channels.OverallHealth(RealtimeTraffic);
+            <section class="ts-db-tile" id="database-queues-tile" aria-labelledby="database-queues-tile-title">
+                <header class="ts-db-tile-head">
+                    <div class="ts-row ts-messaging-title-row">
+                        <h4 class="ts-db-tile-title" id="database-queues-tile-title">Queues</h4>
+                        <StatusPill Label="@queueHealth.Label" Tone="@queueHealth.Tone" Title="@queueHealth.Detail" />
+                    </div>
+                    <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.QueuesTab, null, Model.SelectedTenantId)" data-on:click="@OpenTab(DatabasesRoutes.QueuesTab)">@(Detail.Queues.Dead > 0 ? "Inspect" : "Manage")</a>
+                </header>
+                @if (Detail.Queues.Skipped)
+                {
+                    <p class="muted ts-meta-text">Paused while this database is in cold storage.</p>
+                }
+                else if (Detail.Queues.Error is { NeedsAdminRole: true })
+                {
+                    <p class="muted ts-meta-text">Admin role required to inspect queues.</p>
+                }
+                else
+                {
+                    <div class="ts-db-figure">
+                        <strong class="stat-value tabular-nums">@DashboardFormat.Count(Detail.Queues.Backlog)</strong>
+                        <span class="muted">@(Detail.Queues.Backlog == 1 ? "outstanding message" : "outstanding messages")</span>
+                    </div>
+                    <dl class="ts-db-tile-meta">
+                        <div><dt>Queues</dt><dd class="mono">@DashboardFormat.Count(Detail.Queues.Queues.Count)</dd></div>
+                        <div>
+                            <dt>Dead letters</dt>
+                            <dd class="@(Detail.Queues.Dead > 0 ? "mono text-danger" : "mono")">@DashboardFormat.Count(Detail.Queues.Dead)</dd>
+                        </div>
+                        <div><dt>Oldest outstanding</dt><dd class="mono">@MessagingText.Age(Detail.Queues.OldestAt, Model.RenderedAt)</dd></div>
+                        @if (Detail.Queues.CompletionRate is { } settledRate)
+                        {
+                            <div><dt>Settled</dt><dd class="mono">@DashboardFormat.Percent(settledRate)</dd></div>
+                        }
+                    </dl>
+                }
+            </section>
+
+            <section class="ts-db-tile" id="database-realtime-tile" aria-labelledby="database-realtime-tile-title">
+                <header class="ts-db-tile-head">
+                    <div class="ts-row ts-messaging-title-row">
+                        <h4 class="ts-db-tile-title" id="database-realtime-tile-title">Realtime</h4>
+                        <StatusPill Label="@realtimeHealth.Label" Tone="@realtimeHealth.Tone" Title="@realtimeHealth.Detail" />
+                    </div>
+                    <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, DatabasesRoutes.RealtimeTab, null, Model.SelectedTenantId)" data-on:click="@OpenTab(DatabasesRoutes.RealtimeTab)">Open</a>
+                </header>
+                @if (Detail.Channels.Error is { NeedsAdminRole: true })
+                {
+                    <p class="muted ts-meta-text">Admin role required to inspect realtime channels.</p>
+                }
+                else
+                {
+                    <div class="ts-db-figure">
+                        <strong class="stat-value tabular-nums">@DashboardFormat.Count(Detail.Channels.Subscribers)</strong>
+                        <span class="muted">@(Detail.Channels.Subscribers == 1 ? "open subscriber" : "open subscribers")</span>
+                    </div>
+                    <dl class="ts-db-tile-meta">
+                        <div><dt>Recent channels</dt><dd class="mono">@DashboardFormat.Count(Detail.Channels.Channels.Count)</dd></div>
+                        <div><dt>Present</dt><dd class="mono">@DashboardFormat.Count(Detail.Channels.Present)</dd></div>
+                        <div><dt>Published</dt><dd class="mono">@DashboardFormat.Count(Detail.Channels.Published)</dd></div>
+                        @if (RealtimeTraffic is { Requests: > 0 } rt)
+                        {
+                            <div><dt>@($"API · {Detail.Range}")</dt><dd class="mono">@DashboardFormat.Compact(rt.Requests)</dd></div>
+                        }
+                    </dl>
+                }
+            </section>
+        }
     </div>
 </div>
 
@@ -237,6 +323,10 @@
         : null;
 
     private BackupInfo? LatestBackup => Detail.Backups.OrderByDescending(static backup => backup.CreatedAt).FirstOrDefault();
+
+    private AnalyticsEndpointStat? QueueTraffic => MessagingText.EndpointTraffic(Detail.Analytics, MessagingText.QueuesEndpointGroup);
+
+    private AnalyticsEndpointStat? RealtimeTraffic => MessagingText.EndpointTraffic(Detail.Analytics, MessagingText.RealtimeEndpointGroup);
 
     private IReadOnlyList<string> DisplayRegions => ActiveRegions.Count > 0
         ? ActiveRegions

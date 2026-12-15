@@ -20,6 +20,7 @@ public sealed partial class QueueAuthority(
     INatsConnection? nats = null)
 {
     private INatsKVStore? _owners;
+    internal int Replicas { get; } = config.IsProduction || Environment.GetEnvironmentVariable("TS_NATS_REPLICAS") == "3" ? 3 : 1;
 
     public async ValueTask<bool> IsLocalAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
         DatabaseRegions.AllowsRegion(database.Regions, config.Region) &&
@@ -43,6 +44,7 @@ public sealed partial class QueueAuthority(
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
+            Volatile.Write(ref _owners, null);
             LogUnavailable(logger, ex.GetType().Name);
             return null;
         }
@@ -56,7 +58,7 @@ public sealed partial class QueueAuthority(
             var kv = connection.CreateKeyValueStoreContext();
             store = await kv.CreateStoreAsync(new NatsKVConfig("TS_QUEUE_OWNERS")
             {
-                NumberOfReplicas = config.IsProduction ? 3 : 1,
+                NumberOfReplicas = Replicas,
             }, cancellationToken);
             Interlocked.CompareExchange(ref _owners, store, null);
         }

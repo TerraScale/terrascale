@@ -7,6 +7,7 @@ namespace TerraScale.Server.Features.Analytics;
 public sealed class MetricsRollup(AnalyticsWindow window)
 {
     private readonly Dictionary<long, MetricTotals> _series = [];
+    private readonly Dictionary<long, MessagingTraffic> _messaging = [];
     private readonly Dictionary<string, MetricTotals> _endpoints = new(StringComparer.Ordinal);
 
     public AnalyticsWindow Window { get; } = window;
@@ -21,6 +22,21 @@ public sealed class MetricsRollup(AnalyticsWindow window)
     {
         AddBucket(epoch, values);
         AddEndpoint(endpointGroup, values);
+        if (endpointGroup is EndpointGroups.Queues or EndpointGroups.Realtime)
+        {
+            var queue = endpointGroup == EndpointGroups.Queues;
+            AddMessaging(Window.Floor(epoch), new MessagingTraffic(queue ? values.Requests : 0, queue ? 0 : values.Requests, values.Errors, values.BytesOut));
+        }
+    }
+
+    internal MessagingTraffic? MessagingAt(long bucket) => _messaging.GetValueOrDefault(bucket);
+
+    internal void AddMessaging(long bucket, MessagingTraffic traffic)
+    {
+        _messaging[bucket] = _messaging.TryGetValue(bucket, out var old)
+            ? new MessagingTraffic(old.QueueRequests + traffic.QueueRequests, old.RealtimeRequests + traffic.RealtimeRequests,
+                old.Errors + traffic.Errors, old.BytesOut + traffic.BytesOut)
+            : traffic;
     }
 
     internal void AddBucket(long epoch, MetricTotals values)
@@ -36,6 +52,11 @@ public sealed class MetricsRollup(AnalyticsWindow window)
         foreach (var (bucket, values) in rollup._series)
         {
             AddBucket(bucket, values);
+        }
+
+        foreach (var (bucket, traffic) in rollup._messaging)
+        {
+            AddMessaging(Window.Floor(bucket), traffic);
         }
 
         foreach (var (group, values) in rollup._endpoints)

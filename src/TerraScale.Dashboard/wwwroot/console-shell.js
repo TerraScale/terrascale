@@ -13,6 +13,20 @@
     return target.pathname + target.search;
   };
 
+  window.tsMessagingHref = function (href, section, loading) {
+    if (loading) return href;
+    var current = new URLSearchParams(location.search);
+    var target = new URL(href, location.origin);
+    var project = target.searchParams.get('projectId');
+    var database = current.get('db');
+    if (!project || project !== current.get('projectId') || !database) return href;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(database)) return href;
+    target.searchParams.set('db', database);
+    var tenant = current.get('tenant');
+    if (tenant && /^[a-zA-Z0-9_-]{1,128}$/.test(tenant)) target.searchParams.set('tenant', tenant);
+    return target.pathname + target.search + '#db-' + section;
+  };
+
   var storageKey = 'ts_console_variants';
   var root = document.documentElement;
   var namePattern = /^[a-z]{2,16}$/;

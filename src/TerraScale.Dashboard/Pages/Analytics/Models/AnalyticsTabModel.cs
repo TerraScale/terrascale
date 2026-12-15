@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Databases.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Analytics.Models;
@@ -45,6 +46,15 @@ public sealed record AnalyticsTabModel(
     public string ExplorerUrl => DashboardTabs.PageUrl("explorer", ProjectId);
 
     public string BillingUrl => DashboardTabs.PageUrl("billing", ProjectId);
+
+    public string? EndpointDrilldownUrl(string endpointGroup) => Database is not { Length: > 0 } database
+        ? null
+        : endpointGroup.ToLowerInvariant() switch
+        {
+            MessagingText.QueuesEndpointGroup => DatabasesRoutes.TabUrl(ProjectId, database, DatabasesRoutes.QueuesTab, null, Tenant),
+            MessagingText.RealtimeEndpointGroup => DatabasesRoutes.TabUrl(ProjectId, database, DatabasesRoutes.RealtimeTab, null, Tenant),
+            _ => null,
+        };
 
     public static string QuickstartUrl => $"{DashboardUrls.Docs}/quickstart";
 

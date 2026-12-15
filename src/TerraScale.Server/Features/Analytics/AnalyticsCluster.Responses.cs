@@ -22,7 +22,7 @@ public sealed partial class AnalyticsCluster
                     point.BytesOut,
                     p50,
                     p95,
-                    p99));
+                    p99) { Messaging = rollup.MessagingAt(bucket) });
             }
             else
             {
