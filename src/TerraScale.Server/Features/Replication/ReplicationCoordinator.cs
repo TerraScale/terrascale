@@ -304,7 +304,9 @@ public sealed partial class ReplicationCoordinator : IDisposable
                     }
 
                     if (!string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
-                        && _discovery.Find(bookmark.OriginNode) is null)
+                        && (_discovery.Find(bookmark.OriginNode) is not { } origin
+                            || (targeted is null && !isFiles && !string.IsNullOrWhiteSpace(origin.Region)
+                                && await IsRegionExplicitlyExcludedAsync(databaseKey, origin.Region, cancellationToken))))
                     {
                         return new BookmarkTimedOut(databaseKey, bookmark);
                     }
