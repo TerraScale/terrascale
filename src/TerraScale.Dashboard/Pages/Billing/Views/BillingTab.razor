@@ -1,4 +1,5 @@
-<div class="ts-page-standard ts-stack-lg stack-lg" data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
+<ConsolePage data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
+    <PageHeader Eyebrow="Account" Title="Billing & usage" Description="Your plan, usage against its limits, spending controls and invoices. Billing applies to every project you own." Id="billing-header" />
     @if (Model.Suspended || Model.IsPastDue)
     {
         <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="billing-suspended">
@@ -343,7 +344,7 @@
     </section>
     </TabPanel>
     </PanelTabs>
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]

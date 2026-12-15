@@ -1,6 +1,6 @@
 @inject DashboardOptions Options
-<div class="ts-page-readable ts-stack-lg stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole" data-signals="@SectionSignals">
-    <SectionHeader Id="team-header" Level="2" Eyebrow="Project access" Title="@HeaderTitle" Description="@HeaderDescription">
+<ConsolePage data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole" data-signals="@SectionSignals">
+    <PageHeader Id="team-header" Eyebrow="Access" Title="@HeaderTitle" Description="@HeaderDescription">
         <Actions>
             <CopyPill Value="@Model.ProjectId" Label="project ID" />
             @if (Model.CanManage && !Model.IsPersonal && !IsPlatform)
@@ -47,7 +47,7 @@
                 </SlideOverForm>
             }
         </Actions>
-    </SectionHeader>
+    </PageHeader>
 
     @if (Model.IsPersonal)
     {
@@ -67,17 +67,17 @@
     <MetricSummaryBar Id="team-metrics" AriaLabel="Team summary">
         <div class="ts-metric-item" id="team-stat-members">
             <span class="stat-label">Members</span>
-            <strong class="stat-value tabular-nums">@DashboardFormat.Count(Model.Members.Count)</strong>
+            <strong class="stat-value tabular-nums">@CollectionCounts.Text(MembersCount)</strong>
             <span class="stat-sub">Owner included</span>
         </div>
         <div class="ts-metric-item" id="team-stat-invites">
             <span class="stat-label">Pending invites</span>
-            <strong class="stat-value tabular-nums">@(Model.CanManage ? DashboardFormat.Count(Model.Invites.Count) : "—")</strong>
+            <strong class="stat-value tabular-nums">@CollectionCounts.Text(InvitesCount)</strong>
             <span class="stat-sub">@(Model.CanManage ? "Expire after 7 days" : "Admin access required")</span>
         </div>
         <div class="ts-metric-item" id="team-stat-admins">
             <span class="stat-label">Admins</span>
-            <strong class="stat-value tabular-nums">@DashboardFormat.Count(Model.AdminCount)</strong>
+            <strong class="stat-value tabular-nums">@(Model.MembersError is null ? DashboardFormat.Count(Model.AdminCount) : "—")</strong>
             <span class="stat-sub">Manage keys and members</span>
         </div>
         <div class="ts-metric-item" id="team-stat-role">
@@ -90,18 +90,18 @@
     </MetricSummaryBar>
 
     <SubTabBar Id="team-sections" AriaLabel="Team sections">
-        <a class="@SubtabClass("team")" href="@SectionUrl("team")" aria-current="@SubtabCurrent("team")" data-class:is-active="@SectionActive("team")" data-attr:aria-current="@SectionCurrent("team")" data-on:click="@SectionClick("team")">Members</a>
+        <a class="@SubtabClass("team")" href="@SectionUrl("team")" aria-current="@SubtabCurrent("team")" data-class:is-active="@SectionActive("team")" data-attr:aria-current="@SectionCurrent("team")" data-on:click="@SectionClick("team")"><span>Members</span><CountBadge Count="@MembersCount" Noun="@MemberNoun" /></a>
         @if (Model.CanManage)
         {
             @if (!IsPlatform && !Model.IsPersonal)
             {
-                <a class="@SubtabClass("invites")" href="@SectionUrl("invites")" aria-current="@SubtabCurrent("invites")" data-class:is-active="@SectionActive("invites")" data-attr:aria-current="@SectionCurrent("invites")" data-on:click="@SectionClick("invites")">Invites</a>
+                <a class="@SubtabClass("invites")" href="@SectionUrl("invites")" aria-current="@SubtabCurrent("invites")" data-class:is-active="@SectionActive("invites")" data-attr:aria-current="@SectionCurrent("invites")" data-on:click="@SectionClick("invites")"><span>Invites</span><CountBadge Count="@InvitesCount" Noun="@InviteNoun" /></a>
             }
             else if (!IsPlatform)
             {
                 <span class="ts-subtab" role="link" tabindex="0" aria-disabled="true" aria-describedby="team-personal-notice" title="Personal Projects are owner-only. Create a team project on a paid plan to invite members.">@UiIcons.Svg("Lock", 13)<span>Invites</span></span>
             }
-            <a class="@SubtabClass("audit")" href="@SectionUrl("audit")" aria-current="@SubtabCurrent("audit")" data-class:is-active="@SectionActive("audit")" data-attr:aria-current="@SectionCurrent("audit")" data-on:click="@SectionClick("audit")">Audit log</a>
+            <a class="@SubtabClass("audit")" href="@SectionUrl("audit")" aria-current="@SubtabCurrent("audit")" data-class:is-active="@SectionActive("audit")" data-attr:aria-current="@SectionCurrent("audit")" data-on:click="@SectionClick("audit")"><span>Audit log</span><CountBadge Count="@AuditCount" Noun="@AuditNoun" /></a>
         }
     </SubTabBar>
 
@@ -113,7 +113,7 @@
             </div>
             @if (Model.Members.Count > 1)
             {
-                <TableFilter Signal="@MembersFilter" TableId="team-members-table" Placeholder="Filter members…" Label="Filter members" />
+                <TableFilter Signal="@MembersFilter" TableId="team-members-table" Placeholder="Filter members…" Label="Filter members" Id="team-members-filter" Total="@Model.Members.Count" Noun="@MemberNoun" />
             }
         </header>
         @if (Model.MembersError is not null)
@@ -287,7 +287,7 @@
             <header class="ts-card-header">
                 <div class="ts-stack-xs">
                     <h2 class="card-title">Audit log</h2>
-                    <p class="card-sub">@($"Security-relevant changes to this project, newest first, {TeamRoutes.AuditPageSize} per page.")</p>
+                    <p class="card-sub">@($"Security-relevant changes to this project, newest first, {TeamRoutes.AuditPageSize} per page.{(Model.ActionFilter is { Length: > 0 } ? " Filtered by action." : string.Empty)}")</p>
                 </div>
                 <form class="ts-row" method="get" action="@TeamRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
                     <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
@@ -368,7 +368,7 @@
             }
         </section>
     }
-</div>
+</ConsolePage>
 
 @code {
     private const string MembersFilter = "_membersFilter";
@@ -416,25 +416,23 @@
 
     private string HeaderTitle => Model.ProjectName.Length > 0 ? $"{Model.ProjectName} team" : "Team & access";
 
-    private string HeaderDescription
-    {
-        get
-        {
-            if (IsPlatform)
-            {
-                return "Only the platform owner can access this project. Team invitations are disabled.";
-            }
+    private string HeaderDescription => IsPlatform
+        ? "Only the platform owner can access this project. Team invitations are disabled."
+        : "Members, their roles, pending invitations and the security audit log for this project.";
 
-            var members = $"{DashboardFormat.Count(Model.Members.Count)} {(Model.Members.Count == 1 ? "member" : "members")}";
-            if (!Model.CanManage)
-            {
-                return $"{members} in this project.";
-            }
+    private static readonly CountNoun MemberNoun = new("member", "members");
 
-            var invites = $"{DashboardFormat.Count(Model.Invites.Count)} {(Model.Invites.Count == 1 ? "pending invite" : "pending invites")}";
-            return $"{members} and {invites} in this project.";
-        }
-    }
+    private static readonly CountNoun InviteNoun = new("pending invite", "pending invites");
+
+    private static readonly CountNoun AuditNoun = new("audit entry", "audit entries");
+
+    private CollectionCount MembersCount => CollectionCounts.Known(Model.Members.Count, Model.MembersError is null);
+
+    private CollectionCount InvitesCount => CollectionCounts.Known(Model.Invites.Count, Model.CanManage && Model.MembersError is null);
+
+    private CollectionCount AuditCount => Model.AuditError is null && !Model.AuditLinkExpired && Model.IsFirstAuditPage
+        ? CollectionCounts.Page(Model.Audit.Count, Model.AuditNextCursor is { Length: > 0 })
+        : CollectionCounts.Unknown;
 
     private string RoleSignal(string userId) => DashboardBusy.Signal(TeamRoutes.Key, Model.ProjectId, "roleVal", userId);
 

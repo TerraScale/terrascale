@@ -1,5 +1,5 @@
-<div class="ts-page-standard stack-lg" data-tab="metrics" data-range="@Model.Range" data-refine-scope>
-    <SectionHeader Title="Metrics" Description="@Subtitle" Level="2">
+<ConsolePage data-tab="metrics" data-range="@Model.Range" data-refine-scope>
+    <PageHeader Eyebrow="Observe" Title="Metrics" Description="@Subtitle" Id="metrics-header">
         <Actions>
             @if (Model.Choices.Items.Count > 0 || Model.Database is not null || Model.Choices.IsSearch || !Model.Choices.IsFirstPage)
             {
@@ -25,7 +25,7 @@
                 }
             </RangeSegmentedControl>
         </Actions>
-    </SectionHeader>
+    </PageHeader>
 
     <ErrorBanner Error="@Model.DatabasesError" RetryUrl="@Model.CurrentUrl" />
     <ErrorBanner Error="@Model.AnalyticsError" RetryUrl="@Model.CurrentUrl" />
@@ -276,7 +276,7 @@
         </TabPanel>
         </PanelTabs>
     }
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
@@ -285,7 +285,7 @@
     private IReadOnlyList<PanelTab> Tabs =>
     [
         new("traffic", "Traffic", Icon: "LineChart"),
-        new("endpoints", "Endpoints", Model.Endpoints.Count > 0 ? DashboardFormat.Count(Model.Endpoints.Count) : null, Icon: "Table"),
+        new("endpoints", "Endpoints", CollectionCounts.Known(Model.Endpoints.Count, Model.Analytics is not null), new CountNoun("endpoint group", "endpoint groups"), Icon: "Table"),
         new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.Errors > 0 && Model.ErrorRate >= 0.05 ? DashboardTones.Danger : null, ToneLabel: "High error rate"),
     ];
 

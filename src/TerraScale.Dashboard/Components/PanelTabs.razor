@@ -18,9 +18,9 @@
                     <span class="ts-panel-tab-icon" aria-hidden="true">@UiIcons.Svg(icon, 15)</span>
                 }
                 <span>@tab.Label</span>
-                @if (tab.Count is { Length: > 0 } count)
+                @if (tab.Count is { } count && tab.Noun is { } noun)
                 {
-                    <span class="ts-tab-count">@count</span>
+                    <CountBadge Count="@count" Noun="@noun" />
                 }
                 @if (tab.Tone is { Length: > 0 } tone)
                 {

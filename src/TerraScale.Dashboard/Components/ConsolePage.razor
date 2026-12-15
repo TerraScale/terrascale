@@ -1,0 +1,16 @@
+<div class="@CssClass" @attributes="Attributes">
+    @ChildContent
+</div>
+
+@code {
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter(CaptureUnmatchedValues = true)]
+    public IReadOnlyDictionary<string, object>? Attributes { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-console-page {Class}" : "ts-console-page";
+}

@@ -1,60 +1,32 @@
 <div class="stack-lg" id="webhooks-panel" data-database="@Model.Database">
+    @if (Model.Scoped)
+    {
+        <SectionHeader Title="Webhooks" Count="@WebhooksCount" Noun="@WebhookNoun" Description="@Description" Id="webhooks-header">
+            <Actions>
+                @if (Model.Error is not { NeedsAdminRole: true })
+                {
+                    @CreateWebhookAction
+                }
+            </Actions>
+        </SectionHeader>
+    }
+    else
+    {
+        <PageHeader Eyebrow="Data" Title="Project webhooks" Count="@WebhooksCount" Noun="@WebhookNoun" Description="@Description" Id="webhooks-header">
+            <Actions>
+                @if (Model.Error is not { NeedsAdminRole: true })
+                {
+                    @CreateWebhookAction
+                }
+            </Actions>
+        </PageHeader>
+    }
     @if (Model.Error is { NeedsAdminRole: true })
     {
         <AdminRoleNotice Id="webhooks-admin-only" What="Webhooks and their delivery logs" />
     }
     else
     {
-        <SectionHeader Title="@(Model.Scoped ? "Webhooks" : "Project webhooks")" Description="@Description" Level="@(Model.Scoped ? 2 : 1)">
-            <Actions>
-                <SlideOverForm Id="@WebhooksRoutes.CreateSlideOverId"
-                               FormId="@WebhooksRoutes.CreateFormId"
-                               Title="Create webhook"
-                               Description="TerraScale signs every delivery with HMAC-SHA256 using a whsec_ secret shown once."
-                               TriggerLabel="Create webhook"
-                               TriggerIcon="Plus"
-                               TriggerClass="ts-btn ts-btn-primary btn btn-primary"
-                               Action="@Model.CreateUrl"
-                               SubmitLabel="Create webhook"
-                               SubmitExpression="@ConsoleActions.Submit(Model.CreateUrl)">
-                    <div class="ts-stack">
-                        @if (Model.Database is { } scopedDatabase)
-                        {
-                            <input type="hidden" name="database" value="@scopedDatabase" />
-                            <p class="ts-hint">@($"Receives events from {Model.DatabaseLabel} only.")</p>
-                        }
-                        <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must be a public https URL reachable from TerraScale, without credentials or a fragment.">
-                            <input id="webhooks-create-url" class="ts-input input mono" name="url" type="url" maxlength="2048" placeholder="https:&#47;&#47;hooks.yourdomain.com/terrascale" autocomplete="off" required />
-                        </FormField>
-                        <FormField Label="Description" For="webhooks-create-description" Hint="Optional label describing what this webhook powers.">
-                            <input id="webhooks-create-description" class="ts-input input" name="description" maxlength="200" placeholder="Sync orders to billing" />
-                        </FormField>
-                        <div class="ts-stack-sm">
-                            <div class="ts-row-between">
-                                <span class="ts-label">Event presets</span>
-                                <div class="ts-row" style="gap: 6px">
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-event-preset="all">All events</button>
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-event-preset="documents">Documents only</button>
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-event-preset="clear">Clear</button>
-                                </div>
-                            </div>
-                            <ScopePillGroup Name="events"
-                                            Legend="Subscribed events"
-                                            Hint="Choose one or more event types for this endpoint."
-                                            Options="@Model.EventOptions"
-                                            SelectedValues="@WebhooksRoutes.DefaultCreateEvents"
-                                            Id="webhooks-create-events" />
-                            <span class="ts-hint" data-event-count role="status"></span>
-                        </div>
-                        <SwitchControl Name="startDisabled"
-                                       Id="webhooks-create-start-disabled"
-                                       Label="Start disabled"
-                                       Description="Save paused so you can configure the signing secret and send a test ping before live events arrive."
-                                       Value="true" />
-                    </div>
-                </SlideOverForm>
-            </Actions>
-        </SectionHeader>
 
         <ErrorBanner Error="@Model.Error" />
 
@@ -96,10 +68,6 @@
         {
             <MetricSummaryBar AriaLabel="Webhook summary">
                 <div class="ts-metric-item">
-                    <span class="muted">Endpoints</span>
-                    <strong>@DashboardFormat.Count(Model.Webhooks.Count)</strong>
-                </div>
-                <div class="ts-metric-item">
                     <span class="muted">Enabled</span>
                     <strong class="text-ok">@DashboardFormat.Count(Model.EnabledCount)</strong>
                 </div>
@@ -119,7 +87,10 @@
                         <header class="ts-card-header">
                             <div>
                                 <h2 class="card-title">Endpoints</h2>
-                                <p class="card-sub tabular-nums">@Model.Webhooks.Count configured</p>
+                                @if (Model.Webhooks.Count > 3)
+                                {
+                                    <p class="card-sub tabular-nums" id="webhooks-list-count" role="status" data-text="@EndpointsFilterCount"></p>
+                                }
                             </div>
                         </header>
                         @if (Model.Webhooks.Count > 3)
@@ -329,6 +300,66 @@
 </div>
 
 @code {
+    private RenderFragment CreateWebhookAction => @<SlideOverForm Id="@WebhooksRoutes.CreateSlideOverId"
+                       FormId="@WebhooksRoutes.CreateFormId"
+                       Title="Create webhook"
+                       Description="TerraScale signs every delivery with HMAC-SHA256 using a whsec_ secret shown once."
+                       TriggerLabel="Create webhook"
+                       TriggerIcon="Plus"
+                       TriggerClass="ts-btn ts-btn-primary btn btn-primary"
+                       Action="@Model.CreateUrl"
+                       SubmitLabel="Create webhook"
+                       SubmitExpression="@ConsoleActions.Submit(Model.CreateUrl)">
+            <div class="ts-stack">
+                @if (Model.Database is { } scopedDatabase)
+                {
+                    <input type="hidden" name="database" value="@scopedDatabase" />
+                    <p class="ts-hint">@($"Receives events from {Model.DatabaseLabel} only.")</p>
+                }
+                <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must be a public https URL reachable from TerraScale, without credentials or a fragment.">
+                    <input id="webhooks-create-url" class="ts-input input mono" name="url" type="url" maxlength="2048" placeholder="https:&#47;&#47;hooks.yourdomain.com/terrascale" autocomplete="off" required />
+                </FormField>
+                <FormField Label="Description" For="webhooks-create-description" Hint="Optional label describing what this webhook powers.">
+                    <input id="webhooks-create-description" class="ts-input input" name="description" maxlength="200" placeholder="Sync orders to billing" />
+                </FormField>
+                <div class="ts-stack-sm">
+                    <div class="ts-row-between">
+                        <span class="ts-label">Event presets</span>
+                        <div class="ts-row" style="gap: 6px">
+                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-event-preset="all">All events</button>
+                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-event-preset="documents">Documents only</button>
+                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-event-preset="clear">Clear</button>
+                        </div>
+                    </div>
+                    <ScopePillGroup Name="events"
+                                    Legend="Subscribed events"
+                                    Hint="Choose one or more event types for this endpoint."
+                                    Options="@Model.EventOptions"
+                                    SelectedValues="@WebhooksRoutes.DefaultCreateEvents"
+                                    Id="webhooks-create-events" />
+                    <span class="ts-hint" data-event-count role="status"></span>
+                </div>
+                <SwitchControl Name="startDisabled"
+                               Id="webhooks-create-start-disabled"
+                               Label="Start disabled"
+                               Description="Save paused so you can configure the signing secret and send a test ping before live events arrive."
+                               Value="true" />
+            </div>
+        </SlideOverForm>;
+
+    private static readonly CountNoun WebhookNoun = new("webhook", "webhooks");
+
+
+    private CollectionCount? WebhooksCount => Model.Error switch
+    {
+        null => CollectionCounts.Of(Model.Webhooks.Count),
+        { NeedsAdminRole: true } => null,
+        _ => CollectionCounts.Known(Model.Webhooks.Count, Model.Webhooks.Count > 0),
+    };
+
+    private string EndpointsFilterCount =>
+        $"${WebhooksFilter}.trim() ? {DashboardFilter.MatchCount(WebhooksFilter, "webhooks-list-nav")} + {DashboardJson.JsString($" of {DashboardFormat.Count(Model.Webhooks.Count)} endpoints")} : ''";
+
     private const string WebhooksFilter = "_webhooksFilter";
 
     private static readonly string WebhooksFilterShow = DashboardFilter.Show(WebhooksFilter);

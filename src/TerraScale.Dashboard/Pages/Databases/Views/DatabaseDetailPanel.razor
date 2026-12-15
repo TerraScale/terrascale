@@ -8,7 +8,6 @@
                TierLabel="@(Detail.Storage is { } tierStatus ? StorageText.Tier(tierStatus.Tier) : null)"
                TierTone="@(Detail.Storage is { } toneStatus ? StorageText.TierTone(toneStatus.Tier) : DashboardTones.Muted)"
                Regions="@ActiveRegions"
-               Counts="@Counts"
                Info="@Opened.Info"
                TenantDisplayName="@Opened.Tenant?.DisplayName"
                Crumbs="@Model.Crumbs(Opened.Info.Tenant?.TenantId)">
@@ -182,12 +181,6 @@
                 .ToArray();
         }
     }
-
-    private IReadOnlyDictionary<string, int> Counts => new Dictionary<string, int>(StringComparer.Ordinal)
-    {
-        ["regions"] = ActiveRegions.Count,
-        ["backups"] = Detail.Backups.Count,
-    };
 
     private string SelectCollectionSchema(string collectionName) =>
         $"if ({DashboardNav.PlainClick}) {{ $_dbTab = 'schema'; }} {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";

@@ -185,6 +185,62 @@ for ui_project in "${ui_projects[@]}"; do
 done
 echo "ok"
 
+step "console page consistency check"
+console_issues=""
+console_renderer=src/TerraScale.Dashboard/Runtime/WorkspaceTabRenderer.cs
+if [[ -f "$console_renderer" ]]; then
+  mapfile -t console_views < <(grep -oE 'RenderAsync<[A-Za-z0-9_]+>' "$console_renderer" | sed -E 's/RenderAsync<(.*)>/\1/' | sort -u)
+  if ((${#console_views[@]} == 0)); then
+    console_issues+="$console_renderer: no tab views found"$'\n'
+  fi
+  for console_view in "${console_views[@]}"; do
+    view_file="$(find src/TerraScale.Dashboard/Pages -name "$console_view.razor" -print -quit)"
+    if [[ -z "$view_file" ]]; then
+      console_issues+="$console_view: view file not found"$'\n'
+      continue
+    fi
+    if ! grep -q '<ConsolePage' "$view_file"; then
+      console_issues+="$view_file: wrap the tab in <ConsolePage>"$'\n'
+    fi
+    stray_roots="$(grep -nE '^<[A-Za-z]' "$view_file" | grep -v ':<ConsolePage' || true)"
+    if [[ -n "$stray_roots" ]]; then
+      console_issues+="$view_file: top-level markup outside <ConsolePage>: ${stray_roots%%$'\n'*}"$'\n'
+    fi
+    header_sources=("$view_file")
+    while IFS= read -r child; do
+      child_file="$(find src/TerraScale.Dashboard/Pages src/TerraScale.Dashboard/Components -name "$child.razor" -print -quit)"
+      if [[ -n "$child_file" ]]; then
+        header_sources+=("$child_file")
+      fi
+    done < <(grep -oE '<[A-Z][A-Za-z0-9]+' "$view_file" | cut -c2- | sort -u)
+    if ! grep -qE '<(PageHeader|DatabaseFrame)[[:space:]>]' "${header_sources[@]}"; then
+      console_issues+="$view_file: render a <PageHeader> (or <DatabaseFrame>) in the tab or a component it renders"$'\n'
+    fi
+  done
+fi
+if [[ -d src/TerraScale.Dashboard/Pages ]]; then
+  width_leaks="$(grep -rnE 'ts-page-(readable|standard|fluid)|ts-wrap-fluid' src/TerraScale.Dashboard/Pages --include='*.razor' || true)"
+  if [[ -n "$width_leaks" ]]; then
+    console_issues+="$width_leaks"$'\n'"page width belongs to WorkspaceMain, not to tab views"$'\n'
+  fi
+  level_one="$(grep -rnE '<SectionHeader[^>]*Level="1"' src/TerraScale.Dashboard/Pages --include='*.razor' || true)"
+  if [[ -n "$level_one" ]]; then
+    console_issues+="$level_one"$'\n'"use <PageHeader> for page titles"$'\n'
+  fi
+fi
+if [[ -d src ]]; then
+  raw_counts="$(grep -rnE 'class="ts-tab-count' src --include='*.razor' --include='*.cs' | grep -v 'Components/CountBadge.razor:' || true)"
+  if [[ -n "$raw_counts" ]]; then
+    console_issues+="$raw_counts"$'\n'"render collection counts with <CountBadge> and a CollectionCount"$'\n'
+  fi
+fi
+if [[ -n "$console_issues" ]]; then
+  printf '%s' "$console_issues" >&2
+  echo "verify: console pages must use ConsolePage, PageHeader and CountBadge" >&2
+  exit 1
+fi
+echo "ok (${#console_views[@]} tab views)"
+
 bun_install() {
   if [[ ! -d "$1/node_modules" ]]; then
     (cd "$1" && (bun install --frozen-lockfile || bun install))

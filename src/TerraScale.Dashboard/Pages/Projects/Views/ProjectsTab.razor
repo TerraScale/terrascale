@@ -1,15 +1,15 @@
 @inject DashboardOptions Options
-<div class="ts-page-standard stack-lg"
-     data-tab="projects"
+<ConsolePage data-tab="projects"
      id="projects-tab"
      data-signals__ifmissing="@InitialSignals"
      data-on:click="@HandleModalClick"
      data-on:close__capture="@HandleDialogClose">
-    <SectionHeader Id="projects-header"
-                   Level="2"
-                   Eyebrow="Workspace"
-                   Title="Projects"
-                   Description="Isolate databases, storage buckets, API keys, and webhooks per project. Owned projects share your plan; shared projects use their owner’s plan.">
+    <PageHeader Id="projects-header"
+                Eyebrow="Workspace"
+                Title="Projects"
+                Count="@CollectionCounts.Known(Model.Projects.Count, Model.Error is null)"
+                Noun="@ProjectNoun"
+                Description="Isolate databases, storage buckets, API keys, and webhooks per project. Owned projects share your plan; shared projects use their owner’s plan.">
         <Actions>
             @if (Model.Projects.Count > 0)
             {
@@ -41,16 +41,20 @@
                 </SlideOverForm>
             }
         </Actions>
-    </SectionHeader>
+    </PageHeader>
 
     <ErrorBanner Error="@Model.Error" Id="projects-error" />
 
     <MetricSummaryBar Id="projects-metrics" AriaLabel="Workspace summary">
         <div class="ts-metric-item" id="projects-total">
             <span class="stat-label">@UiIcons.Svg("FolderKanban", 14)<span>Active projects</span></span>
-            <strong class="stat-value tabular-nums">@DashboardFormat.Count(Model.Projects.Count)</strong>
+            <strong class="stat-value tabular-nums">@(Model.Error is null ? DashboardFormat.Count(Model.Projects.Count) : "—")</strong>
             <span class="stat-sub tabular-nums">
-                @if (Model.Projects.Count == 0)
+                @if (Model.Error is not null)
+                {
+                    @:Projects unavailable
+                }
+                else if (Model.Projects.Count == 0)
                 {
                     @:No projects yet
                 }
@@ -108,6 +112,7 @@
                                         @UiIcons.Svg("X", 14)
                                     </button>
                                 </div>
+                                <span class="ts-table-filter-count muted tabular-nums" id="projects-filter-count" role="status" data-text="@ProjectsFilterCount"></span>
                             </div>
                         </div>
                     }
@@ -339,11 +344,16 @@
             <ProjectDeleteDialog Project="@owned" ActionUrl="@Model.ActionUrl("delete")" ActiveSignal="@DeleteDialogSignal" />
         }
     }
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
     public ProjectsModel Model { get; set; } = default!;
+
+    private static readonly CountNoun ProjectNoun = new("project", "projects");
+
+    private string ProjectsFilterCount =>
+        $"${ProjectsFilter}.trim() ? {DashboardFilter.MatchCount(ProjectsFilter, "projects-grid")} + {DashboardJson.JsString($" of {DashboardFormat.Count(Model.Projects.Count)} projects")} : ''";
 
     private const string ProjectsFilter = "_projectsFilter";
 

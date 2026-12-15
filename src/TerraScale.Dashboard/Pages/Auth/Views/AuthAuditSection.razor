@@ -7,7 +7,17 @@ else
     <section class="ts-card ts-card-flush" id="auth-audit" aria-labelledby="auth-audit-heading">
         <header class="ts-card-header">
             <div class="ts-stack-xs">
-                <h2 class="card-title" id="auth-audit-heading">@(Compact ? "Recent auth changes" : "Auth changes")</h2>
+                @if (Compact)
+                {
+                    <h2 class="card-title" id="auth-audit-heading">Recent auth changes</h2>
+                }
+                else
+                {
+                    <div class="ts-page-title-row">
+                        <h2 class="card-title" id="auth-audit-heading">Auth changes</h2>
+                        <CountBadge Count="@AuditCount" Noun="@ChangeNoun" Id="auth-audit-count" />
+                    </div>
+                }
                 <p class="card-sub">Login page, OAuth app and feature gate changes, newest first.</p>
             </div>
             <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@(Compact ? Model.Link(AuthSections.Audit) : DashboardTabs.PageUrl(DashboardTabs.Team, Model.ProjectId))" data-on:click="@DashboardNav.Page">
@@ -21,6 +31,8 @@ else
                 <ErrorBanner Error="@error" />
             </div>
         }
+        @if (Model.AuditError is null || Entries.Count > 0)
+        {
         <DataTable TItem="AuditLogEntry" Items="@Entries" Id="auth-audit-table" Flush="true" Caption="Auth audit log" EmptyTitle="No auth changes yet" EmptyMessage="Saving the login page, changing sign-in methods, registering OAuth apps and setting feature gates appear here." EmptyIcon="Activity">
             <Header>
                 <th>Time</th>
@@ -47,6 +59,7 @@ else
                 </tr>
             </Row>
         </DataTable>
+        }
     </section>
 }
 
@@ -59,6 +72,12 @@ else
 
     [Parameter]
     public bool Compact { get; set; }
+
+    private static readonly CountNoun ChangeNoun = new("change", "changes");
+
+    private CollectionCount AuditCount => Model.AuditError is null
+        ? CollectionCounts.Page(Entries.Count, Entries.Count >= TerraScale.Dashboard.Pages.Auth.ViewModels.AuthTabViewModel.AuditPageSize)
+        : CollectionCounts.Unknown;
 
     private static string Tone(string action) =>
         action.EndsWith(".deleted", StringComparison.Ordinal) || action.EndsWith(".reset", StringComparison.Ordinal)

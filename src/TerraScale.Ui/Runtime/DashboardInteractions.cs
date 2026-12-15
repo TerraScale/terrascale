@@ -206,6 +206,13 @@ public static class DashboardFilter
         return $"${signal}.trim().length > 0 && ![...document.querySelectorAll({DashboardJson.JsString($"#{tableId} tbody tr")})].some(row => (row.dataset.filterText || '').includes(${signal}.trim().toLowerCase()))";
     }
 
+    public static string MatchCount(string signal, string tableId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(signal);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableId);
+        return $"[...document.querySelectorAll({DashboardJson.JsString($"#{tableId} [data-filter-text]")})].filter(row => row.dataset.filterText.includes(${signal}.trim().toLowerCase())).length.toLocaleString('en-US')";
+    }
+
     public static string Text(params ReadOnlySpan<string?> values)
     {
         var builder = new StringBuilder();

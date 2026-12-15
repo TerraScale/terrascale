@@ -1,4 +1,5 @@
-<div class="ts-page-fluid ts-stack" data-tab="files" id="files-tab">
+<ConsolePage data-tab="files" id="files-tab">
+    <PageHeader Eyebrow="Data" Title="Files" Count="@Buckets" Noun="@BucketNoun" Description="Buckets and the files stored in them for this project." Id="files-header" />
     <ErrorBanner Error="@Model.Error" Id="files-error" RetryUrl="@(Model.Buckets.Count == 0 ? DashboardTabs.PageUrl(FilesRoutes.Key, Model.ProjectId) : null)" />
     @if (!Model.CanWrite && Model.Error is null)
     {
@@ -26,7 +27,11 @@
         <div id="files-browser" class="files-browser">
             <aside class="files-buckets" aria-label="Buckets">
                 <div class="files-bucket-heading" id="files-create">
-                    <h2>Buckets <span title="Buckets in this project">@BucketCount</span></h2>
+                    <h2>Buckets</h2>
+                    @if (BucketQuota is { } quota)
+                    {
+                        <span class="muted tabular-nums files-bucket-quota" title="Buckets used of your plan limit">@quota</span>
+                    }
                     @CreateBucket
                 </div>
                 <nav id="buckets-list" aria-label="Project buckets">
@@ -54,15 +59,19 @@
             @Storage
         </div>
     }
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
     public FilesTabModel Model { get; set; } = default!;
 
-    private string BucketCount => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
-        ? $"{DashboardFormat.Count(Model.Buckets.Count)} of {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)}"
-        : DashboardFormat.Count(Model.Buckets.Count);
+    private static readonly CountNoun BucketNoun = new("bucket", "buckets");
+
+    private CollectionCount Buckets => CollectionCounts.Known(Model.Buckets.Count, Model.Error is null || Model.Buckets.Count > 0);
+
+    private string? BucketQuota => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
+        ? $"{DashboardFormat.Count(Model.Buckets.Count)} / {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)} used"
+        : null;
 
     private RenderFragment CreateBucket => @<text>
         @if (Model.CanWrite)

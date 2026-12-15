@@ -6,7 +6,7 @@
                 <h3 class="ts-dir-match-title" id="databases-match-tenants">
                     @UiIcons.Svg(Model.IsPlatform ? "UserRound" : "Users", 14)
                     <span>@(Model.IsPlatform ? "People and projects" : "Tenants")</span>
-                    <span class="ts-tab-count">@Bounded(tenants.Tenants.Count, tenants.More)</span>
+                    <CountBadge Count="@Matched(tenants.Tenants.Count, tenants.More, tenants.Error is null)" Noun="@MatchNoun" />
                 </h3>
                 @if (tenants.More)
                 {
@@ -50,7 +50,7 @@
                 <h3 class="ts-dir-match-title" id="databases-match-dbs">
                     @UiIcons.Svg("Database", 14)
                     <span>@(Model.IsPlatform ? "Preferences and shared views" : "Tenant databases")</span>
-                    <span class="ts-tab-count">@Bounded(databases.Rows.Count, databases.NextCursor is not null)</span>
+                    <CountBadge Count="@Matched(databases.Rows.Count, databases.NextCursor is not null, databases.Error is null)" Noun="@MatchNoun" />
                 </h3>
                 @if (databases.NextCursor is not null)
                 {
@@ -96,5 +96,8 @@
     [Parameter, EditorRequired]
     public DirectoryMatches Matches { get; set; } = default!;
 
-    private static string Bounded(int count, bool more) => more ? $"{count}+" : count.ToString(CultureInfo.InvariantCulture);
+    private static readonly CountNoun MatchNoun = new("match", "matches");
+
+    private static CollectionCount Matched(int count, bool more, bool loaded) =>
+        loaded || count > 0 ? CollectionCounts.Page(count, more) : CollectionCounts.Unknown;
 }

@@ -1,0 +1,28 @@
+<span class="@CssClass" id="@Id" title="@CollectionCounts.Label(Count, Noun)" data-count-state="@State"><span aria-hidden="true" data-text="@LiveText">@CollectionCounts.Text(Count)</span><span class="sr-only">@CollectionCounts.Label(Count, Noun)</span></span>
+
+@code {
+    [Parameter, EditorRequired]
+    public CollectionCount Count { get; set; } = CollectionCounts.Unknown;
+
+    [Parameter, EditorRequired]
+    public CountNoun Noun { get; set; } = new("item", "items");
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public string? LiveText { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-tab-count ts-count {Class}" : "ts-tab-count ts-count";
+
+    private string State => Count switch
+    {
+        CountUnknown => "unknown",
+        CountExact => "exact",
+        CountFiltered => "filtered",
+        CountPartial => "partial",
+    };
+}

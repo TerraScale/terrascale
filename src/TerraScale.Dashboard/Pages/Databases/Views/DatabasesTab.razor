@@ -1,11 +1,11 @@
-<div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="databases" id="databases-tab" data-view="@Model.View" data-tenant="@(Model.Query.Tenant.Length > 0 ? Model.Query.Tenant : null)">
+<ConsolePage data-tab="databases" id="databases-tab" data-view="@Model.View" data-tenant="@(Model.Query.Tenant.Length > 0 ? Model.Query.Tenant : null)">
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
     <ErrorBanner Error="@Model.Notice" Tone="@DashboardTones.Info" Icon="Info" Id="databases-notice" />
 
     @Body
 
     <CreateDatabaseSlideOver Model="@Model" />
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
@@ -14,19 +14,19 @@
     private RenderFragment Body => Model.Content switch
     {
         DatabaseOpened opened => @<DatabaseDetailPanel Model="@Model" Detail="@opened.Detail" Opened="@opened" />,
-        StandardListing standard => @<div class="ts-stack">
+        StandardListing standard => @<div class="stack-lg">
             <DatabasesDirectoryHeader Model="@Model" />
             @Standard(standard)
         </div>,
-        TenantListing tenants => @<div class="ts-stack">
+        TenantListing tenants => @<div class="stack-lg">
             <DatabasesDirectoryHeader Model="@Model" />
             <TenantsPanel Model="@Model" Listing="@tenants" />
         </div>,
-        TenantDatabases group => @<div class="ts-stack">
+        TenantDatabases group => @<div class="stack-lg">
             <DatabasesDirectoryHeader Model="@Model" />
             <TenantDatabasesPanel Model="@Model" Group="@group" />
         </div>,
-        SchemaListing schemas => @<div class="ts-stack">
+        SchemaListing schemas => @<div class="stack-lg">
             <DatabasesDirectoryHeader Model="@Model" />
             <SchemaVersionsPanel Model="@schemas.Schemas" />
         </div>,

@@ -26,7 +26,7 @@
             <div class="ts-row">
                 <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(Binding is null ? "Database" : "Users", 18)</span>
                 <div class="ts-db-frame-name">
-                    <h2 class="card-title mono">@Title</h2>
+                    <h1 class="section-header-title mono">@Title</h1>
                     @if (Binding is { } binding)
                     {
                         <span class="ts-db-frame-tenant" id="database-frame-tenant">
@@ -77,7 +77,6 @@
         @foreach (var tab in DatabasesRoutes.FrameTabs)
         {
             var url = DatabasesRoutes.TabUrl(ProjectId, Database, tab.Key, Collection, Binding?.TenantId);
-            int? count = Counts is not null && Counts.TryGetValue(tab.Key, out var value) ? value : null;
             @if (InPage && DatabasesRoutes.IsInPage(tab.Key))
             {
                 var active = $"$_dbTab === '{tab.Key}'";
@@ -90,10 +89,6 @@
                    data-on:click="@InPageClick(tab.Key)">
                     @UiIcons.Svg(tab.Icon, 14)
                     <span>@tab.Label</span>
-                    @if (count is { } total)
-                    {
-                        <span class="ts-tab-count">@total</span>
-                    }
                 </a>
             }
             else
@@ -104,10 +99,6 @@
                    data-on:click="@DashboardNav.Page">
                     @UiIcons.Svg(tab.Icon, 14)
                     <span>@tab.Label</span>
-                    @if (count is { } total)
-                    {
-                        <span class="ts-tab-count">@total</span>
-                    }
                 </a>
             }
         }
@@ -140,9 +131,6 @@
 
     [Parameter]
     public IReadOnlyList<string> Regions { get; set; } = [];
-
-    [Parameter]
-    public IReadOnlyDictionary<string, int>? Counts { get; set; }
 
     [Parameter]
     public RenderFragment? Actions { get; set; }

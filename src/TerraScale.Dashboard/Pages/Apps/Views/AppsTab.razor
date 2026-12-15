@@ -14,29 +14,19 @@
     var createBusyListener = $"if (evt.detail.el?.closest('#{AppsTabModel.CreateDrawerId}')) {{ ${createBusy} = evt.detail.type === 'started'; }}";
 }
 
-<div class="ts-page-standard stack-lg"
-     data-tab="@AppsTabModel.Tab"
+<ConsolePage data-tab="@AppsTabModel.Tab"
      data-project="@Model.ProjectId"
      data-signals="@rootSignals"
      data-on:datastar-fetch__window="@createBusyListener">
-    @if (Model.Error is { Code: "hosting_disabled" })
-    {
-        <EmptyState Icon="Globe" Title="App hosting is unavailable" Message="You can still preview your app locally with ts dev." />
-    }
-    else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
-    {
-        <EmptyState Icon="ShieldCheck" Title="You don’t have access to these apps" Message="Ask a project owner for read access or choose another project." />
-    }
-    else if (Model.Error is { } error)
-    {
-        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
-    }
-    else
-    {
-        <SectionHeader Eyebrow="Hosting"
-                       Title="Apps"
-                       Description="@(Model.CanManage ? "Deploy C# WebAssembly apps with live HTTPS endpoints and instant rollbacks." : "Only project owners and admins can deploy apps, roll back releases, or delete apps.")">
-            <Actions>
+    <PageHeader Eyebrow="Build"
+                Title="Apps"
+                Count="@AppsCount"
+                Noun="@AppNoun"
+                Description="@(Model.Error is null && !Model.CanManage ? "Only project owners and admins can deploy apps, roll back releases, or delete apps." : "Deploy C# WebAssembly apps with live HTTPS endpoints and instant rollbacks.")"
+                Id="apps-header">
+        <Actions>
+            @if (Model.Error is null)
+            {
                 <div class="ts-row">
                     <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
                         @UiIcons.Svg("RefreshCw", 15) Refresh
@@ -59,12 +49,26 @@
                         </SlideOverForm>
                     }
                 </div>
-            </Actions>
-        </SectionHeader>
-
+            }
+        </Actions>
+    </PageHeader>
+    @if (Model.Error is { Code: "hosting_disabled" })
+    {
+        <EmptyState Icon="Globe" Title="App hosting is unavailable" Message="You can still preview your app locally with ts dev." />
+    }
+    else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
+    {
+        <EmptyState Icon="ShieldCheck" Title="You don’t have access to these apps" Message="Ask a project owner for read access or choose another project." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else
+    {
         <MetricSummaryBar AriaLabel="Apps summary">
             <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Layers", 14) Apps</span>
+                <span class="stat-label">@UiIcons.Svg("Layers", 14) App quota</span>
                 <strong class="stat-value">@DashboardFormat.Count(Model.Apps.Count) / @DashboardFormat.Count(AppsTabModel.MaxAppsPerProject)</strong>
                 <span class="stat-sub">@(Model.Apps.Count >= AppsTabModel.MaxAppsPerProject ? "Project quota reached" : $"{DashboardFormat.Count(AppsTabModel.MaxAppsPerProject - Model.Apps.Count)} slots remaining")</span>
             </div>
@@ -74,9 +78,9 @@
                 <span class="stat-sub">@($"{DashboardFormat.Count(Model.TotalReleases)} total {(Model.TotalReleases == 1 ? "release" : "releases")}")</span>
             </div>
             <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Globe", 14) Domains</span>
-                <strong class="stat-value">@DashboardFormat.Count(Model.Apps.Count)</strong>
-                <span class="stat-sub">@(Model.LatestUpdatedAt is { } latest ? $"Latest deploy {DashboardFormat.Date(latest)}" : "HTTPS host assigned on deploy")</span>
+                <span class="stat-label">@UiIcons.Svg("Globe", 14) Latest deploy</span>
+                <strong class="stat-value">@(Model.LatestUpdatedAt is { } latest ? DashboardFormat.Date(latest) : "—")</strong>
+                <span class="stat-sub">Each app gets its own HTTPS host</span>
             </div>
         </MetricSummaryBar>
 
@@ -299,9 +303,18 @@
             </section>
         }
     }
-</div>
+</ConsolePage>
 
 @code {
+    private static readonly CountNoun AppNoun = new("app", "apps");
+
+    private CollectionCount? AppsCount => Model.Error switch
+    {
+        null => CollectionCounts.Of(Model.Apps.Count),
+        { Code: "hosting_disabled" } or { StatusCode: StatusCodes.Status403Forbidden } => null,
+        _ => CollectionCounts.Unknown,
+    };
+
     private const string ModalCloseExpr =
         "if (evt.target.closest('[data-modal-close]') || evt.target.tagName === 'DIALOG') { const d = evt.target.closest('dialog'); d?.querySelector('form')?.reset(); d?.close(); }";
 

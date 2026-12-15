@@ -1,19 +1,15 @@
-<header class="ts-db-directory-head" id="databases-header">
-    <div class="ts-row-between ts-db-directory-title">
-        <div class="ts-stack-xs">
-            <h2 class="card-title">@(Model.IsPlatform ? "Console databases" : "Databases")</h2>
-            <p class="card-sub">@Subtitle</p>
-        </div>
-        <div class="ts-row">
+<div class="ts-db-directory-head">
+    <PageHeader Eyebrow="Data" Title="@(Model.IsPlatform ? "Console databases" : "Databases")" Description="@Subtitle" Id="databases-header">
+        <Actions>
             @if (Model.View == DatabasesViews.Standard)
             {
-                <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
-                    @UiIcons.Svg("Plus", 14)
+                <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
+                    @UiIcons.Svg("Plus", 15)
                     <span>New database</span>
                 </button>
             }
-        </div>
-    </div>
+        </Actions>
+    </PageHeader>
 
     @if (Model.Capacity.Known && Model.View != DatabasesViews.Schemas)
     {
@@ -33,7 +29,7 @@
             @Tab(tab)
         }
     </SubTabBar>
-</header>
+</div>
 
 @code {
     [Parameter, EditorRequired]
@@ -74,13 +70,13 @@
                    data-on:click="@DashboardNav.InTab(Model.DirectoryFragmentUrl(tab.View, scope))">
             @UiIcons.Svg(tab.Icon, 14)
             <span>@tab.Label</span>
-            @if (tab.Count is { } count)
+            @if (tab.View == DatabasesViews.Tenants && Model.Tenancy.Readable && !Model.Tenancy.Enabled)
             {
-                <span class="ts-tab-count" aria-label="@tab.CountTitle">@DashboardFormat.Count(count)</span>
+                <span class="ts-tab-state">Off</span>
             }
-            else if (tab.View == DatabasesViews.Tenants && Model.Tenancy.Readable && !Model.Tenancy.Enabled)
+            else if (tab.Count is { } count)
             {
-                <span class="ts-tab-count">Off</span>
+                <CountBadge Count="@count" Noun="@tab.Noun" />
             }
         </a>;
     }

@@ -199,8 +199,8 @@
             </header>
             <ErrorBanner Error="@Detail.BackupsError" />
             <div class="ts-db-figure">
-                <strong class="stat-value tabular-nums">@DashboardFormat.Count(Detail.Backups.Count)</strong>
-                <span class="muted">@(Detail.Backups.Count == 1 ? "snapshot" : "snapshots")</span>
+                <strong class="stat-value tabular-nums">@CollectionCounts.Text(BackupCount)</strong>
+                <span class="muted">@(Detail.BackupsError is null ? Detail.Backups.Count == 1 ? "snapshot" : "snapshots" : "unavailable")</span>
             </div>
             <dl class="ts-db-tile-meta">
                 <div><dt>Latest</dt><dd class="mono">@(LatestBackup is { } latest ? DashboardFormat.Date(latest.CreatedAt) : "None yet")</dd></div>
@@ -212,6 +212,8 @@
 </div>
 
 @code {
+    private CollectionCount BackupCount => CollectionCounts.Known(Detail.Backups.Count, Detail.BackupsError is null);
+
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 

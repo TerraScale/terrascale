@@ -4,21 +4,16 @@
         {
             <span class="section-kicker">@ResolvedEyebrow</span>
         }
-        @if (Level == 1)
+        @if (Count is { } count && Noun is { } noun)
         {
-            <h1 class="section-header-title">@Title</h1>
-        }
-        else if (Level == 3)
-        {
-            <h3 class="section-header-title">@Title</h3>
-        }
-        else if (Level == 4)
-        {
-            <h4 class="section-header-title">@Title</h4>
+            <div class="ts-page-title-row">
+                @Heading
+                <CountBadge Count="@count" Noun="@noun" Id="@(Id is { Length: > 0 } ? $"{Id}-count" : null)" />
+            </div>
         }
         else
         {
-            <h2 class="section-header-title">@Title</h2>
+            @Heading
         }
         @if (ResolvedDescription is { Length: > 0 })
         {
@@ -58,6 +53,20 @@
 
     [Parameter]
     public RenderFragment? Actions { get; set; }
+
+    [Parameter]
+    public CollectionCount? Count { get; set; }
+
+    [Parameter]
+    public CountNoun? Noun { get; set; }
+
+    private RenderFragment Heading => Level switch
+    {
+        1 => @<h1 class="section-header-title">@Title</h1>,
+        3 => @<h3 class="section-header-title">@Title</h3>,
+        4 => @<h4 class="section-header-title">@Title</h4>,
+        _ => @<h2 class="section-header-title">@Title</h2>,
+    };
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
