@@ -85,6 +85,28 @@
         }
     </div>
 
+    <div id="db-queues" role="tabpanel" aria-labelledby="tab-db-queues" tabindex="0" data-show="$_dbTab === 'queues'" style="display: none">
+        @if (Model.IsPlatform(Detail.Name))
+        {
+            <p class="muted">Queues are disabled for this platform database.</p>
+        }
+        else
+        {
+            <QueuesPanel Model="@Model" Detail="@Detail" />
+        }
+    </div>
+
+    <div id="db-realtime" role="tabpanel" aria-labelledby="tab-db-realtime" tabindex="0" data-show="$_dbTab === 'realtime'" style="display: none">
+        @if (Model.IsPlatform(Detail.Name))
+        {
+            <p class="muted">Realtime channels are disabled for this platform database.</p>
+        }
+        else
+        {
+            <RealtimePanel Model="@Model" Detail="@Detail" />
+        }
+    </div>
+
     <div id="db-regions" role="tabpanel" aria-labelledby="tab-db-regions" tabindex="0" data-show="$_dbTab === 'regions'" style="display: none">
         <DatabaseRegionsPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" />
     </div>
@@ -187,6 +209,8 @@
     {
         ["regions"] = ActiveRegions.Count,
         ["backups"] = Detail.Backups.Count,
+        [DatabasesRoutes.QueuesTab] = Detail.Queues.Queues.Count,
+        [DatabasesRoutes.RealtimeTab] = Detail.Channels.Channels.Count,
     };
 
     private string SelectCollectionSchema(string collectionName) =>
@@ -197,6 +221,8 @@
 
     private const string TabFromHash =
         "$_dbTab = ['#db-schema', '#databases-schema', '#schema-builder', '#db-collections', '#database-collections'].includes(location.hash) ? 'schema' "
+        + ": ['#db-queues', '#database-queues', '#database-dead-letters'].includes(location.hash) || location.hash.startsWith('#dead-') ? 'queues' "
+        + ": ['#db-realtime', '#database-realtime'].includes(location.hash) || location.hash.startsWith('#database-publish-') ? 'realtime' "
         + ": ['#db-regions', '#database-regions'].includes(location.hash) ? 'regions' "
         + ": ['#db-backups', '#database-backups'].includes(location.hash) ? 'backups' "
         + ": ['#db-connect', '#database-connect'].includes(location.hash) ? 'connect' "

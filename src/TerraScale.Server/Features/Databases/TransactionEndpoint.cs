@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Queues;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -6,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, QueueService queues, QueueAuthority authority) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -15,7 +16,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Description("Atomically applies up to 250 Create, Update, Upsert, Delete and Enqueue operations. Enqueue takes a queue name in collection and a send request in data. All operations commit or roll back together. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -36,6 +37,12 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         if (PlatformGuards.CheckTransaction(db, request) is { } blocked)
         {
             return blocked;
+        }
+
+        if (request.Operations?.Any(static op => op?.Op == TransactionOpKind.Enqueue) == true
+            && await authority.ForwardAsync(HttpContext, db.Database, request, cancellationToken) is { } forwarded)
+        {
+            return forwarded;
         }
 
         using var batch = new BatchReservation(HttpContext);
@@ -62,7 +69,11 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         batch.Commit(resp.Results.Count);
         foreach (var item in resp.Results)
         {
-            if (item.Collection is { Length: > 0 })
+            if (item.Op == TransactionOpKind.Enqueue)
+            {
+                queues.Notify(db.EngineKey, item.Collection);
+            }
+            else if (item.Collection is { Length: > 0 })
             {
                 purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, item.Collection, item.Id);
             }

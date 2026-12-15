@@ -55,6 +55,7 @@ internal static class RemoteApps
         string? database,
         bool readOnly,
         bool createOnly,
+        IReadOnlyList<string>? queues,
         bool json,
         CancellationToken ct)
     {
@@ -87,7 +88,7 @@ internal static class RemoteApps
                     return Error($"Deploy requires a WebAssembly component of 1 to {HostingLimits.MaxComponentBytes} bytes.", json);
                 }
 
-                var request = new DeployAppRequest(component, expectedVersion, database, readOnly, createOnly).Compressed();
+                var request = new DeployAppRequest(component, expectedVersion, database, readOnly, createOnly, queues).Compressed();
                 if (request.Component.Length > DeployAppRequest.MaxPackageBytes)
                 {
                     return Error($"Compressed app is {request.Component.Length} bytes. Reduce it to 1 MiB or less.", json);
@@ -160,6 +161,10 @@ internal static class RemoteApps
         if (app.Releases[0].Database is { } database)
         {
             Console.WriteLine($"Database  {database.Name} ({(database.ReadOnly ? "read-only" : "read/write")})");
+        }
+        if (app.Releases[0].Queues is { Count: > 0 } queues)
+        {
+            Console.WriteLine($"Queue workers  {string.Join(", ", queues)}");
         }
         if (history)
         {

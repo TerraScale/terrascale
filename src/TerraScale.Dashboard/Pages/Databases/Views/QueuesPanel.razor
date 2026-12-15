@@ -1,0 +1,230 @@
+@if (Overview.Error is { NeedsAdminRole: true })
+{
+    <AdminRoleNotice Id="database-queues" What="Queues" />
+}
+else if (Overview.Skipped)
+{
+    <EmptyState Title="Queues are paused in cold storage" Message="@($"Return '{Detail.Name}' to active storage to read queue depth and dead letters.")" Icon="Send" Id="database-queues-cold" />
+}
+else
+{
+    <div class="ts-stack ts-db-messaging" id="database-queues" data-database="@Detail.Name">
+        <MetricSummaryBar Id="database-queue-metrics" AriaLabel="@($"Queue totals for {Detail.Name}")">
+            <div class="ts-metric-item" id="queue-metric-ready">
+                <span class="stat-label ts-stat-label">Ready</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Ready)</strong>
+                <span class="stat-sub ts-stat-sub tabular-nums">@($"Across {Plural(Overview.Queues.Count, "queue", "queues")}")</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-delayed">
+                <span class="stat-label ts-stat-label">Delayed</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Delayed)</strong>
+                <span class="stat-sub ts-stat-sub">Scheduled or backing off</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-inflight">
+                <span class="stat-label ts-stat-label">In flight</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.InFlight)</strong>
+                <span class="stat-sub ts-stat-sub">Leased to consumers</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-dead">
+                <span class="stat-label ts-stat-label">Dead letters</span>
+                <strong class="@(Overview.Dead > 0 ? "stat-value ts-stat-value tabular-nums text-danger" : "stat-value ts-stat-value tabular-nums")">@DashboardFormat.Count(Overview.Dead)</strong>
+                <span class="stat-sub ts-stat-sub">@(Overview.Dead > 0 ? "Out of attempts, ready to replay" : "No failed messages")</span>
+            </div>
+            <div class="ts-metric-item" id="queue-metric-oldest">
+                <span class="stat-label ts-stat-label">Oldest outstanding</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@MessagingText.Age(Overview.OldestAt, Model.RenderedAt)</strong>
+                <span class="stat-sub ts-stat-sub">Age of the oldest outstanding message</span>
+            </div>
+        </MetricSummaryBar>
+
+        <section class="ts-card card ts-card-flush" aria-labelledby="database-queues-title">
+            <div class="ts-card-header ts-row-between">
+                <div>
+                    <h3 class="card-title" id="database-queues-title">Queues</h3>
+                    <p class="card-sub">Messages are stored durably in this database. Sending to a new name creates its queue with 5 attempts and a 30 s visibility timeout.</p>
+                </div>
+                <SlideOverForm Id="@($"database-queue-configure-{Detail.Name}")"
+                               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.QueueFormId, Model.ProjectId, Detail.Name)"
+                               Title="Configure queue"
+                               Description="Set retry and lease limits. Existing messages keep their attempt count."
+                               TriggerLabel="Configure queue"
+                               TriggerIcon="Sliders"
+                               TriggerClass="@(Overview.Queues.Count == 0 ? "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm")"
+                               Action="@Model.ActionUrl("queues/configure")"
+                               SubmitLabel="Save queue"
+                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("queues/configure"))">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <FormField Label="Queue name" For="@($"queue-configure-name-{Detail.Name}")" Hint="Up to 96 letters, digits, underscores, colons or hyphens.">
+                        <input class="ts-input input mono" id="@($"queue-configure-name-{Detail.Name}")" name="queue" required maxlength="96" pattern="[A-Za-z0-9_:\-]{1,96}" placeholder="emails" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                    @PolicyFields($"queue-configure-{Detail.Name}", MessagingText.DefaultMaxAttempts, MessagingText.DefaultVisibilitySeconds)
+                </SlideOverForm>
+            </div>
+            <ErrorBanner Error="@Overview.Error" Id="database-queues-error" />
+
+            <DataTable TItem="QueueStats" Items="@Overview.Queues" Id="queues-table" Flush="true" Compact="true" Caption="Queues" EmptyIcon="Send"
+                       EmptyTitle="No queues yet" EmptyMessage="Send a message from an SDK or a transaction to create a queue, or configure one ahead of time.">
+                <Header>
+                    <th scope="col">Queue</th>
+                    <th scope="col" class="ts-num">Ready</th>
+                    <th scope="col" class="ts-num">Delayed</th>
+                    <th scope="col" class="ts-num">In flight</th>
+                    <th scope="col" class="ts-num">Dead</th>
+                    <th scope="col">Totals</th>
+                    <th scope="col">Policy</th>
+                    <th scope="col">Oldest</th>
+                    <th scope="col"><span class="sr-only">Actions</span></th>
+                </Header>
+                <Row Context="queue">
+                    <tr data-queue="@queue.Name">
+                        <td><CopyPill Value="@queue.Name" Label="queue name" /></td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(queue.Ready)</td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(queue.Delayed)</td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(queue.InFlight)</td>
+                        <td class="ts-num">
+                            @if (queue.Dead > 0)
+                            {
+                                <a href="@($"#{DeadAnchor(queue.Name)}")"><StatusPill Label="@DashboardFormat.Count(queue.Dead)" Tone="@DashboardTones.Danger" ShowDot="false" /></a>
+                            }
+                            else
+                            {
+                                <span class="muted tabular-nums">0</span>
+                            }
+                        </td>
+                        <td>
+                            <span class="ts-nowrap tabular-nums">@($"{DashboardFormat.Count(queue.Enqueued)} sent · {DashboardFormat.Count(queue.Acknowledged)} acked")</span>
+                        </td>
+                        <td>
+                            <span class="ts-nowrap tabular-nums">@($"{Plural(queue.MaxAttempts, "attempt", "attempts")} · {MessagingText.Visibility(queue.VisibilitySeconds)}")</span>
+                        </td>
+                        <td class="tabular-nums">
+                            @if (queue.OldestAt is { } oldest)
+                            {
+                                <time datetime="@oldest.ToString("O", CultureInfo.InvariantCulture)" title="@DashboardFormat.Date(oldest)">@MessagingText.Age(oldest, Model.RenderedAt)</time>
+                            }
+                            else
+                            {
+                                <span class="muted">—</span>
+                            }
+                        </td>
+                        <td class="ts-nowrap">
+                            <div class="ts-row-actions">
+                                <SlideOverForm Id="@MessagingText.DomId("queue-edit", Detail.Name, queue.Name)"
+                                               FormId="@MessagingText.DomId("queue-edit-form", Detail.Name, queue.Name)"
+                                               Title="@($"Configure {queue.Name}")"
+                                               Description="Changes apply to new deliveries. Existing messages keep their attempt count."
+                                               TriggerLabel="Configure"
+                                               TriggerClass="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                               Action="@Model.ActionUrl("queues/configure")"
+                                               SubmitLabel="Save queue"
+                                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("queues/configure"))">
+                                    <input type="hidden" name="db" value="@Detail.Name" />
+                                    <input type="hidden" name="queue" value="@queue.Name" />
+                                    @PolicyFields(MessagingText.DomId("queue-edit", Detail.Name, queue.Name), queue.MaxAttempts, queue.VisibilitySeconds)
+                                </SlideOverForm>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+
+        @if (Overview.Dead > 0)
+        {
+            <section class="ts-card card ts-card-flush" id="database-dead-letters" aria-labelledby="database-dead-letters-title">
+                <div class="ts-card-header">
+                    <h3 class="card-title" id="database-dead-letters-title">Dead letters</h3>
+                    <p class="card-sub">@DeadSubtitle</p>
+                </div>
+                @foreach (var letters in Overview.DeadLetters)
+                {
+                    <ErrorBanner Error="@letters.Error" Id="@MessagingText.DomId("dead-error", Detail.Name, letters.Queue)" />
+                }
+                <DataTable TItem="DeadRow" Items="@DeadRows" Id="dead-letters-table" Flush="true" Compact="true" Caption="Dead letters" EmptyIcon="CheckCircle"
+                           EmptyTitle="No dead letters loaded" EmptyMessage="Dead message details could not be read. Refresh to try again.">
+                    <Header>
+                        <th scope="col">Message</th>
+                        <th scope="col">Queue</th>
+                        <th scope="col" class="ts-num">Attempts</th>
+                        <th scope="col">Body</th>
+                        <th scope="col"><span class="sr-only">Actions</span></th>
+                    </Header>
+                    <Row Context="row">
+                        <tr id="@(row.First ? DeadAnchor(row.Queue) : null)" data-dead-id="@row.Message.Id" data-queue="@row.Queue">
+                            <td>
+                                <div class="ts-stack-xs">
+                                    <CopyPill Value="@row.Message.Id" Display="@StorageText.ShortId(row.Message.Id)" Label="message id" />
+                                    <time class="muted tabular-nums" datetime="@row.Message.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(row.Message.EnqueuedAt)</time>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="ts-stack-xs">
+                                    <span class="mono">@row.Queue</span>
+                                    @if (row.Message.Group is { Length: > 0 } group)
+                                    {
+                                        <Badge Text="@($"group {group}")" Mono="true" Title="FIFO group" />
+                                    }
+                                </div>
+                            </td>
+                            <td class="ts-num tabular-nums">@DashboardFormat.Count(row.Message.Attempt)</td>
+                            <td>
+                                <code class="mono ts-msg-body" title="@MessagingText.FullBody(row.Message.Body)">@MessagingText.Body(row.Message.Body)</code>
+                            </td>
+                            <td class="ts-nowrap">
+                                <div class="ts-row-actions">
+                                    <form action="@Model.ActionUrl("queues/replay")" method="post" data-indicator="@Model.Busy("queue-replay", Detail.Name, row.Queue, row.Message.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("queues/replay"))">
+                                        <input type="hidden" name="db" value="@Detail.Name" />
+                                        <input type="hidden" name="queue" value="@row.Queue" />
+                                        <input type="hidden" name="messageId" value="@row.Message.Id" />
+                                        <SubmitButton Busy="@Model.Busy("queue-replay", Detail.Name, row.Queue, row.Message.Id)" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Icon="RefreshCw" BusyLabel="Replaying…">Replay</SubmitButton>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                    </Row>
+                </DataTable>
+            </section>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DatabaseDetail Detail { get; set; } = default!;
+
+    private QueueOverview Overview => Detail.Queues;
+
+    private sealed record DeadRow(string Queue, QueueDeadMessage Message, bool First);
+
+    private IReadOnlyList<DeadRow> DeadRows =>
+        [.. Overview.DeadLetters.SelectMany(static letters => letters.Messages.Select((message, index) => new DeadRow(letters.Queue, message, index == 0)))];
+
+    private string DeadSubtitle
+    {
+        get
+        {
+            var queues = Overview.Queues.Count(static queue => queue.Dead > 0);
+            var hidden = queues - Overview.DeadLetters.Count;
+            return hidden > 0
+                ? $"Messages that ran out of attempts. Showing the first 100 from {MessagingText.MaxDeadQueues} queues; {Plural(hidden, "more queue has", "more queues have")} dead letters. Replay moves a message back to ready."
+                : "Messages that ran out of attempts, up to 100 per queue. Replay moves a message back to ready.";
+        }
+    }
+
+    private string DeadAnchor(string queue) => MessagingText.DomId("dead", Detail.Name, queue);
+
+    private static string Plural(long count, string one, string many) => count == 1 ? $"1 {one}" : $"{DashboardFormat.Count(count)} {many}";
+
+    private static RenderFragment PolicyFields(string prefix, int maxAttempts, int visibilitySeconds) =>
+        @<div class="ts-stack-sm">
+            <FormField Label="Max attempts" For="@($"{prefix}-attempts")" Hint="Deliveries before a message moves to dead letters, from 1 to 100.">
+                <input class="ts-input input tabular-nums" id="@($"{prefix}-attempts")" name="maxAttempts" type="number" min="1" max="100" step="1" required value="@maxAttempts.ToString(CultureInfo.InvariantCulture)" />
+            </FormField>
+            <FormField Label="Visibility timeout (seconds)" For="@($"{prefix}-visibility")" Hint="How long a received message stays hidden before another consumer can take it, from 1 to 3,600.">
+                <input class="ts-input input tabular-nums" id="@($"{prefix}-visibility")" name="visibilitySeconds" type="number" min="1" max="3600" step="1" required value="@visibilitySeconds.ToString(CultureInfo.InvariantCulture)" />
+            </FormField>
+        </div>;
+}

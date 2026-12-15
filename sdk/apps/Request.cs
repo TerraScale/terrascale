@@ -23,6 +23,26 @@ public sealed class Payment
     public string Mode { get; }
 }
 
+public sealed class QueueMessage
+{
+    internal QueueMessage(JsonElement value)
+    {
+        Queue = value.GetProperty("queue").GetString() ?? "";
+        Id = value.GetProperty("id").GetString() ?? "";
+        Body = value.GetProperty("body").GetRawText();
+        Group = value.TryGetProperty("group", out var group) ? group.GetString() : null;
+        Attempt = value.GetProperty("attempt").GetInt32();
+        EnqueuedAt = value.GetProperty("enqueuedAt").GetString() ?? "";
+    }
+
+    public string Queue { get; }
+    public string Id { get; }
+    public string Body { get; }
+    public string? Group { get; }
+    public int Attempt { get; }
+    public string EnqueuedAt { get; }
+}
+
 public sealed class Request
 {
     private readonly Dictionary<string, string> _fields;
@@ -44,6 +64,8 @@ public sealed class Request
         Payment = root.TryGetProperty("payment", out var payment) && payment.ValueKind == JsonValueKind.Object
             ? new Payment(payment) : null;
         Body = root.GetProperty("body").GetString() ?? "";
+        Message = root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object
+            ? new QueueMessage(message) : null;
         HasDatabase = root.TryGetProperty("hasDatabase", out var attached) && attached.GetBoolean();
         Documents = root.TryGetProperty("documents", out var data) && data.ValueKind == JsonValueKind.Object
             ? new Documents(data) : null;
@@ -73,6 +95,7 @@ public sealed class Request
     public string Body { get; }
     public string PaymentMode { get; }
     public Payment? Payment { get; }
+    public QueueMessage? Message { get; }
     public string Partition { get; }
     public bool HasDatabase { get; }
     public IReadOnlyList<Upload>? Uploads { get; }

@@ -427,6 +427,7 @@ internal static class DirectJson
         TransactionOpKind.Update => "Update"u8,
         TransactionOpKind.Upsert => "Upsert"u8,
         TransactionOpKind.Delete => "Delete"u8,
+        TransactionOpKind.Enqueue => "Enqueue"u8,
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unknown transaction op kind."),
     };
 

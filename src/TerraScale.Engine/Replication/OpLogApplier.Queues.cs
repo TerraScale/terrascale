@@ -1,0 +1,35 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace TerraScale.Engine.Replication;
+
+internal static partial class OpLogApplier
+{
+    private static async ValueTask<ApplyRemoteOpOutcome> StageQueueAsync(SqliteConnection conn, SqliteTransaction tx,
+        OpLogEntry entry, string now, WatermarkAccumulator? watermarks, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var delta = JsonSerializer.Deserialize<QueueStore.Delta>(entry.Payload, EngineJson.Options);
+            if (entry.Collection != "ts_queues" || delta is not { Settings: { Version: > 0 }, Changes.Count: <= 250 }
+                || !QueueStore.ValidName(delta.Settings.Name) || delta.Changes.Any(static change => change is null || !Identifiers.IsValidDocumentId(change.Id)))
+            {
+                return Invalid(entry, "Invalid queue operation.");
+            }
+            var store = new QueueStore(conn, tx, delta.Timestamp);
+            store.EnsureSchema();
+            var prior = store.Load(delta.Settings.Name);
+            if (delta.Settings.Version > prior.Version + 1) { return new RemoteOpDeferred(entry.OpId, "Earlier queue operations are missing."); }
+            if (delta.Settings.Version == prior.Version + 1) { store.Apply(delta); }
+            return await RecordAppliedAsync(conn, tx, entry, now, watermarks, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return Invalid(entry, "Malformed queue operation.");
+        }
+        catch (SqliteException ex)
+        {
+            return new StorageFailure(ex.Message);
+        }
+    }
+}

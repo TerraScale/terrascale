@@ -309,6 +309,15 @@ export class Transport {
     return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined;
   }
 
+  async authorization(): Promise<SdkResult<string | null>> {
+    const { token, apiKey, source } = this.#auth;
+    if (token === null && source !== undefined) {
+      const fetched = await source.get();
+      return fetched.ok ? ok(this.#formatAuth(fetched.data)) : fetched;
+    }
+    return ok(this.#formatAuth(token !== null && token !== '' ? token : token === null && apiKey !== null && apiKey !== '' ? apiKey : null));
+  }
+
   setToken(token: string | null): void {
     this.#batcher?.flushAll();
     const previousToken = this.#auth.token;

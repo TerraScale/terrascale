@@ -22,6 +22,7 @@ public static class HostingLimits
     public const int MaxResponseBytes = 512 * 1024;
     public const int MaxReleases = 8;
     public const int MaxApps = 10;
+    public const int MaxQueues = 8;
 }
 
 public sealed record AppKey(string ProjectId, string Name)
@@ -42,10 +43,13 @@ public sealed record HostingError(int Status, string Code, string Message)
 public readonly record struct HostingSuccess;
 public readonly union HostingResult(HostingSuccess, HostingError);
 public sealed record AppDatabase(string Name, string Id, bool ReadOnly);
-public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null);
+public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null,
+    IReadOnlyList<string>? Queues = null);
 public sealed record HostedAppInfo(string ProjectId, string Name, string Url, string Version, DateTimeOffset UpdatedAt, IReadOnlyList<AppRelease> Releases);
 public sealed record HostedAppList(IReadOnlyList<HostedAppInfo> Items);
-public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false);
+public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false,
+    bool CreateOnly = false, IReadOnlyList<string>? Queues = null);
+public sealed record AppQueueMessage(string Queue, string Id, JsonElement Body, string? Group, int Attempt, DateTimeOffset EnqueuedAt);
 public sealed record InvokeAppRequest(string Path, string Body, string? ExpectedVersion = null);
 public sealed record InvokeAppResponse(int Status, string Body, string Format, string Version);
 public sealed record RollbackAppRequest(string? Version = null, string? ExpectedVersion = null);
@@ -69,7 +73,8 @@ public sealed record AppRequest(
     AppDocuments? Documents = null,
     string PaymentMode = "",
     AppPayment? Payment = null,
-    AppFileList? Uploads = null);
+    AppFileList? Uploads = null,
+    AppQueueMessage? Message = null);
 
 public sealed record AppReply(
     AppPage? Page = null,

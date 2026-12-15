@@ -1,3 +1,5 @@
+using NATS.Client.Core;
+using TerraScale.Server.Features.Queues;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Razor;
@@ -45,6 +47,14 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 
 builder.AddTerraScaleHost(config, security);
 builder.AddTerraScaleTelemetry(config, trustedProxies);
+
+if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: > 0 } broker)
+{
+    builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(NatsOpts.Default with { Url = broker, Name = "terrascale" }));
+}
+builder.Services.AddSingleton<QueueAuthority>();
+builder.Services.AddSingleton<QueueService>();
+builder.Services.AddTerraScaleChannels();
 
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)

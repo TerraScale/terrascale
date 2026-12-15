@@ -345,6 +345,8 @@
 <p><code>LiveQueryCache::new(db, options)</code> pools up to <code>max_queries_per_session</code> (default <span class="tabular-nums">16</span>) queries per session. Hold the <code>RetainGuard</code> returned by <code>retain()</code>; after the last guard drops, the query closes after <code>grace</code> (default <span class="tabular-nums">300</span>ms). <code>on_invalidate</code> returns an RAII <code>InvalidateGuard</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
+<p>The SDK source includes <DocsLink Href="/docs/realtime#queues">queues</DocsLink> and <DocsLink Href="/docs/realtime#channels">channels</DocsLink>. For release 0.1.0 use the HTTP and WebSocket examples in those guides. With a client built from source, send the job first and publish a best-effort update after the send succeeds.</p>
+<CodeSnippet Language="Rust" Title="Queue a job and broadcast an update" Code="@MessagingSnippets.Rust" Id="sdk-rust-messaging" />
 <p>For raw change events instead of maintained result sets, subscribe at collection, database or project scope:</p>
 <CodeSnippet Language="Rust" Title="Subscribe to a collection change stream" Code="@SdkRustSnippets.Subscribe" Id="sdk-rust-code-subscribe" />
 <CodeSnippet Language="Rust" Title="Subscribe at database and project scope" Code="@SdkRustSnippets.SubscribeLevels" Id="sdk-rust-code-subscribe-levels" />

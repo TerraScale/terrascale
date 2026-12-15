@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Queues;
 using System.Buffers;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Replication;
@@ -14,7 +15,8 @@ public sealed class DatabaseRegionProxyMiddleware(
     PeerDiscovery discovery,
     PeerAuth peerAuth,
     ReplicationCoordinator coordinator,
-    RegionProxyClient proxyClient)
+    RegionProxyClient proxyClient,
+    QueueAuthority authority)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
 
@@ -69,6 +71,7 @@ public sealed class DatabaseRegionProxyMiddleware(
             var lookup = dbTask.Result;
             if (lookup is DatabaseInfo cachedDb)
             {
+                if (IsQueueRequest(context)) { return RouteQueueAsync(context, projectId, cachedDb, cancellationToken); }
                 if (DatabaseRegions.AllowsRegion(cachedDb.Regions, config.Region))
                 {
                     DatabaseAccess.StashResolvedDatabase(context, cachedDb);
@@ -118,6 +121,12 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
+        if (IsQueueRequest(context))
+        {
+            await RouteQueueAsync(context, projectId, db, cancellationToken);
+            return;
+        }
+
         if (DatabaseRegions.AllowsRegion(db.Regions, config.Region))
         {
             DatabaseAccess.StashResolvedDatabase(context, db);
@@ -126,6 +135,26 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
 
         await ProxyWrongRegionAsync(context, projectId, db, cancellationToken);
+    }
+
+    private static bool IsQueueRequest(HttpContext context) =>
+        ProjectAccessPolicy.For(context).Route.StartsWith("/databases/{database}/queues", StringComparison.Ordinal);
+
+    private async Task RouteQueueAsync(HttpContext context, string projectId, DatabaseInfo db, CancellationToken cancellationToken)
+    {
+        ReadCacheHeaders.ApplyNoStore(context.Response);
+        if (await AuthorizeForWrongRegionAsync(context, projectId, db, cancellationToken) is { } denied)
+        {
+            await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
+            return;
+        }
+        if (await authority.ForwardAsync(context, db, null, cancellationToken) is { } result)
+        {
+            await result.ExecuteAsync(context);
+            return;
+        }
+        DatabaseAccess.StashResolvedDatabase(context, db);
+        await next(context);
     }
 
     private async Task ProxyWrongRegionAsync(

@@ -238,6 +238,7 @@ type call struct {
 	allow         []int
 	idem          bool
 	long          bool
+	grace         time.Duration
 	contain       bool
 	files         bool
 	readToken     bool
@@ -348,6 +349,9 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	}
 	ctl := &reqCtl{parent: ctx, ctx: ctx, attempts: t.resolveAttempts(opts)}
 	timeout := t.resolveTimeout(opts, c.long)
+	if timeout > 0 && c.grace > 0 {
+		timeout += c.grace
+	}
 	if timeout > 0 || c.long {
 		reqCtx, cancel := context.WithCancelCause(ctx)
 		ctl.ctx = reqCtx

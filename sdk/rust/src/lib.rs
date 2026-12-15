@@ -1,6 +1,8 @@
 pub mod auth;
 pub mod auth_features;
 pub mod bookmark;
+pub mod channel_socket;
+pub mod channels;
 mod canonical_query;
 pub mod client;
 pub mod collection;
@@ -23,6 +25,8 @@ pub mod platform;
 mod progress;
 pub mod projects;
 pub mod query;
+pub mod queue;
+pub mod queue_consume;
 mod read_token;
 pub mod realtime;
 mod redact;
@@ -36,6 +40,7 @@ pub mod transaction;
 mod transport;
 mod transport_call;
 mod ulid;
+mod websocket;
 pub mod unset;
 pub mod vector_search;
 pub mod webhook_sig;
@@ -49,6 +54,9 @@ pub use auth_features::{FeatureEvaluation, FeatureGate, FeatureOverride, Feature
 pub use bookmark::{
     BookmarkRef, BookmarkTracker, CausalBookmark, AFFINITY_HEADER, BOOKMARK_HEADER, FAILOVER_HEADER, LIVE_STREAM_HEADER, REGION_HEADER,
 };
+pub use channel_socket::{Channel, ChannelSocket, ChannelSocketOptions, ChannelSocketStatus, DEFAULT_CHANNEL_BUFFER, DEFAULT_CHANNEL_PING_INTERVAL};
+pub use channels::{ChannelEvent, ChannelEventOp, ChannelStats, PresenceMember};
+pub use websocket::MAX_CHANNEL_FRAME_BYTES;
 pub use client::{ClientOptions, TerraScaleClient};
 pub use collection::{Collection, GetOptions, ListOptions, SearchOptions, UpdateOptions, WriteOptions, MAX_BULK_INSERT_DOCUMENTS};
 pub use database::{Database, DownloadedBackup};
@@ -82,6 +90,12 @@ pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
+pub use queue::{
+    DeadMessage, LeaseResult, Queue, QueueConfig, QueueDelivery, QueueMessage, QueueStats, ReceiveOptions, ReplayResult, SendOptions, SentMessage,
+    DEFAULT_QUEUE_VISIBILITY, LEASE_LOST, MAX_QUEUE_ATTEMPTS, MAX_QUEUE_BATCH_MESSAGES, MAX_QUEUE_BODY_BYTES, MAX_QUEUE_RECEIVE_LIMIT,
+    MAX_QUEUE_VISIBILITY, MAX_QUEUE_WAIT, MAX_RESOURCE_NAME_LENGTH,
+};
+pub use queue_consume::{ConsumeErrorHook, ConsumeOptions, RetryDelayHook, DEFAULT_CONSUME_BATCH, DEFAULT_CONSUME_WAIT, HANDLER_FAILED};
 pub use tenancy::Tenancy;
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;

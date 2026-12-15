@@ -1,0 +1,117 @@
+@if (Overview.Error is { NeedsAdminRole: true })
+{
+    <AdminRoleNotice Id="database-realtime" What="Realtime" />
+}
+else
+{
+    <div class="ts-stack ts-db-messaging" id="database-realtime" data-database="@Detail.Name">
+        <MetricSummaryBar Id="database-realtime-metrics" AriaLabel="@($"Realtime totals for {Detail.Name}")">
+            <div class="ts-metric-item" id="realtime-metric-channels">
+                <span class="stat-label ts-stat-label">Recent channels</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Channels.Count)</strong>
+                <span class="stat-sub ts-stat-sub">Published or subscribed</span>
+            </div>
+            <div class="ts-metric-item" id="realtime-metric-subscribers">
+                <span class="stat-label ts-stat-label">Subscribers</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Subscribers)</strong>
+                <span class="stat-sub ts-stat-sub">Open socket subscriptions</span>
+            </div>
+            <div class="ts-metric-item" id="realtime-metric-present">
+                <span class="stat-label ts-stat-label">Present</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Present)</strong>
+                <span class="stat-sub ts-stat-sub">Clients tracking presence</span>
+            </div>
+            <div class="ts-metric-item" id="realtime-metric-published">
+                <span class="stat-label ts-stat-label">Published</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Published)</strong>
+                <span class="stat-sub ts-stat-sub">Events sent on this server</span>
+            </div>
+        </MetricSummaryBar>
+
+        <section class="ts-card card ts-card-flush" aria-labelledby="database-channels-title">
+            <div class="ts-card-header">
+                <h3 class="card-title" id="database-channels-title">Channels</h3>
+                <p class="card-sub">Subscriptions and publishes on this server. Presence also includes members relayed from other regions.</p>
+            </div>
+            <ErrorBanner Error="@Overview.Error" Id="database-channels-error" />
+            <DataTable TItem="ChannelStats" Items="@Overview.Channels" Id="channels-table" Flush="true" Compact="true" Caption="Channels" EmptyIcon="Activity"
+                       EmptyTitle="No recent channels" EmptyMessage="Channels appear after the first publish or subscription. You can still publish a test event below.">
+                <Header>
+                    <th scope="col">Channel</th>
+                    <th scope="col" class="ts-num">Subscribers</th>
+                    <th scope="col" class="ts-num">Present</th>
+                    <th scope="col" class="ts-num">Published</th>
+                    <th scope="col"><span class="sr-only">Actions</span></th>
+                </Header>
+                <Row Context="channel">
+                    <tr data-channel="@channel.Name">
+                        <td><CopyPill Value="@channel.Name" Label="channel name" /></td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Subscribers)</td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Present)</td>
+                        <td class="ts-num tabular-nums">@DashboardFormat.Count(channel.Published)</td>
+                        <td class="ts-nowrap">
+                            <div class="ts-row-actions">
+                                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@UseChannel(channel.Name)">
+                                    @UiIcons.Svg("Send", 14)
+                                    <span>Test publish</span>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+
+        <section class="ts-card card" id="@PublishId" aria-labelledby="database-publish-title">
+            <div class="ts-card-header">
+                <h3 class="card-title" id="database-publish-title">Test publish</h3>
+                <p class="card-sub">Broadcast an event to every subscriber of a channel. Nothing is stored, so clients that are offline miss it.</p>
+            </div>
+            <form class="ts-card-body ts-stack-sm" id="@DatabasesRoutes.FormId(DatabasesRoutes.BroadcastFormId, Model.ProjectId, Detail.Name)"
+                  action="@Model.ActionUrl("channels/broadcast")" method="post"
+                  data-indicator="@Model.Busy("channel-broadcast", Detail.Name)"
+                  data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("channels/broadcast"))">
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <div class="ts-db-publish-grid">
+                    <FormField Label="Channel" For="@ChannelInputId" Hint="Letters, digits, underscores, colons or hyphens.">
+                        <input class="ts-input input mono" id="@ChannelInputId" name="channel" required maxlength="96" pattern="[A-Za-z0-9_:\-]{1,96}"
+                               list="@($"{ChannelInputId}-options")" value="@Overview.Channels.FirstOrDefault()?.Name" placeholder="room:lobby" autocomplete="off" spellcheck="false" />
+                        <datalist id="@($"{ChannelInputId}-options")">
+                            @foreach (var channel in Overview.Channels)
+                            {
+                                <option value="@channel.Name"></option>
+                            }
+                        </datalist>
+                    </FormField>
+                    <FormField Label="Event" For="@($"{PublishId}-event")" Hint="Subscribers receive it as the event name.">
+                        <input class="ts-input input mono" id="@($"{PublishId}-event")" name="event" required maxlength="96" value="test" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                </div>
+                <JsonCodeEditor Name="data" Id="@($"{PublishId}-data")" Label="Payload (JSON)" Rows="6" Value="@DefaultPayload"
+                                Hint="Any JSON value up to 64 KiB." />
+                <div class="ts-row">
+                    <SubmitButton Busy="@Model.Busy("channel-broadcast", Detail.Name)" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Send" BusyLabel="Publishing…">Publish event</SubmitButton>
+                </div>
+            </form>
+        </section>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DatabaseDetail Detail { get; set; } = default!;
+
+    private const string DefaultPayload = "{\n  \"message\": \"Hello from the console\"\n}";
+
+    private ChannelOverview Overview => Detail.Channels;
+
+    private string PublishId => $"database-publish-{Detail.Name}";
+
+    private string ChannelInputId => $"{PublishId}-channel";
+
+    private string UseChannel(string channel) =>
+        $"const i = document.getElementById({DashboardJson.JsString(ChannelInputId)}); if (i) {{ i.value = {DashboardJson.JsString(channel)}; i.closest('section')?.scrollIntoView({{block: 'nearest', behavior: 'smooth'}}); document.getElementById({DashboardJson.JsString($"{PublishId}-event")})?.focus(); }}";
+}

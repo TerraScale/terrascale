@@ -41,6 +41,7 @@ public sealed partial class AppService
             return HostingError.Conflict();
         }
 
+        if (request.Message is { } message && !AppQueues.Consumes(record.Releases[0], message.Queue)) { return QueueUnbound; }
         return await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, ct) switch
         {
             ApplicationOutput output when request.Payment is not null
@@ -56,6 +57,27 @@ public sealed partial class AppService
             HostingError error => error,
         };
     }
+
+    public async ValueTask<HostingResult> DeliverAsync(AppKey key, string version, AppQueueMessage message, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(message);
+        if (!AppQueues.IsName(message.Queue) || !AppOrigins.IsValidVersion(version))
+        {
+            return QueueUnbound;
+        }
+
+        var request = new AppRequest("POST", AppQueues.PathPrefix + message.Queue, "", NoFields, NoFields, "", Message: message);
+        return await ExecuteAsync(key, request, version, ct) switch
+        {
+            AppExecution { Reply.Status: < 400 } => new HostingSuccess(),
+            AppExecution execution => new HostingError(execution.Reply.Status, "queue_message_rejected", "The app did not accept the queue message."),
+            HostingError error => error,
+        };
+    }
+
+    private static readonly HostingError QueueUnbound =
+        new(409, "queue_binding_changed", "The active release no longer consumes this queue.");
 
     private async ValueTask<OutputResult> EvaluateAsync(
         AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, CancellationToken ct)

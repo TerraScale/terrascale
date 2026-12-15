@@ -80,6 +80,7 @@ pub enum TransactionOpKind {
     Update,
     Upsert,
     Delete,
+    Enqueue,
     #[serde(other)]
     Unknown,
 }

@@ -149,6 +149,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 && key.AsSpan().IndexOfAny('/', '\\', '\0') < 0
                 && !key.Contains("..", StringComparison.Ordinal)));
 
+    internal CommitBookmarkSlot? CurrentCommitScope => _currentSlot.Value;
+
     public CommitBookmarkSlot BeginCommitScope()
     {
         var slot = new CommitBookmarkSlot();

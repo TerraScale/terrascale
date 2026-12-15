@@ -9,6 +9,7 @@ import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { livePhase } from "./src/phases/live.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
+import { queuesRealtimePhase } from "./src/phases/queues-realtime.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
@@ -25,6 +26,7 @@ const phases = {
   api_surface: apiSurfacePhase,
   read_cdn: readCdnPhase,
   live: livePhase,
+  queues_realtime: queuesRealtimePhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   tiering_backups: tieringBackupsPhase,

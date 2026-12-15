@@ -17,6 +17,7 @@ internal static class Program
         ts deploy --wasm FILE         Activate a prebuilt component
         ts deploy --create-only       Require a new app name
         ts deploy --database NAME     Grant this release access to a project database
+        ts deploy --queues A,B        Run the app as a worker for queues in that database
         ts invoke /api/PATH           Call an admin function with a body from stdin
         ts list                       List apps for the current project
         ts status [app]               Show the active URL and release history
@@ -30,7 +31,7 @@ internal static class Program
         TS_API_KEY for remote commands. Use --name APP to override terrascale.json.
         Use --version SHA with rollback or --expected-version SHA with deploy or
         rollback. Add --read-only to limit database access to reads. Specify
-        --database for each release. Remote commands support --json for scripts.
+        --database and --queues for each release. Remote commands support --json for scripts.
         Run ts migrate --help for database migration sources, options and examples.
         Run ts schema help for versioned schema templates and rollouts.
         Run ts branch help for schema-only branch databases.
@@ -119,7 +120,7 @@ internal static class Program
                 || (flag == "--no-watch" && command == "dev");
             var valued = (flag == "--port" && command == "dev")
                 || (flag == "--name" && command is "deploy" or "dev" or "build" or "invoke")
-                || (flag is "--wasm" or "--database" && command == "deploy")
+                || (flag is "--wasm" or "--database" or "--queues" && command == "deploy")
                 || (flag == "--version" && command == "rollback")
                 || (flag == "--expected-version" && command is "deploy" or "rollback" or "invoke");
             if (!toggle && (!valued || i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -200,8 +201,13 @@ internal static class Program
         {
             return Error("Use --database NAME with an optional --read-only.");
         }
+        IReadOnlyList<string>? queues = options.GetValueOrDefault("--queues")?.Split(',', StringSplitOptions.TrimEntries);
+        if (queues is not null && (database is null || readOnly || !AppQueues.IsList(AppQueues.Normalize(queues)!)))
+        {
+            return Error($"Use --queues with --database and without --read-only, listing 1 to {HostingLimits.MaxQueues} distinct queue names.");
+        }
         Task<int> RemoteAsync(byte[]? component) =>
-            RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, json, ct);
+            RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, queues, json, ct);
         if (command != "deploy")
         {
             return await RemoteAsync(null);

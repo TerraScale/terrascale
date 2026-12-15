@@ -8,6 +8,7 @@ namespace TerraScale.Engine.Replication;
 
 public static class OpLogKinds
 {
+    public const string Queue = "queue_change";
     public const string CollectionCreate = "col_create";
     public const string CollectionAddField = "col_add_field";
     public const string CollectionAddRelation = "col_add_relation";

@@ -185,9 +185,10 @@
 <p>Tenant provisioning and tenant database access require an admin key or an owner or admin session. The backend must verify personal ownership or organization membership before selecting a database. See <DocsLink Href="/docs/data-model#tenant-databases">tenant databases</DocsLink> for the signup and rollout flow.</p>
 <ApiParameterTable Caption="API key scopes" Headers="@ScopeAllowsHeaders">
     <tr><td><code>read</code></td><td>Every <code>GET</code> and <code>HEAD</code> in the project (except admin areas below), plus <code>query</code>, <code>search</code>, <code>aggregate</code> and realtime <code>events</code></td></tr>
-    <tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, and object upload and delete</td></tr>
-    <tr><td><code>admin</code></td><td>Everything else: databases, collections, fields, indexes, relations, buckets, hydrate and evict, and every backup, webhook and audit log route, including reads</td></tr>
+    <tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, object upload and delete, queue send and settle, and channel broadcasts</td></tr>
+    <tr><td><code>admin</code></td><td>Everything else: databases, collections, fields, indexes, relations, buckets, hydrate and evict, queue configure and replay, and every backup, webhook and audit log route, including reads</td></tr>
 </ApiParameterTable>
+<p>Receiving from a <DocsLink Href="/docs/realtime#queues">queue</DocsLink> and opening a <DocsLink Href="/docs/realtime#channels">channel socket</DocsLink> need both <code>read</code> and <code>write</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="team-members" Text="Team members" />
 <p>Personal Projects are owner-only. Paid team projects each have one owner and no collaborator limit. Each member has one role, and higher roles include the permissions below them. A session below a route's minimum role returns <code>403 insufficient_role</code>. API keys keep their own <a href="#scopes">scopes</a>.</p>

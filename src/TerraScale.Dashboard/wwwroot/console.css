@@ -510,6 +510,10 @@
   .ts-db-ops strong { min-width: 3ch; }
   .ts-db-ops .ts-db-spark { width: 112px; height: 24px; }
   .ts-db-table .ts-num { text-align: right; }
+  .ts-db-messaging .ts-num { text-align: right; }
+  .ts-db-messaging .ts-msg-body { display: block; max-width: 42ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ts-muted); }
+  .ts-db-publish-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ts-s-3); }
+  @media (max-width: 720px) { .ts-db-publish-grid { grid-template-columns: minmax(0, 1fr); } }
   .ts-db-row-open { width: 1%; color: var(--ts-muted); }
   .ts-db-row:hover .ts-db-row-open { color: var(--ts-accent); }
   .ts-db-figure { display: flex; flex-direction: column; gap: 2px; }

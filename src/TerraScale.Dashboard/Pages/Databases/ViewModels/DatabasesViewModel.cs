@@ -251,7 +251,9 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         var db = sdk.Database(projectId, database);
         var backupsTask = db.GetBackupListAsync(cancellationToken);
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, new AnalyticsRange(range), database, cancellationToken);
+        var channelsTask = ChannelsAsync(db, cancellationToken);
         var probe = await DatabaseTiers.ProbeAsync(db, cancellationToken);
+        var queuesTask = probe is DatabaseCold ? Task.FromResult(QueueOverview.Cold) : QueuesAsync(db, cancellationToken);
         var (storage, storageError, cold) = probe switch
         {
             DatabaseBrowsable hot => (hot.Storage, (DashboardError?)null, false),
@@ -287,6 +289,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             Range = range,
             Analytics = analytics,
             AnalyticsError = analyticsError,
+            Queues = await queuesTask,
+            Channels = await channelsTask,
         };
     }
 

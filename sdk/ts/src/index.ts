@@ -270,3 +270,50 @@ export type * from './types-account.js';
 export type * from './projects-team.js';
 export type * from './types-data.js';
 export type * from './types-tenancy.js';
+export { QueueHandle, type QueueExtendOptions, type QueueMessage, type QueueReceiveOptions, type QueueRetryOptions, type QueueSendRequestOptions } from './queue.js';
+export { type QueueConsumeOptions, type QueueConsumeSummary, type QueueDecision, type QueueHandler } from './queue-consume.js';
+export { MAX_QUEUE_BATCH, MAX_QUEUE_BODY_BYTES, MAX_QUEUE_RECEIVE, MAX_QUEUE_WAIT_MS } from './queue-payload.js';
+export { ChannelHandle } from './channel.js';
+export {
+  ChannelSubscription,
+  defaultWebSocketFactory,
+  MAX_CHANNEL_FRAME_BYTES,
+  RealtimeChannels,
+  type ChannelErrorListener,
+  type ChannelEventListener,
+  type ChannelListeners,
+  type ChannelStatus,
+  type PresenceListener,
+  type RealtimeOptions,
+  type RealtimeStatus,
+  type WebSocketEventLike,
+  type WebSocketFactory,
+  type WebSocketInitLike,
+  type WebSocketLike,
+} from './channel-socket.js';
+export type {
+  ChannelBroadcast,
+  ChannelClientFrame,
+  ChannelClientOp,
+  ChannelList,
+  ChannelPublished,
+  ChannelServerFrame,
+  ChannelServerOp,
+  ChannelStats,
+  PresenceMember,
+  QueueBatchMessage,
+  QueueBatchSent,
+  QueueConfiguration,
+  QueueDeadMessage,
+  QueueDeadResponse,
+  QueueDelivery,
+  QueueLeaseRef,
+  QueueList,
+  QueueMutation,
+  QueueReceiveResponse,
+  QueueReplayed,
+  QueueSendOptions,
+  QueueSendPayload,
+  QueueSent,
+  QueueStats,
+} from './types-queues.js';

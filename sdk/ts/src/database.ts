@@ -23,6 +23,10 @@ import {
   type UntypedShape,
 } from './schema.js';
 import { TransactionBuilder } from './transaction.js';
+import { ChannelHandle } from './channel.js';
+import { RealtimeChannels, type RealtimeOptions } from './channel-socket.js';
+import { QueueHandle } from './queue.js';
+import type { ChannelStats, QueueStats } from './types-queues.js';
 import type {
   BackupDeletedResponse,
   BackupInfo,
@@ -74,6 +78,9 @@ export class DatabaseClient {
   readonly #storagePath: RequestPath;
   readonly #backupsPath: RequestPath;
   readonly #transactionsPath: RequestPath;
+  readonly #queuesPath: RequestPath;
+  readonly #channelsPath: RequestPath;
+  #realtime: RealtimeChannels | null = null;
 
   constructor(transport: Transport, projectId: string | undefined, name: string) {
     this.#transport = transport;
@@ -86,6 +93,8 @@ export class DatabaseClient {
     this.#storagePath = appendStatic(basePath, '/storage');
     this.#backupsPath = appendStatic(basePath, '/backups');
     this.#transactionsPath = appendStatic(basePath, '/transactions');
+    this.#queuesPath = appendStatic(basePath, '/queues');
+    this.#channelsPath = appendStatic(basePath, '/channels');
   }
 
   get [sessionRevision](): number {
@@ -277,6 +286,37 @@ export class DatabaseClient {
       json: request,
       options,
     });
+  }
+
+  queue<T = unknown>(name: string): QueueHandle<T> {
+    return new QueueHandle<T>(this.#transport, this.#queuesPath, name);
+  }
+
+  listQueues(options?: RequestOptions): Promise<SdkResult<QueueStats[]>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#queuesPath, options })
+      .then((result) => unwrapItems<QueueStats>(result, 'queues'));
+  }
+
+  channel<T = unknown, P = unknown>(name: string): ChannelHandle<T, P> {
+    return new ChannelHandle<T, P>(this.#transport, this.#channelsPath, name, () => this.#sharedRealtime());
+  }
+
+  listChannels(options?: RequestOptions): Promise<SdkResult<ChannelStats[]>> {
+    return this.#transport
+      .json<unknown>({ method: 'GET', path: this.#channelsPath, options })
+      .then((result) => unwrapItems<ChannelStats>(result, 'channels'));
+  }
+
+  realtime(options?: RealtimeOptions): RealtimeChannels {
+    return new RealtimeChannels(this.#transport, appendStatic(this.#channelsPath, '/socket'), options);
+  }
+
+  #sharedRealtime(): RealtimeChannels {
+    if (this.#realtime === null || this.#realtime.closed) {
+      this.#realtime = this.realtime();
+    }
+    return this.#realtime;
   }
 
   #path(...rest: readonly string[]): RequestPath {

@@ -115,3 +115,22 @@ func (b *TransactionBuilder) push(op TransactionOpKind, collection, id string, d
 	b.ops = append(b.ops, entry)
 	return b
 }
+
+func (b *TransactionBuilder) Enqueue(queue string, body any, opts *SendOptions) *TransactionBuilder {
+	if err := checkResourceName("Queue", queue); err != nil {
+		return b.reject(err)
+	}
+	msg := QueueMessage{Body: body}
+	if opts != nil {
+		msg.SendOptions = *opts
+	}
+	wire, err := encodeQueueMessage(msg)
+	if err != nil {
+		return b.reject(err)
+	}
+	data, err := marshalJSON(wire)
+	if err != nil {
+		return b.reject(err)
+	}
+	return b.push(TxEnqueue, queue, "", json.RawMessage(data))
+}

@@ -3,8 +3,11 @@
     <a href="#watch-a-query">Watch a query</a>
     <a href="#datastar">Update a page</a>
     <a href="#raw-change-streams">Follow every write</a>
+    <a href="#channels">Share presence</a>
+    <a href="#queues">Queue background work</a>
 </nav>
-<p>TerraScale streams data over Server-Sent Events in two ways. Use Live whenever a screen shows query results; use raw change streams when you need every individual write. The quickest start is to call <code>watch</code> on a query builder you already use.</p>
+<p>Use Live to show query results on screen. Start by calling <code>watch</code> on a query builder. For individual writes, follow the raw change stream. Both use Server-Sent Events.</p>
+<p>Use <a href="#channels">channels</a> to reach connected clients and <a href="#queues">queues</a> to hand durable work to background workers.</p>
 
 <div class="ts-metric-bar" aria-label="Realtime limits summary">
     <div class="ts-metric-item">
@@ -336,6 +339,127 @@
     <li>Rust: <DocsLink Href="/docs/sdk-rust#realtime"><code>collection.subscribe()</code>, <code>db.subscribe()</code> and <code>client.subscribe()</code></DocsLink> return <code>SdkResult&lt;ChangeSubscription&lt;T&gt;&gt;</code> readable via <code>next().await</code> or <code>into_stream()</code>.</li>
 </ul>
 
+<DocsHeadingAnchor Level="2" Id="channels" Text="Channels" />
+<p>Channels carry short-lived messages between connected clients: cursors, typing indicators, notifications and who is online. Nothing is stored. A client receives only what is published after its <code>subscribed</code> reply arrives, so subscribe before you publish. When a message must survive a disconnect, write a document or use a <DocsLink Href="#queues">queue</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="3" Id="channel-routes" Text="Channel routes" />
+<p>Use <code>/databases/{database}</code> with API keys or <code>/projects/{projectId}/databases/{database}</code> with sessions. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>. Channel names use 1 to 96 letters, digits, <code>_</code>, <code>:</code> or <code>-</code>.</p>
+<ApiParameterTable Caption="Channel routes" Headers="@MessagingRouteHeaders">
+    <tr><td><code>GET</code></td><td><code>.../channels/socket</code></td><td>WebSocket carrying every channel this client uses</td><td><code>read</code> and <code>write</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>.../channels/{channel}/broadcast</code></td><td><code>{ "event", "data" }</code>, returns <code>{ "published": true }</code></td><td><code>write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>.../channels</code></td><td>Subscriber, presence and publish counts for each channel</td><td><code>read</code></td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="channel-socket" Text="Channel socket" />
+<p>One socket can subscribe to 100 channels by default. Authenticate it with an <code>Authorization</code> header or, from a page on the same origin, with the signed-in user's session cookie. Browsers cannot set headers on a WebSocket, so a browser app served elsewhere should relay through its own backend instead of exposing an API key.</p>
+<CodeSnippet Title="Browser client joining a channel with presence" Language="JavaScript" Code="@MessagingSnippets.ChannelSocket" Id="realtime-code-channel-socket" />
+
+<DocsHeadingAnchor Level="3" Id="channel-wire-format" Text="Channel wire format" />
+<p>Send JSON text frames of at most 64 KiB with an <code>op</code> and a <code>channel</code>.</p>
+<CodeSnippet Title="Channel socket frames" Language="Text" Code="@MessagingSnippets.ChannelFrames" Id="realtime-code-channel-frames" />
+<ApiParameterTable Caption="Frames a client sends" Headers="@FrameHeaders">
+    <tr><td><code>subscribe</code></td><td><code>channel</code></td><td>Start receiving broadcasts and presence. Confirmed by <code>subscribed</code></td></tr>
+    <tr><td><code>unsubscribe</code></td><td><code>channel</code></td><td>Stop receiving. Confirmed by <code>unsubscribed</code></td></tr>
+    <tr><td><code>broadcast</code></td><td><code>channel</code>, <code>event</code>, <code>data</code></td><td>Publish to the channel's current subscribers</td></tr>
+    <tr><td><code>track</code></td><td><code>channel</code>, <code>data</code></td><td>Set or replace this connection's presence data</td></tr>
+    <tr><td><code>untrack</code></td><td><code>channel</code></td><td>Remove this connection's presence entry</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="Frames the server sends" Headers="@FrameHeaders">
+    <tr><td><code>subscribed</code>, <code>unsubscribed</code></td><td><code>channel</code></td><td>The subscription change took effect</td></tr>
+    <tr><td><code>broadcast</code></td><td><code>channel</code>, <code>event</code>, <code>data</code></td><td>A message published over a socket or the HTTP route</td></tr>
+    <tr><td><code>presence</code></td><td><code>channel</code>, <code>data</code></td><td>The full presence list as <code>[{ "id", "data" }]</code>. Replace your copy rather than merging</td></tr>
+    <tr><td><code>error</code></td><td><code>channel</code>, <code>code</code>, <code>message</code></td><td>A frame was rejected. The socket stays open</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="channel-lifecycle" Text="Channel lifecycle" />
+<ol>
+    <li>Open the socket, then send <code>subscribe</code> for each channel.</li>
+    <li>Wait for <code>subscribed</code> before you <code>track</code> or rely on receiving broadcasts.</li>
+    <li>Render <code>broadcast</code> frames as they arrive and replace presence on each <code>presence</code> frame.</li>
+    <li>After a disconnect, reconnect with backoff, subscribe and track again, then reload any state you keep in documents. Broadcasts sent while you were away are not replayed.</li>
+</ol>
+<p>Servers and jobs can publish without a socket:</p>
+<CodeSnippet Title="Broadcast from a backend" Language="Shell" Code="@MessagingSnippets.ChannelBroadcast" Id="realtime-code-channel-broadcast" />
+<CodeSnippet Title="Response: GET .../channels" Language="JSON" Code="@MessagingSnippets.ChannelList" Id="realtime-code-channel-list" />
+<p>Channel counts describe the node that answered the request, so treat them as a diagnostic view rather than a billing or audit total.</p>
+
+<DocsHeadingAnchor Level="2" Id="queues" Text="Queues" />
+<p>Queues hold durable messages for background work. Each message is delivered at least once to a worker that holds a time-limited lease on it. The worker acknowledges it when done or releases it for another attempt. A message that keeps failing moves to the dead-letter list instead of blocking the queue.</p>
+
+<DocsHeadingAnchor Level="3" Id="queue-routes" Text="Queue routes" />
+<p>Routes sit under the same database bases as channels. Queue names follow the channel name rules. Sending to a queue that does not exist creates it with default settings.</p>
+<ApiParameterTable Caption="Queue routes" Headers="@MessagingRouteHeaders">
+    <tr><td><code>POST</code></td><td><code>.../queues/{queue}/send</code></td><td>One message, returns <code>{ "id", "duplicate" }</code></td><td><code>write</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>.../queues/{queue}/batch</code></td><td>1 to 250 messages in a request of at most 2 MiB. Each message counts as an operation and gets a receipt</td><td><code>write</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>.../queues/{queue}/receive</code></td><td>Lease up to 100 messages, waiting up to 30 seconds</td><td><code>read</code> and <code>write</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>.../queues/{queue}/ack</code>, <code>/retry</code>, <code>/extend</code></td><td>Settle or extend a lease</td><td><code>write</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>.../queues</code></td><td>Counts and settings for every queue</td><td><code>read</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>.../queues/{queue}/configure</code></td><td>Change attempts and lease length</td><td><code>admin</code></td></tr>
+    <tr><td><code>GET</code></td><td><code>.../queues/{queue}/dead</code></td><td>The first 100 dead messages</td><td><code>read</code></td></tr>
+    <tr><td><code>POST</code></td><td><code>.../queues/{queue}/replay</code></td><td>Return one dead message to the queue</td><td><code>admin</code></td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="send-messages" Text="Send messages" />
+<CodeSnippet Title="Send a delayed, deduplicated message" Language="Shell" Code="@MessagingSnippets.QueueSend" Id="realtime-code-queue-send" />
+<ApiParameterTable Caption="Send properties" Headers="@PropertyNotesHeaders">
+    <tr><td><code>body</code></td><td>Any JSON value up to 256 KiB</td></tr>
+    <tr><td><code>delayMs</code> or <code>deliverAt</code></td><td>Hold the message until a delay passes or an ISO 8601 UTC time. Use one of them</td></tr>
+    <tr><td><code>deduplicationId</code></td><td>Up to 128 characters. A repeat send with the same id within 24 hours returns the first message's <code>id</code> with <code>"duplicate": true</code> and enqueues nothing</td></tr>
+    <tr><td><code>group</code></td><td>Up to 128 characters. Messages that share a group are delivered in the order they were sent. Messages without a group have no ordering guarantee</td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="POST .../queues/{queue}/batch request and response" Language="JSON" Code="@MessagingSnippets.QueueBatch" Id="realtime-code-queue-batch" />
+<p>To enqueue only if a document write commits, add an <DocsLink Href="/docs/querying#enqueue-in-a-transaction"><code>Enqueue</code> operation to a transaction</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="3" Id="receive-and-settle" Text="Receive and settle" />
+<p><code>receive</code> leases up to <code>limit</code> messages (1 to 100, default 1). With <code>waitMs</code> (up to 30,000) it waits for a message instead of returning an empty list straight away. Each lease lasts the queue's <code>visibilitySeconds</code> unless the request sets its own value from 1 to 3,600.</p>
+<CodeSnippet Title="Long-poll for work" Language="Shell" Code="@MessagingSnippets.QueueReceive" Id="realtime-code-queue-receive" />
+<CodeSnippet Title="Acknowledge, retry later or extend a lease" Language="Text" Code="@MessagingSnippets.QueueSettle" Id="realtime-code-queue-settle" />
+<ApiParameterTable Caption="Settling a delivery" Headers="@SettleHeaders">
+    <tr><td><code>ack</code></td><td><code>id</code>, <code>lease</code></td><td>The work is done. The message is removed</td></tr>
+    <tr><td><code>retry</code></td><td><code>id</code>, <code>lease</code>, optional <code>delayMs</code></td><td>Retry after the specified delay. Without a delay, the server uses exponential backoff with jitter, capped at five minutes</td></tr>
+    <tr><td><code>extend</code></td><td><code>id</code>, <code>lease</code>, optional <code>visibilitySeconds</code></td><td>Keep working. The response carries the new <code>expiresAt</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="A minimal worker loop" Language="JavaScript" Code="@MessagingSnippets.QueueWorker" Id="realtime-code-queue-worker" />
+
+<DocsHeadingAnchor Level="3" Id="queue-lifecycle" Text="Queue lifecycle" />
+<ol>
+    <li>A sent message is <strong>delayed</strong> until its delay passes, then <strong>ready</strong>.</li>
+    <li><code>receive</code> makes it <strong>in flight</strong> and returns a <code>lease</code> that expires at <code>expiresAt</code>. <code>attempt</code> counts deliveries, starting at 1.</li>
+    <li><code>ack</code> removes it. <code>retry</code>, or a lease that expires without being settled, makes it ready again.</li>
+    <li>When a message reaches the queue's <code>maxAttempts</code> without an <code>ack</code>, it becomes <strong>dead</strong>. Fix the cause, then <code>replay</code> it.</li>
+</ol>
+<p>Once a lease expires, another worker can receive the message, and settling with the old lease fails with <code>409 lease_lost</code>. Treat <code>lease_lost</code> as "someone else owns this now": stop the work if you can and do not retry the settle. Because a slow worker can finish after its lease expired, make handlers idempotent, for example by keying side effects on the message <code>id</code>.</p>
+
+<DocsHeadingAnchor Level="3" Id="dead-letters-and-settings" Text="Dead letters and settings" />
+<CodeSnippet Title="Response: GET .../queues" Language="JSON" Code="@MessagingSnippets.QueueStats" Id="realtime-code-queue-stats" />
+<p><code>configure</code> sets <code>maxAttempts</code> (1 to 100, default 5) and <code>visibilitySeconds</code> (1 to 3,600, default 30) and returns the queue's counts.</p>
+<CodeSnippet Title="Inspect and replay a dead message" Language="Shell" Code="@MessagingSnippets.QueueDead" Id="realtime-code-queue-dead" />
+
+<DocsHeadingAnchor Level="3" Id="queue-errors" Text="Queue errors" />
+<ApiParameterTable Caption="Queue error responses" Headers="@ErrorCauseHeaders">
+    <tr><td><code>400</code></td><td><code>validation_error</code></td><td>Bad name, body over 256 KiB, a value out of range or an empty batch</td></tr>
+    <tr><td><code>401</code>, <code>403</code></td><td><code>unauthorized</code>, <code>insufficient_scope</code></td><td>Missing credentials or the key lacks the scope in the route table</td></tr>
+    <tr><td><code>404</code></td><td><code>message_not_found</code></td><td>The message to replay is absent from the dead-letter list</td></tr>
+    <tr><td><code>409</code></td><td><code>lease_lost</code></td><td>The lease expired or the message was already settled</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="messaging-placement" Text="Placement and tradeoffs" />
+<p>Each database has one authoritative node. Queue operations and transactions that enqueue work run there. Channel sockets connect to a node in a selected region and exchange broadcasts through NATS when configured. Other regions hold asynchronous copies of queue data for recovery, but they never lease or deliver messages themselves.</p>
+<ul>
+    <li><strong>Fails closed.</strong> If the owning node is unreachable, queue requests return <code>503 queue_owner_unavailable</code>, so a message cannot be delivered twice by two regions at once. Retry with backoff.</li>
+    <li><strong>Latency follows the owner.</strong> Clients far from the owning region pay the round trip on every queue operation. Choose the database's <DocsLink Href="/docs/architecture">regions</DocsLink> with your workers in mind.</li>
+    <li><strong>Recovery.</strong> Restoring a database also restores queue state at the snapshot time. Workers may see previously completed jobs again.</li>
+    <li><strong>Replication lag.</strong> Copies in other regions trail the owner. If the owner is lost, messages sent or settled just before it may be missing or delivered again once the queue is available. Idempotent handlers and deduplication ids absorb repeats.</li>
+    <li><strong>Channels are best effort.</strong> Broadcasts and presence are not stored or replicated. A standalone server connects local subscribers directly. A multi-node installation needs a shared NATS service for cross-node delivery. Store important data in documents or queues.</li>
+</ul>
+<ApiParameterTable Caption="Choosing a realtime tool" Headers="@ChooseHeaders">
+    <tr><td>Show query results that stay current</td><td><DocsLink Href="#terrascale-live">Live</DocsLink></td><td>Diffs of stored data, resumable</td></tr>
+    <tr><td>Process every committed write</td><td><DocsLink Href="#raw-change-streams">Raw change streams</DocsLink></td><td>Ordered, replayable from a cursor</td></tr>
+    <tr><td>Hand work to background workers</td><td><DocsLink Href="#queues">Queues</DocsLink></td><td>Durable, at least once, leased</td></tr>
+    <tr><td>Share cursors, typing or presence</td><td><DocsLink Href="#channels">Channels</DocsLink></td><td>Not stored, current subscribers only</td></tr>
+</ApiParameterTable>
+<p>The SDK 0.1.0 release has no queue or channel helpers. Use these HTTP routes and the WebSocket directly from any SDK version.</p>
+
 @code {
     private static readonly string[] WatchHeaders = ["SDK", "Start", "Stop"];
     private static readonly string[] CompareHeaders = ["Capability", "TerraScale Live (ts-live/1)", "Raw change streams"];
@@ -354,4 +478,8 @@
     private static readonly string[] CursorHeaders = ["Cursor", "Behaviour"];
     private static readonly string[] FilterHeaders = ["Query", "Effect"];
     private static readonly string[] EndingHeaders = ["Event", "Reason", "What to do"];
+    private static readonly string[] MessagingRouteHeaders = ["Method", "Route", "Purpose", "API key scope"];
+    private static readonly string[] FrameHeaders = ["Frame", "Fields", "Meaning"];
+    private static readonly string[] SettleHeaders = ["Route", "Body", "Effect"];
+    private static readonly string[] ChooseHeaders = ["You need to", "Use", "Delivery"];
 }

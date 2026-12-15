@@ -44,7 +44,7 @@ public static class DocsCatalog
             "realtime",
             "Realtime",
             "Database Engine",
-            "Watch query results from every SDK, stream live query diffs or full snapshots, and follow resumable change feeds over Server-Sent Events.",
+            "Watch query results, stream resumable changes over Server-Sent Events, share presence on WebSocket channels and run durable message queues.",
             typeof(RealtimePage)),
         new(
             "sdk-dotnet",

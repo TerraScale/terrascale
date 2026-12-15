@@ -520,6 +520,7 @@ public static class ServicesExtension
             ArgumentNullException.ThrowIfNull(config);
             var timeProvider = app.Services.GetRequiredService<TimeProvider>();
             app.UseForwardedHeaders();
+            app.UseWebSockets();
             app.UseTerraScaleRequestIdentity(() => FastRequestId.NewString(timeProvider.GetUtcNow().ToUnixTimeMilliseconds()), null);
             app.UseMiddleware<CrashBarrier>();
             app.UseMiddleware<ShutdownDrainMiddleware>();

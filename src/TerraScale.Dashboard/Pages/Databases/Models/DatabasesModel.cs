@@ -21,6 +21,10 @@ public sealed record DatabaseDetail(
 
     public DashboardError? AnalyticsError { get; init; }
 
+    public QueueOverview Queues { get; init; } = QueueOverview.Cold;
+
+    public ChannelOverview Channels { get; init; } = ChannelOverview.Cold;
+
     public bool Browsable => !Cold && CollectionsError is null;
 
     public string? EvictHint => Storage switch

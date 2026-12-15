@@ -426,6 +426,8 @@
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
+<p>The SDK source includes <DocsLink Href="/docs/realtime#queues">queues</DocsLink> and <DocsLink Href="/docs/realtime#channels">channels</DocsLink>. For release 0.1.0 use the HTTP and WebSocket examples in those guides. With a client built from source, send the job first and publish a best-effort update after the send succeeds.</p>
+<CodeSnippet Language="C#" Title="Queue a job and broadcast an update" Code="@MessagingSnippets.Dotnet" Id="sdk-dotnet-messaging" />
 <p><code>SubscribeAsync</code> opens a Server-Sent Events stream returning <code>CollectionSubscription&lt;T&gt;</code>. <code>ReadAllAsync</code> yields typed change events and resumes automatically with <code>Last-Event-ID</code>:</p>
 <CodeSnippet Language="C#" Title="Subscribe to collection change events" Code="@SdkDotnetSnippets.S39" Id="sdk-dotnet-code-39" />
 <ApiParameterTable Caption="SubscribeOptions properties" Headers="@SubscribeOptionHeaders">

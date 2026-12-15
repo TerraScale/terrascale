@@ -10,6 +10,9 @@ import type {
   InferUpdateInput,
 } from './schema.js';
 import type { TransactionOperation, TransactionRequest, TransactionResponse } from './types.js';
+import type { QueueHandle } from './queue.js';
+import { toSendPayload } from './queue-payload.js';
+import type { QueueSendOptions } from './types-queues.js';
 
 export type TransactionExecutor = (
   request: TransactionRequest,
@@ -92,6 +95,14 @@ export class TransactionBuilder {
 
   delete(collection: CollectionTarget, id: string): this {
     return this.#push('delete', collection, id, undefined);
+  }
+
+  enqueue<T>(queue: string | QueueHandle<T>, body: T, options?: QueueSendOptions): this {
+    const payload = toSendPayload(body, options);
+    if (!payload.ok) {
+      return this.#reject(payload.error);
+    }
+    return this.#push('enqueue', typeof queue === 'string' ? queue : queue.name, undefined, payload.data);
   }
 
   toRequest(): TransactionRequest {

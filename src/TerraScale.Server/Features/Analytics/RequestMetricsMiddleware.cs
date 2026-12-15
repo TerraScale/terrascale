@@ -366,6 +366,8 @@ internal static class MetricsRoute
     private static bool IsBatchWrite(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource) =>
         resource.Length >= 3 && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
         && (path[resource[2]].Equals("transactions", StringComparison.OrdinalIgnoreCase)
+            || (resource.Length == 5 && path[resource[2]].Equals("queues", StringComparison.OrdinalIgnoreCase)
+                && path[resource[4]].Equals("batch", StringComparison.OrdinalIgnoreCase))
             || (resource.Length >= 6 && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)
                 && path[resource[4]].Equals("bulk", StringComparison.OrdinalIgnoreCase)));
 
@@ -437,6 +439,7 @@ public static class EndpointGroups
     public const string Collections = "collections";
     public const string Databases = "databases";
     public const string Files = "files";
+    public const string Queues = "queues";
     public const string Realtime = "realtime";
     public const string Backups = "backups";
     public const string Webhooks = "webhooks";
@@ -447,7 +450,7 @@ public static class EndpointGroups
     public const string Other = "other";
 
     public static bool IsBillable(string group) =>
-        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime;
+        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime or Queues;
 
     public static string ClassifySection(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {
@@ -489,6 +492,8 @@ public static class EndpointGroups
         }
 
         return Match(sub, "transactions", "transactions", Transactions)
+            ?? Match(sub, "queues", "queues", Queues)
+            ?? Match(sub, "channels", "channels", Realtime)
             ?? Match(sub, "backups", "backups", Backups)
             ?? Match(sub, "storage", "evict", Storage)
             ?? Match(sub, "hydrate", "hydrate", Storage)

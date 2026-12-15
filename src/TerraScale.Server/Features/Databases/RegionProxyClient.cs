@@ -12,7 +12,7 @@ public readonly record struct RegionProxyTransportFailed(string Reason);
 
 public readonly union RegionProxyOutcome(RegionProxied, RegionProxyTransportFailed);
 
-public sealed class RegionProxyClient : IDisposable
+public sealed partial class RegionProxyClient : IDisposable
 {
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -100,6 +100,11 @@ public sealed class RegionProxyClient : IDisposable
         var targetUri = new Uri(
             $"{peer.Url}{context.Request.PathBase.ToUriComponent()}{context.Request.Path.ToUriComponent()}{context.Request.QueryString.ToUriComponent()}",
             UriKind.Absolute);
+
+        if (context.WebSockets.IsWebSocketRequest && ProjectAccessPolicy.For(context).Route == "/databases/{database}/channels/socket")
+        {
+            return await ForwardSocketAsync(context, targetUri, regions, cancellationToken);
+        }
 
         using var upstreamRequest = new HttpRequestMessage(new HttpMethod(context.Request.Method), targetUri);
         if (HasRequestBody(context.Request))

@@ -122,6 +122,10 @@
 <p>Open <strong>Apps</strong> in your project to check whether you can deploy. If hosting is unavailable, you can still preview your app with <code>ts dev</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="deploy" Text="Build and deploy" />
+<DocsHeadingAnchor Level="3" Id="queue-workers" Text="Run a queue worker" />
+<p>Run <code>ts deploy --database club --queues emails,reminders</code> to bind up to eight <DocsLink Href="/docs/realtime#queues">queues</DocsLink> to a release with a writable database. The active release receives an internal POST at <code>/_queues/{queue}</code>. Check <code>Request.Message</code> before handling a web request. It contains the queue, message ID, JSON body, group, attempt number and enqueue time.</p>
+<p>The worker acknowledges a delivery after a response below 400 and a successful commit. Failures retry with backoff. Use the message ID to avoid repeating a side effect after a lease expires. Rolling back restores that release’s queue bindings.</p>
+
 <DocsHeadingAnchor Level="3" Id="deploy-preview" Text="Fast preview deploys" />
 <p>For the fastest repeat deployment, run <code>ts deploy --preview</code> from the app directory. Each successful <code>ts dev</code> activation saves <code>bin/preview/app.wasm</code>, and this command uploads that exact component without recompiling. If the newest edit failed to build, the previous working preview stays in place. Include <code>--database</code> and its access level when the app needs project data.</p>
 

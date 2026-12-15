@@ -22,6 +22,7 @@ public static class ProjectAccessPolicy
     private const string Delete = "DELETE";
     private const string Database = "/databases/{database}";
     private const string Collection = Database + "/collections/{collection}";
+    private const string QueueRoute = Database + "/queues/{queue}";
     private const string Backups = Database + "/backups";
     private const string Webhook = "/webhooks/{webhookId}";
     private const string Bucket = "/buckets/{bucket}";
@@ -114,6 +115,19 @@ public static class ProjectAccessPolicy
         new(Post, "/databases", Member, AdminKey),
         new(Get, Database, Viewer, ReadKey),
         new(Delete, Database, Admin, AdminKey),
+        new(Get, Database + "/queues", Viewer, ReadKey),
+        new(Post, QueueRoute + "/configure", Admin, AdminKey),
+        new(Post, QueueRoute + "/send", Member, WriteKey),
+        new(Post, QueueRoute + "/batch", Member, WriteKey),
+        new(Post, QueueRoute + "/receive", Member, ReadKey | WriteKey),
+        new(Post, QueueRoute + "/ack", Member, WriteKey),
+        new(Post, QueueRoute + "/retry", Member, WriteKey),
+        new(Post, QueueRoute + "/extend", Member, WriteKey),
+        new(Get, QueueRoute + "/dead", Viewer, ReadKey),
+        new(Post, QueueRoute + "/replay", Admin, AdminKey),
+        new(Get, Database + "/channels", Viewer, ReadKey),
+        new(Get, Database + "/channels/socket", Member, ReadKey | WriteKey),
+        new(Post, Database + "/channels/{channel}/broadcast", Member, WriteKey),
         new(Post, Database + "/transactions", Member, WriteKey),
         new(Post, Database + "/live", Viewer, ReadKey),
         new(Get, Database + "/live", Viewer, ReadKey),
