@@ -235,6 +235,56 @@
     flex-wrap: wrap;
   }
 
+  .ts-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--ts-s-2) var(--ts-s-3);
+    container-type: inline-size;
+  }
+
+  .ts-card-actions-nav,
+  .ts-card-actions-manage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ts-s-2);
+    min-width: 0;
+  }
+
+  .ts-card-actions-manage {
+    margin-inline-start: auto;
+    justify-content: flex-end;
+  }
+
+  @container (max-width: 40rem) {
+    .ts-card-actions-nav {
+      display: grid;
+      grid-template-columns: repeat(2, max-content);
+    }
+
+    .ts-card-actions-manage {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+
+  @container (max-width: 24rem) {
+    .ts-card-actions-nav,
+    .ts-card-actions-manage {
+      display: flex;
+      flex-direction: row;
+      flex: 1 1 100%;
+    }
+
+    .ts-card-actions-nav > *,
+    .ts-card-actions-manage > * {
+      flex: 1 1 auto;
+      justify-content: center;
+    }
+  }
+
   .ts-split {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

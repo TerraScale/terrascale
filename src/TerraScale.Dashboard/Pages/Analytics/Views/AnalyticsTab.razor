@@ -1,4 +1,4 @@
-<div class="ts-page-standard stack-lg" data-tab="metrics" data-range="@Model.Range">
+<div class="ts-page-standard stack-lg" data-tab="metrics" data-range="@Model.Range" data-refine-scope>
     <SectionHeader Title="Metrics" Description="@Subtitle" Level="2">
         <Actions>
             @if (Model.Choices.Items.Count > 0 || Model.Database is not null || Model.Choices.IsSearch || !Model.Choices.IsFirstPage)
@@ -21,7 +21,7 @@
                        aria-current="@(range == Model.Range ? "page" : null)"
                        data-range-option="@range"
                        href="@Model.RangeUrl(range)"
-                       data-on:click="@DashboardNav.Page">@range</a>
+                       data-on:click="@DashboardNav.Refine">@range</a>
                 }
             </RangeSegmentedControl>
         </Actions>
@@ -163,7 +163,7 @@
                                 <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
                                    href="@Model.SortUrl(item.Value)"
                                    aria-current="@(active ? "true" : null)"
-                                   data-on:click="@DashboardNav.Page">@item.Label</a>
+                                   data-on:click="@DashboardNav.Refine">@item.Label</a>
                             }
                         </RangeSegmentedControl>
                     </Actions>

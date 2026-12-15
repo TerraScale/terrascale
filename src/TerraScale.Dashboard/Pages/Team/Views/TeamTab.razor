@@ -1,5 +1,5 @@
 @inject DashboardOptions Options
-<div class="ts-page-readable ts-stack-lg stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole">
+<div class="ts-page-readable ts-stack-lg stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole" data-signals="@SectionSignals">
     <SectionHeader Id="team-header" Level="2" Eyebrow="Project access" Title="@HeaderTitle" Description="@HeaderDescription">
         <Actions>
             <CopyPill Value="@Model.ProjectId" Label="project ID" />
@@ -90,14 +90,18 @@
     </MetricSummaryBar>
 
     <SubTabBar Id="team-sections" AriaLabel="Team sections">
-        <a class="@(Section is null or "team" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}#team-members")">Members</a>
+        <a class="@SubtabClass("team")" href="@SectionUrl("team")" aria-current="@SubtabCurrent("team")" data-class:is-active="@SectionActive("team")" data-attr:aria-current="@SectionCurrent("team")" data-on:click="@SectionClick("team")">Members</a>
         @if (Model.CanManage)
         {
-            @if (!IsPlatform)
+            @if (!IsPlatform && !Model.IsPersonal)
             {
-                <a class="@(Section == "invites" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites")">Invites</a>
+                <a class="@SubtabClass("invites")" href="@SectionUrl("invites")" aria-current="@SubtabCurrent("invites")" data-class:is-active="@SectionActive("invites")" data-attr:aria-current="@SectionCurrent("invites")" data-on:click="@SectionClick("invites")">Invites</a>
             }
-            <a class="@(Section == "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=audit#team-audit")">Audit log</a>
+            else if (!IsPlatform)
+            {
+                <span class="ts-subtab" role="link" tabindex="0" aria-disabled="true" aria-describedby="team-personal-notice" title="Personal Projects are owner-only. Create a team project on a paid plan to invite members.">@UiIcons.Svg("Lock", 13)<span>Invites</span></span>
+            }
+            <a class="@SubtabClass("audit")" href="@SectionUrl("audit")" aria-current="@SubtabCurrent("audit")" data-class:is-active="@SectionActive("audit")" data-attr:aria-current="@SectionCurrent("audit")" data-on:click="@SectionClick("audit")">Audit log</a>
         }
     </SubTabBar>
 
@@ -379,7 +383,36 @@
     [Parameter]
     public string? Section { get; set; }
 
+    private const string SectionSignal = "_teamSection";
+
     private bool IsPlatform => Model.ProjectId == Options.PlatformProjectId;
+
+    private string ActiveSection => Section switch
+    {
+        "audit" when Model.CanManage => "audit",
+        "invites" when Model.CanManage && !Model.IsPersonal && !IsPlatform => "invites",
+        _ => "team",
+    };
+
+    private string SectionSignals => $"{{{SectionSignal}: {DashboardJson.JsString(ActiveSection)}}}";
+
+    private string SectionUrl(string section) => section switch
+    {
+        "invites" => $"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites",
+        "audit" => $"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=audit#team-audit",
+        _ => $"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}#team-members",
+    };
+
+    private string SubtabClass(string section) => section == ActiveSection ? "ts-subtab is-active" : "ts-subtab";
+
+    private string? SubtabCurrent(string section) => section == ActiveSection ? "page" : null;
+
+    private static string SectionActive(string section) => $"${SectionSignal} === {DashboardJson.JsString(section)}";
+
+    private static string SectionCurrent(string section) => $"${SectionSignal} === {DashboardJson.JsString(section)} ? 'page' : false";
+
+    private static string SectionClick(string section) =>
+        $"{DashboardNav.PlainClick} && (evt.preventDefault(), ${SectionSignal} = {DashboardJson.JsString(section)}, history.pushState(history.state, '', el.href), document.getElementById(el.hash.slice(1))?.scrollIntoView({{block: 'start'}}))";
 
     private string HeaderTitle => Model.ProjectName.Length > 0 ? $"{Model.ProjectName} team" : "Team & access";
 

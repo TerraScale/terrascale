@@ -30,19 +30,37 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<MeterTotalOutcome> ProTotalAsync(AccountBilling account, string period, CancellationToken ct)
+    private async ValueTask<MeterTotalOutcome> ProTotalAsync(AccountBilling account, DateTimeOffset month, CancellationToken ct)
     {
         var user = account.Subscription.UserId;
-        return await ReadBudgetAsync(user, period, account.Effective, account.Subscription, ct, settlement: true) switch
+        var period = PeriodFor(month);
+        var stored = await ProStorageHoursAsync(account.Subscription.StripeSubscriptionId!, period, ct);
+        if (stored is not StorageHours byteHours)
         {
-            BudgetState { Cap: > 0 } budget => await SumAccountRequestsAsync(user, period, ct) switch
+            return stored is BillingStorageError storageError ? storageError : new BillingStorageError("Storage meter unavailable.");
+        }
+
+        var budget = await ReadBudgetAsync(user, period, account.Effective, account.Subscription, ct, settlement: true);
+        if (budget is not BudgetState state)
+        {
+            return budget is BillingStorageError budgetError ? budgetError : new BillingStorageError("Operation budget unavailable.");
+        }
+
+        var extra = 0L;
+        var exact = StorageExactCents(byteHours.RatedByteHours, month);
+        if (state.Cap > 0)
+        {
+            var counted = await SumAccountRequestsAsync(user, period, ct);
+            if (counted is not long requests)
             {
-                long requests => new MeterTotal(budget.Estimate(requests)!.ExtraRequests, 0, budget.Charge(requests)),
-                BillingStorageError error => error,
-            },
-            BudgetState => default(MeterTotal),
-            BillingStorageError error => error,
-        };
+                return counted is BillingStorageError countError ? countError : new BillingStorageError("Operation count unavailable.");
+            }
+
+            extra = state.Excess(requests);
+            exact += state.Exact(requests);
+        }
+
+        return new MeterTotal(extra, byteHours.ByteHours, (long)decimal.Round(exact, 0, MidpointRounding.AwayFromZero));
     }
 
     private async ValueTask ReviewDepartingUsageAsync(AccountBilling previous, AccountBilling next, CancellationToken ct)
@@ -82,7 +100,7 @@ public sealed partial class BillingStore
         }
 
         var totals = sub.PlanSlug == "pro"
-            ? await ProTotalAsync(account, period, ct)
+            ? await ProTotalAsync(account, month, ct)
             : await EnterpriseTotalAsync(sub.StripeSubscriptionId!, month, ct);
         if (review && totals is MeterTotal { Cents: > 0 })
         {
@@ -135,6 +153,12 @@ public sealed partial class BillingStore
             }
             candidates.UnionWith(budgets.Select(static doc => OptionalString(doc.Data, "user_id")).OfType<string>());
         }
+        var storageGrants = await ListAllDocsAsync(StorageBudgets, Eq("plan_slug", "pro"), ["user_id"], ct);
+        if (storageGrants is not IReadOnlyList<StoredDocument> grants)
+        {
+            return new BillingStorageError("Unable to scan Pro storage authorizations.");
+        }
+        candidates.UnionWith(grants.Select(static doc => OptionalString(doc.Data, "user_id")).OfType<string>());
         var failures = 0;
         foreach (var user in candidates)
         {
@@ -148,6 +172,10 @@ public sealed partial class BillingStore
                 continue;
             }
             if (account.Subscription.PlanSlug == "enterprise" && await SampleStorageAsync(account.Subscription, now, primary, ct) is not null)
+            {
+                failures++;
+            }
+            if (primary && account.Subscription is { PlanSlug: "pro", Status: ActiveStatus } && await SampleProStorageAsync(account, now, ct) is not null)
             {
                 failures++;
             }

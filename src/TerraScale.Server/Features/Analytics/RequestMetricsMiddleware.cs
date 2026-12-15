@@ -77,6 +77,11 @@ public sealed class RequestMetricsMiddleware(
             rejectedStatus = rejected.StatusCode;
             throw;
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            rejectedStatus = StatusCodes.Status499ClientClosedRequest;
+            throw;
+        }
         finally
         {
             var bytesOut = countingFeature?.BytesWritten ?? 0;

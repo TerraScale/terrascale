@@ -9,7 +9,7 @@ use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, ItemsEnvelop
 use crate::models_account::{
     AccountUsage, BillingPlan, BillingPortalSession, BillingSubscription, CheckoutSession, CreatedOAuthClientResponse,
     DiscoveryResponse, HealthResponse, JsonWebKeySet, MetricsSummary, OAuthClientInfo, OAuthRevokeResponse,
-    OAuthTokenResponse, OidcUserInfo, OpenIdConfiguration, ProjectAnalytics, ProjectUsage, RegionPeer, RequestBudget, SetRequestBudget,
+    OAuthTokenResponse, OidcUserInfo, OpenIdConfiguration, ProjectAnalytics, ProjectUsage, RegionPeer, RequestBudget, SetRequestBudget, SetStorageBudget, StorageBudget,
 };
 use crate::pagination::PageOptions;
 use crate::path::{form_body, path_of, scoped_path};
@@ -48,6 +48,10 @@ impl Billing {
 
     pub async fn set_request_budget(&self, input: &SetRequestBudget, options: Option<&RequestOptions>) -> SdkResult<RequestBudget> {
         self.transport.json(Call::post(String::from("/billing/request-budget"), options).json(input)?).await
+    }
+
+    pub async fn set_storage_budget(&self, input: &SetStorageBudget, options: Option<&RequestOptions>) -> SdkResult<StorageBudget> {
+        self.transport.json(Call::post(String::from("/billing/storage-budget"), options).json(input)?).await
     }
 
     pub async fn account_usage(&self, options: Option<&RequestOptions>) -> SdkResult<AccountUsage> {

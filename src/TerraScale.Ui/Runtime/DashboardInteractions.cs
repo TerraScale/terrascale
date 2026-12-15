@@ -9,28 +9,55 @@ public static class DashboardNav
 
     public const string Controller = "(window.__tsNav && window.__tsNav.abort(), window.__tsNav = new AbortController())";
 
+    private static readonly string StartLoading = $"${DashboardTabs.LoadingSignal} = true, ${DashboardTabs.RefineSignal} = false, window.__tsRefocus = null";
+
+    private static readonly string StartRefining = $"${DashboardTabs.LoadingSignal} = true, ${DashboardTabs.RefineSignal} = true";
+
+    private static readonly string AlreadyShown =
+        $"!${DashboardTabs.FailedSignal} && (el.href === location.href || !${DashboardTabs.LoadingSignal} && el.classList.contains('is-active'))";
+
+    private const string SelectOption =
+        "(() => { const group = el.closest('[role=group]'); window.__tsRefocus = { href: el.getAttribute('href'), group: group?.getAttribute('aria-label') ?? null, text: el.textContent.trim() }; "
+        + "if (!group) return; const current = group.querySelector('[aria-current]')?.getAttribute('aria-current') || 'page'; "
+        + "group.querySelectorAll('.ts-segmented-item').forEach(item => { const on = item === el; item.classList.toggle('is-active', on); on ? item.setAttribute('aria-current', current) : item.removeAttribute('aria-current'); }); })()";
+
+    public const string RestoreFocus =
+        "(() => { const want = window.__tsRefocus; window.__tsRefocus = null; const active = document.activeElement; "
+        + "if (!want || active && active !== document.body && active.isConnected) return; "
+        + "const links = [...el.querySelectorAll('a.ts-segmented-item[href]')]; "
+        + "(links.find(a => a.getAttribute('href') === want.href) || links.find(a => a.closest('[role=group]')?.getAttribute('aria-label') === want.group && a.textContent.trim() === want.text))?.focus({ preventScroll: true }); })()";
+
     public static readonly string Page =
-        $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.NavSignal} = false, ${DashboardTabs.LoadingSignal} = true, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')")})";
+        $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.NavSignal} = false, {StartLoading}, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')")})";
+
+    public static readonly string Refine =
+        $"{PlainClick} && (evt.preventDefault(), {AlreadyShown} || ({StartRefining}, {SelectOption}, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')")}))";
 
     public static readonly string SelectedPage =
-        $"const target = el.selectedOptions[0].dataset.url; ${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', target); {NavigateTo("target")}";
+        $"const target = el.selectedOptions[0].dataset.url; {StartLoading}; history.pushState(null, '', target); {NavigateTo("target")}";
 
     public static readonly string PopState =
-        $"location.pathname.startsWith('/app') && (${DashboardTabs.LoadingSignal} = true, {NavigateTo("location.pathname + location.search")})";
+        $"location.pathname.startsWith('/app') && ({StartLoading}, {NavigateTo("location.pathname + location.search")})";
 
     public static readonly string ProjectChange =
         $"const target = '/app/' + ${DashboardTabs.TabSignal} + '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent(el.value); el.value = ${DashboardTabs.ProjectSignal}; "
-        + $"${DashboardTabs.NavSignal} = false; ${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', target); {NavigateTo("target")}";
-    public static string InTab(string fragmentUrl)
+        + $"${DashboardTabs.NavSignal} = false; {StartLoading}; history.pushState(null, '', target); {NavigateTo("target")}";
+
+    public static readonly string Inert = $"${DashboardTabs.LoadingSignal} && !${DashboardTabs.RefineSignal}";
+
+    public static string InTab(string fragmentUrl, bool refine = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentUrl);
-        return $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.LoadingSignal} = true, history.pushState(null, '', el.href), @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}, retryMaxCount: 2}}))";
+        var fetch = $"history.pushState(null, '', el.href), @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}, retryMaxCount: 2}})";
+        return refine
+            ? $"{PlainClick} && (evt.preventDefault(), {AlreadyShown} || ({StartRefining}, {SelectOption}, {fetch}))"
+            : $"{PlainClick} && (evt.preventDefault(), {StartLoading}, {fetch})";
     }
 
     public static string InTabForm(string fragmentRoute, string hash = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentRoute);
-        return $"${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', el.getAttribute('action') + '?' + new URLSearchParams(new FormData(el)) + {DashboardJson.JsString(hash)}); "
+        return $"{StartLoading}; history.pushState(null, '', el.getAttribute('action') + '?' + new URLSearchParams(new FormData(el)) + {DashboardJson.JsString(hash)}); "
             + $"@get({DashboardJson.JsString(fragmentRoute)}, {{contentType: 'form', requestCancellation: {Controller}, retryMaxCount: 2}})";
     }
 

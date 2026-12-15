@@ -350,6 +350,9 @@ pub struct BillingPlan {
     pub per_million_requests_cents: Option<i64>,
     #[serde(rename = "perGiBMonthCents")]
     pub per_gib_month_cents: Option<i64>,
+    #[serde(rename = "perExtraGiBMonthCents")]
+    pub per_extra_gib_month_cents: Option<i64>,
+    pub max_authorized_storage_bytes: Option<i64>,
     pub free_read_cdn: Option<FreeReadCdnPolicy>,
     pub id: String,
     pub slug: String,
@@ -437,9 +440,39 @@ pub struct SetRequestBudget {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct StorageBudget {
+    #[serde(rename = "rateCentsPerGiBMonth")]
+    pub rate_cents_per_gib_month: i64,
+    #[serde(rename = "extraGiB")]
+    pub extra_gib: i64,
+    #[serde(rename = "minExtraGiB")]
+    pub min_extra_gib: i64,
+    #[serde(rename = "maxExtraGiB")]
+    pub max_extra_gib: i64,
+    pub included_bytes: i64,
+    pub storage_limit_bytes: i64,
+    pub billable_bytes: i64,
+    pub billed_byte_hours: i64,
+    pub estimated_extra_cents: i64,
+    pub max_monthly_cents: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetStorageBudget {
+    pub plan_slug: String,
+    #[serde(rename = "rateCentsPerGiBMonth")]
+    pub rate_cents_per_gib_month: i64,
+    #[serde(rename = "extraGiB")]
+    pub extra_gib: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AccountUsage {
     pub estimated_monthly_cost_cents: Option<i64>,
     pub request_budget: Option<RequestBudget>,
+    pub storage_budget: Option<StorageBudget>,
     pub request_alert_percent: Option<i64>,
     pub user_id: String,
     pub period: String,

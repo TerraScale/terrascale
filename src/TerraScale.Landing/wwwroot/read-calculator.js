@@ -16,7 +16,7 @@
   const ranges=Array.from(root.querySelectorAll('.pl-range'))
   const seg=root.querySelector('.pl-seg'),pill=seg.querySelector('i'),picks=Array.from(seg.querySelectorAll('button'))
   const num=v=>v===undefined||v===''?undefined:Number(v)
-  const PLANS=picks.map(b=>({value:b.dataset.pick,text:b.textContent.trim(),base:num(b.dataset.base),bytes:num(b.dataset.bytes),included:num(b.dataset.included),rate:num(b.dataset.rate),storage:num(b.dataset.storage)}))
+  const PLANS=picks.map(b=>({value:b.dataset.pick,text:b.textContent.trim(),base:num(b.dataset.base),bytes:num(b.dataset.bytes),included:num(b.dataset.included),rate:num(b.dataset.rate),storage:num(b.dataset.storage),extra:num(b.dataset.extra),max:num(b.dataset.max)}))
   const out=k=>root.querySelector('[data-result="'+k+'"]')
   const tiers=Array.from(section.querySelectorAll('.pl-tier'))
   const switcher=root.querySelector('.pl-switch')
@@ -47,16 +47,20 @@
     el.textContent=text
   }
   function quote(plan,requests,storage){
-    const {base,bytes,included,rate,storage:storageRate}=plan
+    const {base,bytes,included,rate,storage:storageRate,extra:extraRate,max}=plan
     const enterprise=plan.value==='enterprise'
     const extra=enterprise?requests:Math.max(0,requests-Number(included))
-    if(Number(bytes)>=0&&storage*GIB>Number(bytes)){
-      const limit=grouped.format(Number(bytes)/GIB)+' GiB'
-      const error=enterprise
-        ?'Storage exceeds Enterprise’s '+limit+' limit. Contact sales for a custom quote.'
-        :plan.value==='pro'
-          ?'Storage exceeds Pro’s '+limit+' limit. The operation cap cannot buy storage; reduce storage or choose Enterprise.'
-          :'Storage exceeds this plan’s '+limit+' limit. Reduce storage or choose a larger plan.'
+    const gib=b=>grouped.format(Number(b)/GIB)+' GiB'
+    const storageHundredths=Math.round(storage*100)
+    const includedHundredths=Math.round(Number(bytes)/GIB*100)
+    const extraHundredths=extraRate&&Number(bytes)>=0?Math.max(0,storageHundredths-includedHundredths):0
+    const extendable=!!extraRate&&!!max
+    if(Number(bytes)>=0&&storage*GIB>(extendable?Number(max):Number(bytes))){
+      const error=extendable
+        ?'Storage exceeds '+plan.text+'’s '+gib(max)+' total limit, including opt-in extra storage. Contact sales about Enterprise.'
+        :enterprise
+          ?'Storage exceeds Enterprise’s '+gib(bytes)+' limit. Contact sales for a custom quote.'
+          :'Storage exceeds this plan’s '+gib(bytes)+' limit. Reduce storage or choose a larger plan.'
       return {plan,short:'Over limit',error}
     }
     if(extra&&!enterprise&&plan.value!=='pro'){
@@ -66,16 +70,18 @@
       return {plan,short:'—',error:'Usage rates unavailable. Check plan pricing before estimating.'}
     }
     const requestMicrocents=extra*Number(rate||0)
-    const storageMicrocents=Math.round(storage*100)*Number(storageRate||0)*10000
+    const storageMicrocents=enterprise?storageHundredths*Number(storageRate||0)*10000:extraHundredths*Number(extraRate||0)*10000
     if(!enterprise&&requestMicrocents>PRO_CAP_MICROCENTS){
-      return {plan,short:'Over cap',error:'This exceeds the $1,000 monthly Pro spending cap. Contact sales about Enterprise.'}
+      return {plan,short:'Over cap',error:'This exceeds the $1,000 monthly Pro operation cap. Extra storage cannot raise it. Contact sales about Enterprise.'}
     }
     const cents=Number(base)+Math.floor((requestMicrocents+storageMicrocents+500000)/1000000)
     const lines=[money(base)+' base']
     if(enterprise||extra)lines.push(money(requestMicrocents/1000000)+' for database operations')
-    lines.push(enterprise?money(storageMicrocents/1000000)+' storage':'storage included')
-    const note=extra&&!enterprise?' Requires an opt-in Pro cap of at least '+money(Math.floor((requestMicrocents+999999)/1000000))+' this UTC month.':''
-    return {plan,cents,detail:lines.join(' + ')+'.'+note}
+    lines.push(enterprise?money(storageMicrocents/1000000)+' storage':extraHundredths?money(storageMicrocents/1000000)+' for '+grouped.format(extraHundredths/100)+' extra GiB':'storage included')
+    const notes=[]
+    if(extra&&!enterprise)notes.push('Requires an opt-in Pro operation cap of at least '+money(Math.floor((requestMicrocents+999999)/1000000))+' this UTC month.')
+    if(extraHundredths)notes.push('Requires an opt-in extra storage limit of at least '+count(Math.ceil(extraHundredths/100))+' GiB.')
+    return {plan,cents,detail:lines.join(' + ')+'.'+(notes.length?' '+notes.join(' '):'')}
   }
   const meta=new Map(fields.map(f=>[f,{min:Number(f.getAttribute('min')),max:Number(f.getAttribute('max')),dec:f.getAttribute('step')==='0.01',word:root.querySelector('[data-word="'+f.name+'"]')}]))
   const values=new Map()

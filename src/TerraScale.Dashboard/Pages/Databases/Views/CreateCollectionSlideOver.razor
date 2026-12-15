@@ -4,6 +4,7 @@
                Description="@($"Add a schemaless, hybrid, or schema-full collection to '{Database}'.")"
                Action="@Action"
                SubmitLabel="Create collection"
+               BusyLabel="Creating…"
                SubmitExpression="@CreateCollection">
     <div class="ts-stack" data-signals="{_createColMode: 'Schemaless', _quickFieldName: '', _quickFieldType: 'Text', _quickFieldReq: false, _quickFieldUniq: false}">
         <input type="hidden" name="db" value="@Database" />

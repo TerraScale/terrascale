@@ -34,7 +34,7 @@ public static partial class PlatformStorage
     public static FrozenSet<string> AuthCollections => PlatformMigrationLayout.AuthCollections;
 
     public static IReadOnlyList<string> UserScopedSystemCollections { get; } =
-        ["project_members", "subscriptions", "request_budgets", "request_alerts"];
+        ["project_members", "subscriptions", "request_budgets", "storage_budgets", "request_alerts"];
 
     public static bool IsResolved => Volatile.Read(ref _layout) != Unresolved;
 

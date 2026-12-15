@@ -9,7 +9,7 @@ import type {
   CheckoutSession,
   ProjectUsage,
 } from './types.js';
-import type { AccountUsage, RequestBudget, SetRequestBudget } from './types-account.js';
+import type { AccountUsage, RequestBudget, SetRequestBudget, SetStorageBudget, StorageBudget } from './types-account.js';
 
 export class BillingClient {
   readonly #transport: Transport;
@@ -52,6 +52,16 @@ export class BillingClient {
       method: 'POST',
       path: '/billing/request-budget',
       json: { period, planSlug, rateCentsPerMillion, capCents },
+      options,
+    });
+  }
+
+  setStorageBudget(input: SetStorageBudget, options?: RequestOptions): Promise<SdkResult<StorageBudget>> {
+    const { planSlug, rateCentsPerGiBMonth, extraGiB } = input;
+    return this.#transport.json<StorageBudget>({
+      method: 'POST',
+      path: '/billing/storage-budget',
+      json: { planSlug, rateCentsPerGiBMonth, extraGiB },
       options,
     });
   }

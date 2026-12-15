@@ -33,6 +33,10 @@ func (b *BillingClient) SetRequestBudget(ctx context.Context, in SetRequestBudge
 	return fetchJSON[RequestBudget](ctx, b.t, &call{method: http.MethodPost, path: "/billing/request-budget", json: &in})
 }
 
+func (b *BillingClient) SetStorageBudget(ctx context.Context, in SetStorageBudget) (*StorageBudget, error) {
+	return fetchJSON[StorageBudget](ctx, b.t, &call{method: http.MethodPost, path: "/billing/storage-budget", json: &in})
+}
+
 func (b *BillingClient) GetAccountUsage(ctx context.Context) (*AccountUsage, error) {
 	return fetchJSON[AccountUsage](ctx, b.t, &call{method: http.MethodGet, path: "/billing/usage"})
 }

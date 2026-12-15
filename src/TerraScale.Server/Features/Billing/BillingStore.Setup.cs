@@ -122,6 +122,25 @@ public sealed partial class BillingStore : IServerInitializer
                 new IndexDefinition("stripe_usage_status", ["kind"]),
             ]), cancellationToken);
         await EnsureFieldAsync(RequestBudgets, new FieldDefinition("stripe_customer", FieldType.Text), cancellationToken);
+        await EnsureFieldAsync(StripeUsage, new FieldDefinition("rate_cents", FieldType.Whole, Min: 1), cancellationToken);
+        await EnsureFieldAsync(StripeUsage, new FieldDefinition("rated_quantity", FieldType.Whole, Min: 0), cancellationToken);
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            StorageBudgets,
+            CollectionMode.Schema,
+            [
+                PlatformStorage.IsSplit
+                    ? new FieldDefinition("user_id", FieldType.Text, Required: true)
+                    : new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("plan_slug", FieldType.Text, Required: true),
+                new FieldDefinition("subscription_id", FieldType.Text, Required: true),
+                new FieldDefinition("stripe_customer", FieldType.Text),
+                new FieldDefinition("rate_cents", FieldType.Whole, Required: true, Min: 1),
+                new FieldDefinition("extra_gib", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition("previous_extra_gib", FieldType.Whole, Min: 0),
+                new FieldDefinition("updated_at", FieldType.Whole, Min: 0),
+            ]), cancellationToken);
+        await EnsureFieldAsync(StorageBudgets, new FieldDefinition("epoch_at", FieldType.Whole, Min: 0), cancellationToken);
+        await EnsureFieldAsync(StorageBudgets, new FieldDefinition("epoch_count", FieldType.Whole, Min: 0), cancellationToken);
         await EnsureCollectionAsync(new CreateCollectionRequest(
             RequestAlerts,
             CollectionMode.Schema,

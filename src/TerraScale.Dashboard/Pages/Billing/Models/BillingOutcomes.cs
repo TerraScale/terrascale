@@ -6,6 +6,8 @@ public sealed record CreateCheckoutInput(string PlanSlug, Uri? RequestBase);
 
 public readonly record struct BillingRedirected(string Url);
 
+public readonly record struct BillingApplied(string Title, string Message);
+
 public readonly record struct BillingValidationFailed(string Title, string Message);
 
 public readonly record struct BillingUnavailable(string Title, string Message);
@@ -16,6 +18,7 @@ public readonly record struct BillingApiFailed(DashboardError Error);
 
 public readonly union BillingCommandOutcome(
     BillingRedirected,
+    BillingApplied,
     BillingValidationFailed,
     BillingUnavailable,
     BillingRedirectBlocked,

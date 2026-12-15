@@ -11,9 +11,15 @@ internal sealed record UsageCharge(
         CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
     public DateTimeOffset End => Start.AddMonths(1).AddSeconds(-1);
 
+    private decimal GiBMonths => ByteHours / 1073741824m / (24 * DateTime.DaysInMonth(Start.Year, Start.Month));
+
     public string Description => Plan == "pro"
-        ? FormattableString.Invariant($"TerraScale Pro · {Period} UTC · {Requests:N0} extra database operations at $0.75/M")
-        : FormattableString.Invariant($"TerraScale Enterprise · {Period} UTC · {Requests:N0} database operations at $0.65/M and {ByteHours / 1073741824m / (24 * DateTime.DaysInMonth(Start.Year, Start.Month)):N6} GiB-month at $0.80/GiB-month");
+        ? ByteHours == 0
+            ? FormattableString.Invariant($"TerraScale Pro · {Period} UTC · {Requests:N0} extra database operations at $0.75/M")
+            : Requests == 0
+                ? FormattableString.Invariant($"TerraScale Pro · {Period} UTC · {GiBMonths:N6} extra GiB-month at $1.00/GiB-month")
+                : FormattableString.Invariant($"TerraScale Pro · {Period} UTC · {Requests:N0} extra database operations at $0.75/M and {GiBMonths:N6} extra GiB-month at $1.00/GiB-month")
+        : FormattableString.Invariant($"TerraScale Enterprise · {Period} UTC · {Requests:N0} database operations at $0.65/M and {GiBMonths:N6} GiB-month at $0.80/GiB-month");
 }
 
 internal readonly record struct UsagePosted(string Item);
@@ -22,6 +28,8 @@ internal readonly union UsagePostOutcome(UsagePosted, UsageReview, StripeApiFail
 
 public sealed partial class StripeAdapter
 {
+    private const long MaxProUsageCents = 100_000 + (PlanInfo.ProMaxAuthorizedStorageBytes / 1_073_741_824L - 50) * PlanInfo.ProExtraGiBMonthCents;
+
     private static bool IsEnterprisePrice(Price price) =>
         price is { LookupKey: "terrascale_enterprise_999_usd_monthly", Currency: "usd", UnitAmount: 99_900,
             Recurring: { Interval: "month", IntervalCount: 1, UsageType: "licensed" } };
@@ -38,7 +46,7 @@ public sealed partial class StripeAdapter
         }
 
         return (charge.Plan == "pro" && price.Id == config.Stripe.ProPriceId && price.UnitAmount == 2900
-                && charge.Cents <= 100_000 && charge.ByteHours == 0)
+                && charge.Cents <= MaxProUsageCents)
             || (charge.Plan == "enterprise" && price.UnitAmount == 99_900
                 && (IsEnterprisePrice(price) || price.Id == config.Stripe.EnterprisePriceId));
     }

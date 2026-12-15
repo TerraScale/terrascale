@@ -100,6 +100,8 @@ public sealed record BillingTabModel(
 
     public string BudgetUrl => ConsoleActions.Url(BillingRoutes.Key, "request-budget", ProjectId);
 
+    public string StorageBudgetUrl => ConsoleActions.Url(BillingRoutes.Key, "storage-budget", ProjectId);
+
     public string PortalUrl => ConsoleActions.Url(BillingRoutes.Key, "portal", ProjectId);
 
     public string AccountUrl => DashboardTabs.PageUrl(BillingRoutes.AccountKey, ProjectId);

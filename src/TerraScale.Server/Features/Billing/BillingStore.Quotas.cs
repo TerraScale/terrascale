@@ -197,16 +197,18 @@ public sealed partial class BillingStore
 
     public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        return plan switch
+        var billing = await ReadAccountBillingAsync(ownerId, cancellationToken);
+        if (billing is not AccountBilling account)
         {
-            PlanInfo info => await WithMeasuredStorageAsync(
-                ownerId,
-                storage => EvaluateStorage(info, storage, _reservedBytes.GetValueOrDefault(ownerId)),
-                cancellationToken),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
-            BillingStorageError s => s,
-        };
+            return billing is BillingNotFound nf ? new BillingStorageError(nf.Message)
+                : billing is BillingStorageError s ? s : new BillingStorageError("Account billing unavailable.");
+        }
+
+        var limit = await StorageLimitAsync(ownerId, account.Effective, account.Subscription, cancellationToken);
+        return await WithMeasuredStorageAsync(
+            ownerId,
+            storage => EvaluateStorage(account.Effective, limit, storage, _reservedBytes.GetValueOrDefault(ownerId)),
+            cancellationToken);
     }
 
     private static QuotaAvailable PlatformExempt(string resource) =>
@@ -215,11 +217,14 @@ public sealed partial class BillingStore
     private static FilterNode CustomerProjectsOwnedBy(string ownerId) =>
         new(FilterOperator.And, Children: [Eq("owner_id", ownerId), Neq("id", PlatformIdentity.ProjectId)]);
 
-    private static QuotaCheckOutcome EvaluateStorage(PlanInfo plan, StorageSumOutcome storage, long reserved) =>
-        storage switch
+    private static QuotaCheckOutcome EvaluateStorage(PlanInfo plan, CountOutcome limit, StorageSumOutcome storage, long reserved) =>
+        (storage, limit) switch
         {
-            StorageBreakdownBytes bytes => Evaluate(StorageResource, plan, plan.Limits.MaxStorageBytes, bytes.Total + reserved),
-            BillingStorageError s => s,
+            (StorageBreakdownBytes bytes, long cap) => Evaluate(StorageResource, plan, cap, bytes.Total + reserved),
+            (StorageBreakdownBytes bytes, BillingStorageError) when bytes.Total + reserved < plan.Limits.MaxStorageBytes =>
+                Evaluate(StorageResource, plan, plan.Limits.MaxStorageBytes, bytes.Total + reserved),
+            (StorageBreakdownBytes, BillingStorageError error) => error,
+            (BillingStorageError s, _) => s,
         };
 
     private async ValueTask<PlanLookupOutcome> ResolveEffectivePlanAsync(string userId, CancellationToken cancellationToken)

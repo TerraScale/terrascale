@@ -16,17 +16,19 @@ type FreeReadCDNPolicy struct {
 }
 
 type BillingPlan struct {
-	UsageBilling            string             `json:"usageBilling,omitempty"`
-	PerMillionRequestsCents *int               `json:"perMillionRequestsCents,omitempty"`
-	PerGiBMonthCents        *int               `json:"perGiBMonthCents,omitempty"`
-	FreeReadCDN             *FreeReadCDNPolicy `json:"freeReadCdn,omitempty"`
-	ID                      string             `json:"id"`
-	Slug                    string             `json:"slug"`
-	Name                    string             `json:"name"`
-	MonthlyPriceCents       int64              `json:"monthlyPriceCents"`
-	Currency                string             `json:"currency"`
-	StripePriceID           string             `json:"stripePriceId,omitempty"`
-	Limits                  PlanLimits         `json:"limits"`
+	UsageBilling              string             `json:"usageBilling,omitempty"`
+	PerMillionRequestsCents   *int               `json:"perMillionRequestsCents,omitempty"`
+	PerGiBMonthCents          *int               `json:"perGiBMonthCents,omitempty"`
+	PerExtraGiBMonthCents     *int               `json:"perExtraGiBMonthCents,omitempty"`
+	MaxAuthorizedStorageBytes *int64             `json:"maxAuthorizedStorageBytes,omitempty"`
+	FreeReadCDN               *FreeReadCDNPolicy `json:"freeReadCdn,omitempty"`
+	ID                        string             `json:"id"`
+	Slug                      string             `json:"slug"`
+	Name                      string             `json:"name"`
+	MonthlyPriceCents         int64              `json:"monthlyPriceCents"`
+	Currency                  string             `json:"currency"`
+	StripePriceID             string             `json:"stripePriceId,omitempty"`
+	Limits                    PlanLimits         `json:"limits"`
 }
 
 type BillingSubscription struct {
@@ -102,9 +104,29 @@ type SetRequestBudget struct {
 	CapCents            int    `json:"capCents"`
 }
 
+type StorageBudget struct {
+	RateCentsPerGiBMonth int   `json:"rateCentsPerGiBMonth"`
+	ExtraGiB             int   `json:"extraGiB"`
+	MinExtraGiB          int   `json:"minExtraGiB"`
+	MaxExtraGiB          int   `json:"maxExtraGiB"`
+	IncludedBytes        int64 `json:"includedBytes"`
+	StorageLimitBytes    int64 `json:"storageLimitBytes"`
+	BillableBytes        int64 `json:"billableBytes"`
+	BilledByteHours      int64 `json:"billedByteHours"`
+	EstimatedExtraCents  int   `json:"estimatedExtraCents"`
+	MaxMonthlyCents      int   `json:"maxMonthlyCents"`
+}
+
+type SetStorageBudget struct {
+	PlanSlug             string `json:"planSlug"`
+	RateCentsPerGiBMonth int    `json:"rateCentsPerGiBMonth"`
+	ExtraGiB             int    `json:"extraGiB"`
+}
+
 type AccountUsage struct {
 	EstimatedMonthlyCostCents *int64         `json:"estimatedMonthlyCostCents,omitempty"`
 	RequestBudget             *RequestBudget `json:"requestBudget,omitempty"`
+	StorageBudget             *StorageBudget `json:"storageBudget,omitempty"`
 	RequestAlertPercent       *int           `json:"requestAlertPercent,omitempty"`
 	UserID                    string         `json:"userId"`
 	Period                    string         `json:"period"`

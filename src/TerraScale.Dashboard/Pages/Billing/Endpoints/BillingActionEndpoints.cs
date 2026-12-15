@@ -30,6 +30,11 @@ public abstract class BillingActionEndpoint(DashboardTabScopes scopes, BillingVi
         await ExecuteAsync(scope, cancellationToken) switch
         {
             BillingRedirected redirected => DatastarResults.Redirect(redirected.Url),
+            BillingApplied applied => DatastarResults.Stream(async (writer, ct) =>
+            {
+                await BillingRenderer.RenderAsync(viewModel, writer, scope, null, ct);
+                await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, applied.Message, applied.Title, ct);
+            }),
             BillingValidationFailed invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),
             BillingUnavailable unavailable => DashboardResponses.Toast(DashboardTones.Info, unavailable.Message, unavailable.Title),
             BillingRedirectBlocked blocked => DashboardResponses.Toast(
@@ -80,7 +85,31 @@ public sealed class BillingBudgetActionEndpoint(DashboardTabScopes scopes, Billi
         var request = new SetRequestBudget(form["period"], form["planSlug"], rate, (int)(cap * 100));
         return await scope.Client.Billing.SetRequestBudgetAsync(request, cancellationToken) switch
         {
-            RequestBudget => new BillingRedirected(DashboardTabs.PageUrl(BillingRoutes.Key, scope.ProjectId)),
+            RequestBudget { Stopped: true } => new BillingApplied("Extra operations stopped", "Extra database operations are stopped for this month. Charges already incurred stay."),
+            RequestBudget applied => new BillingApplied("Automatic billing authorized", $"Extra database operations can use up to ${(applied.CapCents / 100m).ToString("F2", CultureInfo.InvariantCulture)} this month."),
+            ApiFailure failure => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
+        };
+    }
+}
+
+public sealed class BillingStorageBudgetActionEndpoint(DashboardTabScopes scopes, BillingViewModel viewModel) : BillingActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "storage-budget";
+
+    protected override async ValueTask<BillingCommandOutcome> ExecuteAsync(DashboardTabScope scope, CancellationToken cancellationToken)
+    {
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        if (!int.TryParse(form["rate"], NumberStyles.None, CultureInfo.InvariantCulture, out var rate)
+            || !int.TryParse(form["extra"], NumberStyles.None, CultureInfo.InvariantCulture, out var extra))
+        {
+            return new BillingValidationFailed("Invalid storage limit", "Enter a whole number of extra GiB.");
+        }
+
+        var request = new SetStorageBudget(form["planSlug"], rate, extra);
+        return await scope.Client.Billing.SetStorageBudgetAsync(request, cancellationToken) switch
+        {
+            StorageBudget { ExtraGiB: 0 } => new BillingApplied("Extra storage stopped", "Your storage limit is back to the amount included with Pro. Your data stays."),
+            StorageBudget applied => new BillingApplied("Extra storage updated", $"Pro may now use {DashboardFormat.Count(applied.ExtraGiB)} GiB of extra storage."),
             ApiFailure failure => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
         };
     }

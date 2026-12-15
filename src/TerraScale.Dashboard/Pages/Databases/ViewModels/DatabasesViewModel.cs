@@ -116,9 +116,15 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         return outcome switch
         {
             DatabaseInfo database => new DatabaseRedirected(DatabasesRoutes.SelectUrl(projectId, database.Name)),
+            ApiFailure failure when IsDuplicateName(failure) => new DatabaseValidationFailed(
+                $"A database named {input.Name.Trim()} already exists in this project. Choose a different name."),
             ApiFailure failure => new DatabaseApiFailed(input.SelectedDatabase, failure),
         };
     }
+
+    private static bool IsDuplicateName(ApiFailure failure) =>
+        failure is Conflict { Code: ApiErrorCodes.Conflict or ApiErrorCodes.UniqueViolation } conflict &&
+        conflict.Message.EndsWith("already exists in project.", StringComparison.Ordinal);
 
     public static async ValueTask<DatabaseCommandOutcome> DeleteAsync(
         TerraScaleClient sdk,

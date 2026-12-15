@@ -43,6 +43,8 @@ public static class DashboardFormat
         return plan switch
         {
             { Slug: "hobby" } => "Fixed database operation limit · upgrade to Pro for more",
+            { Slug: "pro", PerMillionRequestsCents: { } rate, PerExtraGiBMonthCents: { } storage, MaxAuthorizedStorageBytes: { } total } =>
+                string.Create(CultureInfo.InvariantCulture, $"${rate / 100m:0.00} per million extra database operations · opt in with a cap · ${storage / 100m:0.00} per extra GiB-month · opt in up to {total / 1_073_741_824L:N0} GiB"),
             { Slug: "pro", PerMillionRequestsCents: { } rate } =>
                 string.Create(CultureInfo.InvariantCulture, $"${rate / 100m:0.00} per million extra database operations · opt in with a cap"),
             { Slug: "enterprise", PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage } =>

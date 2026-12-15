@@ -28,7 +28,7 @@
     const stage=rw.querySelector('.rw-stage'),trail=rw.querySelector('.rw-trail'),codeEl=rw.querySelector('[data-rw-code]')
     const card=r=>rw.querySelector('[data-rw-region="'+r+'"]')
     const ids=['gru','sjc','fra']
-    let src='gru',seq=48221,reader='fra',busy=false,armed=false
+    let src='gru',seq=48221,reader='fra',busy=false,armed=false,tick=0
     const order=()=>'ord_'+seq,mark=()=>src+':'+seq
     const land=document.getElementById('land'),grat=document.getElementById('graticule')
     for(const r of ids){
@@ -71,7 +71,7 @@
     }
     async function readIn(r,fromRect){
       if(busy||r===src)return
-      busy=true;disarm()
+      busy=true;tick++;disarm()
       const chip=rw.querySelector('.rw-chip'),drop=card(r).querySelector('.rw-drop')||card(r).querySelector('.rw-body')
       const from=fromRect||chip.getBoundingClientRect(),to=drop.getBoundingClientRect(),s=stage.getBoundingClientRect()
       const g=ghostOf(chip),w=from.width,h=from.height
@@ -81,22 +81,26 @@
       await flight(fx,fy,tx,ty,70,620,(x,y,u)=>{g.style.transform='translate('+x+'px,'+y+'px) scale('+(1-.08*Math.sin(u*Math.PI))+')'})
       if(!still())await g.animate([{opacity:1,transform:g.style.transform},{opacity:0,transform:g.style.transform+' scale(.7)'}],{duration:180,easing:'ease-in',fill:'forwards'}).finished.catch(()=>{})
       g.remove()
+      const prev=reader
       reader=r
+      if(prev!==r&&prev!==src)show(prev,'idle')
       show(r,'wait')
       code()
       await wait(640)
       show(r,'read');ping(r)
       busy=false
     }
-    function writeFrom(r){
+    async function writeFrom(r){
       if(busy||r===src)return
-      disarm()
+      const t=++tick;disarm()
       src=r;seq++
       if(reader===src)reader=ids.find(x=>x!==src)
-      for(const x of ids)show(x,x===src?'source':'idle')
+      for(const x of ids)show(x,x===src?'source':x===reader?'wait':'idle')
       rw.querySelector('[data-rw-order]').textContent=order()
       code();ping(r)
       const chip=rw.querySelector('.rw-chip');if(chip)chip.focus({preventScroll:true})
+      await wait(640)
+      if(t===tick){show(reader,'read');ping(reader)}
     }
     rw.addEventListener('click',e=>{
       const t=e.target.closest('button');if(!t||!rw.contains(t))return
@@ -108,8 +112,9 @@
       }
       if(t.classList.contains('rw-chip')){
         if(t._dragged){t._dragged=false;return}
+        if(busy)return
         armed=!armed;t.setAttribute('aria-pressed',armed);targets(armed)
-        if(armed){const first=card(ids.find(x=>x!==src)).querySelector('.rw-drop');if(first&&e.detail===0)first.focus()}
+        if(armed){const first=rw.querySelector('.is-target .rw-drop');if(first&&e.detail===0)first.focus()}
       }
     })
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&armed)disarm()})

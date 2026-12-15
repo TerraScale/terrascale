@@ -34,6 +34,9 @@
     public string? FailedSignal { get; set; }
 
     [Parameter]
+    public string? RefineSignal { get; set; }
+
+    [Parameter]
     public bool Once { get; set; }
 
     [Parameter]
@@ -45,13 +48,28 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private Dictionary<string, object>? LoadingAttributes => LoadingSignal is { Length: > 0 } loading
-        ? new Dictionary<string, object>(StringComparer.Ordinal)
+    private Dictionary<string, object>? LoadingAttributes
+    {
+        get
         {
-            ["data-class:live-region-loading"] = $"${loading}",
-            ["data-attr:aria-busy"] = $"${loading} ? 'true' : false",
+            if (LoadingSignal is not { Length: > 0 } loading)
+            {
+                return null;
+            }
+
+            var attributes = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["data-class:live-region-loading"] = $"${loading}",
+                ["data-attr:aria-busy"] = $"${loading} ? 'true' : false",
+            };
+            if (RefineSignal is { Length: > 0 } refine)
+            {
+                attributes["data-class:live-region-refining"] = $"${loading} && ${refine}";
+            }
+
+            return attributes;
         }
-        : null;
+    }
 
     private Dictionary<string, object>? PollAttributes
     {

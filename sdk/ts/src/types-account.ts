@@ -140,8 +140,28 @@ export interface RequestBudget {
   readonly stopped: boolean;
 }
 
+export interface SetStorageBudget {
+  readonly planSlug: 'pro';
+  readonly rateCentsPerGiBMonth: number;
+  readonly extraGiB: number;
+}
+
+export interface StorageBudget {
+  readonly rateCentsPerGiBMonth: number;
+  readonly extraGiB: number;
+  readonly minExtraGiB: number;
+  readonly maxExtraGiB: number;
+  readonly includedBytes: number;
+  readonly storageLimitBytes: number;
+  readonly billableBytes: number;
+  readonly billedByteHours: number;
+  readonly estimatedExtraCents: number;
+  readonly maxMonthlyCents: number;
+}
+
 export interface AccountUsage {
   readonly requestBudget?: RequestBudget | null;
+  readonly storageBudget?: StorageBudget | null;
   readonly requestAlertPercent?: 80 | 90 | 100 | null;
   readonly estimatedMonthlyCostCents?: number | null;
   readonly userId: string;

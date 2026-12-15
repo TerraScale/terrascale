@@ -16,6 +16,8 @@ public sealed record AppsTabModel(
     public const string Delete = "delete";
     public const int MaxAppsPerProject = 10;
     public const string CreateDrawerId = "create-app-drawer";
+    public const string NamePattern = @"[a-z](?:[a-z0-9\-]{0,30}[a-z0-9])?";
+    public const string NameRule = "Use 1–32 lowercase letters, digits or hyphens. Begin with a letter and end with a letter or digit.";
 
     public string PageUrl => DashboardTabs.PageUrl(Tab, ProjectId);
 

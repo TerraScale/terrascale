@@ -31,9 +31,10 @@
             <footer class="ts-slideover-footer">
                 <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>@CancelLabel</button>
                 <button type="submit" class="@SubmitButtonClass"
+                        data-busy-label="@(BusyLabel is { Length: > 0 } ? BusyLabel : null)"
                         data-attr:disabled="@(BusySignal is { Length: > 0 } ? $"${BusySignal}" : null)"
                         data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} ? 'true' : 'false'" : null)">
-                    @SubmitLabel
+                    <span data-submit-label>@SubmitLabel</span>
                 </button>
             </footer>
         </form>
@@ -82,6 +83,9 @@
 
     [Parameter]
     public string? BusySignal { get; set; }
+
+    [Parameter]
+    public string? BusyLabel { get; set; }
 
     [Parameter]
     public bool SubmitDanger { get; set; }

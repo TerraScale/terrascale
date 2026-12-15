@@ -70,6 +70,7 @@ public static class PlatformMigrationLayout
         ("project_members", "user_id", UsersCollection),
         ("subscriptions", "user_id", UsersCollection),
         ("request_budgets", "user_id", UsersCollection),
+        ("storage_budgets", "user_id", UsersCollection),
         ("request_alerts", "user_id", UsersCollection),
         ("oauth_clients", "project_id", ProjectsCollection),
     ];

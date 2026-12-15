@@ -255,7 +255,8 @@
     display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 24px;
     border-bottom: 1px solid var(--ts-line);
   }
-  .ts-slideover-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .ts-slideover-heading { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; min-width: 0; }
+  .ts-slideover-header > .ts-btn-icon { flex: none; }
   .ts-slideover-title { margin: 0; color: var(--ts-ink); font-size: 1.125rem; font-weight: var(--ts-w-medium); }
   .ts-slideover-desc { margin: 0; color: var(--ts-muted); font-size: var(--ts-t-ui); }
   .ts-slideover-form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -1231,6 +1232,7 @@
     .ts-overview-feed { display: flex; }
     .ts-overview-feed-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
     .ts-slideover-header, .ts-slideover-body, .ts-slideover-footer { padding: 14px 16px; }
+    .ts-slideover-header > .ts-btn-icon { width: 44px; min-width: 44px; min-height: 44px; }
     .ts-slideover-footer { flex-wrap: wrap; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
     .ts-quick-create-menu { position: fixed; top: 62px; right: 12px; }
     .ts-cmdk-dialog { margin-top: 16px; }
@@ -1251,6 +1253,10 @@
     .auth-app-row { flex-wrap: wrap; }
     .ts-db-pin, .ts-db-shortcut, .ts-db-row-actions .ts-btn { min-height: 44px; min-width: 44px; }
     .ts-db-section-head { flex-wrap: wrap; }
+    #team-personal-notice { flex-wrap: wrap; }
+    #team-personal-notice .ts-callout-body { flex: 1 1 0; }
+    #team-personal-notice .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }
+    #team-personal-notice .ts-callout-actions .ts-btn { min-height: 44px; }
   }
 
   @media (pointer: coarse) {

@@ -59,6 +59,10 @@
                         else
                         {
                             <li>@LandingPlanText.Storage(plan)</li>
+                            @if (LandingPlanText.ExtraStorage(plan) is { } extraStorage)
+                            {
+                                <li>@extraStorage</li>
+                            }
                             <li>@LandingPlanText.Requests(plan)</li>
                             @if (LandingPlanText.ExtraRequests(plan) is { } extra)
                             {

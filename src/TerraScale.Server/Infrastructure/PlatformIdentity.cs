@@ -67,6 +67,7 @@ public static class PlatformIdentity
         "usage",
         "usage_requests",
         "request_budgets",
+        "storage_budgets",
         "request_alerts",
         "analytics_rollups",
         "analytics_nodes",

@@ -28,6 +28,10 @@ public sealed record BillingPlan(
     public int? PerMillionRequestsCents { get; init; }
 
     public int? PerGiBMonthCents { get; init; }
+
+    public int? PerExtraGiBMonthCents { get; init; }
+
+    public long? MaxAuthorizedStorageBytes { get; init; }
 }
 
 public sealed record BillingSubscription(
@@ -110,6 +114,7 @@ public sealed record AccountUsage(
     public long? EstimatedMonthlyCostCents { get; init; }
     public RequestBudget? RequestBudget { get; init; }
     public int? RequestAlertPercent { get; init; }
+    public StorageBudget? StorageBudget { get; init; }
 }
 
 public sealed record RequestBudget(
@@ -121,3 +126,17 @@ public sealed record RequestBudget(
     bool Stopped);
 
 public sealed record SetRequestBudget(string Period, string PlanSlug, int RateCentsPerMillion, int CapCents);
+
+public sealed record StorageBudget(
+    int RateCentsPerGiBMonth,
+    int ExtraGiB,
+    int MinExtraGiB,
+    int MaxExtraGiB,
+    long IncludedBytes,
+    long StorageLimitBytes,
+    long BillableBytes,
+    long BilledByteHours,
+    int EstimatedExtraCents,
+    int MaxMonthlyCents);
+
+public sealed record SetStorageBudget(string PlanSlug, int RateCentsPerGiBMonth, int ExtraGiB);
