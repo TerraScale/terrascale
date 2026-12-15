@@ -76,7 +76,8 @@ public sealed class ReplicationBookmarkMiddleware(
         }
 
         var hasBookmarkHeader = bookmarkState == BookmarkHeaderState.Valid;
-        ResolveRouteDatabase(context.Request.Path, out var shortDatabase, out var targetDatabase);
+        var parsedRoute = ParsedDatabaseRouteFeature.GetOrParse(context);
+        ResolveRouteDatabase(context.Request, parsedRoute, out var shortDatabase, out var targetDatabase);
         if (shortDatabase is not null)
         {
             var shortTask = ResolveShortTargetAsync(context, shortDatabase, context.RequestAborted);
@@ -111,7 +112,7 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        if (IsReadOnlyRequest(context.Request))
+        if (IsReadOnlyRequest(context.Request, parsedRoute))
         {
             return next(context);
         }
@@ -238,7 +239,7 @@ public sealed class ReplicationBookmarkMiddleware(
         return true;
     }
 
-    private static bool IsReadOnlyRequest(HttpRequest request)
+    private static bool IsReadOnlyRequest(HttpRequest request, ParsedDatabaseRouteFeature? route = null)
     {
         var method = request.Method;
         if (HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method))
@@ -249,6 +250,11 @@ public sealed class ReplicationBookmarkMiddleware(
         if (!HttpMethods.IsPost(method))
         {
             return false;
+        }
+
+        if (route is not null)
+        {
+            return route.IsReadOnlyPostPath;
         }
 
         var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
@@ -529,28 +535,29 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        return request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session) && !string.IsNullOrEmpty(session);
+        return request.Headers.Cookie.Count > 0
+            && request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session)
+            && !string.IsNullOrEmpty(session);
     }
 
-    private static void ResolveRouteDatabase(PathString path, out string? shortDatabase, out string? targetDatabase)
+    private static void ResolveRouteDatabase(
+        HttpRequest request,
+        ParsedDatabaseRouteFeature? route,
+        out string? shortDatabase,
+        out string? targetDatabase)
     {
-        var value = path.Value;
-        if (value is null)
+        if (route is null)
         {
             shortDatabase = null;
             targetDatabase = SystemStore.SystemDb;
             return;
         }
 
-        var remaining = value.AsSpan();
-        var seg0 = NextSegment(ref remaining);
-        if (seg0.Equals("databases", StringComparison.OrdinalIgnoreCase))
+        if (route.IsShortDatabase)
         {
-            var dbSeg = NextSegment(ref remaining);
-            var afterDb = NextSegment(ref remaining);
-            if (!afterDb.IsEmpty && IsKeySegment(dbSeg))
+            if (route.HasSegmentAfterDatabase)
             {
-                shortDatabase = dbSeg.ToString();
+                shortDatabase = route.GetDatabaseName(request);
                 targetDatabase = null;
                 return;
             }
@@ -561,33 +568,14 @@ public sealed class ReplicationBookmarkMiddleware(
         }
 
         shortDatabase = null;
-        if (seg0.Equals("buckets", StringComparison.OrdinalIgnoreCase))
+        if (route.IsBucketBookmarkRoute)
         {
             targetDatabase = FileCatalogStore.BookmarkDatabaseKey;
             return;
         }
 
-        if (!seg0.SequenceEqual("projects"))
-        {
-            targetDatabase = SystemStore.SystemDb;
-            return;
-        }
-
-        var seg1 = NextSegment(ref remaining);
-        var seg2 = NextSegment(ref remaining);
-        if (seg2.SequenceEqual("buckets") && IsKeySegment(seg1))
-        {
-            targetDatabase = FileCatalogStore.BookmarkDatabaseKey;
-            return;
-        }
-
-        var seg3 = NextSegment(ref remaining);
-        var seg4 = NextSegment(ref remaining);
-        targetDatabase = !seg4.IsEmpty
-            && seg2.SequenceEqual("databases")
-            && IsKeySegment(seg1)
-            && IsKeySegment(seg3)
-            ? ResolveEngineKey(seg1, seg3)
+        targetDatabase = route.IsCanonicalProjectsDatabase && route.HasSegmentAfterDatabase
+            ? route.GetEngineKey(request)
             : SystemStore.SystemDb;
     }
 

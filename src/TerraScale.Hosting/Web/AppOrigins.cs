@@ -12,10 +12,25 @@ public sealed class AppOrigins(string domain, int localPort)
 
     public bool Enabled => _domain.Length != 0;
 
-    public bool Owns(string host)
+    public bool Owns(string host) =>
+        !string.IsNullOrEmpty(host) && OwnsSpan(host.AsSpan());
+
+    public bool OwnsSpan(ReadOnlySpan<char> host)
     {
-        var normalized = Normalize(host);
-        return Enabled && !normalized.Contains(':') && (normalized == _domain || IsSubdomain(normalized));
+        if (!Enabled || host.IsEmpty || host.Contains(':'))
+        {
+            return false;
+        }
+
+        if (host[^1] == '.')
+        {
+            host = host[..^1];
+        }
+
+        return host.Equals(_domain, StringComparison.OrdinalIgnoreCase)
+            || (host.Length > _domain.Length + 1
+                && host[^(_domain.Length + 1)] == '.'
+                && host.EndsWith(_domain, StringComparison.OrdinalIgnoreCase));
     }
 
     public AppKey? Resolve(string host)

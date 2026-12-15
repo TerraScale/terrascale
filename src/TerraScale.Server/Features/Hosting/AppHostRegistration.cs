@@ -92,24 +92,23 @@ internal static class AppHostRegistration
         }
 
         var limiter = app.Services.GetRequiredService<LocalRateLimiter>();
-        app.Use(async (context, next) =>
+        app.Use((context, next) =>
         {
             var request = context.Request;
-            var host = request.Host.Host;
-            if (!origins.Owns(host) || host.TrimEnd('.').Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            if (!TryGetOwnedAppHost(request.Host, origins, out var host))
             {
-                await next(context);
-                return;
+                return next(context);
             }
+
             if (origins.Resolve(host) is not { } key)
             {
                 context.Response.StatusCode = 404;
-                return;
+                return Task.CompletedTask;
             }
+
             if (AppWeb.IsAsset(request, context.RequestServices.GetRequiredService<DashboardAssets>()))
             {
-                await next(context);
-                return;
+                return next(context);
             }
 
             var account = request.Path.StartsWithSegments("/_auth") && HttpMethods.IsPost(request.Method);
@@ -120,12 +119,58 @@ internal static class AppHostRegistration
                     RateLimitAllowed => limiter.Acquire($"app:{key.Id}:{client}", RequestsPerClientAndApp),
                     RateLimitExceeded exceeded => (RateLimitDecision)exceeded,
                 };
-            await (decision switch
+            return decision switch
             {
                 RateLimitAllowed => context.RequestServices.GetRequiredService<AppWeb>().HandleAsync(context, key),
                 RateLimitExceeded exceeded => RejectAsync(context, exceeded),
-            });
+            };
         });
+    }
+
+    private static bool TryGetOwnedAppHost(HostString hostString, AppOrigins origins, out string host)
+    {
+        var value = hostString.Value;
+        if (string.IsNullOrEmpty(value) || value[0] == '[')
+        {
+            host = string.Empty;
+            return false;
+        }
+
+        var span = value.AsSpan();
+        var colon = span.IndexOf(':');
+        if (colon >= 0)
+        {
+            var portSpan = span[(colon + 1)..];
+            if (portSpan.IsEmpty || !IsAsciiDigits(portSpan))
+            {
+                host = string.Empty;
+                return false;
+            }
+
+            span = span[..colon];
+        }
+
+        if (!origins.OwnsSpan(span) || span.TrimEnd('.').Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            host = string.Empty;
+            return false;
+        }
+
+        host = colon >= 0 ? hostString.Host : value;
+        return true;
+    }
+
+    private static bool IsAsciiDigits(ReadOnlySpan<char> value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (!char.IsAsciiDigit(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsTenantDatabase(DatabaseInfo database) =>

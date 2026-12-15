@@ -17,22 +17,15 @@ public sealed class RequestQuotaGuard(
         var request = context.Request;
         if (HttpMethods.IsOptions(request.Method)
             || !HasCredentials(request)
-            || !MetricsRoute.TryParseFast(request.Path, out var route)
+            || ParsedDatabaseRouteFeature.GetOrParse(context) is not { } route
             || !EndpointGroups.IsBillable(route.EndpointGroup)
             || (request.Headers.ContainsKey(DashboardOptions.ConsoleHeader)
-                && RequestMetricsMiddleware.IsReadOnly(request) && dashboard?.IsConsoleInternal(context) == true))
+                && RequestMetricsMiddleware.IsReadOnly(request, route) && dashboard?.IsConsoleInternal(context) == true))
         {
             return next(context);
         }
 
-        string? pathProjectId = null;
-        if (route.HasProjectId)
-        {
-            pathProjectId = request.RouteValues.TryGetValue("projectId", out var rv) && rv is string existing && existing.Length > 0
-                ? existing
-                : route.PathValue.AsSpan(1)[route.ProjectId].ToString();
-        }
-
+        var pathProjectId = route.GetProjectId(request);
         var accessTask = auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
         if (!accessTask.IsCompletedSuccessfully)
         {
@@ -191,5 +184,6 @@ public sealed class RequestQuotaGuard(
     }
 
     private static bool HasCredentials(HttpRequest request) =>
-        request.Headers.Authorization.Count > 0 || request.Cookies.ContainsKey(RequestAuth.SessionCookieName);
+        request.Headers.Authorization.Count > 0
+        || (request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName));
 }

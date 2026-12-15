@@ -1,4 +1,3 @@
-using System.Buffers;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
@@ -18,42 +17,35 @@ public sealed class DatabaseRegionProxyMiddleware(
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
 
-    private static readonly PathString InternalPrefix = new("/internal");
-
-    private static readonly SearchValues<char> KeySegmentChars =
-        SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
-
-    private readonly record struct DatabaseRouteTarget(string? ProjectId, string DatabaseName);
-
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (HttpMethods.IsOptions(context.Request.Method)
-            || context.Request.Path.StartsWithSegments(InternalPrefix)
-            || TryParseDatabaseRoute(context.Request.Path) is not { } target
+            || ParsedDatabaseRouteFeature.GetOrParse(context) is not { HasDatabase: true } route
             || !CarriesAnyCredential(context.Request))
         {
             return next(context);
         }
 
+        var databaseName = route.GetDatabaseName(context.Request)!;
         var cancellationToken = context.RequestAborted;
         string? projectId;
-        if (target.ProjectId is { } explicitProjectId)
+        if (route.HasProjectId)
         {
-            projectId = explicitProjectId;
+            projectId = route.GetProjectId(context.Request);
         }
         else
         {
             var projectTask = ResolveShortProjectIdAsync(context, cancellationToken);
             if (!projectTask.IsCompletedSuccessfully)
             {
-                return InvokeAfterProjectTaskAsync(context, target.DatabaseName, projectTask, cancellationToken);
+                return InvokeAfterProjectTaskAsync(context, databaseName, projectTask, cancellationToken);
             }
 
             projectId = projectTask.Result;
         }
 
-        return ContinueAfterProjectId(context, projectId, target.DatabaseName, cancellationToken);
+        return ContinueAfterProjectId(context, projectId, databaseName, cancellationToken);
     }
 
     private Task ContinueAfterProjectId(HttpContext context, string? projectId, string databaseName, CancellationToken cancellationToken)
@@ -396,64 +388,4 @@ public sealed class DatabaseRegionProxyMiddleware(
     private static bool CarriesAnyCredential(HttpRequest request) =>
         ReplicationBookmarkMiddleware.CarriesCredentials(request)
         || (request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edge) && edge.Count > 0);
-
-    private static DatabaseRouteTarget? TryParseDatabaseRoute(PathString path)
-    {
-        var value = path.Value;
-        if (string.IsNullOrEmpty(value))
-        {
-            return null;
-        }
-
-        var remaining = value.AsSpan();
-        var seg0 = NextSegment(ref remaining);
-        if (seg0.Equals("databases", StringComparison.OrdinalIgnoreCase))
-        {
-            var seg1 = NextSegment(ref remaining);
-            return IsKeySegment(seg1) ? new DatabaseRouteTarget(null, seg1.ToString()) : null;
-        }
-
-        if (!seg0.Equals("projects", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        var seg1Project = NextSegment(ref remaining);
-        var seg2Databases = NextSegment(ref remaining);
-        var seg3Db = NextSegment(ref remaining);
-        return seg2Databases.Equals("databases", StringComparison.OrdinalIgnoreCase)
-            && IsKeySegment(seg1Project)
-            && IsKeySegment(seg3Db)
-            ? new DatabaseRouteTarget(seg1Project.ToString(), seg3Db.ToString())
-            : null;
-    }
-
-    private static ReadOnlySpan<char> NextSegment(ref ReadOnlySpan<char> remaining)
-    {
-        while (!remaining.IsEmpty && remaining[0] == '/')
-        {
-            remaining = remaining[1..];
-        }
-
-        if (remaining.IsEmpty)
-        {
-            return [];
-        }
-
-        var slash = remaining.IndexOf('/');
-        if (slash < 0)
-        {
-            var last = remaining;
-            remaining = [];
-            return last;
-        }
-
-        var segment = remaining[..slash];
-        remaining = remaining[(slash + 1)..];
-        return segment;
-    }
-
-    private static bool IsKeySegment(ReadOnlySpan<char> segment) =>
-        segment.Length is > 0 and <= 128
-        && segment.IndexOfAnyExcept(KeySegmentChars) < 0;
 }

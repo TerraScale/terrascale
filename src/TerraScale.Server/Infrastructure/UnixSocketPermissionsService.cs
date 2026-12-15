@@ -1,7 +1,7 @@
 namespace TerraScale.Server.Infrastructure;
 
 internal sealed partial class UnixSocketPermissionsService(
-    string socketPath,
+    IReadOnlyList<string> socketPaths,
     IHostApplicationLifetime lifetime,
     ILogger<UnixSocketPermissionsService> logger) : IHostedService, IDisposable
 {
@@ -19,7 +19,7 @@ internal sealed partial class UnixSocketPermissionsService(
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _started = lifetime.ApplicationStarted.Register(static state => ((UnixSocketPermissionsService)state!).ApplyPermissions(), this);
-        _stopped = lifetime.ApplicationStopped.Register(static state => ((UnixSocketPermissionsService)state!).CleanupSocket(), this);
+        _stopped = lifetime.ApplicationStopped.Register(static state => ((UnixSocketPermissionsService)state!).CleanupSockets(), this);
         return Task.CompletedTask;
     }
 
@@ -33,39 +33,52 @@ internal sealed partial class UnixSocketPermissionsService(
 
     private void ApplyPermissions()
     {
-        if (OperatingSystem.IsWindows() || !Path.Exists(socketPath))
+        if (OperatingSystem.IsWindows())
         {
             return;
         }
 
-        try
+        for (var i = 0; i < socketPaths.Count; i++)
         {
-            File.SetUnixFileMode(socketPath, SocketMode);
-        }
-        catch (IOException exception)
-        {
-            LogChmodFailed(logger, socketPath, exception);
-        }
-        catch (UnauthorizedAccessException exception)
-        {
-            LogChmodFailed(logger, socketPath, exception);
+            var socketPath = socketPaths[i];
+            if (!Path.Exists(socketPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                File.SetUnixFileMode(socketPath, SocketMode);
+            }
+            catch (IOException exception)
+            {
+                LogChmodFailed(logger, socketPath, exception);
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                LogChmodFailed(logger, socketPath, exception);
+            }
         }
     }
 
-    private void CleanupSocket()
+    private void CleanupSockets()
     {
-        try
+        for (var i = 0; i < socketPaths.Count; i++)
         {
-            if (Path.Exists(socketPath))
+            var socketPath = socketPaths[i];
+            try
             {
-                File.Delete(socketPath);
+                if (Path.Exists(socketPath))
+                {
+                    File.Delete(socketPath);
+                }
             }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
         }
     }
 

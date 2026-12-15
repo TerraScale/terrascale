@@ -21,13 +21,19 @@ public sealed class FileRouteGate(RequestDelegate next, FileCatalogStore catalog
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (catalog.FileRoutesOpenLatched || context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is null)
+        if (catalog.FileRoutesOpenLatched
+            || !IsBucketPath(context.Request.Path.Value)
+            || context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is null)
         {
             return next(context);
         }
 
         return InvokeSlowAsync(context);
     }
+
+    private static bool IsBucketPath(string? value) =>
+        value is { Length: >= 8 }
+        && value.AsSpan().Contains("/buckets", StringComparison.OrdinalIgnoreCase);
 
     private async Task InvokeSlowAsync(HttpContext context)
     {

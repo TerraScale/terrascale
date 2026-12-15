@@ -124,6 +124,8 @@ public sealed record ServerConfig(
 
     public const string UnixSocketVariable = "TS_UNIX_SOCKET";
 
+    public const string UnixH2SocketVariable = "TS_UNIX_H2_SOCKET";
+
     public bool IsProduction { get; init; }
 
     public bool PublicUrlExplicit { get; init; }
@@ -146,6 +148,8 @@ public sealed record ServerConfig(
     public IReadOnlyList<string> ListenUrls { get; init; } = [];
 
     public string? UnixSocket { get; init; }
+
+    public string? UnixH2Socket { get; init; }
 
     public string PlatformOwnerEmail { get; init; } = string.Empty;
 
@@ -194,9 +198,12 @@ public sealed record ServerConfig(
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), ".terrascale-data"));
 
         var (port, resolvedInternalBind, internalPort, listenUrls) = ReadListeners();
-        var unixSocket = Environment.GetEnvironmentVariable(UnixSocketVariable)?.Trim() is { Length: > 0 } socketPath
-            ? Path.GetFullPath(socketPath)
-            : null;
+        var unixSocket = ReadOptionalFullPath(UnixSocketVariable);
+        var unixH2Socket = ReadOptionalFullPath(UnixH2SocketVariable);
+        if (unixSocket is not null && unixH2Socket is not null && string.Equals(unixSocket, unixH2Socket, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"{UnixH2SocketVariable} must differ from {UnixSocketVariable}.");
+        }
         var region = Environment.GetEnvironmentVariable("TS_REGION") is { Length: > 0 } r ? r : "local";
         var node = Environment.GetEnvironmentVariable("TS_NODE") is { Length: > 0 } n ? n : $"{region}-1";
         var explicitPublicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u ? ValidatePublicUrl(u.Trim().TrimEnd('/')) : null;
@@ -265,6 +272,7 @@ public sealed record ServerConfig(
             AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
             ListenUrls = listenUrls,
             UnixSocket = unixSocket,
+            UnixH2Socket = unixH2Socket,
             PlatformOwnerEmail = ReadPlatformOwnerEmail(),
             PlatformSplit = ReadPlatformSplit(),
             CloudflareZoneId = cloudflareZoneId,
@@ -276,6 +284,9 @@ public sealed record ServerConfig(
             EdgeReadTokenTtlSeconds = edgeReadTokenTtlSeconds,
         };
     }
+
+    private static string? ReadOptionalFullPath(string name) =>
+        Environment.GetEnvironmentVariable(name)?.Trim() is { Length: > 0 } path ? Path.GetFullPath(path) : null;
 
     private static bool ReadPlatformSplit() =>
         Environment.GetEnvironmentVariable(PlatformSplitVariable)?.Trim().ToLowerInvariant() switch

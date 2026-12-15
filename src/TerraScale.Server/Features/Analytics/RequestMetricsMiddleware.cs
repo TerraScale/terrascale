@@ -22,7 +22,7 @@ public sealed class RequestMetricsMiddleware(
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (!MetricsRoute.TryParseFast(context.Request.Path, out var route) || IsConsoleRead(context))
+        if (ParsedDatabaseRouteFeature.GetOrParse(context) is not { } route || IsConsoleRead(context, route))
         {
             return next(context);
         }
@@ -42,7 +42,7 @@ public sealed class RequestMetricsMiddleware(
         return feature;
     }
 
-    private async Task InvokeMeteredAsync(HttpContext context, ParsedMetricsRoute route)
+    private async Task InvokeMeteredAsync(HttpContext context, ParsedDatabaseRouteFeature route)
     {
         var started = timeProvider.GetTimestamp();
         var request = context.Request;
@@ -122,13 +122,13 @@ public sealed class RequestMetricsMiddleware(
         }
     }
 
-    private bool IsConsoleRead(HttpContext context) =>
+    private bool IsConsoleRead(HttpContext context, ParsedDatabaseRouteFeature route) =>
         dashboard is not null
         && context.Request.Headers.ContainsKey(DashboardOptions.ConsoleHeader)
-        && IsReadOnly(context.Request)
+        && IsReadOnly(context.Request, route)
         && dashboard.IsConsoleInternal(context);
 
-    internal static bool IsReadOnly(HttpRequest request)
+    internal static bool IsReadOnly(HttpRequest request, ParsedDatabaseRouteFeature? route = null)
     {
         if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
         {
@@ -140,6 +140,11 @@ public sealed class RequestMetricsMiddleware(
             return false;
         }
 
+        if (route is not null)
+        {
+            return route.IsReadOnlyPostPath;
+        }
+
         var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
         return path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
@@ -148,23 +153,23 @@ public sealed class RequestMetricsMiddleware(
             || path.EndsWith("/live", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? AuthorizedProject(HttpContext context, ParsedMetricsRoute route)
+    private static string? AuthorizedProject(HttpContext context, ParsedDatabaseRouteFeature route)
     {
         if (!context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped) || stamped is not string projectId)
         {
             return null;
         }
 
-        return !route.HasProjectId || projectId.AsSpan().Equals(route.PathValue.AsSpan(1)[route.ProjectId], StringComparison.Ordinal)
+        return !route.HasProjectId || projectId.AsSpan().Equals(route.ProjectIdSpan, StringComparison.Ordinal)
             ? projectId
             : null;
     }
 
-    private static string? AuthorizedDatabase(HttpContext context, ParsedMetricsRoute route) =>
-        route.HasDatabase
+    private static string? AuthorizedDatabase(HttpContext context, ParsedDatabaseRouteFeature route) =>
+        route.HasMetricsDatabase
         && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
         && stamped is string authorized
-        && authorized.AsSpan().Equals(route.PathValue.AsSpan(1)[route.Database], StringComparison.Ordinal)
+        && authorized.AsSpan().Equals(route.DatabaseSpan, StringComparison.Ordinal)
             ? authorized
             : null;
 
@@ -285,145 +290,6 @@ public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
 
             return inner.WriteAsync(source, cancellationToken);
         }
-    }
-}
-
-internal readonly record struct ParsedMetricsRoute(
-    string PathValue,
-    Range ProjectId,
-    bool HasProjectId,
-    Range Database,
-    bool HasDatabase,
-    string EndpointGroup,
-    bool IsBatchWrite);
-
-internal static class MetricsRoute
-{
-    private const int MaxSegments = 8;
-
-    internal static bool TryParseFast(PathString path, out ParsedMetricsRoute route)
-    {
-        route = default;
-        var value = path.Value;
-        if (value is null || value.Length < 2 || value[0] != '/')
-        {
-            return false;
-        }
-
-        var span = value.AsSpan(1);
-        Span<Range> ranges = stackalloc Range[MaxSegments];
-        var count = span.Split(ranges, '/', StringSplitOptions.RemoveEmptyEntries);
-        if (count < 1)
-        {
-            return false;
-        }
-
-        var first = span[ranges[0]];
-        if (first.Equals("projects", StringComparison.OrdinalIgnoreCase))
-        {
-            if (count < 2)
-            {
-                return false;
-            }
-
-            var projectIdRange = ranges[1];
-            if (!IsValidDocumentIdSpan(span[projectIdRange]))
-            {
-                return false;
-            }
-
-            var resource = ranges[2..count];
-            var hasDatabase = TryGetDatabaseRange(span, resource, out var databaseRange);
-            route = new ParsedMetricsRoute(
-                value,
-                projectIdRange,
-                HasProjectId: true,
-                databaseRange,
-                hasDatabase,
-                EndpointGroups.ClassifySection(span, resource),
-                IsBatchWrite(span, resource));
-            return true;
-        }
-
-        if (!ApiKeyScopePolicy.IsProjectInferredRoot(first))
-        {
-            return false;
-        }
-
-        var segments = ranges[..count];
-        var hasInferredDatabase = TryGetDatabaseRange(span, segments, out var inferredDatabaseRange);
-        route = new ParsedMetricsRoute(
-            value,
-            default,
-            HasProjectId: false,
-            inferredDatabaseRange,
-            hasInferredDatabase,
-            EndpointGroups.ClassifySection(span, segments),
-            IsBatchWrite(span, segments));
-        return true;
-    }
-
-    private static bool IsBatchWrite(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource) =>
-        resource.Length >= 3 && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
-        && (path[resource[2]].Equals("transactions", StringComparison.OrdinalIgnoreCase)
-            || (resource.Length >= 6 && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)
-                && path[resource[4]].Equals("bulk", StringComparison.OrdinalIgnoreCase)));
-
-    private static bool TryGetDatabaseRange(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource, out Range databaseRange)
-    {
-        if (resource.Length < 2 || !path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase))
-        {
-            databaseRange = default;
-            return false;
-        }
-
-        var nameRange = resource[1];
-        if (!IsValidNameSpan(path[nameRange]))
-        {
-            databaseRange = default;
-            return false;
-        }
-
-        databaseRange = nameRange;
-        return true;
-    }
-
-    private static bool IsValidDocumentIdSpan(ReadOnlySpan<char> value)
-    {
-        if (value.Length is < 1 or > 128)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < value.Length; i++)
-        {
-            var c = value[i];
-            if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-'))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool IsValidNameSpan(ReadOnlySpan<char> value)
-    {
-        if (value.Length is < 1 or > 63 || !char.IsAsciiLetterLower(value[0]))
-        {
-            return false;
-        }
-
-        for (var i = 1; i < value.Length; i++)
-        {
-            var c = value[i];
-            if (!char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '_')
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 }
 

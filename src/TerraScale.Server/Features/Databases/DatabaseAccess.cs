@@ -32,8 +32,16 @@ public sealed class DatabaseAccess(
         new(OrdinalPairComparer.Instance);
     private int _readTokenCount;
 
-    internal static void StashResolvedDatabase(HttpContext context, DatabaseInfo database) =>
+    internal static void StashResolvedDatabase(HttpContext context, DatabaseInfo database)
+    {
+        if (context.Features.Get<ParsedDatabaseRouteFeature>() is { } parsed)
+        {
+            parsed.ResolvedDatabase = database;
+            return;
+        }
+
         context.Items[ResolvedDatabaseItem] = database;
+    }
 
     internal static bool TryGetStashedDatabase(
         HttpContext context,
@@ -41,6 +49,14 @@ public sealed class DatabaseAccess(
         string databaseName,
         [NotNullWhen(true)] out DatabaseInfo? database)
     {
+        if (context.Features.Get<ParsedDatabaseRouteFeature>()?.ResolvedDatabase is { } parsedFound
+            && string.Equals(parsedFound.ProjectId, projectId, StringComparison.Ordinal)
+            && string.Equals(parsedFound.Name, databaseName, StringComparison.Ordinal))
+        {
+            database = parsedFound;
+            return true;
+        }
+
         if (context.Items.TryGetValue(ResolvedDatabaseItem, out var value)
             && value is DatabaseInfo found
             && string.Equals(found.ProjectId, projectId, StringComparison.Ordinal)
@@ -56,8 +72,7 @@ public sealed class DatabaseAccess(
 
     public ValueTask<DatabaseAccessOutcome> AuthorizeAsync(HttpContext context, CancellationToken cancellationToken)
     {
-        var projectId = RouteValue(context, "projectId");
-        var databaseName = RouteValue(context, "database");
+        var (projectId, databaseName) = ResolveRouteIds(context);
         var projectTask = auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
         if (!projectTask.IsCompletedSuccessfully)
         {
@@ -159,8 +174,7 @@ public sealed class DatabaseAccess(
     public ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var projectId = RouteValue(context, "projectId");
-        var databaseName = RouteValue(context, "database");
+        var (projectId, databaseName) = ResolveRouteIds(context);
 
         if (edgeReadToken.IsConfigured
             && context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
@@ -367,13 +381,16 @@ public sealed class DatabaseAccess(
 
         RequestAuth.MarkAuthorizedProject(context, project.Id);
         RequestAuth.MarkAuthorizedDatabase(context, db.Name);
-        var edgeCacheable = !HasBookmarkHeader(context.Request) && RouteValue(context, "projectId") is { Length: > 0 };
+        var hasExplicitProject = context.Features.Get<ParsedDatabaseRouteFeature>() is { } parsed
+            ? parsed.HasProjectId
+            : RouteValue(context, "projectId") is { Length: > 0 };
+        var edgeCacheable = !HasBookmarkHeader(context.Request) && hasExplicitProject;
         if (!edgeCacheable)
         {
             ReadCacheHeaders.ApplyNoStore(context.Response);
         }
 
-        return new AuthorizedDocumentRead(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name), edgeCacheable);
+        return new AuthorizedDocumentRead(project, db, ResolveEngineKey(context, project.Id, db.Name), edgeCacheable);
     }
 
     private static bool HasBookmarkHeader(HttpRequest request) =>
@@ -404,6 +421,22 @@ public sealed class DatabaseAccess(
     public static string RouteValue(HttpContext context, string key) =>
         context.Request.RouteValues.TryGetValue(key, out var val) && val?.ToString() is { } text ? text : string.Empty;
 
+    private static (string ProjectId, string DatabaseName) ResolveRouteIds(HttpContext context)
+    {
+        if (context.Features.Get<ParsedDatabaseRouteFeature>() is { HasDatabase: true } parsed)
+        {
+            return (parsed.GetProjectId(context.Request) ?? string.Empty, parsed.GetDatabaseName(context.Request)!);
+        }
+
+        return (RouteValue(context, "projectId"), RouteValue(context, "database"));
+    }
+
+    private static string ResolveEngineKey(HttpContext context, string projectId, string databaseName) =>
+        context.Features.Get<ParsedDatabaseRouteFeature>() is { } parsed
+        && parsed.TryGetCachedEngineKey(projectId, databaseName, out var cached)
+            ? cached
+            : SystemStore.ResolveEngineKey(projectId, databaseName);
+
     private ValueTask<DatabaseAccessOutcome> ResolveDatabaseAsync(
         HttpContext context,
         ProjectInfo project,
@@ -416,7 +449,7 @@ public sealed class DatabaseAccess(
             {
                 return stashed.Tenant is null
                     ? ValueTask.FromResult<DatabaseAccessOutcome>(
-                        new AuthorizedDatabase(project, stashed, SystemStore.ResolveEngineKey(project.Id, stashed.Name)))
+                        new AuthorizedDatabase(project, stashed, ResolveEngineKey(context, project.Id, stashed.Name)))
                     : AuthorizeTenantAsync(context, project, stashed, cancellationToken);
             }
 

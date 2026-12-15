@@ -61,6 +61,9 @@ public static class ServicesExtension
             {
                 options.AddServerHeader = false;
                 options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes;
+                options.Limits.Http2.MaxStreamsPerConnection = 1024;
+                options.Limits.Http2.InitialConnectionWindowSize = 4 * 1024 * 1024;
+                options.Limits.Http2.InitialStreamWindowSize = 1024 * 1024;
                 options.ListenAnyIP(config.Port, listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
                 if (config.InternalPort is { } internalPort)
                 {
@@ -72,11 +75,18 @@ public static class ServicesExtension
                     PrepareUnixSocketPath(unixSocket);
                     options.ListenUnixSocket(unixSocket, listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
                 }
+
+                if (config.UnixH2Socket is { Length: > 0 } unixH2Socket)
+                {
+                    PrepareUnixSocketPath(unixH2Socket);
+                    options.ListenUnixSocket(unixH2Socket, listenOptions => listenOptions.Protocols = HttpProtocols.Http2);
+                }
             });
-            if (config.UnixSocket is { Length: > 0 } configuredSocket)
+            var unixSockets = CollectUnixSockets(config);
+            if (unixSockets.Length > 0)
             {
                 builder.Services.AddHostedService(sp => new UnixSocketPermissionsService(
-                    configuredSocket,
+                    unixSockets,
                     sp.GetRequiredService<IHostApplicationLifetime>(),
                     sp.GetRequiredService<ILogger<UnixSocketPermissionsService>>()));
             }
@@ -690,6 +700,15 @@ public static class ServicesExtension
         var address = IPAddress.Parse(bind.Trim('[', ']'));
         options.Listen(address, port);
     }
+
+    private static string[] CollectUnixSockets(ServerConfig config) =>
+        (config.UnixSocket, config.UnixH2Socket) switch
+        {
+            ({ Length: > 0 } h1, { Length: > 0 } h2) => [h1, h2],
+            ({ Length: > 0 } h1, _) => [h1],
+            (_, { Length: > 0 } h2) => [h2],
+            _ => [],
+        };
 
     private static void PrepareUnixSocketPath(string socketPath)
     {

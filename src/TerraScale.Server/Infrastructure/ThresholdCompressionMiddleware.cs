@@ -27,6 +27,12 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context.Request.Headers.ContainsKey("CF-Ray")
+            && ParsedDatabaseRouteFeature.GetOrParse(context) is { IsJsonDocumentEndpoint: true })
+        {
+            return next(context);
+        }
+
         var kind = SelectEncoding(context);
         if (kind == ThresholdCompressionKind.None)
         {
