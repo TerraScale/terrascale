@@ -121,10 +121,7 @@
             <section class="ts-overview-block" id="overview-endpoints" aria-labelledby="overview-endpoints-heading">
                 <header class="ts-overview-block-head">
                     <h4 class="ts-overview-block-title" id="overview-endpoints-heading">Top endpoints</h4>
-                    @if (Traffic.EndpointCount > 0)
-                    {
-                        <span class="muted tabular-nums" id="overview-endpoints-count">@(Traffic.EndpointCount > Traffic.TopEndpoints.Count ? $"Top {Traffic.TopEndpoints.Count} of {DashboardFormat.Count(Traffic.EndpointCount)}" : DashboardFormat.Count(Traffic.EndpointCount))</span>
-                    }
+                    <CountBadge Id="overview-endpoints-count" Count="@CollectionCounts.Of(Traffic.EndpointCount)" Noun="@EndpointNoun" />
                 </header>
                 @if (Traffic.TopEndpoints.Count == 0)
                 {
@@ -150,11 +147,8 @@
 
             <section class="ts-overview-block" id="overview-regions" aria-labelledby="overview-regions-heading">
                 <header class="ts-overview-block-head">
-                    <h4 class="ts-overview-block-title" id="overview-regions-heading">Regions reporting</h4>
-                    @if (Traffic.Regions.Count > 0)
-                    {
-                        <span class="muted tabular-nums" id="overview-regions-count">@($"{Traffic.Regions.Count(static region => region.Reporting)} of {Traffic.Regions.Count}")</span>
-                    }
+                    <h4 class="ts-overview-block-title" id="overview-regions-heading">Regions</h4>
+                    <CountBadge Id="overview-regions-count" Count="@CollectionCounts.Of(Traffic.Regions.Count)" Noun="@RegionNoun" />
                 </header>
                 @if (Traffic.Regions.Count == 0)
                 {
@@ -188,6 +182,10 @@
 </section>
 
 @code {
+    private static readonly CountNoun EndpointNoun = new("endpoint", "endpoints");
+
+    private static readonly CountNoun RegionNoun = new("region", "regions");
+
     [Parameter, EditorRequired]
     public OverviewTraffic Traffic { get; set; } = default!;
 
