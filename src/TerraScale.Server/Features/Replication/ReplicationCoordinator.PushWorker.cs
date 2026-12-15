@@ -31,6 +31,11 @@ public sealed partial class ReplicationCoordinator
 
     private sealed class PeerPushWorker
     {
+        private static readonly TimeSpan PushBurstActivityWindow = TimeSpan.FromMilliseconds(200);
+        private static readonly TimeSpan PushCoalesceDelay = TimeSpan.FromMilliseconds(25);
+        private const int PushCoalesceTargetEntries = 128;
+        private const int PushBurstStreakThreshold = 3;
+
         private readonly ReplicationCoordinator _owner;
         private readonly Channel<QueuedPush> _channel = Channel.CreateBounded<QueuedPush>(
             new BoundedChannelOptions(PeerOutboundCapacity)
@@ -42,6 +47,8 @@ public sealed partial class ReplicationCoordinator
         private PeerDescriptor _peer;
         private long _queuedBytes;
         private QueuedPush? _carryOver;
+        private long _lastSendTimestamp;
+        private int _recentPushStreak;
 
         public PeerPushWorker(ReplicationCoordinator owner, PeerDescriptor peer, CancellationToken cancellationToken)
         {
@@ -104,7 +111,8 @@ public sealed partial class ReplicationCoordinator
                     continue;
                 }
 
-                var drained = DrainBatch(reader, maxStoredBytes);
+                var coalesceBurst = BeginBatchAndCheckBurst();
+                var drained = await DrainBatchAsync(reader, peer.Node, maxStoredBytes, coalesceBurst, cancellationToken);
                 if (drained.Count == 0)
                 {
                     continue;
@@ -113,6 +121,7 @@ public sealed partial class ReplicationCoordinator
                 try
                 {
                     await SendDrainedAsync(peer, drained, cancellationToken);
+                    _lastSendTimestamp = _owner._timeProvider.GetTimestamp();
                 }
                 finally
                 {
@@ -218,13 +227,97 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        private List<QueuedPush> DrainBatch(ChannelReader<QueuedPush> reader, long maxStoredBytes)
+        private bool BeginBatchAndCheckBurst()
+        {
+            if (_lastSendTimestamp == 0)
+            {
+                _recentPushStreak = 1;
+                return false;
+            }
+
+            if (_owner._timeProvider.GetElapsedTime(_lastSendTimestamp) <= PushBurstActivityWindow)
+            {
+                if (_recentPushStreak < PushBurstStreakThreshold)
+                {
+                    _recentPushStreak++;
+                }
+
+                return Volatile.Read(ref _owner._draining) == 0 && _recentPushStreak >= PushBurstStreakThreshold;
+            }
+
+            _recentPushStreak = 1;
+            return false;
+        }
+
+        private async ValueTask<List<QueuedPush>> DrainBatchAsync(
+            ChannelReader<QueuedPush> reader,
+            string peerNode,
+            long maxStoredBytes,
+            bool coalesceBurst,
+            CancellationToken cancellationToken)
         {
             var pending = new List<PendingDrainBatch>();
             var indexByKey = new Dictionary<(string DatabaseKey, long RestoreEpoch), int>();
             var totalEntries = 0;
             long totalBytes = 0;
+            var hasPlatform = false;
 
+            DrainAvailable(reader, maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
+
+            if (coalesceBurst
+                && pending.Count > 0
+                && ShouldContinueCoalescing(peerNode, pending.Count, totalEntries, totalBytes, maxStoredBytes, hasPlatform))
+            {
+                using var window = new CancellationTokenSource(PushCoalesceDelay, _owner._timeProvider);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, window.Token);
+                var coalesceToken = linked.Token;
+                try
+                {
+                    while (ShouldContinueCoalescing(peerNode, pending.Count, totalEntries, totalBytes, maxStoredBytes, hasPlatform)
+                        && await reader.WaitToReadAsync(coalesceToken))
+                    {
+                        DrainAvailable(reader, maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
+                    }
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                }
+            }
+
+            var items = new List<QueuedPush>(pending.Count);
+            for (var i = 0; i < pending.Count; i++)
+            {
+                items.Add(pending[i].Build());
+            }
+
+            PrioritizePlatformFirst(items);
+            return items;
+        }
+
+        private bool ShouldContinueCoalescing(
+            string peerNode,
+            int batchCount,
+            int totalEntries,
+            long totalBytes,
+            long maxStoredBytes,
+            bool hasPlatform) =>
+            !hasPlatform
+            && _carryOver is null
+            && Volatile.Read(ref _owner._draining) == 0
+            && _owner._discovery.IsReachable(peerNode)
+            && batchCount < ReplicationCompression.MaxPushBatchItems
+            && totalEntries < PushCoalesceTargetEntries
+            && totalBytes < maxStoredBytes / 2;
+
+        private void DrainAvailable(
+            ChannelReader<QueuedPush> reader,
+            long maxStoredBytes,
+            List<PendingDrainBatch> pending,
+            Dictionary<(string DatabaseKey, long RestoreEpoch), int> indexByKey,
+            ref int totalEntries,
+            ref long totalBytes,
+            ref bool hasPlatform)
+        {
             while (TryTakeNext(reader, out var next))
             {
                 var nextEntries = next.Request.Entries.Count;
@@ -253,20 +346,16 @@ public sealed partial class ReplicationCoordinator
                     break;
                 }
 
+                if (PlatformReplication.IsStore(next.Request.DatabaseKey))
+                {
+                    hasPlatform = true;
+                }
+
                 indexByKey[key] = pending.Count;
                 pending.Add(new PendingDrainBatch(next));
                 totalEntries += nextEntries;
                 totalBytes += next.EstimatedBytes;
             }
-
-            var items = new List<QueuedPush>(pending.Count);
-            for (var i = 0; i < pending.Count; i++)
-            {
-                items.Add(pending[i].Build());
-            }
-
-            PrioritizePlatformFirst(items);
-            return items;
         }
 
         private bool TryTakeNext(ChannelReader<QueuedPush> reader, out QueuedPush item)
@@ -505,6 +594,8 @@ public sealed partial class ReplicationCoordinator
 
         private void DiscardAllQueued()
         {
+            _recentPushStreak = 0;
+            _lastSendTimestamp = 0;
             var droppedCount = 0;
             HashSet<string>? keys = null;
             if (_carryOver is { } carried)

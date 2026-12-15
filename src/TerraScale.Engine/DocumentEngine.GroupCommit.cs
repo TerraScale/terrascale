@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using SQLitePCL;
@@ -33,7 +34,10 @@ public sealed partial class DocumentEngine
 
     private enum DrainedWriteStatus : byte { Ok, RollbackBatch, FatalStorage }
 
-    private const int MaxGroupCommitBatch = 256;
+    private const int MaxGroupCommitBatch = 512;
+    private const int GroupCoalesceTargetDepth = 32;
+    private const long GroupPressureRecencyMs = 50;
+    private static readonly long GroupCoalesceWindowTicks = Math.Max(1L, (Stopwatch.Frequency * 400L) / 1_000_000L);
 
     [ThreadStatic]
     private static GroupBatchScratch? s_groupScratch;
@@ -362,12 +366,44 @@ public sealed partial class DocumentEngine
         return InsertPreparedAndCommitOrCoalesceRaw(db, state, slot, databaseKey, compiled, prepared, epoch, opLogEnabled, scratch, ref deferredCommits, out retryLeaderSlow, out fatalRollback, cancellationToken);
     }
 
+    private static void WaitForAdaptiveGroupWindow(DbLeaseSlot slot, CancellationToken cancellationToken, bool hasQueuedItem = false)
+    {
+        if (cancellationToken.IsCancellationRequested || slot.State != HotState.Hot)
+        {
+            return;
+        }
+
+        var queueEmpty = slot.GroupWrites.IsEmpty;
+        if (!hasQueuedItem && queueEmpty && !slot.HasRecentGroupPressure(Environment.TickCount64, GroupPressureRecencyMs))
+        {
+            return;
+        }
+
+        if (!queueEmpty && slot.GroupWrites.Count >= GroupCoalesceTargetDepth)
+        {
+            return;
+        }
+
+        var deadline = Stopwatch.GetTimestamp() + GroupCoalesceWindowTicks;
+        var spin = new SpinWait();
+        while (!cancellationToken.IsCancellationRequested && slot.State == HotState.Hot)
+        {
+            if (slot.GroupWrites.Count >= GroupCoalesceTargetDepth || Stopwatch.GetTimestamp() >= deadline)
+            {
+                return;
+            }
+
+            spin.SpinOnce(-1);
+        }
+    }
+
     private WriteDocumentOutcome InsertPreparedAndCommitOrCoalesceRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey, CompiledCollection compiled,
         PreparedDocument prepared, CollectionEpoch epoch, bool opLogEnabled,
         GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits, out bool retryLeaderSlow, out bool fatalRollback, CancellationToken cancellationToken)
     {
         retryLeaderSlow = false; fatalRollback = false;
+        WaitForAdaptiveGroupWindow(slot, cancellationToken);
         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { return refused; }
 
         var committed = false; PendingGroupWrite? inFlightItem = null;
@@ -389,7 +425,7 @@ public sealed partial class DocumentEngine
             if (slot.GroupWrites.IsEmpty)
             {
                 var commitOutcome = CommitSingleWriteRaw(db, state, slot, databaseKey, in pendingOp, epoch, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
-                if (commitOutcome is int) { committed = true; return doc; }
+                if (commitOutcome is int) { committed = true; slot.RecordGroupBatchSize(1); return doc; }
                 return MapWriteError(commitOutcome);
             }
 
@@ -406,6 +442,7 @@ public sealed partial class DocumentEngine
         GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits, out bool retryLeaderSlow, out bool fatalRollback, CancellationToken cancellationToken)
     {
         retryLeaderSlow = false; fatalRollback = false;
+        WaitForAdaptiveGroupWindow(slot, cancellationToken);
         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { return refused; }
 
         var committed = false; PendingGroupWrite? inFlightItem = null;
@@ -428,7 +465,7 @@ public sealed partial class DocumentEngine
             if (slot.GroupWrites.IsEmpty)
             {
                 var commitOutcome = CommitSingleWriteRaw(db, state, slot, databaseKey, in pendingOp, epoch, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
-                if (commitOutcome is int) { committed = true; return doc; }
+                if (commitOutcome is int) { committed = true; slot.RecordGroupBatchSize(1); return doc; }
                 return MapWriteError(commitOutcome);
             }
 
@@ -475,6 +512,7 @@ public sealed partial class DocumentEngine
         if (commitOutcome is int)
         {
             committed = true;
+            slot.RecordGroupBatchSize(pendingOps.Count);
             if (committedSeq > 0) { StampBatchBookmarks(batchCommitted, nodeId, committedSeq, committedHlc); }
             scratch.Deferred.AddRange(batchCommitted); batchCommitted.Clear();
             if (batchErrors.Count > 0) { scratch.Deferred.AddRange(batchErrors); batchErrors.Clear(); }
@@ -496,6 +534,10 @@ public sealed partial class DocumentEngine
         for (var batchIndex = 0; batchIndex < maxBatches; batchIndex++)
         {
             if (slot.GroupWrites.IsEmpty) { break; }
+            if (slot.State != HotState.Hot || slot.Catalog is null)
+            { slot.ExitGroupLeader(); leaderExited = true; slot.CancelPendingGroupWrites(); return; }
+
+            WaitForAdaptiveGroupWindow(slot, CancellationToken.None, hasQueuedItem: true);
             if (slot.State != HotState.Hot || slot.Catalog is null)
             { slot.ExitGroupLeader(); leaderExited = true; slot.CancelPendingGroupWrites(); return; }
 
@@ -551,6 +593,7 @@ public sealed partial class DocumentEngine
                         if (commitOutcome is int)
                         {
                             committed = true;
+                            slot.RecordGroupBatchSize(pendingOps.Count);
                             if (committedSeq > 0) { StampBatchBookmarks(batchCommitted, nodeId, committedSeq, committedHlc); }
                             scratch.Deferred.AddRange(batchCommitted); batchCommitted.Clear();
                             if (batchErrors.Count > 0) { scratch.Deferred.AddRange(batchErrors); batchErrors.Clear(); }

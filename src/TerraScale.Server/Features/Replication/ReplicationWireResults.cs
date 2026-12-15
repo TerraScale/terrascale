@@ -26,6 +26,7 @@ public sealed class ReplicationPayloadResult(
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = "application/json; charset=utf-8";
         response.Headers.Vary = "Accept-Encoding";
+        response.Headers[ReplicationCompression.SupportedEncodingsHeader] = ReplicationCompression.SupportedEncodingsValue;
         var body = json;
         if (acceptsZstd && ReplicationCompression.TryCompressSmaller(json, out var compressed))
         {

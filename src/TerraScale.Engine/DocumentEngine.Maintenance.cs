@@ -21,6 +21,9 @@ public readonly union IntegrityCheckOutcome(
 
 public sealed partial class DocumentEngine
 {
+    private const long PassiveCheckpointWriteQuietMs = 2_000;
+    private const long PassiveCheckpointForceWalBytes = 16L * 1024 * 1024;
+
     public async ValueTask<IntegrityCheckOutcome> CheckIntegrityAsync(string databaseKey, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
@@ -48,11 +51,23 @@ public sealed partial class DocumentEngine
     {
         var hot = _hot.Snapshot();
         var report = new WalCheckpointReport(0, 0, 0, 0, 0);
+        var checkpointedAny = false;
         for (var i = 0; i < hot.Count && !cancellationToken.IsCancellationRequested; i++)
         {
-            if (!truncate && _hot.Peek(hot[i].DatabaseKey) is { } peeked && FileLength($"{peeked.Path}-wal") <= 0)
+            if (!truncate
+                && _hot.Peek(hot[i].DatabaseKey) is { } peeked
+                && ShouldDeferPassiveCheckpoint(peeked, FileLength($"{peeked.Path}-wal"), Environment.TickCount64))
             {
                 continue;
+            }
+
+            if (!truncate && checkpointedAny)
+            {
+                await Task.Yield();
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
             }
 
             if (_hot.TryEnterMaintenanceReader(hot[i].DatabaseKey) is not { } slot)
@@ -62,12 +77,13 @@ public sealed partial class DocumentEngine
 
             var walPath = $"{slot.Path}-wal";
             var before = FileLength(walPath);
-            if (!truncate && before <= 0)
+            if (!truncate && ShouldDeferPassiveCheckpoint(slot, before, Environment.TickCount64))
             {
                 slot.ExitReader();
                 continue;
             }
 
+            checkpointedAny = true;
             var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
             var outcome = opened switch
             {
@@ -115,6 +131,22 @@ public sealed partial class DocumentEngine
         }
 
         return new EngineDiagnostics(paths.Count, databaseBytes, walBytes);
+    }
+
+    private static bool ShouldDeferPassiveCheckpoint(DbLeaseSlot slot, long walBytes, long nowTick)
+    {
+        if (walBytes <= 0)
+        {
+            return true;
+        }
+
+        if (walBytes >= PassiveCheckpointForceWalBytes)
+        {
+            return false;
+        }
+
+        var lastWriteTick = slot.LastWriteTick;
+        return lastWriteTick != 0 && (nowTick - lastWriteTick) < PassiveCheckpointWriteQuietMs;
     }
 
     private static async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(SqliteConnection conn, bool truncate, CancellationToken cancellationToken)

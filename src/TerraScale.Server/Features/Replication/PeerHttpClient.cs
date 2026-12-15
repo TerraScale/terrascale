@@ -100,15 +100,20 @@ public sealed partial class PeerHttpClient : IDisposable
         {
             var useZstd = encoded.Compressed && AllowsZstdRequest(peer.Node);
             var response = await SendEncodedPostAsync(peer, "internal/replication/push", encoded, useZstd, ReplicationWireKind.Push, token);
-            if (useZstd && response.StatusCode == HttpStatusCode.UnsupportedMediaType)
+            if (useZstd && ShouldFallbackFromZstd(peer.Node, response))
             {
                 response.Dispose();
                 MarkZstdRequestUnsupported(peer.Node);
                 response = await SendEncodedPostAsync(peer, "internal/replication/push", encoded, useZstd: false, ReplicationWireKind.Push, token);
             }
+            else if (useZstd && response.IsSuccessStatusCode)
+            {
+                MarkZstdRequestSupported(peer.Node);
+            }
 
             using (response)
             {
+                NoteResponseEncodings(peer.Node, response);
                 if (!response.IsSuccessStatusCode)
                 {
                     return Rejected(peer, response, started);
@@ -370,6 +375,7 @@ public sealed partial class PeerHttpClient : IDisposable
         {
             using var message = CreateRequest(HttpMethod.Get, peer, relativePath);
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            NoteResponseEncodings(peer.Node, response);
             if (!response.IsSuccessStatusCode)
             {
                 return rejected(Rejected(peer, response, started));
@@ -430,7 +436,7 @@ public sealed partial class PeerHttpClient : IDisposable
             await using var source = await response.Content.ReadAsStreamAsync(token);
             await using var wire = new BoundedReadStream(source, long.MaxValue, _config.IdleReadTimeout, _timeProvider);
             await using var counting = new CountingStream(wire);
-            await using var decoder = encoding == WireEncoding.Zstd ? ReplicationCompression.CreateDecompressionStream(counting) : null;
+            await using var decoder = ReplicationCompression.CreateDecompressionStream(counting, encoding);
             await using var decoded = new BoundedReadStream(decoder ?? counting, _config.MaxSnapshotBytes, Timeout.InfiniteTimeSpan, _timeProvider);
             await using var target = new FileStream(
                 destinationFilePath,
@@ -461,7 +467,7 @@ public sealed partial class PeerHttpClient : IDisposable
             DiscardFile(destinationFilePath);
             return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
-        catch (ZstdException ex)
+        catch (Exception ex) when (ex is ZstdException or InvalidDataException)
         {
             DiscardFile(destinationFilePath);
             return new PeerRejected(peer.Node, 0, ex.Message, started);
@@ -522,7 +528,7 @@ public sealed partial class PeerHttpClient : IDisposable
             await using var source = await response.Content.ReadAsStreamAsync(token);
             await using var wire = new BoundedReadStream(source, long.MaxValue, _config.IdleReadTimeout, _timeProvider);
             await using var counting = new CountingStream(wire);
-            await using var decoder = encoding == WireEncoding.Zstd ? ReplicationCompression.CreateDecompressionStream(counting) : null;
+            await using var decoder = ReplicationCompression.CreateDecompressionStream(counting, encoding);
             await using var decoded = new BoundedReadStream(decoder ?? counting, _config.MaxBlobBytes, Timeout.InfiniteTimeSpan, _timeProvider);
             Directory.CreateDirectory(_config.TempDirectory);
             var copied = await StorageStreams.CopyBoundedAsync(decoded, tempPath, long.MaxValue, token);
@@ -551,7 +557,7 @@ public sealed partial class PeerHttpClient : IDisposable
             DiscardFile(tempPath);
             return new PeerUnreachable(peer.Node, TimeoutReason, started);
         }
-        catch (ZstdException ex)
+        catch (Exception ex) when (ex is ZstdException or InvalidDataException)
         {
             DiscardFile(tempPath);
             return new PeerRejected(peer.Node, 0, ex.Message, started);
@@ -683,7 +689,7 @@ public sealed partial class PeerHttpClient : IDisposable
         await using var wire = new BoundedReadStream(source, long.MaxValue, _config.IdleReadTimeout, _timeProvider);
         var decoded = await ReplicationCompression.DecodeAsync(
             wire,
-            encoding == WireEncoding.Zstd,
+            encoding,
             ReplicationCompression.MaxControlBytes,
             ReplicationCompression.MaxControlWireBytes,
             cancellationToken);

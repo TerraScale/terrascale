@@ -34,6 +34,7 @@ public sealed partial class PeerHttpClient
                 advertised.BatchPush,
                 advertised.BatchPull,
                 advertised.ZstdRequests,
+                advertised.ZstdRequests,
                 advertised.BatchPush ? long.MaxValue : recheckAt,
                 advertised.BatchPull ? long.MaxValue : recheckAt,
                 advertised.ZstdRequests ? long.MaxValue : recheckAt);
@@ -42,7 +43,7 @@ public sealed partial class PeerHttpClient
 
         _peerCaps.AddOrUpdate(
             peerNode,
-            static (_, stamp) => new PeerWireCaps(false, false, true, stamp, stamp, long.MaxValue),
+            static (_, stamp) => new PeerWireCaps(false, false, true, false, stamp, stamp, long.MaxValue),
             static (_, current, stamp) => current with
             {
                 BatchPush = false,
@@ -106,15 +107,20 @@ public sealed partial class PeerHttpClient
         {
             var useZstd = encoded.Compressed && AllowsZstdRequest(peer.Node);
             var response = await SendEncodedPostAsync(peer, "internal/replication/push/batch", encoded, useZstd, ReplicationWireKind.Push, token);
-            if (useZstd && response.StatusCode == HttpStatusCode.UnsupportedMediaType)
+            if (useZstd && ShouldFallbackFromZstd(peer.Node, response))
             {
                 response.Dispose();
                 MarkZstdRequestUnsupported(peer.Node);
                 response = await SendEncodedPostAsync(peer, "internal/replication/push/batch", encoded, useZstd: false, ReplicationWireKind.Push, token);
             }
+            else if (useZstd && response.IsSuccessStatusCode)
+            {
+                MarkZstdRequestSupported(peer.Node);
+            }
 
             using (response)
             {
+                NoteResponseEncodings(peer.Node, response);
                 if (!response.IsSuccessStatusCode)
                 {
                     if (IsTerraScaleRouteMissing(response))
@@ -168,15 +174,20 @@ public sealed partial class PeerHttpClient
             var encoded = ReplicationCompression.EncodeJson(request);
             var useZstd = encoded.Compressed && AllowsZstdRequest(peer.Node);
             var response = await SendEncodedPostAsync(peer, "internal/replication/pull/batch", encoded, useZstd, ReplicationWireKind.Control, token);
-            if (useZstd && response.StatusCode == HttpStatusCode.UnsupportedMediaType)
+            if (useZstd && ShouldFallbackFromZstd(peer.Node, response))
             {
                 response.Dispose();
                 MarkZstdRequestUnsupported(peer.Node);
                 response = await SendEncodedPostAsync(peer, "internal/replication/pull/batch", encoded, useZstd: false, ReplicationWireKind.Control, token);
             }
+            else if (useZstd && response.IsSuccessStatusCode)
+            {
+                MarkZstdRequestSupported(peer.Node);
+            }
 
             using (response)
             {
+                NoteResponseEncodings(peer.Node, response);
                 if (!response.IsSuccessStatusCode)
                 {
                     if (IsTerraScaleRouteMissing(response))
@@ -243,12 +254,46 @@ public sealed partial class PeerHttpClient
         || caps.ZstdRequests
         || IsProbeDue(caps.ZstdRecheckAt);
 
+    private bool IsZstdConfirmed(string peerNode) =>
+        _peerCaps.TryGetValue(peerNode, out var caps) && caps.ZstdConfirmed;
+
+    private void MarkZstdRequestSupported(string peerNode)
+    {
+        if (_peerCaps.TryGetValue(peerNode, out var current) && current.ZstdRequests && current.ZstdConfirmed)
+        {
+            return;
+        }
+
+        _peerCaps.AddOrUpdate(
+            peerNode,
+            static _ => new PeerWireCaps(true, true, true, true, long.MaxValue, long.MaxValue, long.MaxValue),
+            static (_, existing) => existing with { ZstdRequests = true, ZstdConfirmed = true, ZstdRecheckAt = long.MaxValue });
+    }
+
+    private void NoteResponseEncodings(string peerNode, HttpResponseMessage response)
+    {
+        if (ResponseAdvertisesZstd(response))
+        {
+            MarkZstdRequestSupported(peerNode);
+        }
+    }
+
+    private static bool ResponseAdvertisesZstd(HttpResponseMessage response) =>
+        response.Headers.TryGetValues(ReplicationCompression.SupportedEncodingsHeader, out var values)
+        && ReplicationCompression.HeaderContainsEncoding(values, ReplicationCompression.Encoding);
+
+    private bool ShouldFallbackFromZstd(string peerNode, HttpResponseMessage response) =>
+        response.StatusCode == HttpStatusCode.UnsupportedMediaType
+        || (response.StatusCode == HttpStatusCode.BadRequest
+            && !IsZstdConfirmed(peerNode)
+            && !ResponseAdvertisesZstd(response));
+
     private void MarkBatchPushUnsupported(string peerNode)
     {
         var stamp = NextRecheckStamp();
         _peerCaps.AddOrUpdate(
             peerNode,
-            static (_, recheck) => new PeerWireCaps(false, true, true, recheck, long.MaxValue, long.MaxValue),
+            static (_, recheck) => new PeerWireCaps(false, true, true, false, recheck, long.MaxValue, long.MaxValue),
             static (_, current, recheck) => current with { BatchPush = false, BatchPushRecheckAt = recheck },
             stamp);
     }
@@ -258,7 +303,7 @@ public sealed partial class PeerHttpClient
         var stamp = NextRecheckStamp();
         _peerCaps.AddOrUpdate(
             peerNode,
-            static (_, recheck) => new PeerWireCaps(true, false, true, long.MaxValue, recheck, long.MaxValue),
+            static (_, recheck) => new PeerWireCaps(true, false, true, false, long.MaxValue, recheck, long.MaxValue),
             static (_, current, recheck) => current with { BatchPull = false, BatchPullRecheckAt = recheck },
             stamp);
     }
@@ -268,8 +313,8 @@ public sealed partial class PeerHttpClient
         var stamp = NextRecheckStamp();
         _peerCaps.AddOrUpdate(
             peerNode,
-            static (_, recheck) => new PeerWireCaps(true, true, false, long.MaxValue, long.MaxValue, recheck),
-            static (_, current, recheck) => current with { ZstdRequests = false, ZstdRecheckAt = recheck },
+            static (_, recheck) => new PeerWireCaps(true, true, false, false, long.MaxValue, long.MaxValue, recheck),
+            static (_, current, recheck) => current with { ZstdRequests = false, ZstdConfirmed = false, ZstdRecheckAt = recheck },
             stamp);
     }
 
@@ -283,6 +328,7 @@ public sealed partial class PeerHttpClient
         bool BatchPush,
         bool BatchPull,
         bool ZstdRequests,
+        bool ZstdConfirmed,
         long BatchPushRecheckAt,
         long BatchPullRecheckAt,
         long ZstdRecheckAt);
