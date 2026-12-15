@@ -34,7 +34,8 @@ type ReportEnvironment struct {
 	GoVersion       string `json:"goVersion"`
 	NatsVersion     string `json:"natsVersion,omitempty"`
 	NatsStoreDir    string `json:"natsStoreDir,omitempty"`
-	NatsSyncAlways  bool   `json:"natsSyncAlways"`
+	NatsSyncAlways  *bool  `json:"natsSyncAlways,omitempty"`
+	NatsReplicas    int    `json:"natsReplicas,omitempty"`
 	TSBaseURL       string `json:"tsBaseUrl,omitempty"`
 	HTTPCompression bool   `json:"httpCompression"`
 	PayloadBytes    int    `json:"payloadBytes"`
@@ -63,7 +64,7 @@ type BenchReport struct {
 }
 
 func newRunID() string {
-	var b [4]byte
+	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
@@ -123,17 +124,25 @@ func main() {
 	flag.IntVar(&cfg.CountPubSubLat, "count-pubsub-lat", 2000, "measured messages for pubsub-latency")
 	flag.IntVar(&cfg.WarmupPubSubThr, "warmup-pubsub-thr", 1000, "warmup messages for pubsub-throughput")
 	flag.IntVar(&cfg.CountPubSubThr, "count-pubsub-thr", 50000, "measured messages for pubsub-throughput")
-	flag.StringVar(&cfg.NatsURL, "nats-url", os.Getenv("NATS_URL"), "external NATS URL (optional; spawns local nats-server if empty)")
+	flag.StringVar(&cfg.NatsURL, "nats-url", "", "external NATS URL (env: NATS_URL, otherwise starts a local server)")
+	flag.IntVar(&cfg.NatsReplicas, "nats-replicas", 1, "copies of each benchmark stream and durable consumer (1 or 3, requires a cluster for 3)")
+	flag.BoolVar(&cfg.VerifyDispatch, "verify-dispatch", false, "verify full handoff on a dedicated, initially empty JetStream cluster shared with TerraScale")
 	flag.StringVar(&cfg.NatsServerBin, "nats-server-bin", os.Getenv("NATS_SERVER_BIN"), "path to nats-server binary")
 	flag.StringVar(&cfg.NatsStoreDir, "nats-store-dir", os.Getenv("NATS_STORE_DIR"), "parent directory for JetStream file store")
 	flag.BoolVar(&cfg.NatsSyncAlways, "nats-sync-always", false, "enable JetStream sync_interval=always per-write fsync")
 	flag.StringVar(&cfg.TSBaseURL, "ts-base-url", os.Getenv("TS_DB_BASE_URL"), "Disposable TerraScale database base URL (env: TS_DB_BASE_URL)")
-	flag.StringVar(&cfg.TSAPIKey, "ts-api-key", os.Getenv("TS_API_KEY"), "TerraScale API key (env: TS_API_KEY)")
+	flag.StringVar(&cfg.TSAPIKey, "ts-api-key", "", "TerraScale API key (env: TS_API_KEY)")
 	flag.BoolVar(&cfg.HTTPCompression, "http-compression", false, "enable Accept-Encoding gzip on TerraScale HTTP client")
 	flag.IntVar(&reqTimeoutSec, "request-timeout-sec", 15, "per-request timeout in seconds")
 	flag.IntVar(&pubsubTimeoutSec, "pubsub-timeout-sec", 30, "pub/sub drain timeout in seconds")
 	flag.StringVar(&cfg.JSONOut, "json-out", "", "optional path to write JSON benchmark report")
 	flag.Parse()
+	if cfg.TSAPIKey == "" {
+		cfg.TSAPIKey = os.Getenv("TS_API_KEY")
+	}
+	if cfg.NatsURL == "" {
+		cfg.NatsURL = os.Getenv("NATS_URL")
+	}
 
 	if flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "error: positional arguments are not supported")
@@ -189,6 +198,22 @@ func main() {
 		os.Exit(2)
 	}
 
+	if cfg.NatsReplicas != 1 && cfg.NatsReplicas != 3 {
+		fmt.Fprintln(os.Stderr, "error: --nats-replicas must be 1 or 3")
+		os.Exit(2)
+	}
+	if cfg.VerifyDispatch && (!runNats || !runTS || cfg.NatsURL == "") {
+		fmt.Fprintln(os.Stderr, "error: --verify-dispatch requires both targets and a shared dedicated NATS_URL")
+		os.Exit(2)
+	}
+	if runNats && cfg.NatsReplicas == 3 && cfg.NatsURL == "" {
+		fmt.Fprintln(os.Stderr, "error: --nats-replicas=3 requires NATS_URL or --nats-url for a JetStream cluster")
+		os.Exit(2)
+	}
+	if runNats && cfg.NatsURL != "" && cfg.NatsSyncAlways {
+		fmt.Fprintln(os.Stderr, "error: --nats-sync-always only configures the managed local server")
+		os.Exit(2)
+	}
 	if runTS && cfg.TSBaseURL == "" {
 		fmt.Fprintln(os.Stderr, "error: TerraScale target requires TS_DB_BASE_URL env var or --ts-base-url flag")
 		os.Exit(2)
@@ -201,14 +226,13 @@ func main() {
 	pf := NewPayloadFactory(cfg.PayloadBytes)
 	env := ReportEnvironment{
 		GoMaxProcs:      runtime.GOMAXPROCS(0),
-		Method:          "Latency is per operation. Batches compare a single HTTP request with pipelined JetStream publishes. Storage sync policies differ. MiB/s counts JSON payloads only.",
+		Method:          "Latency is per operation. A TerraScale send confirms the database commit, with broker dispatch asynchronous when configured. Direct JetStream confirms the file-backed work queue write. Batches compare one HTTP request with pipelined publishes. Storage sync policies can differ. MiB/s counts JSON payloads only.",
 		TimestampUTC:    time.Now().UTC().Format(time.RFC3339),
 		RunID:           cfg.RunID,
 		GOOS:            runtime.GOOS,
 		GOARCH:          runtime.GOARCH,
 		NumCPU:          runtime.NumCPU(),
 		GoVersion:       runtime.Version(),
-		NatsSyncAlways:  cfg.NatsSyncAlways,
 		TSBaseURL:       cfg.TSBaseURL,
 		HTTPCompression: cfg.HTTPCompression,
 		PayloadBytes:    pf.SampleBytes(),
@@ -217,6 +241,9 @@ func main() {
 		BatchConc:       cfg.BatchConcurrency,
 	}
 
+	if cfg.VerifyDispatch {
+		env.Method += " After timing, each durable scenario verifies the owner registry and waits for all committed jobs to reach the shared JetStream queue."
+	}
 	var results []ScenarioResult
 
 	if runNats {
@@ -227,6 +254,10 @@ func main() {
 		}
 		env.NatsVersion = managed.Version
 		env.NatsStoreDir = managed.StoreDir
+		env.NatsReplicas = cfg.NatsReplicas
+		if cfg.NatsURL == "" {
+			env.NatsSyncAlways = &cfg.NatsSyncAlways
+		}
 		natsResults := RunNatsSuite(cfg, pf, managed)
 		managed.Stop()
 		results = append(results, natsResults...)
@@ -275,7 +306,7 @@ func buildComparison(results []ScenarioResult) []ComparisonRow {
 	natsBySc := make(map[string]ScenarioResult)
 	tsBySc := make(map[string]ScenarioResult)
 	for _, r := range results {
-		if r.Error != "" {
+		if r.Error != "" || !r.Verified {
 			continue
 		}
 		if r.Target == "nats" {
@@ -327,7 +358,7 @@ func printReport(report BenchReport) {
 	fmt.Printf("Host: %s/%s cpus=%d %s | payload=%dB batch=%d conc=%d batchConc=%d httpGzip=%v\n",
 		e.GOOS, e.GOARCH, e.NumCPU, e.GoVersion, e.PayloadBytes, e.BatchSize, e.Concurrency, e.BatchConc, e.HTTPCompression)
 	if e.NatsVersion != "" {
-		fmt.Printf("NATS: %s syncAlways=%v store=%s\n", e.NatsVersion, e.NatsSyncAlways, e.NatsStoreDir)
+		fmt.Printf("NATS: %s replicas=%d store=%s\n", e.NatsVersion, e.NatsReplicas, e.NatsStoreDir)
 	}
 	if e.TSBaseURL != "" {
 		fmt.Printf("TerraScale: %s\n", e.TSBaseURL)

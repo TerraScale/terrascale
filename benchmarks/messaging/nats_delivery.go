@@ -40,7 +40,7 @@ func runNatsDurableE2E(cfg BenchConfig, pf *PayloadFactory, url string) Scenario
 	ctx := context.Background()
 	streamName := fmt.Sprintf("BENCH_E2E_%s", cfg.RunID)
 	subj := fmt.Sprintf("bench.%s.e2e", cfg.RunID)
-	stream, err := createBenchStream(ctx, js, streamName, subj)
+	stream, err := cfg.createBenchStream(ctx, js, streamName, subj)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -49,6 +49,7 @@ func runNatsDurableE2E(cfg BenchConfig, pf *PayloadFactory, url string) Scenario
 
 	cons, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable:   fmt.Sprintf("c_%s", cfg.RunID),
+		Replicas:  cfg.NatsReplicas,
 		AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	if err != nil {
@@ -106,7 +107,18 @@ func runNatsDurableE2E(cfg BenchConfig, pf *PayloadFactory, url string) Scenario
 	}
 	elapsed := time.Since(start)
 
+	info, err := stream.Info(ctx)
+	if err == nil {
+		err = cfg.checkReplication(info.Config.Replicas, info.Cluster)
+	}
+	if err != nil {
+		res.VerifyDetail = fmt.Sprintf("stream verification failed: %v", err)
+		return FinalizeResult(res, samples, elapsed)
+	}
 	cinfo, err := cons.Info(ctx)
+	if err == nil {
+		err = cfg.checkReplication(cinfo.Config.Replicas, cinfo.Cluster)
+	}
 	if err != nil {
 		res.Verified = false
 		res.VerifyDetail = fmt.Sprintf("consumer info failed: %v", err)
@@ -167,9 +179,6 @@ func runNatsPubSubLatency(cfg BenchConfig, pf *PayloadFactory, url string) Scena
 		payload := pf.BuildBytes(seq)
 		t0 := time.Now()
 		if err := ncPub.Publish(subj, payload); err != nil {
-			return 0, err
-		}
-		if err := ncPub.FlushTimeout(cfg.RequestTimeout); err != nil {
 			return 0, err
 		}
 		select {

@@ -30,6 +30,19 @@ type ManagedNats struct {
 }
 
 func StartManagedNats(cfg BenchConfig) (*ManagedNats, error) {
+	if cfg.NatsURL != "" {
+		nc, err := nats.Connect(cfg.NatsURL, nats.Timeout(cfg.RequestTimeout))
+		if err != nil {
+			return nil, fmt.Errorf("connect to external NATS: %w", err)
+		}
+		defer nc.Close()
+		return &ManagedNats{
+			URL:      cfg.NatsURL,
+			Version:  nc.ConnectedServerVersion(),
+			StoreDir: "external",
+		}, nil
+	}
+
 	bin := cfg.NatsServerBin
 	if bin == "" {
 		bin = "nats-server"
@@ -39,14 +52,6 @@ func StartManagedNats(cfg BenchConfig) (*ManagedNats, error) {
 		return nil, fmt.Errorf("nats-server version check failed: %w (%s)", err, strings.TrimSpace(string(verOut)))
 	}
 	version := strings.TrimSpace(string(verOut))
-
-	if cfg.NatsURL != "" {
-		return &ManagedNats{
-			URL:      cfg.NatsURL,
-			Version:  version,
-			StoreDir: "external",
-		}, nil
-	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -137,6 +142,9 @@ func (m *ManagedNats) Stop() {
 }
 
 func natsDurabilityLabel(cfg BenchConfig) string {
+	if cfg.NatsURL != "" {
+		return fmt.Sprintf("js-file(R%d,sync=external)", cfg.NatsReplicas)
+	}
 	if cfg.NatsSyncAlways {
 		return "js-file(sync=always)"
 	}
@@ -166,23 +174,43 @@ func RunNatsSuite(cfg BenchConfig, pf *PayloadFactory, managed *ManagedNats) []S
 	return results
 }
 
-func createBenchStream(ctx context.Context, js jetstream.JetStream, streamName, subject string) (jetstream.Stream, error) {
-	_ = js.DeleteStream(ctx, streamName)
+func (cfg BenchConfig) createBenchStream(ctx context.Context, js jetstream.JetStream, streamName, subject string) (jetstream.Stream, error) {
 	return js.CreateStream(ctx, jetstream.StreamConfig{
 		Name:      streamName,
 		Subjects:  []string{subject},
 		Storage:   jetstream.FileStorage,
-		Retention: jetstream.LimitsPolicy,
-		Replicas:  1,
+		Retention: jetstream.WorkQueuePolicy,
+		Replicas:  cfg.NatsReplicas,
 		MaxMsgs:   -1,
 		MaxBytes:  -1,
 	})
 }
 
-func verifyJetStreamRange(ctx context.Context, stream jetstream.Stream, pf *PayloadFactory, expectedCount uint64, firstExpectedSeq uint64, lastExpectedSeq uint64, checkExactSeq bool) (bool, string) {
+func (cfg BenchConfig) checkReplication(count int, cluster *jetstream.ClusterInfo) error {
+	if count != cfg.NatsReplicas {
+		return fmt.Errorf("JetStream configured %d replicas, requested %d", count, cfg.NatsReplicas)
+	}
+	if count == 1 {
+		return nil
+	}
+	if cluster == nil || cluster.Leader == "" || len(cluster.Replicas) != count-1 {
+		return fmt.Errorf("JetStream did not report a leader and %d followers", count-1)
+	}
+	for _, peer := range cluster.Replicas {
+		if peer == nil || peer.Offline {
+			return errors.New("JetStream reported an unavailable replica")
+		}
+	}
+	return nil
+}
+
+func (cfg BenchConfig) verifyJetStreamRange(ctx context.Context, stream jetstream.Stream, pf *PayloadFactory, expectedCount uint64, firstExpectedSeq uint64, lastExpectedSeq uint64, checkExactSeq bool) (bool, string) {
 	info, err := stream.Info(ctx)
 	if err != nil {
 		return false, fmt.Sprintf("stream info failed: %v", err)
+	}
+	if err := cfg.checkReplication(info.Config.Replicas, info.Cluster); err != nil {
+		return false, err.Error()
 	}
 	if info.State.Msgs != expectedCount {
 		return false, fmt.Sprintf("msg count mismatch: stored=%d expected=%d", info.State.Msgs, expectedCount)
@@ -245,7 +273,7 @@ func runNatsDurableSingleSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	ctx := context.Background()
 	streamName := fmt.Sprintf("BENCH_SS_%s", cfg.RunID)
 	subj := fmt.Sprintf("bench.%s.ss", cfg.RunID)
-	stream, err := createBenchStream(ctx, js, streamName, subj)
+	stream, err := cfg.createBenchStream(ctx, js, streamName, subj)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -282,7 +310,7 @@ func runNatsDurableSingleSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	}
 	elapsed := time.Since(start)
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), true)
+	ok, detail := cfg.verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), true)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -322,7 +350,7 @@ func runNatsDurableSingleConc(cfg BenchConfig, pf *PayloadFactory, url string) S
 	ctx := context.Background()
 	streamName := fmt.Sprintf("BENCH_SC_%s", cfg.RunID)
 	subj := fmt.Sprintf("bench.%s.sc", cfg.RunID)
-	stream, err := createBenchStream(ctx, adminJS, streamName, subj)
+	stream, err := cfg.createBenchStream(ctx, adminJS, streamName, subj)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -415,13 +443,13 @@ func runNatsDurableSingleConc(cfg BenchConfig, pf *PayloadFactory, url string) S
 		return res
 	}
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), false)
+	ok, detail := cfg.verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), false)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
 }
 
-func publishNatsBatch(nc *nats.Conn, js jetstream.JetStream, subj string, pf *PayloadFactory, startSeq uint64, batchSize int, timeout time.Duration) error {
+func publishNatsBatch(js jetstream.JetStream, subj string, pf *PayloadFactory, startSeq uint64, batchSize int, timeout time.Duration) error {
 	futures := make([]jetstream.PubAckFuture, batchSize)
 	for i := 0; i < batchSize; i++ {
 		f, err := js.PublishAsync(subj, pf.BuildBytes(startSeq+uint64(i)))
@@ -429,9 +457,6 @@ func publishNatsBatch(nc *nats.Conn, js jetstream.JetStream, subj string, pf *Pa
 			return err
 		}
 		futures[i] = f
-	}
-	if err := nc.FlushTimeout(timeout); err != nil {
-		return err
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -479,7 +504,7 @@ func runNatsDurableBatchSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sce
 	ctx := context.Background()
 	streamName := fmt.Sprintf("BENCH_BS_%s", cfg.RunID)
 	subj := fmt.Sprintf("bench.%s.bs", cfg.RunID)
-	stream, err := createBenchStream(ctx, js, streamName, subj)
+	stream, err := cfg.createBenchStream(ctx, js, streamName, subj)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -487,7 +512,7 @@ func runNatsDurableBatchSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sce
 	defer func() { _ = js.DeleteStream(context.Background(), streamName) }()
 
 	for b := 0; b < cfg.WarmupBatches; b++ {
-		if err := publishNatsBatch(nc, js, subj, pf, uint64(b*cfg.BatchSize+1), cfg.BatchSize, cfg.RequestTimeout); err != nil {
+		if err := publishNatsBatch(js, subj, pf, uint64(b*cfg.BatchSize+1), cfg.BatchSize, cfg.RequestTimeout); err != nil {
 			res.Error = fmt.Sprintf("warmup batch %d failed: %v", b, err)
 			return res
 		}
@@ -497,7 +522,7 @@ func runNatsDurableBatchSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sce
 	start := time.Now()
 	for b := 0; b < cfg.CountBatches; b++ {
 		t0 := time.Now()
-		if err := publishNatsBatch(nc, js, subj, pf, uint64(res.WarmupMsgs+b*cfg.BatchSize+1), cfg.BatchSize, cfg.RequestTimeout); err != nil {
+		if err := publishNatsBatch(js, subj, pf, uint64(res.WarmupMsgs+b*cfg.BatchSize+1), cfg.BatchSize, cfg.RequestTimeout); err != nil {
 			res.Error = fmt.Sprintf("batch %d failed: %v", b, err)
 			return res
 		}
@@ -505,7 +530,7 @@ func runNatsDurableBatchSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sce
 	}
 	elapsed := time.Since(start)
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), true)
+	ok, detail := cfg.verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), true)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -546,7 +571,7 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	ctx := context.Background()
 	streamName := fmt.Sprintf("BENCH_BC_%s", cfg.RunID)
 	subj := fmt.Sprintf("bench.%s.bc", cfg.RunID)
-	stream, err := createBenchStream(ctx, adminJS, streamName, subj)
+	stream, err := cfg.createBenchStream(ctx, adminJS, streamName, subj)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -590,7 +615,7 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 			defer warmWG.Done()
 			for b := idx; b < cfg.WarmupBatchesConc; b += workers {
 				seq := uint64(b*cfg.BatchSize + 1)
-				if err := publishNatsBatch(conns[idx], jss[idx], subj, pf, seq, cfg.BatchSize, cfg.RequestTimeout); err != nil {
+				if err := publishNatsBatch(jss[idx], subj, pf, seq, cfg.BatchSize, cfg.RequestTimeout); err != nil {
 					warmErr.Store(err)
 					return
 				}
@@ -614,7 +639,7 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 			for b := idx; b < totalBatches; b += workers {
 				seq := uint64(res.WarmupMsgs + b*cfg.BatchSize + 1)
 				t0 := time.Now()
-				if err := publishNatsBatch(conns[idx], jss[idx], subj, pf, seq, cfg.BatchSize, cfg.RequestTimeout); err != nil {
+				if err := publishNatsBatch(jss[idx], subj, pf, seq, cfg.BatchSize, cfg.RequestTimeout); err != nil {
 					firstErr.Store(err)
 					return
 				}
@@ -629,7 +654,7 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 		return res
 	}
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), false)
+	ok, detail := cfg.verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), false)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)

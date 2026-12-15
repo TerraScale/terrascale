@@ -186,7 +186,8 @@ func (c *tsClient) sendBatch(ctx context.Context, queue string, payloads [][]byt
 }
 
 func (c *tsClient) receive(ctx context.Context, queue string, limit int) (tsReceiveResponse, error) {
-	reqBytes, err := json.Marshal(tsReceiveRequest{Limit: limit, WaitMs: 0})
+	waitMs := int(min(30000, c.http.Timeout.Milliseconds()))
+	reqBytes, err := json.Marshal(tsReceiveRequest{Limit: limit, WaitMs: waitMs})
 	if err != nil {
 		return tsReceiveResponse{}, err
 	}
@@ -297,11 +298,16 @@ func RunTerraScaleSuite(cfg BenchConfig, pf *PayloadFactory) []ScenarioResult {
 		{"pubsub-latency", runTSPubSubLatency},
 		{"pubsub-throughput", runTSPubSubThroughput},
 	}
+	var dispatch dispatchCheck
 	for _, sc := range ordered {
 		if !cfg.Scenarios[sc.name] {
 			continue
 		}
-		results = append(results, sc.fn(client, cfg, pf))
+		result := sc.fn(client, cfg, pf)
+		if cfg.VerifyDispatch && result.Verified && strings.HasPrefix(sc.name, "durable-") {
+			dispatch.verify(cfg, &result)
+		}
+		results = append(results, result)
 	}
 	return results
 }

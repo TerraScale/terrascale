@@ -70,6 +70,8 @@ type BenchConfig struct {
 	WarmupPubSubThr   int
 	CountPubSubThr    int
 	NatsURL           string
+	NatsReplicas      int
+	VerifyDispatch    bool
 	NatsServerBin     string
 	NatsStoreDir      string
 	NatsSyncAlways    bool
