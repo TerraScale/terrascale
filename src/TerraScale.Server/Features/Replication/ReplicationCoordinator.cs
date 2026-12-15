@@ -406,6 +406,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
         Pulse(batch.DatabaseKey);
+        if (!_discovery.IsConfigured)
+        {
+            SignalPushCompleted(batch.DatabaseKey);
+            return;
+        }
         var estimatedBytes = EstimateBatchBytes(batch);
         var reserved = TryReserveQueueBytes(ref _outboundQueuedBytes, estimatedBytes, MaxOutboundQueueBytes);
         if (!reserved || !_outbound.Writer.TryWrite(new OutboundBatchItem(batch, estimatedBytes)))

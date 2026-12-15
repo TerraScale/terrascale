@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeProvider)
+public sealed partial class MetricsAggregator(AnalyticsConfig config, TimeProvider timeProvider)
 {
     private const long StaleAfterSeconds = 120;
     private const long MinuteCacheWindowMs = 250;
@@ -26,6 +26,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private long _cachedMinuteEpoch;
     private BillingMonth? _period;
 
+    internal Func<string, string, OriginUsage, ValueTask<bool>>? QueueUsageAsync { get; set; }
     internal Func<string, string, OriginUsage, bool>? QueueUsage { get; set; }
 
     public int MaxInflightBuckets => config.MaxInflightBuckets;
@@ -84,6 +85,11 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             usage = default;
         }
 
+        RecordCore(key, requests, statusCode, latencyUs, bytesIn, bytesOut, usage);
+    }
+
+    private void RecordCore(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)
+    {
         var timed = key.EndpointGroup != EndpointGroups.Realtime;
         var elapsed = Math.Max(0, latencyUs);
         while (Resolve(key) is { } bucket)

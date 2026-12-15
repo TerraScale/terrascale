@@ -44,6 +44,9 @@ internal static class DirectJson
     private static readonly Action<Utf8JsonWriter, long> CountWriter = WriteCountResponse;
     private static readonly Action<Utf8JsonWriter, string> DeletedWriter = WriteDeletedResponse;
 
+    public static IResult Write<T>(T value, Action<Utf8JsonWriter, T> write) =>
+        new DirectJsonResult<T>(value, write, StatusCodes.Status200OK);
+
     public static IResult Document(StoredDocument document, int statusCode = StatusCodes.Status200OK) =>
         new DirectJsonResult<StoredDocument>(document, StoredDocumentWriter, statusCode, StoredDocumentDirectWriter);
 

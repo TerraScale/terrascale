@@ -35,6 +35,7 @@ public sealed partial class AnalyticsStore(
 
     public bool EnableBillingQueue(bool enabled)
     {
+        aggregator.QueueUsageAsync = enabled ? QueueUsageAsync : null;
         aggregator.QueueUsage = enabled ? TryQueueUsage : null;
         Volatile.Write(ref _billingQueue, enabled ? 1 : 0);
         return enabled;
@@ -173,6 +174,7 @@ public sealed partial class AnalyticsStore(
         await _gate.WaitAsync();
         try
         {
+            aggregator.QueueUsageAsync = null;
             aggregator.QueueUsage = null;
             await ResetConnectionAsync();
         }

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
@@ -43,6 +44,32 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
     private IResult Received(QueueReceived received)
     {
         QueueEndpointSupport.Work(HttpContext, read: received.Messages.Count, written: received.Messages.Count);
-        return QueueEndpointSupport.Ok(new QueueReceiveResponse(received.Messages));
+        var bodyBytes = 0;
+        for (var i = 0; i < received.Messages.Count; i++)
+        {
+            bodyBytes += JsonMarshal.GetRawUtf8Value(received.Messages[i].Body).Length;
+            if (bodyBytes > 32 * 1024) { return QueueEndpointSupport.Ok(new QueueReceiveResponse(received.Messages)); }
+        }
+        return DirectJson.Write(received.Messages, static (writer, messages) =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("messages"u8);
+            for (var i = 0; i < messages.Count; i++)
+            {
+                var message = messages[i];
+                writer.WriteStartObject();
+                writer.WriteString("id"u8, message.Id);
+                writer.WritePropertyName("body"u8);
+                message.Body.WriteTo(writer);
+                if (message.Group is { } group) { writer.WriteString("group"u8, group); }
+                writer.WriteNumber("attempt"u8, message.Attempt);
+                writer.WriteString("enqueuedAt"u8, message.EnqueuedAt);
+                writer.WriteString("lease"u8, message.Lease);
+                writer.WriteString("expiresAt"u8, message.ExpiresAt);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        });
     }
 }

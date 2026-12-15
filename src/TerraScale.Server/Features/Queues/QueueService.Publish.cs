@@ -12,21 +12,37 @@ public sealed partial class QueueService
     private readonly Lock _publishLock = new();
     private readonly Dictionary<(string Database, string Queue), PublishGroup> _tails = [];
 
-    private sealed class PublishGroup
+    private sealed class PublishGroup(SendQueueCommand first, int bytes, bool writing)
     {
-        public readonly TaskCompletionSource<QueueOutcome> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public readonly List<QueueSend> Messages = [];
-        public int Bytes;
-        public bool Writing;
+        public TaskCompletionSource<QueueOutcome>? Completion;
+        public List<QueueSend>? Combined;
+        public int Count => Combined?.Count ?? first.Messages.Count;
+        public int Bytes = bytes;
+        public bool Writing = writing;
         public CausalBookmark? Bookmark;
+
+        public Task<QueueOutcome> WaitAsync() =>
+            (Completion ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        public void Append(SendQueueCommand send, int bytes)
+        {
+            if (Combined is null)
+            {
+                Combined = new List<QueueSend>(first.Messages.Count + send.Messages.Count);
+                Combined.AddRange(first.Messages);
+            }
+            Combined.AddRange(send.Messages);
+            Bytes += bytes;
+        }
     }
 
     private static bool CanCombine(SendQueueCommand send, out int bytes)
     {
         bytes = 0;
         if (send.Messages is not { Count: > 0 and <= QueueEndpointSupport.MaxBatchMessages }) { return false; }
-        foreach (var message in send.Messages)
+        for (var i = 0; i < send.Messages.Count; i++)
         {
+            var message = send.Messages[i];
             if (message is not { Group: null, DeduplicationId: null, DelayMs: null, DeliverAt: null }
                 || message.Body.ValueKind == JsonValueKind.Undefined) { return false; }
             bytes += JsonMarshal.GetRawUtf8Value(message.Body).Length;
@@ -39,65 +55,59 @@ public sealed partial class QueueService
     {
         ct.ThrowIfCancellationRequested();
         var key = (database, send.Queue);
-        Task<QueueOutcome>? previous = null;
+        Task<QueueOutcome>? pending;
         PublishGroup group;
         int index;
         lock (_publishLock)
         {
             if (_tails.TryGetValue(key, out var tail) && !tail.Writing
-                && tail.Messages.Count + send.Messages.Count <= SendQueueCommand.MaxCommitMessages
+                && tail.Count + send.Messages.Count <= SendQueueCommand.MaxCommitMessages
                 && tail.Bytes + bytes <= 1024 * 1024)
             {
                 group = tail;
+                index = group.Count;
+                group.Append(send, bytes);
+                pending = group.WaitAsync();
             }
             else
             {
-                previous = tail?.Completion.Task;
-                group = new PublishGroup { Writing = previous is null };
+                pending = tail?.WaitAsync();
+                index = 0;
+                group = new PublishGroup(send, bytes, pending is null);
                 _tails[key] = group;
             }
-
-            index = group.Messages.Count;
-            group.Messages.AddRange(send.Messages);
-            group.Bytes += bytes;
         }
 
+        QueueOutcome result;
         if (index == 0)
         {
             try
             {
-                if (previous is not null)
+                if (pending is not null)
                 {
-                    await ((Task)previous).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                     lock (_publishLock) { group.Writing = true; }
                 }
 
-                var combined = group.Messages.Count == send.Messages.Count ? send : new SendQueueCommand(send.Queue, group.Messages);
-                var outcome = await _engine.QueueAsync(database, combined, ReferenceEquals(combined, send) ? ct : CancellationToken.None).ConfigureAwait(false);
-                if (outcome is QueueSent)
+                var command = group.Combined is { } messages ? new SendQueueCommand(send.Queue, messages) : send;
+                result = await _engine.QueueAsync(database, command, group.Combined is null ? ct : CancellationToken.None).ConfigureAwait(false);
+                if (result is QueueSent)
                 {
-                    group.Bookmark = _replication.CurrentCommitScope?.Resolve(database);
+                    if (group.Combined is not null) { group.Bookmark = _replication.CurrentCommitScope?.Resolve(database); }
                     Notify(database, send.Queue);
                 }
-                group.Completion.SetResult(outcome);
             }
             catch (Exception ex)
             {
-                group.Completion.SetException(ex);
+                Finish(key, group)?.SetException(ex);
+                throw;
             }
-            finally
-            {
-                lock (_publishLock)
-                {
-                    if (_tails.TryGetValue(key, out var tail) && ReferenceEquals(tail, group)) { _tails.Remove(key); }
-                }
-            }
+            Finish(key, group)?.SetResult(result);
         }
-
-        var result = await group.Completion.Task.ConfigureAwait(false);
-        if (index > 0 && group.Bookmark is { } bookmark)
+        else
         {
-            _replication.CurrentCommitScope?.Record(database, bookmark);
+            result = await pending!.ConfigureAwait(false);
+            if (group.Bookmark is { } bookmark) { _replication.CurrentCommitScope?.Record(database, bookmark); }
         }
         if (result is QueueSent sent && sent.Messages.Count != send.Messages.Count)
         {
@@ -106,5 +116,14 @@ public sealed partial class QueueService
             return new QueueSent(receipts);
         }
         return result;
+    }
+
+    private TaskCompletionSource<QueueOutcome>? Finish((string Database, string Queue) key, PublishGroup group)
+    {
+        lock (_publishLock)
+        {
+            if (_tails.TryGetValue(key, out var tail) && ReferenceEquals(tail, group)) { _tails.Remove(key); }
+            return group.Completion;
+        }
     }
 }

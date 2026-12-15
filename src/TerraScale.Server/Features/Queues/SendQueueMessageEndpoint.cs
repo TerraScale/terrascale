@@ -43,6 +43,6 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
     private IResult Sent(QueueReceipt receipt)
     {
         QueueEndpointSupport.Work(HttpContext, written: receipt.Duplicate ? 0 : 1);
-        return QueueEndpointSupport.Ok(receipt);
+        return DirectJson.Write(receipt, QueueEndpointSupport.WriteReceipt);
     }
 }

@@ -62,7 +62,13 @@ internal static class QueueEndpointSupport
     private static IResult Settled(HttpContext context, QueueMutation mutation)
     {
         Work(context, written: 1);
-        return Ok(new QueueSettleResponse(mutation.Id, mutation.ExpiresAt));
+        return DirectJson.Write(mutation, static (writer, result) =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id"u8, result.Id);
+            if (result.ExpiresAt is { } expires) { writer.WriteString("expiresAt"u8, expires); }
+            writer.WriteEndObject();
+        });
     }
 
     public static async ValueTask<IResult?> ActivateAsync(TenantDatabaseActivation activation, HttpContext context, AuthorizedDatabase db, CancellationToken cancellationToken) =>
@@ -81,6 +87,14 @@ internal static class QueueEndpointSupport
 
     public static IResult Invalid(string message) =>
         RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", message);
+
+    public static void WriteReceipt(System.Text.Json.Utf8JsonWriter writer, QueueReceipt receipt)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("id"u8, receipt.Id);
+        writer.WriteBoolean("duplicate"u8, receipt.Duplicate);
+        writer.WriteEndObject();
+    }
 
     public static IResult Ok<T>(T value) => Results.Json(value, ServerJson.Options);
 

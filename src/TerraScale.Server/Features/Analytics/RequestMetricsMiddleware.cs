@@ -102,7 +102,7 @@ public sealed class RequestMetricsMiddleware(
                 var elapsed = timeProvider.GetElapsedTime(started);
                 var work = context.Features.Get<DocumentWork>();
                 var operations = route.IsBatchWrite ? work?.RowsWritten ?? 0 : 1;
-                aggregator.Record(
+                await aggregator.RecordRequestAsync(
                     projectId,
                     AuthorizedDatabase(context, route),
                     route.EndpointGroup,
