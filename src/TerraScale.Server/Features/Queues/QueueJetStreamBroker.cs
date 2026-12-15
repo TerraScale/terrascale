@@ -17,8 +17,8 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     public const string StreamName = "TS_QUEUES";
 
     private const string SubjectPrefix = "ts.q.";
-    private const int OutboxBatchSize = 100;
-    private const int MaxOutboxBatchesPerFlush = 64;
+    private const int OutboxBatchSize = SendQueueCommand.MaxCommitMessages;
+    private const int MaxOutboxWorkers = 4;
     private const int MaxStalePullRounds = 32;
     private static readonly TimeSpan DuplicateWindow = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan BrokerOpTimeout = TimeSpan.FromSeconds(5);
@@ -37,10 +37,12 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     private readonly SemaphoreSlim _streamGate = new(1, 1);
     private readonly ConcurrentDictionary<(string DatabaseKey, string Queue), QueueChannelState> _channels = new();
     private readonly ConcurrentDictionary<InFlightKey, InFlightDelivery> _inFlight = new();
-    private readonly Channel<(string DatabaseKey, string? Queue)?> _outboxWake = Channel.CreateBounded<(string DatabaseKey, string? Queue)?>(
-        new BoundedChannelOptions(4096) { SingleReader = true, SingleWriter = false });
+    private readonly Channel<(string DatabaseKey, string? Queue)> _outboxWake =
+        Channel.CreateBounded<(string DatabaseKey, string? Queue)>(4096);
+    private readonly Channel<bool> _scheduleChanged = Channel.CreateBounded<bool>(1);
     private readonly Lock _scheduleLock = new();
-    private long _nextWakeMs;
+    private long _nextWakeMs = long.MaxValue;
+    private readonly Dictionary<(string DatabaseKey, string? Queue), bool> _requested = [];
     private readonly Dictionary<(string DatabaseKey, string? Queue), long> _scheduledQueues = [];
 
     private INatsJSContext? _js;
@@ -487,6 +489,8 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
         public SemaphoreSlim OutboxGate { get; } = new(1, 1);
         public SemaphoreSlim ConsumerGate { get; } = new(1, 1);
         public INatsJSConsumer? Consumer;
+        public INatsJSConsumer? Publishing;
+        public int Receivers;
         public TimeSpan AckWait;
         public long DirtyVersion;
         public long FlushedVersion;

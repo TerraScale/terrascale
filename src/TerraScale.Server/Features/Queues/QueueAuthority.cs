@@ -20,7 +20,11 @@ public sealed partial class QueueAuthority(
     INatsConnection? nats = null)
 {
     private INatsKVStore? _owners;
-    private readonly SingleFlightCache<DatabaseInfo, string?> _activeLookups = new(time, TimeSpan.Zero, 1, static _ => false);
+    private readonly record struct OwnerKey(string ProjectId, string DatabaseId, string Server, ulong ClientId);
+    private readonly SingleFlightCache<DatabaseInfo, string?> _connecting =
+        new(time, TimeSpan.Zero, 0, static _ => false);
+    private readonly SingleFlightCache<OwnerKey, string?> _activeLookups =
+        new(time, TimeSpan.FromSeconds(15), 4096, static value => !string.IsNullOrEmpty(value));
     internal int Replicas { get; } = config.IsProduction || Environment.GetEnvironmentVariable("TS_NATS_REPLICAS") == "3" ? 3 : 1;
 
     public async ValueTask<bool> IsLocalAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
@@ -38,9 +42,20 @@ public sealed partial class QueueAuthority(
 
         if (nats.ConnectionState == NatsConnectionState.Reconnecting) { return null; }
         cancellationToken.ThrowIfCancellationRequested();
-        var lookup = _activeLookups.GetOrStart(database, (Authority: this, Connection: nats, LocalAllowed: localAllowed),
-            static (state, db) => state.Authority.LookupAsync(state.Connection, db, state.LocalAllowed));
-        return await lookup.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var server = nats.ServerInfo;
+        if (server is null || nats.ConnectionState != NatsConnectionState.Open)
+        {
+            var initial = _connecting.GetOrStart(database, (Authority: this, Connection: nats, LocalAllowed: localAllowed),
+                static (state, db) => state.Authority.LookupAsync(state.Connection, db, state.LocalAllowed));
+            return await initial.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var key = new OwnerKey(database.ProjectId, database.Id, server.Id, server.ClientId);
+        var lookup = _activeLookups.GetOrStart(key, (Authority: this, Connection: nats, Database: database, LocalAllowed: localAllowed),
+            static (state, _) => state.Authority.LookupAsync(state.Connection, state.Database, state.LocalAllowed));
+        var owner = await lookup.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return nats.ConnectionState == NatsConnectionState.Open && nats.ServerInfo is { } active
+            && active.ClientId == key.ClientId && active.Id == key.Server ? owner : null;
     }
 
     private async ValueTask<string?> LookupAsync(INatsConnection connection, DatabaseInfo database, bool localAllowed)

@@ -1,5 +1,6 @@
 using NATS.Client.Core;
 using NATS.Client.JetStream;
+using NATS.Client.JetStream.Models;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -10,7 +11,6 @@ public sealed partial class QueueJetStreamBroker
 {
     private readonly record struct OutboxFlushResult(
         bool QueueExists,
-        int PublishedCount,
         int VisibilitySeconds,
         DateTimeOffset? NextDueAt,
         bool HasReadyBrokerRows,
@@ -32,10 +32,21 @@ public sealed partial class QueueJetStreamBroker
 
     private void RequestFlush(string databaseKey, string? queue)
     {
-        if (!_outboxWake.Writer.TryWrite((databaseKey, queue)))
+        var key = (databaseKey, queue);
+        lock (_scheduleLock)
         {
-            ScheduleFlush(databaseKey, queue, 0);
+            if (_requested.ContainsKey(key))
+            {
+                _requested[key] = true;
+                return;
+            }
+            if (_outboxWake.Writer.TryWrite(key))
+            {
+                _requested[key] = false;
+                return;
+            }
         }
+        ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 50L);
     }
 
     private void ScheduleFlush(string databaseKey, string? queue, long dueMs)
@@ -46,10 +57,10 @@ public sealed partial class QueueJetStreamBroker
             if (!_scheduledQueues.TryGetValue(key, out var existing) || dueMs < existing)
             {
                 _scheduledQueues[key] = dueMs;
-                if (dueMs > 0 && dueMs < _nextWakeMs)
+                if (dueMs < _nextWakeMs)
                 {
                     _nextWakeMs = dueMs;
-                    _outboxWake.Writer.TryWrite(null);
+                    _scheduleChanged.Writer.TryWrite(true);
                 }
             }
         }
@@ -77,7 +88,6 @@ public sealed partial class QueueJetStreamBroker
         }
         result = new OutboxFlushResult(
             channel.QueueExists,
-            0,
             channel.LastVisibilitySeconds,
             nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
             channel.LastHasReadyBrokerRows,
@@ -89,11 +99,10 @@ public sealed partial class QueueJetStreamBroker
     private async ValueTask<OutboxFlushResult> FlushOutboxAsync(
         string databaseKey,
         string queue,
-        bool force,
         CancellationToken cancellationToken)
     {
         var channel = GetOrAddChannel(databaseKey, queue);
-        if (!force && TryReadFlushed(channel, out var cached))
+        if (TryReadFlushed(channel, out var cached))
         {
             return cached;
         }
@@ -101,110 +110,101 @@ public sealed partial class QueueJetStreamBroker
         await channel.OutboxGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!force && TryReadFlushed(channel, out cached))
+            if (TryReadFlushed(channel, out cached))
             {
                 return cached;
             }
             channel.Initialized = false;
-            var totalPublished = 0;
-            for (var round = 0; round < MaxOutboxBatchesPerFlush; round++)
+            var targetDirty = Volatile.Read(ref channel.DirtyVersion);
+            var prepared = await _engine.PrepareQueueOutboxAsync(databaseKey, queue, OutboxBatchSize, cancellationToken).ConfigureAwait(false);
+            switch (prepared)
             {
-                var targetDirty = Volatile.Read(ref channel.DirtyVersion);
-                var prepared = await _engine.PrepareQueueOutboxAsync(databaseKey, queue, OutboxBatchSize, cancellationToken).ConfigureAwait(false);
-                switch (prepared)
-                {
-                    case QueueFailure failure:
-                        return new OutboxFlushResult(false, totalPublished, channel.LastVisibilitySeconds, null, false, failure, null);
-                    case StorageFailure storage:
-                        return new OutboxFlushResult(false, totalPublished, channel.LastVisibilitySeconds, null, false, null, storage);
-                    case QueueOutboxBatch batch:
-                        channel.QueueExists = batch.QueueExists;
-                        channel.LastVisibilitySeconds = batch.VisibilitySeconds;
-                        channel.LastHasReadyBrokerRows = batch.HasReadyBrokerRows || totalPublished > 0;
+                case QueueFailure failure:
+                    return new OutboxFlushResult(false, channel.LastVisibilitySeconds, null, false, failure, null);
+                case StorageFailure storage:
+                    return new OutboxFlushResult(false, channel.LastVisibilitySeconds, null, false, null, storage);
+                case QueueOutboxBatch batch:
+                    channel.QueueExists = batch.QueueExists;
+                    channel.LastVisibilitySeconds = batch.VisibilitySeconds;
+                    channel.LastHasReadyBrokerRows = batch.HasReadyBrokerRows;
 
-                        var nextDueMs = batch.NextDueAt?.ToUnixTimeMilliseconds() ?? 0L;
-                        Volatile.Write(ref channel.NextScheduledDueMs, nextDueMs);
-                        if (nextDueMs > 0)
-                        {
-                            ScheduleFlush(databaseKey, queue, nextDueMs);
-                        }
-                        else
-                        {
-                            ClearScheduledQueue(databaseKey, queue);
-                        }
+                    var nextDueMs = batch.NextDueAt?.ToUnixTimeMilliseconds() ?? 0L;
+                    Volatile.Write(ref channel.NextScheduledDueMs, nextDueMs);
+                    if (nextDueMs > 0)
+                    {
+                        ScheduleFlush(databaseKey, queue, nextDueMs);
+                    }
+                    else
+                    {
+                        ClearScheduledQueue(databaseKey, queue);
+                    }
 
-                        if (!batch.QueueExists || batch.Items.Count == 0)
-                        {
-                            Volatile.Write(ref channel.FlushedVersion, targetDirty);
-                            channel.Initialized = true;
-                            return new OutboxFlushResult(
-                                batch.QueueExists,
-                                totalPublished,
-                                batch.VisibilitySeconds,
-                                batch.NextDueAt,
-                                channel.LastHasReadyBrokerRows,
-                                null,
-                                null);
-                        }
+                    if (!batch.QueueExists || batch.Items.Count == 0)
+                    {
+                        Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                        channel.Initialized = true;
+                        return new OutboxFlushResult(
+                            batch.QueueExists,
+                            batch.VisibilitySeconds,
+                            batch.NextDueAt,
+                            channel.LastHasReadyBrokerRows,
+                            null,
+                            null);
+                    }
 
-                        if (_nats is null || _nats.ConnectionState == NatsConnectionState.Reconnecting)
-                        {
-                            ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
-                            return new OutboxFlushResult(
-                                true,
-                                totalPublished,
-                                batch.VisibilitySeconds,
-                                batch.NextDueAt,
-                                channel.LastHasReadyBrokerRows,
-                                BrokerUnavailable(),
-                                null);
-                        }
+                    if (_nats is null || _nats.ConnectionState == NatsConnectionState.Reconnecting)
+                    {
+                        ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
+                        return new OutboxFlushResult(
+                            true,
+                            batch.VisibilitySeconds,
+                            batch.NextDueAt,
+                            channel.LastHasReadyBrokerRows,
+                            BrokerUnavailable(),
+                            null);
+                    }
 
-                        var (acks, publishError) = await PublishOutboxBatchAsync(channel, batch.VisibilitySeconds, batch.Items, cancellationToken).ConfigureAwait(false);
-                        if (acks.Count > 0)
+                    var (acks, publishError) = await PublishOutboxBatchAsync(channel, batch.VisibilitySeconds, batch.Items, cancellationToken).ConfigureAwait(false);
+                    if (acks.Count > 0)
+                    {
+                        var marked = await _engine.MarkQueueOutboxHandedOffAsync(databaseKey, queue, acks, CancellationToken.None).ConfigureAwait(false);
+                        switch (marked)
                         {
-                            var marked = await _engine.MarkQueueOutboxHandedOffAsync(databaseKey, queue, acks, CancellationToken.None).ConfigureAwait(false);
-                            switch (marked)
-                            {
-                                case QueueBrokerAcked:
-                                    totalPublished += acks.Count;
-                                    channel.LastHasReadyBrokerRows = true;
-                                    break;
-                                case QueueFailure markFailure:
-                                    return new OutboxFlushResult(true, totalPublished, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, markFailure, null);
-                                case StorageFailure markStorage:
-                                    return new OutboxFlushResult(true, totalPublished, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, null, markStorage);
-                            }
+                            case QueueBrokerAcked:
+                                channel.LastHasReadyBrokerRows = true;
+                                break;
+                            case QueueFailure markFailure:
+                                return new OutboxFlushResult(true, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, markFailure, null);
+                            case StorageFailure markStorage:
+                                return new OutboxFlushResult(true, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, null, markStorage);
                         }
+                    }
 
-                        if (publishError is not null)
-                        {
-                            ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
-                            return new OutboxFlushResult(true, totalPublished, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, publishError, null);
-                        }
+                    if (publishError is not null)
+                    {
+                        ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
+                        return new OutboxFlushResult(true, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, publishError, null);
+                    }
 
-                        if (batch.Items.Count < OutboxBatchSize)
-                        {
-                            Volatile.Write(ref channel.FlushedVersion, targetDirty);
-                            channel.Initialized = true;
-                            return new OutboxFlushResult(
-                                true,
-                                totalPublished,
-                                batch.VisibilitySeconds,
-                                batch.NextDueAt,
-                                true,
-                                null,
-                                null);
-                        }
-                        break;
-                }
+                    if (batch.Items.Count < OutboxBatchSize)
+                    {
+                        Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                        channel.Initialized = true;
+                        return new OutboxFlushResult(
+                            true,
+                            batch.VisibilitySeconds,
+                            batch.NextDueAt,
+                            true,
+                            null,
+                            null);
+                    }
+                    break;
             }
 
             Interlocked.Increment(ref channel.DirtyVersion);
             RequestFlush(databaseKey, queue);
             return new OutboxFlushResult(
                 channel.QueueExists,
-                totalPublished,
                 channel.LastVisibilitySeconds,
                 channel.NextScheduledDueMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(channel.NextScheduledDueMs) : null,
                 channel.LastHasReadyBrokerRows,
@@ -228,46 +228,18 @@ public sealed partial class QueueJetStreamBroker
         {
             using var timeout = CreateBrokerTimeout(cancellationToken);
             var js = await EnsureStreamAsync(timeout.Token).ConfigureAwait(false);
-            _ = await EnsureConsumerAsync(channel, visibilitySeconds, forceUpdate: false, timeout.Token).ConfigureAwait(false);
-
-            if (items.Count == 1)
+            var consumer = EnsureConsumerAsync(channel, visibilitySeconds, forceUpdate: false, timeout.Token);
+            if (consumer.IsCompletedSuccessfully)
             {
-                var item = items[0];
-                var payload = SerializeEnvelope(item.Id, item.DispatchGen);
-                var msgId = channel.MessageIdFor(item);
-                var ack = await js.PublishAsync(
-                    channel.Subject,
-                    payload,
-                    serializer: NatsDefaultSerializer<byte[]>.Default,
-                    opts: new NatsJSPubOpts { MsgId = msgId },
-                    cancellationToken: timeout.Token).ConfigureAwait(false);
-                ack.EnsureSuccess();
-                acks.Add(new QueueOutboxAck(item.Id, item.DispatchGen, ack.Seq));
-                return (acks, null);
+                Volatile.Write(ref channel.Publishing, consumer.Result);
+                var succeeded = await PublishWindowAsync(js, channel, items, acks, timeout.Token).ConfigureAwait(false);
+                return (acks, succeeded ? null : BrokerUnavailable());
             }
 
-            var tasks = new Task<QueueOutboxAck?>[items.Count];
-            for (var i = 0; i < items.Count; i++)
-            {
-                var item = items[i];
-                tasks[i] = PublishSingleOutboxItemAsync(js, channel, item, timeout.Token);
-            }
-
-            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-            var hadFailure = false;
-            for (var i = 0; i < results.Length; i++)
-            {
-                if (results[i] is { } ack)
-                {
-                    acks.Add(ack);
-                }
-                else
-                {
-                    hadFailure = true;
-                }
-            }
-
-            return (acks, hadFailure ? BrokerUnavailable() : null);
+            var initialization = consumer.AsTask();
+            var dispatch = PublishWindowAsync(js, channel, items, acks, timeout.Token);
+            await Task.WhenAll(initialization, dispatch).ConfigureAwait(false);
+            return (acks, dispatch.Result ? null : BrokerUnavailable());
         }
         catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
         {
@@ -275,6 +247,66 @@ public sealed partial class QueueJetStreamBroker
             LogBrokerWarning(_logger, "outbox_publish", ex.GetType().Name);
             return (acks, BrokerUnavailable());
         }
+        finally
+        {
+            Volatile.Write(ref channel.Publishing, null);
+        }
+    }
+
+    private async Task<bool> PublishWindowAsync(
+        INatsJSContext js,
+        QueueChannelState channel,
+        IReadOnlyList<QueueOutboxItem> items,
+        List<QueueOutboxAck> acks,
+        CancellationToken cancellationToken)
+    {
+        if (items.Count == 1)
+        {
+            var item = items[0];
+            var payload = SerializeEnvelope(item.Id, item.DispatchGen);
+            var msgId = channel.MessageIdFor(item);
+            var ack = await js.PublishAsync(
+                channel.Subject,
+                payload,
+                serializer: NatsDefaultSerializer<byte[]>.Default,
+                opts: new NatsJSPubOpts { MsgId = msgId },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            acks.Add(ConfirmDispatch(item, ack));
+            return true;
+        }
+
+        var tasks = new Task<QueueOutboxAck?>[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            tasks[i] = PublishSingleOutboxItemAsync(js, channel, item, cancellationToken);
+        }
+
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var hadFailure = false;
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (results[i] is { } ack)
+            {
+                acks.Add(ack);
+            }
+            else
+            {
+                hadFailure = true;
+            }
+        }
+
+        return !hadFailure;
+    }
+
+    private static QueueOutboxAck ConfirmDispatch(QueueOutboxItem item, PubAckResponse ack)
+    {
+        if (ack.Error is { } error) { throw new NatsJSApiException(error); }
+        if (ack.Stream != StreamName || ack.Seq == 0)
+        {
+            throw new IOException("JetStream did not confirm the queue stream and sequence.");
+        }
+        return new QueueOutboxAck(item.Id, item.DispatchGen, ack.Seq);
     }
 
     private async Task<QueueOutboxAck?> PublishSingleOutboxItemAsync(
@@ -293,8 +325,7 @@ public sealed partial class QueueJetStreamBroker
                 serializer: NatsDefaultSerializer<byte[]>.Default,
                 opts: new NatsJSPubOpts { MsgId = msgId },
                 cancellationToken: cancellationToken).ConfigureAwait(false);
-            ack.EnsureSuccess();
-            return new QueueOutboxAck(item.Id, item.DispatchGen, ack.Seq);
+            return ConfirmDispatch(item, ack);
         }
         catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
         {
@@ -304,72 +335,33 @@ public sealed partial class QueueJetStreamBroker
         }
     }
 
-    private async Task RunOutboxAndRecoveryLoopAsync(CancellationToken stoppingToken)
+    private Task RunOutboxAndRecoveryLoopAsync(CancellationToken stoppingToken)
     {
-        try
+        var tasks = new Task[MaxOutboxWorkers + 1];
+        for (var i = 0; i < MaxOutboxWorkers; i++)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(200), _time, stoppingToken).ConfigureAwait(false);
-            await SweepLocalDatabasesForRecoveryAsync(stoppingToken).ConfigureAwait(false);
+            tasks[i] = RunOutboxWorkerAsync(stoppingToken);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogRecoveryFailed(_logger, ex.GetType().Name);
-        }
+        tasks[^1] = RunRecoverySchedulerAsync(stoppingToken);
+        return Task.WhenAll(tasks);
+    }
 
-        var nextSweepAtMs = _time.GetUtcNow().ToUnixTimeMilliseconds() + (long)RecoverySweepInterval.TotalMilliseconds;
-        var batch = new HashSet<(string DatabaseKey, string? Queue)>();
-
-        while (!stoppingToken.IsCancellationRequested)
+    private async Task RunOutboxWorkerAsync(CancellationToken stoppingToken)
+    {
+        await foreach (var request in _outboxWake.Reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
         {
+            if (stoppingToken.IsCancellationRequested) { return; }
+            var (databaseKey, queue) = request;
+            lock (_scheduleLock) { _requested[request] = false; }
             try
             {
-                if (_time.GetUtcNow().ToUnixTimeMilliseconds() >= nextSweepAtMs)
+                if (queue is null)
                 {
-                    await SweepLocalDatabasesForRecoveryAsync(stoppingToken).ConfigureAwait(false);
-                    nextSweepAtMs = _time.GetUtcNow().ToUnixTimeMilliseconds() + (long)RecoverySweepInterval.TotalMilliseconds;
+                    await SweepDatabaseOutboxAsync(databaseKey, stoppingToken).ConfigureAwait(false);
                 }
-
-                batch.Clear();
-                for (var i = 0; i < 4096 && _outboxWake.Reader.TryRead(out var item); i++)
+                else
                 {
-                    if (item is { } request) { batch.Add(request); }
-                }
-
-                var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
-                var nextWake = CollectDueScheduledQueues(nowMs, batch, nextSweepAtMs);
-
-                if (batch.Count > 0)
-                {
-                    foreach (var (dbKey, queue) in batch)
-                    {
-                        if (stoppingToken.IsCancellationRequested) { return; }
-                        if (queue is null)
-                        {
-                            await SweepDatabaseOutboxAsync(dbKey, stoppingToken).ConfigureAwait(false);
-                            continue;
-                        }
-                        _ = await FlushOutboxAsync(dbKey, queue, force: false, stoppingToken).ConfigureAwait(false);
-                    }
-                    continue;
-                }
-
-                var waitMs = Math.Max(10L, nextWake - nowMs);
-                using var delayCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(waitMs), _time);
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, delayCts.Token);
-                try
-                {
-                    if (await _outboxWake.Reader.WaitToReadAsync(linked.Token).ConfigureAwait(false))
-                    {
-                        continue;
-                    }
-                    return;
-                }
-                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
-                {
+                    _ = await FlushOutboxAsync(databaseKey, queue, stoppingToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -379,14 +371,58 @@ public sealed partial class QueueJetStreamBroker
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 LogRecoveryFailed(_logger, ex.GetType().Name);
-                try
+                ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 1000L);
+            }
+            finally
+            {
+                bool repeat;
+                lock (_scheduleLock) { _requested.Remove(request, out repeat); }
+                if (repeat && !stoppingToken.IsCancellationRequested) { RequestFlush(databaseKey, queue); }
+            }
+        }
+    }
+
+    private async Task RunRecoverySchedulerAsync(CancellationToken stoppingToken)
+    {
+        var nextSweepAtMs = _time.GetUtcNow().ToUnixTimeMilliseconds() + 200L;
+        var batch = new HashSet<(string DatabaseKey, string? Queue)>();
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+                if (nowMs >= nextSweepAtMs)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(1), _time, stoppingToken).ConfigureAwait(false);
+                    nextSweepAtMs = nowMs + (long)RecoverySweepInterval.TotalMilliseconds;
+                    if (_nats is { ConnectionState: not NatsConnectionState.Reconnecting })
+                    {
+                        foreach (var (dbKey, _) in _engine.EnumerateDatabaseFiles())
+                        {
+                            if (stoppingToken.IsCancellationRequested) { return; }
+                            RequestFlush(dbKey, null);
+                        }
+                    }
                 }
-                catch (OperationCanceledException)
+                batch.Clear();
+                var nextWake = CollectDueScheduledQueues(nowMs, batch, nextSweepAtMs);
+                foreach (var (dbKey, queue) in batch)
                 {
-                    return;
+                    RequestFlush(dbKey, queue);
                 }
+
+                var waitMs = Math.Max(1L, nextWake - _time.GetUtcNow().ToUnixTimeMilliseconds());
+                using var delayCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(waitMs), _time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, delayCts.Token);
+                await _scheduleChanged.Reader.ReadAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (stoppingToken.IsCancellationRequested) { return; }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogRecoveryFailed(_logger, ex.GetType().Name);
+                await Task.Delay(TimeSpan.FromSeconds(1), _time, stoppingToken).ConfigureAwait(false);
             }
         }
     }
@@ -415,22 +451,8 @@ public sealed partial class QueueJetStreamBroker
                     due.Add(ready[i]);
                 }
             }
-            _nextWakeMs = due.Count == 0 ? nextWake : 0;
+            _nextWakeMs = nextWake;
             return nextWake;
-        }
-    }
-
-    private async Task SweepLocalDatabasesForRecoveryAsync(CancellationToken cancellationToken)
-    {
-        if (_nats is null || _nats.ConnectionState == NatsConnectionState.Reconnecting)
-        {
-            return;
-        }
-
-        foreach (var (dbKey, _) in _engine.EnumerateDatabaseFiles())
-        {
-            if (cancellationToken.IsCancellationRequested) { return; }
-            await SweepDatabaseOutboxAsync(dbKey, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -465,19 +487,14 @@ public sealed partial class QueueJetStreamBroker
             return;
         }
 
-        var madeProgress = false;
-        for (var i = 0; i < list.DueQueues.Count; i++)
+        foreach (var queue in list.DueQueues)
         {
             if (cancellationToken.IsCancellationRequested) { return; }
-            var queue = list.DueQueues[i];
-            var channel = GetOrAddChannel(databaseKey, queue);
-            Interlocked.Increment(ref channel.DirtyVersion);
-            var result = await FlushOutboxAsync(databaseKey, queue, force: true, cancellationToken).ConfigureAwait(false);
-            madeProgress |= result.PublishedCount > 0;
+            NotifyOutbox(databaseKey, queue);
         }
-        if (madeProgress && list.DueQueues.Count == pageSize)
+        if (list.DueQueues.Count == pageSize)
         {
-            RequestFlush(databaseKey, null);
+            ScheduleFlush(databaseKey, null, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
         }
     }
 }

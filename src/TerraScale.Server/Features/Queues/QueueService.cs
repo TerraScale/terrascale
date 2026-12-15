@@ -58,6 +58,16 @@ public sealed partial class QueueService : IDisposable
             if (command is ReceiveQueueCommand { WaitOnly: false } brokerReceive)
             {
                 var effectiveWait = _stopped ? 0 : Math.Min(Math.Max(0, waitMs), MaxWaitMs);
+                if (effectiveWait > 0)
+                {
+                    var started = _time.GetTimestamp();
+                    var ready = await ReceiveAsync(databaseKey, brokerReceive with { WaitOnly = true }, effectiveWait, cancellationToken).ConfigureAwait(false);
+                    if (_stopped || ready is not QueueReceived { NextDueAt: { } due } || due > _time.GetUtcNow())
+                    {
+                        return ready;
+                    }
+                    effectiveWait = Math.Max(0, effectiveWait - (int)_time.GetElapsedTime(started).TotalMilliseconds);
+                }
                 return await _broker.ReceiveAsync(databaseKey, brokerReceive, effectiveWait, cancellationToken).ConfigureAwait(false);
             }
 

@@ -51,7 +51,8 @@ builder.AddTerraScaleTelemetry(config, trustedProxies);
 
 if (ServerConfig.ReadSecret(["TS_NATS_URL"], ["TS_NATS_URL_FILE"]) is { Length: > 0 } broker)
 {
-    builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(NatsOpts.Default with { Url = broker, Name = "terrascale" }));
+    var options = RegionalBrokers.Configure(broker, config.Region);
+    builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(options));
 }
 builder.Services.AddTerraScaleQueues();
 builder.Services.AddTerraScaleChannels();

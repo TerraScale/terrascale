@@ -96,7 +96,7 @@ internal readonly partial struct QueueStore
     {
         mutated = false;
         if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
-        if (limit is < 1 or > MaxBatchMessages) { return Invalid("Outbox batch limit must be between 1 and 250."); }
+        if (limit is < 1 or > SendQueueCommand.MaxCommitMessages) { return Invalid("Invalid outbox batch limit."); }
         if (!HasSchemaReadOnly()) { return new QueueOutboxBatch(false, [], 5, 30, null, false); }
 
         EnsureSchema();

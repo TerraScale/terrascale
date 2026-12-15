@@ -19,9 +19,24 @@ public sealed partial class QueueJetStreamBroker
         }
 
         EnsureStarted();
+        var channel = GetOrAddChannel(databaseKey, command.Queue);
+        Interlocked.Increment(ref channel.Receivers);
+        try
+        {
+            return await ReceiveCoreAsync(databaseKey, command, channel, waitMs, cancellationToken).ConfigureAwait(false);
+        }
+        finally { Interlocked.Decrement(ref channel.Receivers); }
+    }
+
+    private async ValueTask<QueueOutcome> ReceiveCoreAsync(
+        string databaseKey,
+        ReceiveQueueCommand command,
+        QueueChannelState channel,
+        int waitMs,
+        CancellationToken cancellationToken)
+    {
         var started = _time.GetTimestamp();
         var budget = TimeSpan.FromMilliseconds(Math.Max(0, waitMs));
-        var channel = GetOrAddChannel(databaseKey, command.Queue);
         var staleRounds = 0;
         var orphanChecked = false;
         DateTimeOffset? lastNextDue = null;
@@ -31,7 +46,23 @@ public sealed partial class QueueJetStreamBroker
             cancellationToken.ThrowIfCancellationRequested();
 
             var wake = waitMs > 0 ? channel.WakeTask : Task.CompletedTask;
-            var flush = await FlushOutboxAsync(databaseKey, command.Queue, force: false, cancellationToken).ConfigureAwait(false);
+            var pending = FlushOutboxAsync(databaseKey, command.Queue, cancellationToken);
+            OutboxFlushResult flush;
+            if (!pending.IsCompleted && command.Limit == 1 && Volatile.Read(ref channel.Receivers) == 1
+                && Interlocked.Exchange(ref channel.Publishing, null) is { } publishing)
+            {
+                var transfer = await PullDuringHandoffAsync(channel, publishing, pending, cancellationToken).ConfigureAwait(false);
+                flush = transfer.Flush;
+                if (transfer.Message is { } message)
+                {
+                    var claim = await ClaimPulledAsync(databaseKey, command.Queue, channel, [message], command.VisibilitySeconds, cancellationToken).ConfigureAwait(false);
+                    if (claim.Outcome is { } result) { return result; }
+                }
+            }
+            else
+            {
+                flush = await pending.ConfigureAwait(false);
+            }
             if (flush.Failure is { } flushFailure)
             {
                 return flushFailure;
@@ -228,6 +259,10 @@ public sealed partial class QueueJetStreamBroker
             return;
         }
 
+        if (settled.UnblockedLane || settled.RequeuedOutbox)
+        {
+            NotifyOutbox(databaseKey, command.Queue);
+        }
         var retire = command.Action == "ack" || settled.DeadLettered || settled.RequeuedOutbox;
         if (_inFlight.TryRemove(key, out var active))
         {
@@ -243,11 +278,6 @@ public sealed partial class QueueJetStreamBroker
         else if (retire && settled.BrokerSeq > 0)
         {
             await TryDeleteStreamMessageAsync(key, settled, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (settled.UnblockedLane || settled.RequeuedOutbox)
-        {
-            NotifyOutbox(databaseKey, command.Queue);
         }
     }
 
@@ -362,6 +392,49 @@ public sealed partial class QueueJetStreamBroker
         return new ClaimStepResult(null, claim.NextDueAt, madeProgress);
     }
 
+    private async ValueTask<(OutboxFlushResult Flush, INatsJSMsg<byte[]>? Message)> PullDuringHandoffAsync(
+        QueueChannelState channel,
+        INatsJSConsumer consumer,
+        ValueTask<OutboxFlushResult> pending,
+        CancellationToken cancellationToken)
+    {
+        var pull = WaitNextMessageAsync(consumer, TimeSpan.FromSeconds(1), cancellationToken);
+        var flushed = false;
+        try
+        {
+            var flush = await pending.ConfigureAwait(false);
+            flushed = flush.Failure is null && flush.StorageFailure is null && flush.QueueExists;
+            if (!flushed) { return (flush, null); }
+            try
+            {
+                return (flush, await pull.ConfigureAwait(false));
+            }
+            catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
+            {
+                InvalidateBrokerOnNotFound(channel, ex);
+                LogBrokerWarning(_logger, "handoff_pull", ex.GetType().Name);
+                return (flush with { Failure = BrokerUnavailable() }, null);
+            }
+        }
+        finally
+        {
+            if (!flushed)
+            {
+                try
+                {
+                    if (await pull.ConfigureAwait(false) is { } unused)
+                    {
+                        await SafeNakAsync(unused, 0L, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is OperationCanceledException || IsTransientBrokerException(ex, cancellationToken))
+                {
+                    LogBrokerWarning(_logger, "handoff_release", ex.GetType().Name);
+                }
+            }
+        }
+    }
+
     private async Task<List<INatsJSMsg<byte[]>>> FetchNoWaitBatchAsync(
         INatsJSConsumer consumer,
         int maxMsgs,
@@ -403,6 +476,11 @@ public sealed partial class QueueJetStreamBroker
         await channel.OutboxGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var probe = await _engine.QueueAsync(databaseKey, new ReceiveQueueCommand(queue) { WaitOnly = true }, cancellationToken).ConfigureAwait(false);
+            if (probe is QueueReceived next && (next.NextDueAt is null || next.NextDueAt > _time.GetUtcNow()))
+            {
+                return new ClaimStepResult(null, next.NextDueAt, false);
+            }
             using var timeout = CreateBrokerTimeout(cancellationToken);
             await consumer.RefreshAsync(timeout.Token).ConfigureAwait(false);
             if (consumer.Info.NumPending > 0) { return new ClaimStepResult(null, null, true); }
