@@ -14,6 +14,7 @@ public sealed partial class DashboardPreferencesStore(
     DocumentEngine engine,
     SystemStore systemStore,
     PersonalTenants personalTenants,
+    TenantCatalog catalog,
     TimeProvider timeProvider) : IDisposable, IServerInitializer
 {
     private readonly KeyedGatePool _projectWrites = new();
@@ -21,37 +22,59 @@ public sealed partial class DashboardPreferencesStore(
 
     int IServerInitializer.Order => 2;
 
-    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
-        if (!PlatformStorage.IsSplit)
-        {
-            return new StartupReady();
-        }
-
-        return await EnsureSchemaAsync(SystemStore.DashboardDb, Shared, cancellationToken) switch
-        {
-            DashboardSchemaReady => new StartupReady(),
-            SystemStorageError error => new StartupFailed(nameof(DashboardPreferencesStore), error.Message),
-        };
+        _legacy = PlatformStorage.IsSplit && engine.DatabaseExists(SystemStore.DashboardDb);
+        return ValueTask.FromResult<StartupOutcome>(new StartupReady());
     }
 
     public void Dispose()
     {
+        _cutover.Dispose();
         _projectWrites.Dispose();
         _personalWrites.Dispose();
     }
 
     public async ValueTask<DirectoryViewListOutcome> ListViewsAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (_legacy)
+        {
+            await _cutover.WaitAsync(cancellationToken);
+            try
+            {
+                if (_legacy)
+                {
+                    return await ReadViewsAsync(SystemStore.DashboardDb, projectId, cancellationToken);
+                }
+            }
+            finally
+            {
+                _cutover.Release();
+            }
+        }
+
+        var found = await systemStore.GetDatabaseByNameAsync(PlatformIdentity.ProjectId, ProjectDashboard.Handle(projectId), cancellationToken);
+        return found switch
+        {
+            DatabaseInfo info when ProjectDashboard.Matches(info, projectId) =>
+                await ReadViewsAsync(ProjectDashboard.Key(projectId), projectId, cancellationToken),
+            DatabaseInfo => new SystemStorageError("Invalid Dashboard database binding."),
+            SystemNotFound => new DirectoryViewList([], null),
+            SystemStorageError error => error,
+        };
+    }
+
+    private async ValueTask<DirectoryViewListOutcome> ReadViewsAsync(string key, string projectId, CancellationToken cancellationToken)
+    {
         var query = new QueryRequest(
             Where: Eq(ProjectField, projectId),
             Sort: [new SortSpec(NameField)],
             Limit: MaxViews,
             IncludeTotal: false);
-        var result = await engine.QueryAsync(SystemStore.DashboardDb, ViewsCollection, query, cancellationToken);
+        var result = await engine.QueryAsync(key, ViewsCollection, query, cancellationToken);
         return result switch
         {
-            QueryResponse page => await WithDefaultAsync(projectId, [.. page.Items.Select(ToView)], cancellationToken),
+            QueryResponse page => await WithDefaultAsync(key, projectId, [.. page.Items.Select(ToView)], cancellationToken),
             CollectionNotFound => new DirectoryViewList([], null),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -89,6 +112,10 @@ public sealed partial class DashboardPreferencesStore(
 
     public async ValueTask<DirectoryViewRemoveOutcome> DeleteViewAsync(string projectId, string viewId, CancellationToken cancellationToken)
     {
+        if (_legacy)
+        {
+            return Frozen;
+        }
         using var lease = await _projectWrites.AcquireAsync(projectId, cancellationToken);
         var lookup = await LookupViewAsync(projectId, viewId, cancellationToken);
         return lookup switch
@@ -105,6 +132,10 @@ public sealed partial class DashboardPreferencesStore(
         string userId,
         CancellationToken cancellationToken)
     {
+        if (_legacy)
+        {
+            return Frozen;
+        }
         using var lease = await _projectWrites.AcquireAsync(projectId, cancellationToken);
         var lookup = await LookupViewAsync(projectId, viewId, cancellationToken);
         return lookup switch
@@ -117,8 +148,12 @@ public sealed partial class DashboardPreferencesStore(
 
     public async ValueTask<DirectoryDefaultOutcome> ClearDefaultViewAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (_legacy)
+        {
+            return Frozen;
+        }
         using var lease = await _projectWrites.AcquireAsync(projectId, cancellationToken);
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.DashboardDb, DefaultsCollection, projectId, cancellationToken);
+        var deleted = await engine.DeleteDocumentAsync(ProjectDashboard.Key(projectId), DefaultsCollection, projectId, cancellationToken);
         return deleted switch
         {
             DocumentDeleted => new DirectoryViewDefault(projectId, null),
@@ -130,11 +165,12 @@ public sealed partial class DashboardPreferencesStore(
     }
 
     private async ValueTask<DirectoryViewListOutcome> WithDefaultAsync(
+        string key,
         string projectId,
         DirectoryView[] items,
         CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemStore.DashboardDb, DefaultsCollection, projectId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(key, DefaultsCollection, projectId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc => new DirectoryViewList(items, ExistingDefault(items, SystemDocuments.ReadString(doc, ViewField))),
@@ -154,8 +190,16 @@ public sealed partial class DashboardPreferencesStore(
         ValidatedView view,
         CancellationToken cancellationToken)
     {
+        if (_legacy)
+        {
+            return Frozen;
+        }
         using var lease = await _projectWrites.AcquireAsync(projectId, cancellationToken);
-        var count = await engine.CountDocumentsAsync(SystemStore.DashboardDb, ViewsCollection, Eq(ProjectField, projectId), cancellationToken);
+        if (await EnsureProjectAsync(projectId, cancellationToken) is { } error)
+        {
+            return error;
+        }
+        var count = await engine.CountDocumentsAsync(ProjectDashboard.Key(projectId), ViewsCollection, Eq(ProjectField, projectId), cancellationToken);
         return count switch
         {
             long total when total >= MaxViews => new SystemValidation($"A project can have at most {MaxViews} saved views."),
@@ -174,9 +218,9 @@ public sealed partial class DashboardPreferencesStore(
     {
         var payload = ViewPayload(projectId, view, userId, userId);
         var written = await WriteWithSchemaAsync(
-            SystemStore.DashboardDb,
+            ProjectDashboard.Key(projectId),
             Shared,
-            () => engine.InsertDocumentAsync(SystemStore.DashboardDb, ViewsCollection, payload, cancellationToken: cancellationToken),
+            () => engine.InsertDocumentAsync(ProjectDashboard.Key(projectId), ViewsCollection, payload, cancellationToken: cancellationToken),
             cancellationToken);
         return MapViewWrite(written, view.Name);
     }
@@ -188,13 +232,17 @@ public sealed partial class DashboardPreferencesStore(
         ValidatedView view,
         CancellationToken cancellationToken)
     {
+        if (_legacy)
+        {
+            return Frozen;
+        }
         using var lease = await _projectWrites.AcquireAsync(projectId, cancellationToken);
         var lookup = await LookupViewAsync(projectId, viewId, cancellationToken);
         return lookup switch
         {
             DirectoryView existing => MapViewWrite(
                 await engine.UpdateDocumentAsync(
-                    SystemStore.DashboardDb,
+                    ProjectDashboard.Key(projectId),
                     ViewsCollection,
                     existing.Id,
                     ViewPayload(projectId, view, existing.CreatedBy, userId),
@@ -208,7 +256,7 @@ public sealed partial class DashboardPreferencesStore(
 
     private async ValueTask<DirectoryViewRemoveOutcome> RemoveViewAsync(string projectId, string viewId, CancellationToken cancellationToken)
     {
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.DashboardDb, ViewsCollection, viewId, cancellationToken);
+        var deleted = await engine.DeleteDocumentAsync(ProjectDashboard.Key(projectId), ViewsCollection, viewId, cancellationToken);
         return deleted switch
         {
             DocumentDeleted => await ClearDefaultIfAsync(projectId, viewId, cancellationToken),
@@ -221,11 +269,11 @@ public sealed partial class DashboardPreferencesStore(
 
     private async ValueTask<DirectoryViewRemoveOutcome> ClearDefaultIfAsync(string projectId, string viewId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemStore.DashboardDb, DefaultsCollection, projectId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(ProjectDashboard.Key(projectId), DefaultsCollection, projectId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc when string.Equals(SystemDocuments.ReadString(doc, ViewField), viewId, StringComparison.Ordinal) =>
-                await engine.DeleteDocumentAsync(SystemStore.DashboardDb, DefaultsCollection, projectId, cancellationToken) switch
+                await engine.DeleteDocumentAsync(ProjectDashboard.Key(projectId), DefaultsCollection, projectId, cancellationToken) switch
                 {
                     DocumentDeleted => new DirectoryViewRemoved(viewId),
                     DocumentNotFound => new DirectoryViewRemoved(viewId),
@@ -254,9 +302,9 @@ public sealed partial class DashboardPreferencesStore(
             [UpdatedByField] = userId,
         });
         var written = await WriteWithSchemaAsync(
-            SystemStore.DashboardDb,
+            ProjectDashboard.Key(projectId),
             Shared,
-            () => engine.UpsertDocumentAsync(SystemStore.DashboardDb, DefaultsCollection, projectId, payload, cancellationToken),
+            () => engine.UpsertDocumentAsync(ProjectDashboard.Key(projectId), DefaultsCollection, projectId, payload, cancellationToken),
             cancellationToken);
         return written switch
         {
@@ -277,7 +325,7 @@ public sealed partial class DashboardPreferencesStore(
             return ViewNotFound();
         }
 
-        var found = await engine.GetDocumentAsync(SystemStore.DashboardDb, ViewsCollection, viewId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(ProjectDashboard.Key(projectId), ViewsCollection, viewId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc when string.Equals(SystemDocuments.ReadString(doc, ProjectField), projectId, StringComparison.Ordinal) => ToView(doc),

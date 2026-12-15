@@ -207,7 +207,7 @@ public static class ServicesExtension
             services.AddSingleton<RegionalSchemaRunner>();
             services.AddHostedService<SchemaRolloutJobWorker>();
             services.AddSingleton<DashboardPreferencesAccess>();
-            services.AddSingleton<DashboardPreferencesStore>();
+            services.AddHostedService<DashboardMigrationWorker>();
             services.AddServerInitializer<FileCatalogStore>();
             services.AddSingleton<FileObjectService>();
             services.AddHostedService<FileStorageWorker>();

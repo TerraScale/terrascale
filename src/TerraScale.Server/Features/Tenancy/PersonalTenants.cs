@@ -410,13 +410,14 @@ public sealed partial class PersonalTenants(
             && string.Equals(spec.Service, console.Service, StringComparison.Ordinal);
     }
 
-    private static bool HasConsoleSpec(TenancySettings settings) =>
+    internal static bool HasConsoleSpec(TenancySettings settings) =>
         settings.PersonalDatabases
+        && settings.Types.Any(static type => type.Key == ProjectDashboard.Type)
         && settings.Types.Any(static type =>
             string.Equals(type.Key, TenancyRules.PersonType, StringComparison.Ordinal)
             && (type.Databases ?? []).Any(IsConsoleSpec));
 
-    private static TenancySettings WithConsoleSpec(TenancySettings settings)
+    internal static TenancySettings WithConsoleSpec(TenancySettings settings)
     {
         List<TenantTypeDefinition> types = [];
         var hasPerson = false;
@@ -436,6 +437,11 @@ public sealed partial class PersonalTenants(
         if (!hasPerson)
         {
             types.Add(new TenantTypeDefinition(TenancyRules.PersonType, "Person", [], [DashboardPreferencesSchema.PersonalSpec]));
+        }
+
+        if (!types.Any(static type => type.Key == ProjectDashboard.Type))
+        {
+            types.Add(new TenantTypeDefinition(ProjectDashboard.Type, "Project", [], [ProjectDashboard.Spec]));
         }
 
         return new TenancySettings(true, types);

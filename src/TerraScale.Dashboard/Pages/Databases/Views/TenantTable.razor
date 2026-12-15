@@ -3,7 +3,7 @@
         <caption class="sr-only">@Caption</caption>
         <thead>
             <tr>
-                <th scope="col">@(Model.IsPlatform ? "Person" : "Tenant")</th>
+                <th scope="col">@(Model.IsPlatform ? "Person or project" : "Tenant")</th>
                 @if (ShowType)
                 {
                     <th scope="col">Type</th>
@@ -15,7 +15,7 @@
                 {
                     <th scope="col" class="ts-db-col-optional">Details</th>
                 }
-                <th scope="col" class="ts-db-col-wide">@(Model.IsPlatform ? "Joined" : "Created")</th>
+                <th scope="col" class="ts-db-col-wide">@(Model.IsPlatform ? "Provisioned" : "Created")</th>
                 <th scope="col"><span class="sr-only">Open</span></th>
             </tr>
         </thead>
@@ -38,7 +38,7 @@
                     }
                     @if (Model.IsPlatform)
                     {
-                        <td>Console preferences</td>
+                        <td>@(tenant.Type == "project" ? "Shared views and defaults" : "Console preferences")</td>
                     }
                     else
                     {
@@ -79,7 +79,7 @@
 
     private bool ShowType => !Model.IsPlatform && Model.Query.Type.Length == 0 && Model.Tenancy.Types.Count > 1;
 
-    private string Caption => Model.IsPlatform ? "People with personal databases" : "Tenants";
+    private string Caption => Model.IsPlatform ? "People and projects" : "Tenants";
 
     private DirectoryBadge Setup(TenantInfo tenant) =>
         Model.Issues?.Items.FirstOrDefault(issue => issue.TenantId == tenant.Id) switch
@@ -94,6 +94,7 @@
 
     private string OpenTitle(TenantInfo tenant) => tenant.DatabaseCount switch
     {
+        1 when Model.IsPlatform && tenant.Type == "project" => "Open this project’s saved views database",
         1 when Model.IsPlatform => "Open this person's personal database",
         1 => "Open this tenant's database",
         _ => Model.IsPlatform ? "Open this person's databases" : "Open this tenant's databases",

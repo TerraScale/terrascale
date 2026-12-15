@@ -3,6 +3,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.DashboardPreferences;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -468,6 +469,10 @@ public sealed partial class SystemStore
 
     public ValueTask<DatabaseLookupOutcome> GetDatabaseByNameAsync(string projectId, string name, CancellationToken cancellationToken)
     {
+        if (PlatformStorage.IsSplit && PlatformIdentity.IsDashboardDatabase(projectId, name))
+        {
+            return ValueTask.FromResult<DatabaseLookupOutcome>(new SystemNotFound("Database not found."));
+        }
         if (authCache.FindDatabase(projectId, name) is { } cached)
         {
             return ValueTask.FromResult<DatabaseLookupOutcome>(cached);
@@ -521,6 +526,7 @@ public sealed partial class SystemStore
         var lookup = await GetDatabaseByNameSlowAsync(projectId, name, cancellationToken);
         return lookup switch
         {
+            DatabaseInfo info when ProjectDashboard.Managed(info) => new SystemConflict("Project views are managed by the console."),
             DatabaseInfo info => await RemoveDatabaseAsync(projectId, info, cancellationToken),
             SystemNotFound nf => nf,
             SystemStorageError s => s,
@@ -586,7 +592,7 @@ public sealed partial class SystemStore
 
             if (!more)
             {
-                return true;
+                return await DeleteProjectDashboardAsync(projectId, cancellationToken);
             }
         }
     }
@@ -629,7 +635,6 @@ public sealed partial class SystemStore
             [
                 (PlatformIdentity.SystemDatabaseId, PlatformIdentity.SystemDatabaseName),
                 (PlatformIdentity.AuthDatabaseId, PlatformIdentity.AuthDatabaseName),
-                (PlatformIdentity.DashboardDatabaseId, PlatformIdentity.DashboardDatabaseName),
             ]
             : [(PlatformIdentity.SystemDatabaseId, PlatformIdentity.SystemDatabaseName)];
         foreach (var (id, name) in databases)
