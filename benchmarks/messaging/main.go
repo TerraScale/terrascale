@@ -48,6 +48,7 @@ type ReportEnvironment struct {
 	Scope           string `json:"scope,omitempty"`
 	TSSubBaseURL    string `json:"tsSubscriberBaseUrl,omitempty"`
 	ChannelLimits   string `json:"tsChannelLimits,omitempty"`
+	BrokerCPUs      string `json:"brokerCpus,omitempty"`
 }
 
 type ComparisonRow struct {
@@ -112,6 +113,7 @@ func main() {
 	var pubsubTimeoutSec int
 	var routeRTT string
 	var channelLimits string
+	var brokerCPUs string
 
 	flag.StringVar(&cfg.Target, "target", "auto", "auto, nats, terrascale, or both")
 	flag.StringVar(&scenariosRaw, "scenarios", "all", "all or comma-separated scenario names")
@@ -151,6 +153,7 @@ func main() {
 	flag.StringVar(&cfg.TSSubBaseURL, "ts-sub-base-url", "", "set by run.sh --local-cluster --cross-region-pubsub: subscriber database base URL on the second TerraScale API")
 	flag.StringVar(&cfg.NatsSubURL, "nats-sub-url", "", "set by run.sh --local-cluster --cross-region-pubsub: subscriber URL on the second broker")
 	flag.StringVar(&channelLimits, "ts-channel-limits", "", "report only, set by run.sh --local-cluster: TerraScale channel limits raised for the benchmark")
+	flag.StringVar(&brokerCPUs, "broker-cpu-placement", "", "report only, set by run.sh --local-cluster --shared-host-cpus")
 	flag.Parse()
 	if cfg.TSAPIKey == "" {
 		cfg.TSAPIKey = os.Getenv("TS_API_KEY")
@@ -285,6 +288,7 @@ func main() {
 		Concurrency:     cfg.Concurrency,
 		BatchConc:       cfg.BatchConcurrency,
 		ChannelLimits:   channelLimits,
+		BrokerCPUs:      brokerCPUs,
 	}
 
 	if cfg.VerifyDispatch {
@@ -448,6 +452,9 @@ func printReport(report BenchReport) {
 	}
 	if e.Scope != "" {
 		fmt.Println(e.Scope)
+	}
+	if e.BrokerCPUs != "" {
+		fmt.Printf("Brokers use logical CPUs %s in order. Each TerraScale API shares its local broker's CPU. Clients and relays keep their original affinity.\n", e.BrokerCPUs)
 	}
 	if e.ChannelLimits != "" {
 		fmt.Printf("TerraScale channel limits raised for benchmarking: %s\n", e.ChannelLimits)

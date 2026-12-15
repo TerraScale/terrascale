@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,8 +16,23 @@ const rttFlag = /^--?regional-rtt-ms(?:=(.*))?$/;
 const args: string[] = [];
 let regionalRtt: number | undefined;
 let crossRegion = false;
+let hostCpus: string[] | undefined;
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i]!;
+  const placement = /^--?shared-host-cpus(?:=(.*))?$/.exec(arg);
+  if (placement) {
+    const cpus = (placement[1] ?? process.argv[++i] ?? "").split(",");
+    if (hostCpus || cpus.length !== 3 || new Set(cpus).size !== 3 || cpus.some((cpu) => !/^(0|[1-9]\d{0,5})$/.test(cpu))) {
+      console.error("Pass --shared-host-cpus once with three distinct Linux CPU numbers, in broker order.");
+      process.exit(2);
+    }
+    if (process.platform !== "linux" || cpus.some((cpu) => spawnSync("taskset", ["-c", cpu, "true"]).status !== 0)) {
+      console.error("--shared-host-cpus needs Linux, taskset and three CPUs available to this user.");
+      process.exit(2);
+    }
+    hostCpus = cpus;
+    continue;
+  }
   if (/^--?cross-region-pubsub$/.test(arg)) {
     crossRegion = true;
     continue;
@@ -34,7 +49,7 @@ for (let i = 2; i < process.argv.length; i++) {
     process.exit(2);
   }
 }
-const reserved = /^--?(?:target|verify-dispatch|match-native-leaders|simulated-route-rtt-ms|cross-region-pubsub|nats-(?:url|sub-url|replicas|sync-always|server-bin|store-dir)|ts-(?:base-url|sub-base-url|api-key|channel-limits))(?:=|$)/;
+const reserved = /^--?(?:target|broker-cpu-placement|verify-dispatch|match-native-leaders|simulated-route-rtt-ms|cross-region-pubsub|nats-(?:url|sub-url|replicas|sync-always|server-bin|store-dir)|ts-(?:base-url|sub-base-url|api-key|channel-limits))(?:=|$)/;
 if (args.some((arg) => reserved.test(arg))) {
   console.error("The local cluster owns both targets, their endpoints, storage, replication and leader placement. Set NATS_SERVER_BIN to choose the broker binary.");
   process.exit(2);
@@ -55,6 +70,11 @@ if (crossRegion) {
 
 const brokerBinary = process.env.NATS_SERVER_BIN || "nats-server";
 const serverBinary = resolveServerBinary();
+const hostLauncher = (index: number) => hostCpus ? ["taskset", "-c", hostCpus[index]!] as const : undefined;
+if (hostCpus) {
+  process.env.DOTNET_PROCESSOR_COUNT = "1";
+  args.push(`--broker-cpu-placement=${hostCpus.join(",")}`);
+}
 for (const key of Object.keys(process.env)) {
   if (/^(?:TS_|NATS_|SENTRY_)/.test(key)) {
     delete process.env[key];
@@ -263,8 +283,8 @@ async function startRegionalApis(root: string, ports: number[], clients: number[
       env: { ...shared, TS_INTERNAL_PORT: String(ports[index * 2 + 1]), TS_NATS_URL: JSON.stringify(brokers) },
     }));
   }
-  for (const node of nodes) {
-    node.start();
+  for (const [index, node] of nodes.entries()) {
+    node.start(hostLauncher(index));
   }
   await Promise.all(nodes.map((node) => node.waitReady(60_000)));
   const [home, away] = nodes.map((node) => new HttpClient(node.url)) as [HttpClient, HttpClient];
@@ -342,7 +362,10 @@ async function run(): Promise<number> {
           routes: routes.filter((_, i) => i !== index),
         },
       }), { mode: 0o600 });
-      exits.push(launch(brokerBinary, ["-c", config], process.env));
+      const launcher = hostLauncher(index);
+      exits.push(launcher
+        ? launch(launcher[0], [...launcher.slice(1), brokerBinary, "-c", config], { ...process.env, GOMAXPROCS: "1" })
+        : launch(brokerBinary, ["-c", config], process.env));
     }
     await waitForCluster(monitors);
     if (regionalRtt !== undefined) {
@@ -377,7 +400,7 @@ async function run(): Promise<number> {
     }
     process.env.TS_NATS_URL = url;
     server = await ServerProcess.create(serverBinary);
-    server.start();
+    server.start(hostLauncher(0));
     await server.waitUntilReady(30_000);
     const tenant = await createTenant(new HttpClient(server.baseUrl), "messaging", "qdb", true);
     console.log("Local R3 cluster ready. Both targets share three loopback brokers and connect only to the first one. WebSocket rate and burst are 1M, with a 65,536-frame send queue.");
