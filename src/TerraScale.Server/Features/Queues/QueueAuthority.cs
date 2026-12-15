@@ -20,6 +20,7 @@ public sealed partial class QueueAuthority(
     INatsConnection? nats = null)
 {
     private INatsKVStore? _owners;
+    private readonly SingleFlightCache<DatabaseInfo, string?> _activeLookups = new(time, TimeSpan.Zero, 1, static _ => false);
     internal int Replicas { get; } = config.IsProduction || Environment.GetEnvironmentVariable("TS_NATS_REPLICAS") == "3" ? 3 : 1;
 
     public async ValueTask<bool> IsLocalAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
@@ -36,13 +37,20 @@ public sealed partial class QueueAuthority(
         }
 
         if (nats.ConnectionState == NatsConnectionState.Reconnecting) { return null; }
+        cancellationToken.ThrowIfCancellationRequested();
+        var lookup = _activeLookups.GetOrStart(database, (Authority: this, Connection: nats, LocalAllowed: localAllowed),
+            static (state, db) => state.Authority.LookupAsync(state.Connection, db, state.LocalAllowed));
+        return await lookup.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<string?> LookupAsync(INatsConnection connection, DatabaseInfo database, bool localAllowed)
+    {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3), time);
-        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            return await ResolveAsync(nats, database, localAllowed, lookup.Token).WaitAsync(lookup.Token).ConfigureAwait(false);
+            return await ResolveAsync(connection, database, localAllowed, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is NatsException or TimeoutException or IOException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException)
         {
             Volatile.Write(ref _owners, null);
             LogUnavailable(logger, ex.GetType().Name);
