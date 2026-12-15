@@ -14,6 +14,8 @@ public sealed class ConfigureQueueEndpoint(DatabaseAccess dbAccess, TenantDataba
         Tags(QueueEndpointSupport.Tag);
         Summary("Configure queue");
         Description("Creates the queue if needed and sets maxAttempts (1 to 100, default 5) before a message moves to the dead-letter list and visibilitySeconds (1 to 3600, default 30) for how long a received message stays leased. Omitted values keep their current setting. Requires the admin scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueStats>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

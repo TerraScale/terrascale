@@ -24,6 +24,8 @@ var allScenarioNames = []string{
 }
 
 type ReportEnvironment struct {
+	Method          string `json:"method"`
+	GoMaxProcs      int    `json:"goMaxProcs"`
 	TimestampUTC    string `json:"timestampUtc"`
 	RunID           string `json:"runId"`
 	GOOS            string `json:"goos"`
@@ -46,12 +48,12 @@ type ComparisonRow struct {
 	TSMsgsPerSec  float64 `json:"tsMsgsPerSec"`
 	NatsMsgsPerS  float64 `json:"natsMsgsPerSec"`
 	ThrRatioTSVsN float64 `json:"throughputRatioTsOverNats"`
-	TSP50Ms       float64 `json:"tsP50Ms"`
-	NatsP50Ms     float64 `json:"natsP50Ms"`
-	P50RatioTSVsN float64 `json:"p50RatioTsOverNats"`
-	TSP99Ms       float64 `json:"tsP99Ms"`
-	NatsP99Ms     float64 `json:"natsP99Ms"`
-	P99RatioTSVsN float64 `json:"p99RatioTsOverNats"`
+	TSP50Ms       float64 `json:"tsP50Ms,omitempty"`
+	NatsP50Ms     float64 `json:"natsP50Ms,omitempty"`
+	P50RatioTSVsN float64 `json:"p50RatioTsOverNats,omitempty"`
+	TSP99Ms       float64 `json:"tsP99Ms,omitempty"`
+	NatsP99Ms     float64 `json:"natsP99Ms,omitempty"`
+	P99RatioTSVsN float64 `json:"p99RatioTsOverNats,omitempty"`
 }
 
 type BenchReport struct {
@@ -125,13 +127,30 @@ func main() {
 	flag.StringVar(&cfg.NatsServerBin, "nats-server-bin", os.Getenv("NATS_SERVER_BIN"), "path to nats-server binary")
 	flag.StringVar(&cfg.NatsStoreDir, "nats-store-dir", os.Getenv("NATS_STORE_DIR"), "parent directory for JetStream file store")
 	flag.BoolVar(&cfg.NatsSyncAlways, "nats-sync-always", false, "enable JetStream sync_interval=always per-write fsync")
-	flag.StringVar(&cfg.TSBaseURL, "ts-base-url", os.Getenv("TS_DB_BASE_URL"), "TerraScale database base URL (env: TS_DB_BASE_URL)")
+	flag.StringVar(&cfg.TSBaseURL, "ts-base-url", os.Getenv("TS_DB_BASE_URL"), "Disposable TerraScale database base URL (env: TS_DB_BASE_URL)")
 	flag.StringVar(&cfg.TSAPIKey, "ts-api-key", os.Getenv("TS_API_KEY"), "TerraScale API key (env: TS_API_KEY)")
 	flag.BoolVar(&cfg.HTTPCompression, "http-compression", false, "enable Accept-Encoding gzip on TerraScale HTTP client")
 	flag.IntVar(&reqTimeoutSec, "request-timeout-sec", 15, "per-request timeout in seconds")
 	flag.IntVar(&pubsubTimeoutSec, "pubsub-timeout-sec", 30, "pub/sub drain timeout in seconds")
 	flag.StringVar(&cfg.JSONOut, "json-out", "", "optional path to write JSON benchmark report")
 	flag.Parse()
+
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "error: positional arguments are not supported")
+		os.Exit(2)
+	}
+	flag.VisitAll(func(f *flag.Flag) {
+		if n, ok := f.Value.(flag.Getter).Get().(int); ok {
+			minimum := 1
+			if strings.HasPrefix(f.Name, "warmup-") {
+				minimum = 0
+			}
+			if n < minimum {
+				fmt.Fprintf(os.Stderr, "error: --%s must be at least %d\n", f.Name, minimum)
+				os.Exit(2)
+			}
+		}
+	})
 
 	if cfg.BatchSize < 1 || cfg.BatchSize > 250 {
 		fmt.Fprintf(os.Stderr, "error: --batch-size must be in 1..250 (got %d)\n", cfg.BatchSize)
@@ -181,6 +200,8 @@ func main() {
 
 	pf := NewPayloadFactory(cfg.PayloadBytes)
 	env := ReportEnvironment{
+		GoMaxProcs:      runtime.GOMAXPROCS(0),
+		Method:          "Latency is per operation. Batches compare a single HTTP request with pipelined JetStream publishes. Storage sync policies differ. MiB/s counts JSON payloads only.",
 		TimestampUTC:    time.Now().UTC().Format(time.RFC3339),
 		RunID:           cfg.RunID,
 		GOOS:            runtime.GOOS,
@@ -212,6 +233,7 @@ func main() {
 	}
 
 	if runTS {
+		fmt.Fprintln(os.Stderr, "Use a disposable TerraScale database. The benchmark retains queues and messages after verification.")
 		tsResults := RunTerraScaleSuite(cfg, pf)
 		results = append(results, tsResults...)
 	}
@@ -312,8 +334,9 @@ func printReport(report BenchReport) {
 	}
 	fmt.Println()
 
+	fmt.Println(e.Method)
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SCENARIO\tTARGET\tDURABILITY\tCONC\tBATCH\tMSGS\tMSGS/S\tOPS/S\tMB/S\tP50(ms)\tP95(ms)\tP99(ms)\tMAX(ms)\tVERIFY")
+	fmt.Fprintln(tw, "SCENARIO\tTARGET\tDURABILITY\tCONC\tBATCH\tMSGS\tMSGS/S\tOPS/S\tMiB/S\tP50(ms)\tP95(ms)\tP99(ms)\tMAX(ms)\tVERIFY")
 	for _, r := range report.Results {
 		if r.Error != "" {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\tERR\tERR\tERR\t-\t-\t-\t-\tFAIL: %s\n",

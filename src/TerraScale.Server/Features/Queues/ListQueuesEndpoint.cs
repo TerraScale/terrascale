@@ -14,6 +14,8 @@ public sealed class ListQueuesEndpoint(DatabaseAccess dbAccess, TenantReadView r
         Tags(QueueEndpointSupport.Tag);
         Summary("List queues");
         Description("Lists the database's queues with ready, delayed, in-flight and dead message counts, the oldest ready message time, delivery settings and lifetime enqueued and acknowledged totals. Requires the read scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status404NotFound);
     }

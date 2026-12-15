@@ -201,6 +201,8 @@ internal static class RemoteApps
             Conflict { Code: "app_already_exists" } => "That app already exists. Choose a new name or update its active release.",
             Conflict { Code: "app_limit" } => "This project has reached its app limit.",
             Conflict { Code: "database_binding_changed" } => "Restore the release’s original database permissions or build a new version.",
+            Conflict { Code: "queue_binding_changed" } => "Specify the release’s original queues or build a new version.",
+            Conflict { Code: "no_previous_release" } => "This app has no previous release to roll back to.",
             Conflict => "The app changed. Run ts status and check the active version before retrying.",
             PayloadTooLarge when command == "invoke" => "The function request is too large.",
             PayloadTooLarge => $"Reduce the component size to {HostingLimits.MaxComponentBytes} bytes or less.",

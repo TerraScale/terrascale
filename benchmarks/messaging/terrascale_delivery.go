@@ -299,10 +299,8 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 				continue
 			}
 			n := timedRecv.Add(1)
-			if n == 1 || n == int64(cfg.CountPubSubThr) {
-				if err := pf.VerifyPayloadAny(frame.Data, uint64(n)); err != nil {
-					verifyErr.Store(err)
-				}
+			if err := pf.VerifyPayloadAny(frame.Data, uint64(n)); err != nil {
+				verifyErr.CompareAndSwap(nil, err)
 			}
 			if n >= int64(cfg.CountPubSubThr) {
 				timedOnce.Do(func() { close(timedDone) })
@@ -310,6 +308,9 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 		}
 	}()
 
+	if cfg.WarmupPubSubThr == 0 {
+		warmOnce.Do(func() { close(warmDone) })
+	}
 	for i := 0; i < cfg.WarmupPubSubThr; i++ {
 		fb, _ := json.Marshal(tsChannelFrame{
 			Op:      "broadcast",
@@ -374,7 +375,7 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 		res.VerifyDetail = v.(error).Error()
 	} else {
 		res.Verified = true
-		res.VerifyDetail = fmt.Sprintf("delivered=%d/%d first+last verified", timedRecv.Load(), cfg.CountPubSubThr)
+		res.VerifyDetail = fmt.Sprintf("delivered=%d/%d all sequences verified", timedRecv.Load(), cfg.CountPubSubThr)
 	}
 	return FinalizeResult(res, nil, elapsed)
 }

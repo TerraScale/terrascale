@@ -15,6 +15,8 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
         Tags(QueueEndpointSupport.Tag);
         Summary("Send messages");
         Description("Atomically adds 1 to 250 messages, each shaped like a single send, and returns one receipt per message in order. Each message counts as one database operation. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueBatchResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

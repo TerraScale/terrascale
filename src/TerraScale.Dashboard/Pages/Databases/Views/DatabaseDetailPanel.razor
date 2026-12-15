@@ -86,7 +86,7 @@
     </div>
 
     <div id="db-queues" role="tabpanel" aria-labelledby="tab-db-queues" tabindex="0" data-show="$_dbTab === 'queues'" style="display: none">
-        @if (Model.IsPlatform(Detail.Name))
+        @if (Model.IsPlatformDatabase(Detail.Name))
         {
             <p class="muted">Queues are disabled for this platform database.</p>
         }
@@ -97,7 +97,7 @@
     </div>
 
     <div id="db-realtime" role="tabpanel" aria-labelledby="tab-db-realtime" tabindex="0" data-show="$_dbTab === 'realtime'" style="display: none">
-        @if (Model.IsPlatform(Detail.Name))
+        @if (Model.IsPlatformDatabase(Detail.Name))
         {
             <p class="muted">Realtime channels are disabled for this platform database.</p>
         }

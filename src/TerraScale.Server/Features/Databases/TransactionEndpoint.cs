@@ -17,6 +17,8 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         Tags("Transactions");
         Summary("Run transaction");
         Description("Atomically applies up to 250 Create, Update, Upsert, Delete and Enqueue operations. Enqueue takes a queue name in collection and a send request in data. All operations commit or roll back together. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);

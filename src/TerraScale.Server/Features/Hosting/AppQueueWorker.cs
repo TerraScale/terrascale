@@ -23,9 +23,9 @@ internal sealed partial class AppQueueWorker(
     private readonly SemaphoreSlim slots = new(2, 2);
     private readonly Dictionary<string, Consumer> consumers = new(StringComparer.Ordinal);
 
-    internal sealed record Binding(AppKey App, string Version, string DatabaseName, string DatabaseId, string Queue)
+    internal sealed record Binding(AppKey App, string DatabaseName, string DatabaseId, string Queue)
     {
-        public string Id => $"{App.Id}/{Version}/{DatabaseId}/{Queue}";
+        public string Id => $"{App.Id}/{DatabaseId}/{Queue}";
     }
 
     private sealed class Consumer(Binding binding, string engineKey, DatabaseInfo database, CancellationTokenSource stop)
@@ -43,8 +43,8 @@ internal sealed partial class AppQueueWorker(
     private readonly union Resolution(Target, Unbound, Unavailable);
 
     internal static IEnumerable<Binding> Bindings(AppRecord record) =>
-        record.Releases[0] is { Database: { ReadOnly: false } database, Queues: { } bound } release
-            ? bound.Where(AppQueues.IsName).Select(queue => new Binding(record.Key, release.Version, database.Name, database.Id, queue))
+        record.Releases[0] is { Database: { ReadOnly: false } database, Queues: { } bound }
+            ? bound.Where(AppQueues.IsName).Select(queue => new Binding(record.Key, database.Name, database.Id, queue))
             : [];
 
     internal static int Backoff(int attempt) =>
@@ -181,7 +181,7 @@ internal sealed partial class AppQueueWorker(
                     await Task.Delay(Refresh, time, ct);
                     continue;
                 }
-                var received = await queues.ExecuteAsync(consumer.EngineKey, new ReceiveQueueCommand(binding.Queue), WaitMs, ct) switch
+                var received = await queues.ExecuteAsync(consumer.EngineKey, new ReceiveQueueCommand(binding.Queue) { WaitOnly = true }, WaitMs, ct) switch
                 {
                     QueueReceived messages => messages,
                     QueueList or QueueStats or QueueSent or QueueDead or QueueMutation or QueueFailure or StorageFailure => null,
@@ -192,9 +192,9 @@ internal sealed partial class AppQueueWorker(
                     await Task.Delay(Pause, time, ct);
                     continue;
                 }
-                foreach (var delivery in received.Messages)
+                if (received.NextDueAt is { } due && due <= time.GetUtcNow() && !await DeliverAsync(consumer, ct))
                 {
-                    await DeliverAsync(consumer, delivery, ct);
+                    return;
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -216,30 +216,62 @@ internal sealed partial class AppQueueWorker(
         }
     }
 
-    private async Task DeliverAsync(Consumer consumer, QueueDelivery delivery, CancellationToken ct)
+    private async Task<bool> DeliverAsync(Consumer consumer, CancellationToken ct)
     {
         var binding = consumer.Binding;
-        var message = new AppQueueMessage(binding.Queue, delivery.Id, delivery.Body, delivery.Group, delivery.Attempt, delivery.EnqueuedAt);
-        HostingResult result;
+        QueueDelivery? delivery = null;
+        var failed = false;
+        async ValueTask<AppQueueMessage?> ClaimAsync(CancellationToken token)
+        {
+            var received = await queues.ExecuteAsync(consumer.EngineKey, new ReceiveQueueCommand(binding.Queue), 0, token) switch
+            {
+                QueueReceived messages => messages,
+                QueueList or QueueStats or QueueSent or QueueDead or QueueMutation or QueueFailure or StorageFailure => null,
+            };
+            if (received is null)
+            {
+                failed = true;
+                return null;
+            }
+            delivery = received.Messages.Count == 0 ? null : received.Messages[0];
+            return delivery is null ? null : new AppQueueMessage(
+                binding.Queue, delivery.Id, delivery.Body, delivery.Group, delivery.Attempt, delivery.EnqueuedAt);
+        }
+
+        HostingError? error;
         await slots.WaitAsync(ct);
         try
         {
-            result = await apps.DeliverAsync(binding.App, binding.Version, message, ct);
+            if (!await authority.IsLocalAsync(consumer.Database, ct)) { return true; }
+            var database = new AppDatabase(binding.DatabaseName, binding.DatabaseId, false);
+            error = await apps.DeliverAsync(binding.App, database, binding.Queue, ClaimAsync, ct) switch
+            {
+                HostingSuccess => null,
+                HostingError rejected => rejected,
+            };
         }
         finally
         {
             slots.Release();
         }
 
+        if (delivery is null)
+        {
+            if (error is { Code: "queue_binding_changed" or "app_not_found" }) { return false; }
+            if (failed || error is not null)
+            {
+                LogReceiveFailed(logger, binding.App.Id, binding.Queue);
+                await Task.Delay(Pause, time, ct);
+            }
+            return true;
+        }
         if (!await authority.IsLocalAsync(consumer.Database, CancellationToken.None))
         {
-            return;
+            return true;
         }
-        var settle = result switch
-        {
-            HostingSuccess => new SettleQueueCommand(binding.Queue, delivery.Id, delivery.Lease, "ack"),
-            HostingError error => Retry(binding, delivery, error),
-        };
+        var settle = error is null
+            ? new SettleQueueCommand(binding.Queue, delivery.Id, delivery.Lease, "ack")
+            : Retry(binding, delivery, error);
         var failure = await queues.ExecuteAsync(consumer.EngineKey, settle, 0, CancellationToken.None) switch
         {
             QueueFailure rejected => rejected.Code,
@@ -250,6 +282,7 @@ internal sealed partial class AppQueueWorker(
         {
             LogSettleFailed(logger, binding.App.Id, binding.Queue, settle.Action, failure);
         }
+        return true;
     }
 
     private SettleQueueCommand Retry(Binding binding, QueueDelivery delivery, HostingError error)

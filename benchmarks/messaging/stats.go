@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 type BenchPayload struct {
 	Seq  uint64 `json:"seq"`
-	Ts   int64  `json:"ts"`
 	Kind string `json:"kind"`
 	Pad  string `json:"pad"`
 }
@@ -41,7 +42,7 @@ type ScenarioResult struct {
 	MsgsPerSec      float64      `json:"msgsPerSec"`
 	OpsPerSec       float64      `json:"opsPerSec"`
 	PayloadMBPerSec float64      `json:"payloadMBPerSec"`
-	LatencyMs       LatencyStats `json:"latencyMs"`
+	LatencyMs       LatencyStats `json:"latencyMs,omitzero"`
 	Verified        bool         `json:"verified"`
 	VerifyDetail    string       `json:"verifyDetail"`
 	Error           string       `json:"error,omitempty"`
@@ -88,16 +89,12 @@ type PayloadFactory struct {
 
 func NewPayloadFactory(targetBytes int) *PayloadFactory {
 	base := BenchPayload{
-		Seq:  1000000,
-		Ts:   1700000000000000000,
+		Seq:  0,
 		Kind: "order.created",
 		Pad:  "",
 	}
 	raw, _ := json.Marshal(base)
 	padLen := targetBytes - len(raw)
-	if padLen < 8 {
-		padLen = 8
-	}
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	var sb strings.Builder
 	sb.Grow(padLen)
@@ -117,16 +114,15 @@ func (f *PayloadFactory) SampleBytes() int {
 	return f.sampleBytes
 }
 
-func (f *PayloadFactory) Pad() string {
-	return f.pad
+func (f *PayloadFactory) Pad(seq uint64) string {
+	return f.pad[:len(f.pad)+1-len(strconv.FormatUint(seq, 10))]
 }
 
 func (f *PayloadFactory) BuildBytes(seq uint64) []byte {
 	p := BenchPayload{
 		Seq:  seq,
-		Ts:   time.Now().UnixNano(),
 		Kind: "order.created",
-		Pad:  f.pad,
+		Pad:  f.Pad(seq),
 	}
 	b, _ := json.Marshal(p)
 	return b
@@ -143,8 +139,8 @@ func (f *PayloadFactory) VerifyPayloadBytes(raw []byte, expectedSeq uint64) erro
 	if p.Kind != "order.created" {
 		return fmt.Errorf("kind mismatch: got %q", p.Kind)
 	}
-	if p.Pad != f.pad {
-		return fmt.Errorf("pad mismatch: got len %d want len %d", len(p.Pad), len(f.pad))
+	if p.Pad != f.Pad(p.Seq) {
+		return fmt.Errorf("pad mismatch: got len %d want len %d", len(p.Pad), len(f.Pad(p.Seq)))
 	}
 	return nil
 }
@@ -198,4 +194,17 @@ func FinalizeResult(res ScenarioResult, samplesNs []int64, elapsed time.Duration
 	}
 	res.LatencyMs = ComputeLatencyStats(samplesNs)
 	return res
+}
+
+type firstFailure struct {
+	once sync.Once
+	err  error
+}
+
+func (failure *firstFailure) Store(err error) {
+	failure.once.Do(func() { failure.err = err })
+}
+
+func (failure *firstFailure) Load() error {
+	return failure.err
 }

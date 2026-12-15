@@ -14,6 +14,7 @@ public sealed class ListChannelsEndpoint(DatabaseAccess dbAccess, ChannelHub hub
         Tags("Channels");
         Summary("List channels");
         Description("Lists the channels active on the node that served the request, with local subscribers, known local and remote presence members and messages published through this node. Requires the read scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ChannelListResponse>(StatusCodes.Status200OK);
     }
 

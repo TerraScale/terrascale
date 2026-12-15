@@ -12,13 +12,13 @@ public sealed record QueueSendRequest(
     string? DeduplicationId = null,
     string? Group = null);
 
-public sealed record QueueBatchRequest(IReadOnlyList<QueueSendRequest>? Messages = null);
+public sealed record QueueBatchRequest(IReadOnlyList<QueueSendRequest> Messages);
 
 public sealed record QueueReceiveRequest(int? Limit = null, int? WaitMs = null, int? VisibilitySeconds = null);
 
-public sealed record QueueSettleRequest(string? Id = null, string? Lease = null, int? DelayMs = null, int? VisibilitySeconds = null);
+public sealed record QueueSettleRequest(string Id, string Lease, int? DelayMs = null, int? VisibilitySeconds = null);
 
-public sealed record QueueReplayRequest(string? Id = null);
+public sealed record QueueReplayRequest(string Id);
 
 public sealed record QueueListResponse(IReadOnlyList<QueueStats> Queues);
 

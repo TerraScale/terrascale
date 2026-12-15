@@ -13,6 +13,8 @@ public sealed class ExtendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueSer
         Tags(QueueEndpointSupport.Tag);
         Summary("Extend lease");
         Description("Keeps a received message leased for visibilitySeconds more (1 to 3600, default the queue setting) and returns the new expiresAt. Returns 409 lease_lost when the lease expired or the message was received again. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueSettleResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

@@ -14,6 +14,8 @@ public sealed class ReplayQueueMessageEndpoint(DatabaseAccess dbAccess, TenantDa
         Tags(QueueEndpointSupport.Tag);
         Summary("Replay dead message");
         Description("Moves a dead message back to the queue with a fresh attempt count so it is delivered again. Requires the admin scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueReplayResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

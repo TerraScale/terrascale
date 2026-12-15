@@ -26,6 +26,7 @@ public sealed class ChannelSocketEndpoint(
         Summary("Open channel socket");
         Description("Upgrades to a WebSocket that multiplexes channel subscriptions, broadcasts and presence. Authenticate with an Authorization header or a same-origin session cookie. Requires the read and write scopes for API keys. Messages are JSON text frames of at most 64 KiB.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 

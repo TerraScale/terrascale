@@ -15,13 +15,16 @@ public sealed class BroadcastChannelEndpoint(DatabaseAccess dbAccess, ChannelHub
         Tags("Channels");
         Summary("Broadcast to channel");
         Description("Delivers an event and any JSON data to every subscriber of the channel on every node. Messages are not stored. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ChannelBroadcastResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);
     }
 
     public override async ValueTask<IResult> HandleAsync(ChannelBroadcastRequest request, CancellationToken cancellationToken)
     {
-        if (!ChannelNames.IsValid(request.Channel))
+        var channel = DatabaseAccess.RouteValue(HttpContext, "channel");
+        if (!ChannelNames.IsValid(channel))
         {
             return ChannelEndpointSupport.InvalidChannel();
         }
@@ -41,7 +44,7 @@ public sealed class BroadcastChannelEndpoint(DatabaseAccess dbAccess, ChannelHub
         {
             AccessDenied denied => ChannelEndpointSupport.Denied(denied),
             AuthorizedDatabase database => Results.Json(
-                new ChannelBroadcastResponse(hub.Broadcast(ChannelEndpointSupport.Scope(database), request.Channel, request.Event!, request.Data)),
+                new ChannelBroadcastResponse(hub.Broadcast(ChannelEndpointSupport.Scope(database), channel, request.Event, request.Data)),
                 ServerJson.Options),
         };
     }

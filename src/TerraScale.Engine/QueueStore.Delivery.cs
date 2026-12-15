@@ -50,6 +50,7 @@ internal sealed partial class QueueStore
         if (cmd.Limit is < 1 or > 100 || cmd.VisibilitySeconds is < 1 or > 3600) { return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds."); }
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
+        if (cmd.WaitOnly) { return new QueueReceived([], ReadNextDue(queueUtf8)); }
         var s = Load(cmd.Queue, queueUtf8);
         if (s.Version == 0) { return new QueueReceived([]); }
         var expires = _now + (cmd.VisibilitySeconds ?? s.Visibility) * 1000L;

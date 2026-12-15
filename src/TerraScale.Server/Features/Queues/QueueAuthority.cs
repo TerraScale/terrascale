@@ -16,6 +16,7 @@ public sealed partial class QueueAuthority(
     PeerDiscovery discovery,
     RegionProxyClient proxy,
     ILogger<QueueAuthority> logger,
+    TimeProvider time,
     INatsConnection? nats = null)
 {
     private INatsKVStore? _owners;
@@ -33,36 +34,44 @@ public sealed partial class QueueAuthority(
             return !discovery.IsConfigured && localAllowed ? config.Node : null;
         }
 
+        if (nats.ConnectionState == NatsConnectionState.Reconnecting) { return null; }
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3), time);
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            var store = Volatile.Read(ref _owners);
-            if (store is null)
-            {
-                var kv = nats.CreateKeyValueStoreContext();
-                store = await kv.CreateStoreAsync(new NatsKVConfig("TS_QUEUE_OWNERS")
-                {
-                    NumberOfReplicas = config.IsProduction ? 3 : 1,
-                }, cancellationToken);
-                Interlocked.CompareExchange(ref _owners, store, null);
-            }
-
-            var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{database.ProjectId}:{database.Id}")));
-            var existing = await store.TryGetEntryAsync<string>(key, cancellationToken: cancellationToken);
-            if (existing.Success) { return existing.Value.Value; }
-
-            var candidate = localAllowed ? config.Node : discovery.GetPeers()
-                .FirstOrDefault(p => DatabaseRegions.AllowsRegion(database.Regions, p.Region))?.Node;
-            if (candidate is null) { return null; }
-            var created = await store.TryCreateAsync(key, candidate, cancellationToken: cancellationToken);
-            if (created.Success) { return candidate; }
-            var raced = await store.TryGetEntryAsync<string>(key, cancellationToken: cancellationToken);
-            return raced.Success ? raced.Value.Value : null;
+            return await ResolveAsync(nats, database, localAllowed, lookup.Token).WaitAsync(lookup.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             LogUnavailable(logger, ex.GetType().Name);
             return null;
         }
+    }
+
+    private async Task<string?> ResolveAsync(INatsConnection connection, DatabaseInfo database, bool localAllowed, CancellationToken cancellationToken)
+    {
+        var store = Volatile.Read(ref _owners);
+        if (store is null)
+        {
+            var kv = connection.CreateKeyValueStoreContext();
+            store = await kv.CreateStoreAsync(new NatsKVConfig("TS_QUEUE_OWNERS")
+            {
+                NumberOfReplicas = config.IsProduction ? 3 : 1,
+            }, cancellationToken);
+            Interlocked.CompareExchange(ref _owners, store, null);
+        }
+
+        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{database.ProjectId}:{database.Id}")));
+        var existing = await store.TryGetEntryAsync<string>(key, cancellationToken: cancellationToken);
+        if (existing.Success) { return existing.Value.Value; }
+
+        var candidate = localAllowed ? config.Node : discovery.GetPeers()
+            .FirstOrDefault(p => DatabaseRegions.AllowsRegion(database.Regions, p.Region))?.Node;
+        if (candidate is null) { return null; }
+        var created = await store.TryCreateAsync(key, candidate, cancellationToken: cancellationToken);
+        if (created.Success) { return candidate; }
+        var raced = await store.TryGetEntryAsync<string>(key, cancellationToken: cancellationToken);
+        return raced.Success ? raced.Value.Value : null;
     }
 
     internal async ValueTask<IResult?> ForwardAsync(HttpContext context, DatabaseInfo database, TransactionRequest? transaction, CancellationToken cancellationToken)

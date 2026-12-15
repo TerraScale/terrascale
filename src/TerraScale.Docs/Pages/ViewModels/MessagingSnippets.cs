@@ -157,7 +157,7 @@ public static class MessagingSnippets
         """;
 
     public const string QueueDead = """
-        curl -s "$TS_URL/databases/main/queues/emails/dead" -H "Authorization: Bearer $TS_ADMIN_KEY"
+        curl -s "$TS_URL/databases/main/queues/emails/dead" -H "Authorization: Bearer $TS_KEY"
 
         {"messages":[{"id":"01JFMSG...","body":{"to":"bad@"},"attempt":5,"enqueuedAt":"2026-12-14T09:00:00Z"}]}
 

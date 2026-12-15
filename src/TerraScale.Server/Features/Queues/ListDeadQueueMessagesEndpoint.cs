@@ -14,6 +14,8 @@ public sealed class ListDeadQueueMessagesEndpoint(DatabaseAccess dbAccess, Tenan
         Tags(QueueEndpointSupport.Tag);
         Summary("List dead messages");
         Description("Lists the first 100 messages that used up their delivery attempts, oldest first. Replay one to deliver it again. Requires the read scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueDeadResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

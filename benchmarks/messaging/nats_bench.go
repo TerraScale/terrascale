@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
+
 	"syscall"
 	"time"
 
@@ -207,10 +207,10 @@ func verifyJetStreamRange(ctx context.Context, stream jetstream.Stream, pf *Payl
 		}
 	} else {
 		var p1, p2 BenchPayload
-		if err := json.Unmarshal(firstMsg.Data, &p1); err != nil || p1.Pad != pf.Pad() {
+		if err := json.Unmarshal(firstMsg.Data, &p1); err != nil || p1.Pad != pf.Pad(p1.Seq) || p1.Seq < 1 || p1.Seq > expectedCount || p1.Kind != "order.created" {
 			return false, "first payload integrity mismatch"
 		}
-		if err := json.Unmarshal(lastMsg.Data, &p2); err != nil || p2.Pad != pf.Pad() {
+		if err := json.Unmarshal(lastMsg.Data, &p2); err != nil || p2.Pad != pf.Pad(p2.Seq) || p2.Seq < 1 || p2.Seq > expectedCount || p2.Kind != "order.created" {
 			return false, "last payload integrity mismatch"
 		}
 	}
@@ -254,22 +254,18 @@ func runNatsDurableSingleSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 
 	for i := 0; i < cfg.WarmupSingle; i++ {
 		pctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
-		_, err := js.Publish(pctx, subj, pf.BuildBytes(uint64(i)))
+		_, err := js.Publish(pctx, subj, pf.BuildBytes(uint64(i+1)))
 		cancel()
 		if err != nil {
 			res.Error = fmt.Sprintf("warmup failed at %d: %v", i, err)
 			return res
 		}
 	}
-	if err := stream.Purge(ctx); err != nil {
-		res.Error = fmt.Sprintf("purge after warmup: %v", err)
-		return res
-	}
 
 	samples := make([]int64, cfg.CountSingle)
 	start := time.Now()
 	for i := 0; i < cfg.CountSingle; i++ {
-		payload := pf.BuildBytes(uint64(i + 1))
+		payload := pf.BuildBytes(uint64(cfg.WarmupSingle + i + 1))
 		t0 := time.Now()
 		pctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 		ack, err := js.Publish(pctx, subj, payload)
@@ -286,7 +282,7 @@ func runNatsDurableSingleSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	}
 	elapsed := time.Since(start)
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(cfg.CountSingle), 1, uint64(cfg.CountSingle), true)
+	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), true)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -297,11 +293,7 @@ func runNatsDurableSingleConc(cfg BenchConfig, pf *PayloadFactory, url string) S
 	if workers < 1 {
 		workers = 1
 	}
-	perWorker := cfg.CountConc / workers
-	if perWorker < 1 {
-		perWorker = 1
-	}
-	totalMsgs := perWorker * workers
+	totalMsgs := cfg.CountConc
 
 	res := ScenarioResult{
 		Target:       "nats",
@@ -366,19 +358,15 @@ func runNatsDurableSingleConc(cfg BenchConfig, pf *PayloadFactory, url string) S
 		}
 	}()
 
-	warmPerWorker := cfg.WarmupConc / workers
-	if warmPerWorker < 1 {
-		warmPerWorker = 1
-	}
-	var warmErr atomic.Value
+	var warmErr firstFailure
 	var warmWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		warmWG.Add(1)
 		go func(idx int) {
 			defer warmWG.Done()
-			for i := 0; i < warmPerWorker; i++ {
+			for i := idx; i < cfg.WarmupConc; i += workers {
 				pctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
-				_, err := jss[idx].Publish(pctx, subj, pf.BuildBytes(uint64(idx*warmPerWorker+i)))
+				_, err := jss[idx].Publish(pctx, subj, pf.BuildBytes(uint64(i+1)))
 				cancel()
 				if err != nil {
 					warmErr.Store(err)
@@ -389,31 +377,26 @@ func runNatsDurableSingleConc(cfg BenchConfig, pf *PayloadFactory, url string) S
 	}
 	warmWG.Wait()
 	if v := warmErr.Load(); v != nil {
-		res.Error = fmt.Sprintf("warmup failed: %v", v.(error))
-		return res
-	}
-	if err := stream.Purge(ctx); err != nil {
-		res.Error = fmt.Sprintf("purge after warmup: %v", err)
+		res.Error = fmt.Sprintf("warmup failed: %v", v)
 		return res
 	}
 
 	samples := make([]int64, totalMsgs)
-	var firstErr atomic.Value
+	var firstErr firstFailure
 	var wg sync.WaitGroup
 	start := time.Now()
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			base := idx * perWorker
-			for i := 0; i < perWorker; i++ {
-				seq := uint64(base + i + 1)
+			for i := idx; i < totalMsgs; i += workers {
+				seq := uint64(cfg.WarmupConc + i + 1)
 				payload := pf.BuildBytes(seq)
 				t0 := time.Now()
 				pctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 				ack, err := jss[idx].Publish(pctx, subj, payload)
 				cancel()
-				samples[base+i] = time.Since(t0).Nanoseconds()
+				samples[i] = time.Since(t0).Nanoseconds()
 				if err != nil {
 					firstErr.Store(err)
 					return
@@ -428,11 +411,11 @@ func runNatsDurableSingleConc(cfg BenchConfig, pf *PayloadFactory, url string) S
 	wg.Wait()
 	elapsed := time.Since(start)
 	if v := firstErr.Load(); v != nil {
-		res.Error = v.(error).Error()
+		res.Error = v.Error()
 		return res
 	}
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(totalMsgs), 1, uint64(totalMsgs), false)
+	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), false)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -509,16 +492,12 @@ func runNatsDurableBatchSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sce
 			return res
 		}
 	}
-	if err := stream.Purge(ctx); err != nil {
-		res.Error = fmt.Sprintf("purge after warmup: %v", err)
-		return res
-	}
 
 	samples := make([]int64, cfg.CountBatches)
 	start := time.Now()
 	for b := 0; b < cfg.CountBatches; b++ {
 		t0 := time.Now()
-		if err := publishNatsBatch(nc, js, subj, pf, uint64(b*cfg.BatchSize+1), cfg.BatchSize, cfg.RequestTimeout); err != nil {
+		if err := publishNatsBatch(nc, js, subj, pf, uint64(res.WarmupMsgs+b*cfg.BatchSize+1), cfg.BatchSize, cfg.RequestTimeout); err != nil {
 			res.Error = fmt.Sprintf("batch %d failed: %v", b, err)
 			return res
 		}
@@ -526,7 +505,7 @@ func runNatsDurableBatchSeq(cfg BenchConfig, pf *PayloadFactory, url string) Sce
 	}
 	elapsed := time.Since(start)
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(totalMsgs), 1, uint64(totalMsgs), true)
+	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), true)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -537,11 +516,7 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	if workers < 1 {
 		workers = 1
 	}
-	batchesPerWorker := cfg.CountBatchesConc / workers
-	if batchesPerWorker < 1 {
-		batchesPerWorker = 1
-	}
-	totalBatches := batchesPerWorker * workers
+	totalBatches := cfg.CountBatchesConc
 	totalMsgs := totalBatches * cfg.BatchSize
 
 	res := ScenarioResult{
@@ -607,18 +582,14 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 		}
 	}()
 
-	warmPerWorker := cfg.WarmupBatchesConc / workers
-	if warmPerWorker < 1 {
-		warmPerWorker = 1
-	}
-	var warmErr atomic.Value
+	var warmErr firstFailure
 	var warmWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		warmWG.Add(1)
 		go func(idx int) {
 			defer warmWG.Done()
-			for b := 0; b < warmPerWorker; b++ {
-				seq := uint64((idx*warmPerWorker+b)*cfg.BatchSize + 1)
+			for b := idx; b < cfg.WarmupBatchesConc; b += workers {
+				seq := uint64(b*cfg.BatchSize + 1)
 				if err := publishNatsBatch(conns[idx], jss[idx], subj, pf, seq, cfg.BatchSize, cfg.RequestTimeout); err != nil {
 					warmErr.Store(err)
 					return
@@ -628,42 +599,37 @@ func runNatsDurableBatchConc(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	}
 	warmWG.Wait()
 	if v := warmErr.Load(); v != nil {
-		res.Error = fmt.Sprintf("warmup failed: %v", v.(error))
-		return res
-	}
-	if err := stream.Purge(ctx); err != nil {
-		res.Error = fmt.Sprintf("purge after warmup: %v", err)
+		res.Error = fmt.Sprintf("warmup failed: %v", v)
 		return res
 	}
 
 	samples := make([]int64, totalBatches)
-	var firstErr atomic.Value
+	var firstErr firstFailure
 	var wg sync.WaitGroup
 	start := time.Now()
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			baseBatch := idx * batchesPerWorker
-			for b := 0; b < batchesPerWorker; b++ {
-				seq := uint64((baseBatch+b)*cfg.BatchSize + 1)
+			for b := idx; b < totalBatches; b += workers {
+				seq := uint64(res.WarmupMsgs + b*cfg.BatchSize + 1)
 				t0 := time.Now()
 				if err := publishNatsBatch(conns[idx], jss[idx], subj, pf, seq, cfg.BatchSize, cfg.RequestTimeout); err != nil {
 					firstErr.Store(err)
 					return
 				}
-				samples[baseBatch+b] = time.Since(t0).Nanoseconds()
+				samples[b] = time.Since(t0).Nanoseconds()
 			}
 		}(w)
 	}
 	wg.Wait()
 	elapsed := time.Since(start)
 	if v := firstErr.Load(); v != nil {
-		res.Error = v.(error).Error()
+		res.Error = v.Error()
 		return res
 	}
 
-	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(totalMsgs), 1, uint64(totalMsgs), false)
+	ok, detail := verifyJetStreamRange(ctx, stream, pf, uint64(res.Messages+res.WarmupMsgs), 1, uint64(res.Messages+res.WarmupMsgs), false)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)

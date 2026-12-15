@@ -13,6 +13,8 @@ public sealed class RetryQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServ
         Tags(QueueEndpointSupport.Tag);
         Summary("Retry message");
         Description("Releases a received message so it is delivered again, after delayMs when given. A message that reaches the queue's maxAttempts moves to the dead-letter list. Returns 409 lease_lost when the lease expired or the message was received again. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueSettleResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

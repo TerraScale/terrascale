@@ -108,6 +108,7 @@ public sealed partial class QueueService : IDisposable
                 if (empty.NextDueAt is { } due)
                 {
                     var untilDue = due - _time.GetUtcNow();
+                    if (receive.WaitOnly && untilDue <= TimeSpan.Zero) { return empty; }
                     var dueWait = untilDue > TimeSpan.Zero ? untilDue + DueSlack : PastDueRecheck;
                     remaining = dueWait < remaining ? dueWait : remaining;
                 }

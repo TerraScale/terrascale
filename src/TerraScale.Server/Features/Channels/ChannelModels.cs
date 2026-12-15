@@ -10,8 +10,7 @@ public sealed record ChannelStats(string Name, int Subscribers, int Present, lon
 public sealed record ChannelListResponse(IReadOnlyList<ChannelStats> Channels);
 
 public sealed record ChannelBroadcastRequest(
-    [property: Description("Channel name: 1 to 96 letters, digits, underscores, colons or hyphens.")] string Channel,
-    [property: Description("Event name delivered to subscribers.")] string? Event = null,
+    [property: Description("Event name delivered to subscribers.")] string Event,
     [property: Description("Any JSON value delivered to subscribers.")] JsonElement? Data = null);
 
 public sealed record ChannelBroadcastResponse(bool Published);

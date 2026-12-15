@@ -14,6 +14,8 @@ public sealed class SendQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServi
         Tags(QueueEndpointSupport.Tag);
         Summary("Send message");
         Description("Adds one message to the queue, creating the queue on first use. body is any JSON value up to 256 KiB. Set delayMs or deliverAt to hold the message until later. Messages that share a group are delivered one at a time in order. A deduplicationId seen in the last 24 hours returns the original id with duplicate set to true. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueReceipt>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

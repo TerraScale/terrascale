@@ -8,7 +8,10 @@ public sealed record SendQueueCommand(string Queue, IReadOnlyList<QueueSend> Mes
 {
     public const int MaxCommitMessages = 1000;
 }
-public sealed record ReceiveQueueCommand(string Queue, int Limit = 1, int? VisibilitySeconds = null);
+public sealed record ReceiveQueueCommand(string Queue, int Limit = 1, int? VisibilitySeconds = null)
+{
+    public bool WaitOnly { get; init; }
+}
 public sealed record SettleQueueCommand(string Queue, string Id, string Lease, string Action, int? DelayMs = null, int? VisibilitySeconds = null);
 public sealed record DeadQueueCommand(string Queue);
 public sealed record ReplayQueueCommand(string Queue, string Id);

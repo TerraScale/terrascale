@@ -13,6 +13,8 @@ public sealed class AckQueueMessageEndpoint(DatabaseAccess dbAccess, QueueServic
         Tags(QueueEndpointSupport.Tag);
         Summary("Acknowledge message");
         Description("Removes a received message from the queue for good. Send the id and lease from the delivery. Returns 409 lease_lost when the lease expired or the message was received again. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueSettleResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

@@ -14,6 +14,8 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
         Tags(QueueEndpointSupport.Tag);
         Summary("Receive messages");
         Description("Leases up to limit messages (1 to 100, default 1). With waitMs (up to 30000) the request waits for a message instead of returning an empty list straight away. Each delivery carries a lease that expires after visibilitySeconds; acknowledge, retry or extend it before then, or the message is delivered again. Requires the read and write scopes for API keys.");
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<QueueReceiveResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);

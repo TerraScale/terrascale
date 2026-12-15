@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
+
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -306,7 +306,8 @@ func RunTerraScaleSuite(cfg BenchConfig, pf *PayloadFactory) []ScenarioResult {
 	return results
 }
 
-func verifyTSQueueAndSample(ctx context.Context, client *tsClient, pf *PayloadFactory, queue string, expectedTotal int64) (bool, string) {
+func verifyTSQueueAndSample(ctx context.Context, client *tsClient, pf *PayloadFactory, queue string, result ScenarioResult) (bool, string) {
+	expectedTotal := int64(result.WarmupMsgs + result.Messages)
 	stats, err := client.getQueueStats(ctx, queue)
 	if err != nil {
 		return false, fmt.Sprintf("stats check failed: %v", err)
@@ -314,25 +315,39 @@ func verifyTSQueueAndSample(ctx context.Context, client *tsClient, pf *PayloadFa
 	if stats.Enqueued != expectedTotal || stats.Ready != expectedTotal {
 		return false, fmt.Sprintf("count mismatch: enqueued=%d ready=%d expected=%d", stats.Enqueued, stats.Ready, expectedTotal)
 	}
-	rec, err := client.receive(ctx, queue, 1)
-	if err != nil {
-		return false, fmt.Sprintf("sample receive failed: %v", err)
+	sampleCount := result.WarmupMsgs + min(100, result.Messages)
+	seen := make(map[uint64]bool, sampleCount)
+	var last tsQueueDelivery
+	for len(seen) < sampleCount {
+		rec, err := client.receive(ctx, queue, min(100, sampleCount-len(seen)))
+		if err != nil {
+			return false, fmt.Sprintf("sample receive failed: %v", err)
+		}
+		if len(rec.Messages) == 0 {
+			return false, fmt.Sprintf("sample ended after %d messages", len(seen))
+		}
+		for _, msg := range rec.Messages {
+			var payload BenchPayload
+			if err := json.Unmarshal(msg.Body, &payload); err != nil {
+				return false, fmt.Sprintf("invalid sample: %v", err)
+			}
+			seq := payload.Seq
+			if seq == 0 || seq > uint64(expectedTotal) || seen[seq] || msg.Attempt != 1 ||
+				(seq <= uint64(result.WarmupMsgs)) != (len(seen) < result.WarmupMsgs) ||
+				result.Concurrency == 1 && seq != uint64(len(seen)+1) {
+				return false, fmt.Sprintf("unexpected sample sequence %d at position %d", seq, len(seen)+1)
+			}
+			if !bytes.Equal(msg.Body, pf.BuildBytes(seq)) {
+				return false, fmt.Sprintf("invalid payload at sequence %d", seq)
+			}
+			seen[seq] = true
+			last = msg
+		}
 	}
-	if len(rec.Messages) != 1 {
-		return false, fmt.Sprintf("sample receive returned %d messages", len(rec.Messages))
-	}
-	msg := rec.Messages[0]
-	var p BenchPayload
-	if err := json.Unmarshal(msg.Body, &p); err != nil {
-		return false, fmt.Sprintf("sample body decode failed: %v", err)
-	}
-	if p.Kind != "order.created" || p.Pad != pf.Pad() {
-		return false, "sample payload integrity mismatch"
-	}
-	if err := client.ack(ctx, queue, msg.ID, msg.Lease); err != nil {
+	if err := client.ack(ctx, queue, last.ID, last.Lease); err != nil {
 		return false, fmt.Sprintf("sample ack failed: %v", err)
 	}
-	return true, fmt.Sprintf("enqueued=%d ready=%d sample receive+ack verified", stats.Enqueued, stats.Ready)
+	return true, fmt.Sprintf("readyBeforeSample=%d verifiedWarmup=%d verifiedMeasured=%d acked=1", stats.Ready, result.WarmupMsgs, len(seen)-result.WarmupMsgs)
 }
 
 func runTSDurableSingleSeq(client *tsClient, cfg BenchConfig, pf *PayloadFactory) ScenarioResult {
@@ -380,7 +395,7 @@ func runTSDurableSingleSeq(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	}
 	elapsed := time.Since(start)
 
-	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, int64(cfg.WarmupSingle+cfg.CountSingle))
+	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, res)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -391,16 +406,8 @@ func runTSDurableSingleConc(client *tsClient, cfg BenchConfig, pf *PayloadFactor
 	if workers < 1 {
 		workers = 1
 	}
-	perWorker := cfg.CountConc / workers
-	if perWorker < 1 {
-		perWorker = 1
-	}
-	totalMsgs := perWorker * workers
-	warmPerWorker := cfg.WarmupConc / workers
-	if warmPerWorker < 1 {
-		warmPerWorker = 1
-	}
-	totalWarm := warmPerWorker * workers
+	totalMsgs := cfg.CountConc
+	totalWarm := cfg.WarmupConc
 
 	res := ScenarioResult{
 		Target:       "terrascale",
@@ -416,14 +423,14 @@ func runTSDurableSingleConc(client *tsClient, cfg BenchConfig, pf *PayloadFactor
 	ctx := context.Background()
 	queue := fmt.Sprintf("bench_%s_sc", cfg.RunID)
 
-	var warmErr atomic.Value
+	var warmErr firstFailure
 	var warmWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		warmWG.Add(1)
 		go func(idx int) {
 			defer warmWG.Done()
-			for i := 0; i < warmPerWorker; i++ {
-				resp, err := client.sendOne(ctx, queue, pf.BuildBytes(uint64(idx*warmPerWorker+i+1)))
+			for i := idx; i < cfg.WarmupConc; i += workers {
+				resp, err := client.sendOne(ctx, queue, pf.BuildBytes(uint64(i+1)))
 				if err != nil {
 					warmErr.Store(err)
 					return
@@ -437,25 +444,24 @@ func runTSDurableSingleConc(client *tsClient, cfg BenchConfig, pf *PayloadFactor
 	}
 	warmWG.Wait()
 	if v := warmErr.Load(); v != nil {
-		res.Error = fmt.Sprintf("warmup failed: %v", v.(error))
+		res.Error = fmt.Sprintf("warmup failed: %v", v)
 		return res
 	}
 
 	samples := make([]int64, totalMsgs)
-	var firstErr atomic.Value
+	var firstErr firstFailure
 	var wg sync.WaitGroup
 	start := time.Now()
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			base := idx * perWorker
-			for i := 0; i < perWorker; i++ {
-				seq := uint64(totalWarm + base + i + 1)
+			for i := idx; i < totalMsgs; i += workers {
+				seq := uint64(totalWarm + i + 1)
 				payload := pf.BuildBytes(seq)
 				t0 := time.Now()
 				resp, err := client.sendOne(ctx, queue, payload)
-				samples[base+i] = time.Since(t0).Nanoseconds()
+				samples[i] = time.Since(t0).Nanoseconds()
 				if err != nil {
 					firstErr.Store(err)
 					return
@@ -470,11 +476,11 @@ func runTSDurableSingleConc(client *tsClient, cfg BenchConfig, pf *PayloadFactor
 	wg.Wait()
 	elapsed := time.Since(start)
 	if v := firstErr.Load(); v != nil {
-		res.Error = v.(error).Error()
+		res.Error = v.Error()
 		return res
 	}
 
-	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, int64(totalWarm+totalMsgs))
+	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, res)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -532,8 +538,8 @@ func runTSDurableBatchSeq(client *tsClient, cfg BenchConfig, pf *PayloadFactory)
 	samples := make([]int64, cfg.CountBatches)
 	start := time.Now()
 	for b := 0; b < cfg.CountBatches; b++ {
-		payloads := buildBatchPayloads(pf, uint64(totalWarm+b*cfg.BatchSize+1), cfg.BatchSize)
 		t0 := time.Now()
+		payloads := buildBatchPayloads(pf, uint64(totalWarm+b*cfg.BatchSize+1), cfg.BatchSize)
 		resp, err := client.sendBatch(ctx, queue, payloads)
 		samples[b] = time.Since(t0).Nanoseconds()
 		if err != nil {
@@ -547,7 +553,7 @@ func runTSDurableBatchSeq(client *tsClient, cfg BenchConfig, pf *PayloadFactory)
 	}
 	elapsed := time.Since(start)
 
-	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, int64(totalWarm+totalMsgs))
+	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, res)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)
@@ -558,18 +564,10 @@ func runTSDurableBatchConc(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	if workers < 1 {
 		workers = 1
 	}
-	batchesPerWorker := cfg.CountBatchesConc / workers
-	if batchesPerWorker < 1 {
-		batchesPerWorker = 1
-	}
-	totalBatches := batchesPerWorker * workers
+	totalBatches := cfg.CountBatchesConc
 	totalMsgs := totalBatches * cfg.BatchSize
 
-	warmPerWorker := cfg.WarmupBatchesConc / workers
-	if warmPerWorker < 1 {
-		warmPerWorker = 1
-	}
-	totalWarm := warmPerWorker * workers * cfg.BatchSize
+	totalWarm := cfg.WarmupBatchesConc * cfg.BatchSize
 
 	res := ScenarioResult{
 		Target:       "terrascale",
@@ -585,14 +583,14 @@ func runTSDurableBatchConc(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	ctx := context.Background()
 	queue := fmt.Sprintf("bench_%s_bc", cfg.RunID)
 
-	var warmErr atomic.Value
+	var warmErr firstFailure
 	var warmWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		warmWG.Add(1)
 		go func(idx int) {
 			defer warmWG.Done()
-			for b := 0; b < warmPerWorker; b++ {
-				seq := uint64((idx*warmPerWorker+b)*cfg.BatchSize + 1)
+			for b := idx; b < cfg.WarmupBatchesConc; b += workers {
+				seq := uint64(b*cfg.BatchSize + 1)
 				resp, err := client.sendBatch(ctx, queue, buildBatchPayloads(pf, seq, cfg.BatchSize))
 				if err != nil {
 					warmErr.Store(err)
@@ -607,25 +605,24 @@ func runTSDurableBatchConc(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	}
 	warmWG.Wait()
 	if v := warmErr.Load(); v != nil {
-		res.Error = fmt.Sprintf("warmup failed: %v", v.(error))
+		res.Error = fmt.Sprintf("warmup failed: %v", v)
 		return res
 	}
 
 	samples := make([]int64, totalBatches)
-	var firstErr atomic.Value
+	var firstErr firstFailure
 	var wg sync.WaitGroup
 	start := time.Now()
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			baseBatch := idx * batchesPerWorker
-			for b := 0; b < batchesPerWorker; b++ {
-				seq := uint64(totalWarm + (baseBatch+b)*cfg.BatchSize + 1)
-				payloads := buildBatchPayloads(pf, seq, cfg.BatchSize)
+			for b := idx; b < totalBatches; b += workers {
+				seq := uint64(totalWarm + b*cfg.BatchSize + 1)
 				t0 := time.Now()
+				payloads := buildBatchPayloads(pf, seq, cfg.BatchSize)
 				resp, err := client.sendBatch(ctx, queue, payloads)
-				samples[baseBatch+b] = time.Since(t0).Nanoseconds()
+				samples[b] = time.Since(t0).Nanoseconds()
 				if err != nil {
 					firstErr.Store(err)
 					return
@@ -640,11 +637,11 @@ func runTSDurableBatchConc(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	wg.Wait()
 	elapsed := time.Since(start)
 	if v := firstErr.Load(); v != nil {
-		res.Error = v.(error).Error()
+		res.Error = v.Error()
 		return res
 	}
 
-	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, int64(totalWarm+totalMsgs))
+	ok, detail := verifyTSQueueAndSample(ctx, client, pf, queue, res)
 	res.Verified = ok
 	res.VerifyDetail = detail
 	return FinalizeResult(res, samples, elapsed)

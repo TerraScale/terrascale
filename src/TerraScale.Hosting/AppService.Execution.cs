@@ -58,21 +58,35 @@ public sealed partial class AppService
         };
     }
 
-    public async ValueTask<HostingResult> DeliverAsync(AppKey key, string version, AppQueueMessage message, CancellationToken ct)
+
+    public async ValueTask<HostingResult> DeliverAsync(
+        AppKey key, AppDatabase database, string queue, Func<CancellationToken, ValueTask<AppQueueMessage?>> claim, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(message);
-        if (!AppQueues.IsName(message.Queue) || !AppOrigins.IsValidVersion(version))
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentNullException.ThrowIfNull(claim);
+        using var lease = await gates.AcquireAsync(key.Id, ct);
+        return await catalog.GetAsync(key, ct) switch
         {
-            return QueueUnbound;
-        }
+            AppRecord record when record.Releases[0].Database == database && AppQueues.Consumes(record.Releases[0], queue) =>
+                await DeliverToReleaseAsync(record, queue, claim, ct),
+            AppRecord => QueueUnbound,
+            HostingError error => error,
+        };
+    }
 
-        var request = new AppRequest("POST", AppQueues.PathPrefix + message.Queue, "", NoFields, NoFields, "", Message: message);
-        return await ExecuteAsync(key, request, version, ct) switch
+    private async ValueTask<HostingResult> DeliverToReleaseAsync(
+        AppRecord record, string queue, Func<CancellationToken, ValueTask<AppQueueMessage?>> claim, CancellationToken ct)
+    {
+        if (await claim(ct) is not { } message) { return new HostingSuccess(); }
+        if (message.Queue != queue) { return QueueUnbound; }
+        var request = new AppRequest("POST", AppQueues.PathPrefix + queue, "", NoFields, NoFields, "", Message: message);
+        var started = logs.Start();
+        return Logged(record.Key, request, record.Version, started, await RunReleaseAsync(record.Key, record, request, record.Version, ct)) switch
         {
             AppExecution { Reply.Status: < 400 } => new HostingSuccess(),
             AppExecution execution => new HostingError(execution.Reply.Status, "queue_message_rejected", "The app did not accept the queue message."),
-            HostingError error => error,
+            HostingError failure => failure,
         };
     }
 
