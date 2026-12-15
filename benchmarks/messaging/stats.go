@@ -43,6 +43,7 @@ type ScenarioResult struct {
 	OpsPerSec       float64      `json:"opsPerSec"`
 	PayloadMBPerSec float64      `json:"payloadMBPerSec"`
 	LatencyMs       LatencyStats `json:"latencyMs,omitzero"`
+	PhasesMs        []PhaseStat  `json:"phasesMs,omitempty"`
 	Verified        bool         `json:"verified"`
 	VerifyDetail    string       `json:"verifyDetail"`
 	Error           string       `json:"error,omitempty"`
@@ -82,6 +83,34 @@ type BenchConfig struct {
 	PubSubTimeout     time.Duration
 	JSONOut           string
 	RunID             string
+	MatchLeaders      bool
+	RouteRTTMs        int
+	CrossRegion       bool
+	TSSubBaseURL      string
+	NatsSubURL        string
+	Leaders           *leaderPlacement
+}
+
+type PhaseStat struct {
+	Phase string  `json:"phase"`
+	P50   float64 `json:"p50Ms"`
+	P95   float64 `json:"p95Ms"`
+	P99   float64 `json:"p99Ms"`
+}
+
+type cyclePhases [3]time.Duration
+
+func phaseStats(names [3]string, samples []cyclePhases) []PhaseStat {
+	out := make([]PhaseStat, len(names))
+	for p, name := range names {
+		ns := make([]int64, len(samples))
+		for i, s := range samples {
+			ns[i] = s[p].Nanoseconds()
+		}
+		stats := ComputeLatencyStats(ns)
+		out[p] = PhaseStat{Phase: name, P50: stats.P50, P95: stats.P95, P99: stats.P99}
+	}
+	return out
 }
 
 type PayloadFactory struct {

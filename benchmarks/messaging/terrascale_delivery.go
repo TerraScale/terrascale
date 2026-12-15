@@ -25,52 +25,75 @@ func runTSDurableE2E(client *tsClient, cfg BenchConfig, pf *PayloadFactory) Scen
 		PayloadBytes: pf.SampleBytes(),
 	}
 	ctx := context.Background()
-	queue := fmt.Sprintf("bench_%s_e2e", cfg.RunID)
+	queue := tsE2EQueue(cfg)
 
-	cycle := func(seq uint64) error {
+	cycle := func(seq uint64) (cyclePhases, error) {
+		var phases cyclePhases
+		t0 := time.Now()
 		sendResp, err := client.sendOne(ctx, queue, pf.BuildBytes(seq))
 		if err != nil {
-			return err
+			return phases, err
 		}
 		if sendResp.ID == "" {
-			return errors.New("empty send id")
+			return phases, errors.New("empty send id")
 		}
+		t1 := time.Now()
 		rec, err := client.receive(ctx, queue, 1)
 		if err != nil {
-			return err
+			return phases, err
 		}
 		if len(rec.Messages) != 1 {
-			return fmt.Errorf("receive returned %d messages", len(rec.Messages))
+			return phases, fmt.Errorf("receive returned %d messages", len(rec.Messages))
 		}
 		got := rec.Messages[0]
 		if got.ID != sendResp.ID {
-			return fmt.Errorf("received id %q != sent id %q", got.ID, sendResp.ID)
+			return phases, fmt.Errorf("received id %q != sent id %q", got.ID, sendResp.ID)
+		}
+		if got.Attempt != 1 {
+			return phases, fmt.Errorf("received attempt %d, expected 1", got.Attempt)
 		}
 		if err := pf.VerifyPayloadAny(got.Body, seq); err != nil {
-			return err
+			return phases, err
 		}
-		return client.ack(ctx, queue, got.ID, got.Lease)
+		t2 := time.Now()
+		if err := client.ack(ctx, queue, got.ID, got.Lease); err != nil {
+			return phases, err
+		}
+		return cyclePhases{t1.Sub(t0), t2.Sub(t1), time.Since(t2)}, nil
 	}
 
 	for i := 0; i < cfg.WarmupE2E; i++ {
-		if err := cycle(uint64(i + 1)); err != nil {
+		if _, err := cycle(uint64(i + 1)); err != nil {
 			res.Error = fmt.Sprintf("warmup failed at %d: %v", i, err)
 			return res
 		}
 	}
 
+	var before *leaderPlacement
+	if cfg.MatchLeaders {
+		var err error
+		if before, err = observeTerraScaleLeaders(cfg, queue); err != nil {
+			res.Error = fmt.Sprintf("observe queue leaders: %v", err)
+			return res
+		}
+	}
+
 	samples := make([]int64, cfg.CountE2E)
+	phases := make([]cyclePhases, cfg.CountE2E)
 	start := time.Now()
 	for i := 0; i < cfg.CountE2E; i++ {
 		seq := uint64(cfg.WarmupE2E + i + 1)
 		t0 := time.Now()
-		if err := cycle(seq); err != nil {
+		p, err := cycle(seq)
+		if err != nil {
 			res.Error = fmt.Sprintf("cycle failed at %d: %v", i, err)
 			return res
 		}
 		samples[i] = time.Since(t0).Nanoseconds()
+		phases[i] = p
 	}
 	elapsed := time.Since(start)
+	res.PhasesMs = phaseStats([3]string{"send: HTTP, local DB commit, JetStream dispatch async", "receive: HTTP, awaits dispatch, JetStream pull, DB lease", "ack: HTTP, DB commit, JetStream double ack"}, phases)
 
 	stats, err := client.getQueueStats(ctx, queue)
 	if err != nil {
@@ -82,6 +105,20 @@ func runTSDurableE2E(client *tsClient, cfg BenchConfig, pf *PayloadFactory) Scen
 	} else {
 		res.Verified = true
 		res.VerifyDetail = fmt.Sprintf("acked=%d ready=0 inFlight=0 all payloads verified", stats.Acknowledged)
+	}
+	if res.Verified && before != nil {
+		after, err := observeTerraScaleLeaders(cfg, queue)
+		switch {
+		case err != nil:
+			res.Verified = false
+			res.VerifyDetail = fmt.Sprintf("observe queue leaders: %v", err)
+		case *after != *before:
+			res.Verified = false
+			res.VerifyDetail = fmt.Sprintf("queue leaders moved during the run: was %s, now %s", before, after)
+		default:
+			*cfg.Leaders = *after
+			res.VerifyDetail += fmt.Sprintf(", R%d %s observed and not steered", cfg.NatsReplicas, after)
+		}
 	}
 	return FinalizeResult(res, samples, elapsed)
 }
@@ -120,18 +157,12 @@ func runTSPubSubLatency(client *tsClient, cfg BenchConfig, pf *PayloadFactory) S
 	ctx := context.Background()
 	channel := fmt.Sprintf("bench_%s_pslat", cfg.RunID)
 
-	subConn, err := client.dialChannelWS(ctx, channel)
+	subConn, pubConn, err := dialTSPubSub(ctx, cfg, client, channel)
 	if err != nil {
-		res.Error = fmt.Sprintf("subscriber ws connect: %v", err)
+		res.Error = err.Error()
 		return res
 	}
 	defer func() { _ = subConn.Close() }()
-
-	pubConn, err := client.dialChannelWS(ctx, channel)
-	if err != nil {
-		res.Error = fmt.Sprintf("publisher ws connect: %v", err)
-		return res
-	}
 	defer func() { _ = pubConn.Close() }()
 
 	pubErrCh := make(chan error, 1)
@@ -139,6 +170,9 @@ func runTSPubSubLatency(client *tsClient, cfg BenchConfig, pf *PayloadFactory) S
 
 	recvCh := make(chan tsChannelFrame, 4)
 	subErrCh := make(chan error, 1)
+	ready := make(chan struct{})
+	var readyOnce atomic.Bool
+	var received atomic.Int64
 	go func() {
 		for {
 			_, raw, rerr := subConn.ReadMessage()
@@ -165,10 +199,21 @@ func runTSPubSubLatency(client *tsClient, cfg BenchConfig, pf *PayloadFactory) S
 				return
 			}
 			if frame.Op == "broadcast" && frame.Channel == channel {
+				if cfg.CrossRegion && frame.Event == probeEvent {
+					signalOnce(&readyOnce, ready)
+					continue
+				}
+				received.Add(1)
 				recvCh <- frame
 			}
 		}
 	}()
+	if cfg.CrossRegion {
+		if err := awaitTSInterest(cfg, pubConn, channel, ready, pubErrCh, subErrCh); err != nil {
+			res.Error = err.Error()
+			return res
+		}
+	}
 
 	step := func(seq uint64) (int64, error) {
 		frameBytes, _ := json.Marshal(tsChannelFrame{
@@ -184,6 +229,9 @@ func runTSPubSubLatency(client *tsClient, cfg BenchConfig, pf *PayloadFactory) S
 		select {
 		case got := <-recvCh:
 			dur := time.Since(t0).Nanoseconds()
+			if cfg.CrossRegion && got.Event != "bench" {
+				return 0, fmt.Errorf("received event %q for seq=%d, expected bench", got.Event, seq)
+			}
 			if err := pf.VerifyPayloadAny(got.Data, seq); err != nil {
 				return 0, err
 			}
@@ -219,7 +267,34 @@ func runTSPubSubLatency(client *tsClient, cfg BenchConfig, pf *PayloadFactory) S
 
 	res.Verified = true
 	res.VerifyDetail = fmt.Sprintf("delivered=%d/%d all payloads verified", cfg.CountPubSubLat, cfg.CountPubSubLat)
+	if cfg.CrossRegion {
+		total := int64(cfg.WarmupPubSubLat + cfg.CountPubSubLat)
+		err := checkCrossRegionLatency(cfg, samples)
+		if err == nil {
+			err = checkNoExtra(cfg, "frames", received.Load, total)
+		}
+		if err == nil {
+			err = firstError(pubErrCh, subErrCh)
+		}
+		if err != nil {
+			res.Verified = false
+			res.VerifyDetail = err.Error()
+		} else {
+			res.VerifyDetail = fmt.Sprintf("delivered=%d/%d in order, no extras, every sample above the %s one-way floor, %s", total, total, cfg.oneWayFloor(), tsRouteLabel(cfg))
+		}
+	}
 	return FinalizeResult(res, samples, elapsed)
+}
+
+func firstError(chans ...<-chan error) error {
+	for _, ch := range chans {
+		select {
+		case err := <-ch:
+			return err
+		default:
+		}
+	}
+	return nil
 }
 
 func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory) ScenarioResult {
@@ -237,18 +312,12 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	ctx := context.Background()
 	channel := fmt.Sprintf("bench_%s_psthr", cfg.RunID)
 
-	subConn, err := client.dialChannelWS(ctx, channel)
+	subConn, pubConn, err := dialTSPubSub(ctx, cfg, client, channel)
 	if err != nil {
-		res.Error = fmt.Sprintf("subscriber ws connect: %v", err)
+		res.Error = err.Error()
 		return res
 	}
 	defer func() { _ = subConn.Close() }()
-
-	pubConn, err := client.dialChannelWS(ctx, channel)
-	if err != nil {
-		res.Error = fmt.Sprintf("publisher ws connect: %v", err)
-		return res
-	}
 	defer func() { _ = pubConn.Close() }()
 
 	pubErrCh := make(chan error, 1)
@@ -261,6 +330,8 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	warmDone := make(chan struct{})
 	timedDone := make(chan struct{})
 	subErrCh := make(chan error, 1)
+	ready := make(chan struct{})
+	var readyOnce atomic.Bool
 	var warmOnce sync.Once
 	var timedOnce sync.Once
 
@@ -292,13 +363,26 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 			if frame.Op != "broadcast" || frame.Channel != channel {
 				continue
 			}
+			if cfg.CrossRegion && frame.Event == probeEvent {
+				signalOnce(&readyOnce, ready)
+				continue
+			}
 			if phase.Load() == 0 {
-				if warmRecv.Add(1) >= int64(cfg.WarmupPubSubThr) {
+				n := warmRecv.Add(1)
+				if cfg.CrossRegion {
+					if err := pf.VerifyPayloadAny(frame.Data, uint64(n)); err != nil {
+						verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup: %w", err))
+					}
+				}
+				if n >= int64(cfg.WarmupPubSubThr) {
 					warmOnce.Do(func() { close(warmDone) })
 				}
 				continue
 			}
 			n := timedRecv.Add(1)
+			if cfg.CrossRegion && frame.Event != "bench" {
+				verifyErr.CompareAndSwap(nil, fmt.Errorf("frame %d has event %q, expected bench", n, frame.Event))
+			}
 			if err := pf.VerifyPayloadAny(frame.Data, uint64(n)); err != nil {
 				verifyErr.CompareAndSwap(nil, err)
 			}
@@ -307,6 +391,12 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 			}
 		}
 	}()
+	if cfg.CrossRegion {
+		if err := awaitTSInterest(cfg, pubConn, channel, ready, pubErrCh, subErrCh); err != nil {
+			res.Error = err.Error()
+			return res
+		}
+	}
 
 	if cfg.WarmupPubSubThr == 0 {
 		warmOnce.Do(func() { close(warmDone) })
@@ -376,6 +466,29 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	} else {
 		res.Verified = true
 		res.VerifyDetail = fmt.Sprintf("delivered=%d/%d all sequences verified", timedRecv.Load(), cfg.CountPubSubThr)
+	}
+	if res.Verified && cfg.CrossRegion {
+		err := checkNoExtra(cfg, "timed frames", timedRecv.Load, int64(cfg.CountPubSubThr))
+		if err == nil && warmRecv.Load() != int64(cfg.WarmupPubSubThr) {
+			err = fmt.Errorf("warmup: received %d, expected exactly %d", warmRecv.Load(), cfg.WarmupPubSubThr)
+		}
+		if err == nil {
+			if v := verifyErr.Load(); v != nil {
+				err = v.(error)
+			}
+		}
+		if err == nil && elapsed < cfg.oneWayFloor() {
+			err = fmt.Errorf("finished in %s, below the %s one-way floor", elapsed, cfg.oneWayFloor())
+		}
+		if err == nil {
+			err = firstError(pubErrCh, subErrCh)
+		}
+		if err != nil {
+			res.Verified = false
+			res.VerifyDetail = err.Error()
+		} else {
+			res.VerifyDetail = fmt.Sprintf("delivered=%d+%d warmup, every sequence in order, no extras, %s", cfg.CountPubSubThr, cfg.WarmupPubSubThr, tsRouteLabel(cfg))
+		}
 	}
 	return FinalizeResult(res, nil, elapsed)
 }

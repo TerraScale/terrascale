@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -42,6 +43,11 @@ type ReportEnvironment struct {
 	BatchSize       int    `json:"batchSize"`
 	Concurrency     int    `json:"concurrency"`
 	BatchConc       int    `json:"batchConcurrency"`
+	RouteRTTMs      *int   `json:"simulatedRouteRttMs,omitempty"`
+	Placement       string `json:"leaderPlacement,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	TSSubBaseURL    string `json:"tsSubscriberBaseUrl,omitempty"`
+	ChannelLimits   string `json:"tsChannelLimits,omitempty"`
 }
 
 type ComparisonRow struct {
@@ -55,6 +61,7 @@ type ComparisonRow struct {
 	TSP99Ms       float64 `json:"tsP99Ms,omitempty"`
 	NatsP99Ms     float64 `json:"natsP99Ms,omitempty"`
 	P99RatioTSVsN float64 `json:"p99RatioTsOverNats,omitempty"`
+	Caveat        string  `json:"caveat"`
 }
 
 type BenchReport struct {
@@ -103,6 +110,8 @@ func main() {
 	var scenariosRaw string
 	var reqTimeoutSec int
 	var pubsubTimeoutSec int
+	var routeRTT string
+	var channelLimits string
 
 	flag.StringVar(&cfg.Target, "target", "auto", "auto, nats, terrascale, or both")
 	flag.StringVar(&scenariosRaw, "scenarios", "all", "all or comma-separated scenario names")
@@ -136,6 +145,12 @@ func main() {
 	flag.IntVar(&reqTimeoutSec, "request-timeout-sec", 15, "per-request timeout in seconds")
 	flag.IntVar(&pubsubTimeoutSec, "pubsub-timeout-sec", 30, "pub/sub drain timeout in seconds")
 	flag.StringVar(&cfg.JSONOut, "json-out", "", "optional path to write JSON benchmark report")
+	flag.BoolVar(&cfg.MatchLeaders, "match-native-leaders", false, "disposable local cluster only, set by run.sh --local-cluster: run TerraScale first, observe its durable-e2e-roundtrip queue stream and consumer leaders without moving them, then move the leaders of the fresh native benchmark stream and consumer to the same brokers")
+	flag.StringVar(&routeRTT, "simulated-route-rtt-ms", "", "report only, set by run.sh --local-cluster --regional-rtt-ms: round trip added to every inter-broker route")
+	flag.BoolVar(&cfg.CrossRegion, "cross-region-pubsub", false, "disposable local cluster only, set by run.sh --local-cluster --cross-region-pubsub: publish through the first broker and TerraScale API, subscribe through the second")
+	flag.StringVar(&cfg.TSSubBaseURL, "ts-sub-base-url", "", "set by run.sh --local-cluster --cross-region-pubsub: subscriber database base URL on the second TerraScale API")
+	flag.StringVar(&cfg.NatsSubURL, "nats-sub-url", "", "set by run.sh --local-cluster --cross-region-pubsub: subscriber URL on the second broker")
+	flag.StringVar(&channelLimits, "ts-channel-limits", "", "report only, set by run.sh --local-cluster: TerraScale channel limits raised for the benchmark")
 	flag.Parse()
 	if cfg.TSAPIKey == "" {
 		cfg.TSAPIKey = os.Getenv("TS_API_KEY")
@@ -179,6 +194,13 @@ func main() {
 	cfg.RequestTimeout = time.Duration(reqTimeoutSec) * time.Second
 	cfg.PubSubTimeout = time.Duration(pubsubTimeoutSec) * time.Second
 	cfg.RunID = newRunID()
+	cfg.RouteRTTMs = -1
+	if routeRTT != "" {
+		if cfg.RouteRTTMs, err = strconv.Atoi(routeRTT); err != nil || cfg.RouteRTTMs < 0 {
+			fmt.Fprintln(os.Stderr, "error: --simulated-route-rtt-ms must be a non-negative integer")
+			os.Exit(2)
+		}
+	}
 
 	runNats := false
 	runTS := false
@@ -204,6 +226,29 @@ func main() {
 	}
 	if cfg.VerifyDispatch && (!runNats || !runTS || cfg.NatsURL == "") {
 		fmt.Fprintln(os.Stderr, "error: --verify-dispatch requires both targets and a shared dedicated NATS_URL")
+		os.Exit(2)
+	}
+	if cfg.MatchLeaders && (!cfg.VerifyDispatch || cfg.NatsReplicas != 3) {
+		fmt.Fprintln(os.Stderr, "error: --match-native-leaders requires the disposable local R3 cluster with --verify-dispatch")
+		os.Exit(2)
+	}
+	if cfg.MatchLeaders && cfg.Scenarios["durable-e2e-roundtrip"] && cfg.WarmupE2E < 1 {
+		fmt.Fprintln(os.Stderr, "error: --match-native-leaders needs --warmup-e2e of at least 1 so leaders exist before timing")
+		os.Exit(2)
+	}
+	if cfg.CrossRegion {
+		for name := range cfg.Scenarios {
+			if !strings.HasPrefix(name, "pubsub-") {
+				fmt.Fprintf(os.Stderr, "error: --cross-region-pubsub runs only pubsub-* scenarios (got %s)\n", name)
+				os.Exit(2)
+			}
+		}
+		if !runNats || !runTS || cfg.NatsURL == "" || cfg.NatsSubURL == "" || cfg.TSSubBaseURL == "" || cfg.RouteRTTMs < 1 {
+			fmt.Fprintln(os.Stderr, "error: --cross-region-pubsub requires both targets, two brokers, two TerraScale APIs and --simulated-route-rtt-ms of at least 1")
+			os.Exit(2)
+		}
+	} else if cfg.NatsSubURL != "" || cfg.TSSubBaseURL != "" {
+		fmt.Fprintln(os.Stderr, "error: --nats-sub-url and --ts-sub-base-url require --cross-region-pubsub")
 		os.Exit(2)
 	}
 	if runNats && cfg.NatsReplicas == 3 && cfg.NatsURL == "" {
@@ -239,12 +284,32 @@ func main() {
 		BatchSize:       cfg.BatchSize,
 		Concurrency:     cfg.Concurrency,
 		BatchConc:       cfg.BatchConcurrency,
+		ChannelLimits:   channelLimits,
 	}
 
 	if cfg.VerifyDispatch {
 		env.Method += " After timing, each durable scenario verifies the owner registry and waits for all committed jobs to reach the shared JetStream queue."
 	}
+	if cfg.RouteRTTMs >= 0 {
+		env.RouteRTTMs = &cfg.RouteRTTMs
+		env.Scope = fmt.Sprintf("Single host. Three local brokers whose routes all pass through loopback relays adding %d ms round trip (%d ms each way). The benchmark and TerraScale both connect to the same seed broker with no added delay, so only broker-to-broker replication and forwarding pay the simulated distance. pubsub-* scenarios keep publisher and subscriber on that seed broker or on one TerraScale server, so they never cross a delayed route and are not a cross-region measurement.", cfg.RouteRTTMs, cfg.RouteRTTMs/2)
+	}
+	if cfg.CrossRegion {
+		env.TSSubBaseURL = cfg.TSSubBaseURL
+		env.Scope = fmt.Sprintf("Single host, cross-region pub/sub. Three local brokers whose routes all pass through loopback relays adding %d ms round trip (%d ms each way). Native NATS publishes on the first broker and subscribes on the second. TerraScale publishes through an API connected to the first broker and subscribes through a second API connected to the second broker, on one replicated tenant and database with the same key. Every message crosses one delayed route; publisher and subscriber clients reach their brokers or APIs with no added delay.", cfg.RouteRTTMs, cfg.RouteRTTMs/2)
+		env.Method += fmt.Sprintf(" Cross-region pub/sub waits until a probe crosses the route before warmup, verifies every payload, sequence, event and count with no extras after a %s settle, checks each latency sample against a %s one-way floor, and confirms both NATS clients stayed on different brokers.", cfg.settleWindow(), cfg.oneWayFloor())
+	}
+	if cfg.MatchLeaders {
+		env.Placement = "TerraScale runs first. Its queue stream and consumer leaders are observed and never moved. The native benchmark stream and consumer are created fresh, then their leaders are moved to those same brokers with JetStream leader stepdown to a preferred server. Both are checked again after timing."
+		cfg.Leaders = new(leaderPlacement)
+	}
+	env.Method += " durable-e2e-roundtrip times send, receive and double ack per message on both targets and reports per-phase percentiles; a TerraScale send returns after the local commit, so its JetStream dispatch time lands in the receive phase."
 	var results []ScenarioResult
+
+	if runTS && cfg.MatchLeaders {
+		fmt.Fprintln(os.Stderr, "Use a disposable TerraScale database. The benchmark retains queues and messages after verification.")
+		results = append(results, RunTerraScaleSuite(cfg, pf)...)
+	}
 
 	if runNats {
 		managed, err := StartManagedNats(cfg)
@@ -263,13 +328,13 @@ func main() {
 		results = append(results, natsResults...)
 	}
 
-	if runTS {
+	if runTS && !cfg.MatchLeaders {
 		fmt.Fprintln(os.Stderr, "Use a disposable TerraScale database. The benchmark retains queues and messages after verification.")
 		tsResults := RunTerraScaleSuite(cfg, pf)
 		results = append(results, tsResults...)
 	}
 
-	comparison := buildComparison(results)
+	comparison := buildComparison(results, cfg.CrossRegion)
 	report := BenchReport{
 		Environment: env,
 		Results:     results,
@@ -302,7 +367,7 @@ func main() {
 	}
 }
 
-func buildComparison(results []ScenarioResult) []ComparisonRow {
+func buildComparison(results []ScenarioResult, crossRegion bool) []ComparisonRow {
 	natsBySc := make(map[string]ScenarioResult)
 	tsBySc := make(map[string]ScenarioResult)
 	for _, r := range results {
@@ -331,6 +396,7 @@ func buildComparison(results []ScenarioResult) []ComparisonRow {
 			TSP99Ms:      tr.LatencyMs.P99,
 			NatsP99Ms:    nr.LatencyMs.P99,
 		}
+		row.Caveat = comparisonCaveat(sc, crossRegion)
 		if nr.MsgsPerSec > 0 {
 			row.ThrRatioTSVsN = tr.MsgsPerSec / nr.MsgsPerSec
 		}
@@ -343,6 +409,20 @@ func buildComparison(results []ScenarioResult) []ComparisonRow {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func comparisonCaveat(scenario string, crossRegion bool) string {
+	if crossRegion {
+		return "Not like for like: Core NATS fire-and-forget between two brokers vs TerraScale WebSocket channels between two APIs relayed through the same two brokers. Both cross the same delayed route once per message."
+	}
+	switch scenario {
+	case "durable-e2e-roundtrip":
+		return "Same cycle on both: send, receive, ack. TerraScale also commits to its database in each phase, and any JetStream dispatch happens inside its receive phase."
+	case "pubsub-latency", "pubsub-throughput":
+		return "Not like for like: Core NATS fire-and-forget vs TerraScale WebSocket channels through one server. Single host, no delayed route crossed."
+	default:
+		return "Not like for like: TerraScale confirms a local database commit and dispatches to JetStream later; NATS confirms the replicated JetStream write."
+	}
 }
 
 func formatLat(v float64) string {
@@ -362,6 +442,18 @@ func printReport(report BenchReport) {
 	}
 	if e.TSBaseURL != "" {
 		fmt.Printf("TerraScale: %s\n", e.TSBaseURL)
+	}
+	if e.TSSubBaseURL != "" {
+		fmt.Printf("TerraScale subscriber: %s\n", e.TSSubBaseURL)
+	}
+	if e.Scope != "" {
+		fmt.Println(e.Scope)
+	}
+	if e.ChannelLimits != "" {
+		fmt.Printf("TerraScale channel limits raised for benchmarking: %s\n", e.ChannelLimits)
+	}
+	if e.Placement != "" {
+		fmt.Println(e.Placement)
 	}
 	fmt.Println()
 
@@ -405,5 +497,26 @@ func printReport(report BenchReport) {
 				formatLat(c.TSP99Ms), formatLat(c.NatsP99Ms), p99Ratio)
 		}
 		_ = cw.Flush()
+		fmt.Println()
+		for _, c := range report.Comparison {
+			fmt.Printf("%s: %s\n", c.Scenario, c.Caveat)
+		}
 	}
+
+	pw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	header := false
+	for _, r := range report.Results {
+		if len(r.PhasesMs) == 0 || r.Error != "" {
+			continue
+		}
+		if !header {
+			header = true
+			fmt.Println("\nPer-phase latency (ms)")
+			fmt.Fprintln(pw, "SCENARIO\tTARGET\tPHASE\tP50\tP95\tP99")
+		}
+		for _, p := range r.PhasesMs {
+			fmt.Fprintf(pw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Scenario, r.Target, p.Phase, formatLat(p.P50), formatLat(p.P95), formatLat(p.P99))
+		}
+	}
+	_ = pw.Flush()
 }

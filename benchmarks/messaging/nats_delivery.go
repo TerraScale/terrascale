@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,68 +49,111 @@ func runNatsDurableE2E(cfg BenchConfig, pf *PayloadFactory, url string) Scenario
 	defer func() { _ = js.DeleteStream(context.Background(), streamName) }()
 
 	cons, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable:   fmt.Sprintf("c_%s", cfg.RunID),
-		Replicas:  cfg.NatsReplicas,
-		AckPolicy: jetstream.AckExplicitPolicy,
+		Durable:       fmt.Sprintf("c_%s", cfg.RunID),
+		Replicas:      cfg.NatsReplicas,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		DeliverPolicy: jetstream.DeliverAllPolicy,
+		ReplayPolicy:  jetstream.ReplayInstantPolicy,
+		AckWait:       30 * time.Second,
+		MaxDeliver:    -1,
+		MaxAckPending: 10_000,
 	})
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
+	if cfg.MatchLeaders {
+		if err := placeNativeLeaders(cfg, nc, stream, cons); err != nil {
+			res.Error = fmt.Sprintf("match TerraScale leaders: %v", err)
+			return res
+		}
+	}
 
-	cycle := func(seq uint64) error {
+	cycle := func(seq uint64) (cyclePhases, error) {
+		var phases cyclePhases
+		t0 := time.Now()
 		pctx, cancel := context.WithTimeout(ctx, cfg.RequestTimeout)
-		_, err := js.Publish(pctx, subj, pf.BuildBytes(seq))
+		ack, err := js.Publish(pctx, subj, pf.BuildBytes(seq))
 		cancel()
 		if err != nil {
-			return err
+			return phases, err
 		}
+		if ack.Sequence == 0 {
+			return phases, errors.New("empty ack sequence")
+		}
+		t1 := time.Now()
 		batch, err := cons.Fetch(1, jetstream.FetchMaxWait(cfg.RequestTimeout))
 		if err != nil {
-			return err
+			return phases, err
 		}
 		var got jetstream.Msg
 		for msg := range batch.Messages() {
 			got = msg
 		}
 		if batch.Error() != nil {
-			return batch.Error()
+			return phases, batch.Error()
 		}
 		if got == nil {
-			return errors.New("fetch returned 0 messages")
+			return phases, errors.New("fetch returned 0 messages")
+		}
+		meta, err := got.Metadata()
+		if err != nil {
+			return phases, err
+		}
+		if meta.Sequence.Stream != ack.Sequence || meta.NumDelivered != 1 {
+			return phases, fmt.Errorf("received stream seq %d delivery %d, expected seq %d delivery 1", meta.Sequence.Stream, meta.NumDelivered, ack.Sequence)
 		}
 		if err := pf.VerifyPayloadBytes(got.Data(), seq); err != nil {
-			return err
+			return phases, err
 		}
+		t2 := time.Now()
 		actx, acancel := context.WithTimeout(ctx, cfg.RequestTimeout)
 		err = got.DoubleAck(actx)
 		acancel()
-		return err
+		if err != nil {
+			return phases, err
+		}
+		return cyclePhases{t1.Sub(t0), t2.Sub(t1), time.Since(t2)}, nil
 	}
 
 	for i := 0; i < cfg.WarmupE2E; i++ {
-		if err := cycle(uint64(i + 1)); err != nil {
+		if _, err := cycle(uint64(i + 1)); err != nil {
 			res.Error = fmt.Sprintf("warmup failed at %d: %v", i, err)
 			return res
 		}
 	}
 
 	samples := make([]int64, cfg.CountE2E)
+	phases := make([]cyclePhases, cfg.CountE2E)
 	start := time.Now()
 	for i := 0; i < cfg.CountE2E; i++ {
 		seq := uint64(cfg.WarmupE2E + i + 1)
 		t0 := time.Now()
-		if err := cycle(seq); err != nil {
+		p, err := cycle(seq)
+		if err != nil {
 			res.Error = fmt.Sprintf("cycle failed at %d: %v", i, err)
 			return res
 		}
 		samples[i] = time.Since(t0).Nanoseconds()
+		phases[i] = p
 	}
 	elapsed := time.Since(start)
+	res.PhasesMs = phaseStats([3]string{"publish: JetStream PubAck, after quorum write when replicated", "fetch: pull 1 from durable consumer", "ack: JetStream double ack"}, phases)
 
+	total := uint64(cfg.WarmupE2E + cfg.CountE2E)
 	info, err := stream.Info(ctx)
+	for deadline := time.Now().Add(cfg.RequestTimeout); err == nil && info.State.Msgs != 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		info, err = stream.Info(ctx)
+	}
 	if err == nil {
 		err = cfg.checkReplication(info.Config.Replicas, info.Cluster)
+	}
+	if err == nil && (info.Config.Retention != jetstream.WorkQueuePolicy || info.Config.Storage != jetstream.FileStorage) {
+		err = errors.New("expected a file-backed work queue")
+	}
+	if err == nil && (info.State.LastSeq != total || info.State.Msgs != 0) {
+		err = fmt.Errorf("published=%d stored=%d, expected published=%d stored=0", info.State.LastSeq, info.State.Msgs, total)
 	}
 	if err != nil {
 		res.VerifyDetail = fmt.Sprintf("stream verification failed: %v", err)
@@ -122,12 +166,20 @@ func runNatsDurableE2E(cfg BenchConfig, pf *PayloadFactory, url string) Scenario
 	if err != nil {
 		res.Verified = false
 		res.VerifyDetail = fmt.Sprintf("consumer info failed: %v", err)
-	} else if cinfo.NumAckPending != 0 {
+	} else if cinfo.NumAckPending != 0 || cinfo.NumPending != 0 || cinfo.AckFloor.Stream != total {
 		res.Verified = false
-		res.VerifyDetail = fmt.Sprintf("ackPending=%d expected=0", cinfo.NumAckPending)
+		res.VerifyDetail = fmt.Sprintf("ackPending=%d pending=%d ackFloor=%d expected 0, 0, %d", cinfo.NumAckPending, cinfo.NumPending, cinfo.AckFloor.Stream, total)
 	} else {
 		res.Verified = true
-		res.VerifyDetail = fmt.Sprintf("acked=%d ackPending=0 payload verified", cfg.CountE2E)
+		res.VerifyDetail = fmt.Sprintf("acked=%d ackPending=0 stored=0 payload verified", total)
+	}
+	if res.Verified && cfg.MatchLeaders {
+		if err := checkAllLeaders(cfg, stream, cons); err != nil {
+			res.Verified = false
+			res.VerifyDetail = fmt.Sprintf("leader placement changed: %v", err)
+		} else {
+			res.VerifyDetail += fmt.Sprintf(", R%d %s matched TerraScale's queue via preferred-server stepdown", cfg.NatsReplicas, cfg.Leaders)
+		}
 	}
 	return FinalizeResult(res, samples, elapsed)
 }
@@ -144,23 +196,25 @@ func runNatsPubSubLatency(cfg BenchConfig, pf *PayloadFactory, url string) Scena
 		Operations:   cfg.CountPubSubLat,
 		PayloadBytes: pf.SampleBytes(),
 	}
-	ncPub, err := nats.Connect(url)
+	ncPub, ncSub, err := connectNatsPubSub(cfg, url, "pslat")
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
 	defer ncPub.Close()
-
-	ncSub, err := nats.Connect(url)
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
 	defer ncSub.Close()
 
 	subj := fmt.Sprintf("bench.%s.pslat", cfg.RunID)
 	recvCh := make(chan []byte, 4)
+	ready := make(chan struct{})
+	var readyOnce atomic.Bool
+	var received atomic.Int64
 	sub, err := ncSub.Subscribe(subj, func(m *nats.Msg) {
+		if cfg.CrossRegion && bytes.Equal(m.Data, natsProbe) {
+			signalOnce(&readyOnce, ready)
+			return
+		}
+		received.Add(1)
 		cp := make([]byte, len(m.Data))
 		copy(cp, m.Data)
 		recvCh <- cp
@@ -170,9 +224,18 @@ func runNatsPubSubLatency(cfg BenchConfig, pf *PayloadFactory, url string) Scena
 		return res
 	}
 	defer func() { _ = sub.Unsubscribe() }()
+	if cfg.CrossRegion {
+		_ = sub.SetPendingLimits(-1, -1)
+	}
 	if err := ncSub.FlushTimeout(cfg.RequestTimeout); err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	if cfg.CrossRegion {
+		if err := awaitNatsInterest(cfg, ncPub, subj, ready); err != nil {
+			res.Error = err.Error()
+			return res
+		}
 	}
 
 	step := func(seq uint64) (int64, error) {
@@ -215,6 +278,22 @@ func runNatsPubSubLatency(cfg BenchConfig, pf *PayloadFactory, url string) Scena
 
 	res.Verified = true
 	res.VerifyDetail = fmt.Sprintf("delivered=%d/%d all payloads verified", cfg.CountPubSubLat, cfg.CountPubSubLat)
+	if cfg.CrossRegion {
+		total := int64(cfg.WarmupPubSubLat + cfg.CountPubSubLat)
+		err := checkCrossRegionLatency(cfg, samples)
+		if err == nil {
+			err = checkNoExtra(cfg, "messages", received.Load, total)
+		}
+		if err == nil {
+			err = checkNatsRoute(ncPub, ncSub)
+		}
+		if err != nil {
+			res.Verified = false
+			res.VerifyDetail = err.Error()
+		} else {
+			res.VerifyDetail = fmt.Sprintf("delivered=%d/%d in order, no extras, every sample above the %s one-way floor, %s", total, total, cfg.oneWayFloor(), natsRouteLabel(ncPub, ncSub))
+		}
+	}
 	return FinalizeResult(res, samples, elapsed)
 }
 
@@ -230,18 +309,12 @@ func runNatsPubSubThroughput(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 		Operations:   cfg.CountPubSubThr,
 		PayloadBytes: pf.SampleBytes(),
 	}
-	ncPub, err := nats.Connect(url)
+	ncPub, ncSub, err := connectNatsPubSub(cfg, url, "psthr")
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
 	defer ncPub.Close()
-
-	ncSub, err := nats.Connect(url)
-	if err != nil {
-		res.Error = err.Error()
-		return res
-	}
 	defer ncSub.Close()
 
 	subj := fmt.Sprintf("bench.%s.psthr", cfg.RunID)
@@ -251,13 +324,25 @@ func runNatsPubSubThroughput(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	var verifyErr atomic.Value
 	warmDone := make(chan struct{})
 	timedDone := make(chan struct{})
+	ready := make(chan struct{})
+	var readyOnce atomic.Bool
 	var warmOnce sync.Once
 	var timedOnce sync.Once
 
 	sub, err := ncSub.Subscribe(subj, func(m *nats.Msg) {
+		if cfg.CrossRegion && bytes.Equal(m.Data, natsProbe) {
+			signalOnce(&readyOnce, ready)
+			return
+		}
 		p := phase.Load()
 		if p == 0 {
-			if warmRecv.Add(1) >= int64(cfg.WarmupPubSubThr) {
+			n := warmRecv.Add(1)
+			if cfg.CrossRegion {
+				if err := pf.VerifyPayloadBytes(m.Data, uint64(n)); err != nil {
+					verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup: %w", err))
+				}
+			}
+			if n >= int64(cfg.WarmupPubSubThr) {
 				warmOnce.Do(func() { close(warmDone) })
 			}
 			return
@@ -279,6 +364,12 @@ func runNatsPubSubThroughput(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	if err := ncSub.FlushTimeout(cfg.RequestTimeout); err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	if cfg.CrossRegion {
+		if err := awaitNatsInterest(cfg, ncPub, subj, ready); err != nil {
+			res.Error = err.Error()
+			return res
+		}
 	}
 
 	if cfg.WarmupPubSubThr == 0 {
@@ -334,6 +425,24 @@ func runNatsPubSubThroughput(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 	} else {
 		res.Verified = true
 		res.VerifyDetail = fmt.Sprintf("delivered=%d/%d all sequences verified", timedRecv.Load(), cfg.CountPubSubThr)
+	}
+	if res.Verified && cfg.CrossRegion {
+		err := checkNoExtra(cfg, "timed messages", timedRecv.Load, int64(cfg.CountPubSubThr))
+		if err == nil && warmRecv.Load() != int64(cfg.WarmupPubSubThr) {
+			err = fmt.Errorf("warmup: received %d, expected exactly %d", warmRecv.Load(), cfg.WarmupPubSubThr)
+		}
+		if err == nil && elapsed < cfg.oneWayFloor() {
+			err = fmt.Errorf("finished in %s, below the %s one-way floor", elapsed, cfg.oneWayFloor())
+		}
+		if err == nil {
+			err = checkNatsRoute(ncPub, ncSub)
+		}
+		if err != nil {
+			res.Verified = false
+			res.VerifyDetail = err.Error()
+		} else {
+			res.VerifyDetail = fmt.Sprintf("delivered=%d+%d warmup, every sequence in order, no extras, %s", cfg.CountPubSubThr, cfg.WarmupPubSubThr, natsRouteLabel(ncPub, ncSub))
+		}
 	}
 	return FinalizeResult(res, nil, elapsed)
 }
