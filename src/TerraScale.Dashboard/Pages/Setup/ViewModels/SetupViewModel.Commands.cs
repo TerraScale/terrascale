@@ -59,6 +59,7 @@ public sealed partial class SetupViewModel
             return new SetupInvalid("Check the project name", "Project names start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters).");
         }
 
+        using var lease = await SetupGate.EnterAsync(userId, cancellationToken);
         var (projects, error) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(client, cancellationToken));
         if (error is not null)
         {
@@ -117,6 +118,7 @@ public sealed partial class SetupViewModel
             return new SetupInvalid("Check the database name", "Database names start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters).");
         }
 
+        using var lease = await SetupGate.EnterAsync(userId, cancellationToken);
         var projectTask = client.Projects.GetProjectAsync(projectId, cancellationToken);
         var databasesTask = client.Projects.ListDatabasesAsync(projectId, cancellationToken);
         var discoveryTask = client.Discovery.GetDiscoveryAsync(cancellationToken);
