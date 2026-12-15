@@ -52,10 +52,10 @@ internal static class PlatformOperator
             return await RefuseAsync("Expected a configured node with an existing system database.");
         }
 
-        var readOnly = command is ["inspect"] or ["layout"];
+        var readOnly = command is ["inspect"] or ["layout"] or ["personal"];
         if (!readOnly && (command.Length != 3 || !ValidRun(command[1]) || !Directory.Exists(root)))
         {
-            return await RefuseAsync("Use platform-migration inspect, layout or <step> <run> <legacy-epoch> with a mounted migration directory.");
+            return await RefuseAsync("Use platform-migration inspect, personal, layout or <step> <run> <legacy-epoch> with a mounted migration directory.");
         }
 
         long epoch = 0;
@@ -116,6 +116,7 @@ internal static class PlatformOperator
             MigrationOutcome outcome = step switch
             {
                 "inspect" => await migrator.InspectAsync(cancellationToken),
+                "personal" => await migrator.InspectPersonalAsync(cancellationToken),
                 "plan" => await migrator.PlanAsync(cancellationToken),
                 "preflight" => await migrator.PreflightAsync(cancellationToken),
                 "snapshot" => await migrator.SnapshotAsync(cancellationToken),
