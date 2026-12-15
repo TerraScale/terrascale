@@ -90,9 +90,9 @@ public sealed partial class QueueJetStreamBroker
             if (pulled.Count == 0 && !orphanChecked && flush.HasReadyBrokerRows && !HasLiveInFlightForQueue(databaseKey, command.Queue))
             {
                 orphanChecked = true;
-                var recovered = await TryRecoverOrphanedQueueAsync(databaseKey, command.Queue, channel, consumer, cancellationToken).ConfigureAwait(false);
-                if (recovered is null) { return BrokerUnavailable(); }
-                if (recovered.Value)
+                var recovery = await CheckEmptyPullAsync(databaseKey, command.Queue, channel, consumer, cancellationToken).ConfigureAwait(false);
+                if (recovery.Outcome is { } failure) { return failure; }
+                if (recovery.MadeProgress)
                 {
                     continue;
                 }
@@ -393,40 +393,51 @@ public sealed partial class QueueJetStreamBroker
         return result is { } msg ? msg : null;
     }
 
-    private async Task<bool?> TryRecoverOrphanedQueueAsync(
+    private async Task<ClaimStepResult> CheckEmptyPullAsync(
         string databaseKey,
         string queue,
         QueueChannelState channel,
         INatsJSConsumer consumer,
         CancellationToken cancellationToken)
     {
+        await channel.OutboxGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             using var timeout = CreateBrokerTimeout(cancellationToken);
             await consumer.RefreshAsync(timeout.Token).ConfigureAwait(false);
-            if (consumer.Info.NumPending > 0 || consumer.Info.NumAckPending > 0)
+            if (consumer.Info.NumPending > 0) { return new ClaimStepResult(null, null, true); }
+            if (consumer.Info.NumAckPending > 0) { return default; }
+
+            var js = await EnsureStreamAsync(timeout.Token).ConfigureAwait(false);
+            var request = new StreamInfoRequest { SubjectsFilter = channel.Subject };
+            var stream = await js.GetStreamAsync(StreamName, request, timeout.Token).ConfigureAwait(false);
+            if (stream.Info.State.Subjects is { } subjects && subjects.TryGetValue(channel.Subject, out var count) && count > 0)
             {
-                return false;
+                return new ClaimStepResult(null, null, true);
             }
+
+            var recoverOutcome = await _engine.RecoverOrphanedQueueBrokerRowsAsync(databaseKey, queue, cancellationToken).ConfigureAwait(false);
+            return recoverOutcome switch
+            {
+                QueueBrokerRecovered recovered when recovered.Requeued > 0 || recovered.DeadLetteredAny => MarkOrphansRecovered(channel, queue, recovered.Requeued),
+                QueueBrokerRecovered => default,
+                QueueFailure failure => new ClaimStepResult(failure, null, false),
+                StorageFailure storage => new ClaimStepResult(storage, null, false),
+            };
         }
         catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
         {
             InvalidateBrokerOnNotFound(channel, ex);
             LogBrokerWarning(_logger, "orphan_refresh", ex.GetType().Name);
-            return null;
+            return new ClaimStepResult(BrokerUnavailable(), null, false);
         }
-
-        var recoverOutcome = await _engine.RecoverOrphanedQueueBrokerRowsAsync(databaseKey, queue, cancellationToken).ConfigureAwait(false);
-        return recoverOutcome switch
+        finally
         {
-            QueueBrokerRecovered recovered when recovered.Requeued > 0 || recovered.DeadLetteredAny => MarkOrphansRecovered(channel, queue, recovered.Requeued),
-            QueueBrokerRecovered => false,
-            QueueFailure => false,
-            StorageFailure => false,
-        };
+            channel.OutboxGate.Release();
+        }
     }
 
-    private bool MarkOrphansRecovered(QueueChannelState channel, string queue, int requeued)
+    private ClaimStepResult MarkOrphansRecovered(QueueChannelState channel, string queue, int requeued)
     {
         if (requeued > 0)
         {
@@ -434,7 +445,7 @@ public sealed partial class QueueJetStreamBroker
         }
         Interlocked.Increment(ref channel.DirtyVersion);
         channel.Initialized = false;
-        return true;
+        return new ClaimStepResult(null, null, true);
     }
 
     private bool HasLiveInFlightForQueue(string databaseKey, string queue)

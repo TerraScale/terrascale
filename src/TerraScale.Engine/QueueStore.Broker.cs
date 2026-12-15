@@ -219,19 +219,13 @@ internal readonly partial struct QueueStore
         for (var i = 0; i < candidates.Count; i++)
         {
             var candidate = candidates[i];
-            if (seenIds is not null && !seenIds.Add(candidate.Id))
-            {
-                decisions[i] = new QueueBrokerDecision(QueueBrokerAction.DiscardAck);
-                continue;
-            }
-
             if (!TryLookupClaimRow(queueUtf8, candidate.Id, out var row))
             {
                 decisions[i] = new QueueBrokerDecision(QueueBrokerAction.DiscardAck);
                 continue;
             }
 
-            if (row.Dead || row.DispatchGen != candidate.DispatchGen)
+            if (row.Dead || row.DispatchGen != candidate.DispatchGen || (seenIds is not null && !seenIds.Add(candidate.Id)))
             {
                 decisions[i] = new QueueBrokerDecision(QueueBrokerAction.DiscardAck);
                 continue;
