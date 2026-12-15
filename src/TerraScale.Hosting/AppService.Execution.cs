@@ -48,6 +48,7 @@ public sealed partial class AppService
                 new HostingError(409, "payment_pending", "The application must confirm this receipt."),
             ApplicationOutput { Reply.Body: null } when request.IsAdmin =>
                 HostingError.Invalid("An invoked function must return text or JSON."),
+            ApplicationOutput { Reply.Writes: not null } output when !IsBatch(output.Reply, request.Method) => HostingError.Failed(),
             ApplicationOutput output => AppValidation.Validate(output.Reply, request.Method) switch
             {
                 HostingSuccess => await CommitAsync(record, output, ct),
@@ -68,6 +69,7 @@ public sealed partial class AppService
             Shared = null,
             HasDatabase = database is not null,
             Documents = null,
+            Results = null,
             Uploads = null,
             PaymentMode = merchants.For(key)?.Mode ?? "",
         };
@@ -84,11 +86,11 @@ public sealed partial class AppService
         var result = await runtime.InvokeAsync(key, version, input with { State = snapshot.State }, candidate, ct);
         return result switch
         {
-            AppReply { Partition: null, Query: null, ListUploads: null } reply =>
+            AppReply { Partition: null, Query: null, Queries: null, ListUploads: null } reply =>
                 new ApplicationOutput(reply, snapshot, input.Partition, dbKey, input.UserId, input.InvocationId),
-            AppReply { Partition: null, Query: null, ListUploads: { } folder, Status: 200, Body: null, Page: null, Write: null,
-                State: null, Format: null, Attachment: var file, SaveFile: null, Filename: null }
-                when input.Uploads is null && input.Documents is null && AppValidation.IsField(folder) && AppFiles.IsId(input.UserId)
+            AppReply { Partition: null, Query: null, Queries: null, ListUploads: { } folder, Status: 200, Body: null, Page: null, Write: null,
+                Writes: null, State: null, Format: null, Attachment: var file, SaveFile: null, Filename: null }
+                when input.Uploads is null && input.Documents is null && input.Results is null && AppValidation.IsField(folder) && AppFiles.IsId(input.UserId)
                     && (file is null || !file.Play && file.Folder == folder && AppFiles.IsId(file.Owner) && AppFiles.IsId(file.Id)) =>
                 await files.ListAsync(new AppFileScope(key, file?.Owner ?? input.UserId, AppFiles.UploadPrefix + folder), ct) switch
                 {
@@ -98,15 +100,22 @@ public sealed partial class AppService
                     }, candidate, snapshot, database, dbKey, ct),
                     HostingError error => error,
                 },
-            AppReply { Query: { } query, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
-                when input.Documents is null && input.Uploads is null => await documents.ReadAsync(key, database, query, ct) switch
+            AppReply { Query: { } query, Queries: null, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Writes: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
+                when input.Documents is null && input.Results is null && input.Uploads is null => await documents.ReadAsync(key, database, query, ct) switch
                 {
                     AppRead read => await RunAsync(key, version, input with { Documents = read.Documents },
                         candidate, snapshot, database, read.DatabaseKey, ct),
                     HostingError error => error,
                 },
-            AppReply { Partition: { Length: > 0 and <= 96 } partition, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Query: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
-                when input.Documents is null && input.Uploads is null && input.Partition.Length == 0 && partition.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') =>
+            AppReply { Queries: { } queries, Query: null, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Writes: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
+                when input.Documents is null && input.Results is null && input.Uploads is null => await documents.ReadManyAsync(key, database, queries, ct) switch
+                {
+                    AppReads reads => await RunAsync(key, version, input with { Results = reads.Results },
+                        candidate, snapshot, database, reads.DatabaseKey, ct),
+                    HostingError error => error,
+                },
+            AppReply { Partition: { Length: > 0 and <= 96 } partition, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Writes: null, Query: null, Queries: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
+                when input.Documents is null && input.Results is null && input.Uploads is null && input.Partition.Length == 0 && partition.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') =>
                 await states.ReadAsync(key, partition, ct) switch
                 {
                     AppSnapshot data => await RunAsync(key, version, input with
@@ -121,11 +130,14 @@ public sealed partial class AppService
         };
     }
 
+    private static bool IsBatch(AppReply reply, string method) =>
+        method == "POST" && reply is { Status: < 400, Write: null, State: null, SaveFile: null, Attachment: null, Writes.Count: > 0 and <= AppDocumentStore.MaxWrites };
+
     private async ValueTask<AppExecutionResult> CommitAsync(
         AppRecord record, ApplicationOutput output, CancellationToken ct)
     {
         var (reply, snapshot, partition, dbKey, userId, invocationId) = output;
-        var execution = new AppExecution(reply with { State = null, Write = null, SaveFile = null }, record.Version,
+        var execution = new AppExecution(reply with { State = null, Write = null, Writes = null, SaveFile = null }, record.Version,
             AppStateStore.StateId(record.Key, partition), dbKey);
         if (reply.SaveFile is { } save)
         {
@@ -147,6 +159,14 @@ public sealed partial class AppService
             {
                 AppFileBody data when !file.Play || AppFiles.MediaType(data.Name) is not null => execution with { File = data },
                 AppFileBody => HostingError.Invalid("Use a supported media file."),
+                HostingError error => error,
+            };
+        }
+        if (reply.Writes is { } writes)
+        {
+            return await documents.WriteManyAsync(record.Key, record.Releases[0].Database, writes, ct) switch
+            {
+                HostingSuccess => execution,
                 HostingError error => error,
             };
         }

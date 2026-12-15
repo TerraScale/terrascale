@@ -141,8 +141,6 @@ public sealed record ListDocumentsOptions
 
 public sealed record GetDocumentOptions(IEnumerable<string>? Include = null, IEnumerable<string>? Select = null);
 
-public readonly record struct NoDocumentFound(string Collection);
-
 public sealed record TransactionOperation(
     TransactionOpKind Op,
     string Collection,
@@ -150,12 +148,6 @@ public sealed record TransactionOperation(
     JsonElement? Data = null);
 
 public sealed record TransactionRequest(IReadOnlyList<TransactionOperation> Operations);
-
-public sealed record StoredDocument(
-    string Id,
-    DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt,
-    IReadOnlyDictionary<string, JsonElement> Data);
 
 public sealed record QueryResponse(
     IReadOnlyList<StoredDocument> Items,
@@ -177,23 +169,3 @@ public sealed record TransactionResultItem(
     StoredDocument? Document);
 
 public sealed record TransactionResponse(IReadOnlyList<TransactionResultItem> Results);
-
-public sealed record TypedDocument<T>(
-    string Id,
-    DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt,
-    T Data,
-    IReadOnlyDictionary<string, JsonElement> RawData);
-
-public sealed record UndecodableDocument(string Id, string Detail);
-
-public sealed record TypedQueryPage<T>(
-    IReadOnlyList<TypedDocument<T>> Items,
-    long Total,
-    int Limit,
-    int Offset)
-{
-    public string? NextCursor { get; init; }
-
-    public IReadOnlyList<UndecodableDocument> Undecodable { get; init; } = [];
-}

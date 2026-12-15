@@ -61,6 +61,8 @@ public sealed class CompiledApp : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    private const ulong MaxRandomBytes = 4096;
+
     private readonly WasmEngine engine;
     private readonly Component component;
     private readonly ComponentExport handle;
@@ -87,6 +89,7 @@ public sealed class CompiledApp : IDisposable
                 || JsonMarshal.GetRawUtf8Value(input.GetProperty("state")).Length > HostingLimits.MaxStateBytes
                 || JsonMarshal.GetRawUtf8Value(input.GetProperty("shared")).Length > HostingLimits.MaxStateBytes
                 || JsonMarshal.GetRawUtf8Value(input.GetProperty("documents")).Length > HostingLimits.MaxStateBytes
+                || JsonMarshal.GetRawUtf8Value(input.GetProperty("results")).Length > HostingLimits.MaxStateBytes
                 || JsonMarshal.GetRawUtf8Value(input).Length > 3 * HostingLimits.MaxStateBytes + 2 * HostingLimits.MaxRequestBytes)
             {
                 return HostingError.Invalid("The application request is too large.");
@@ -125,6 +128,20 @@ public sealed class CompiledApp : IDisposable
                         Span<byte> bytes = stackalloc byte[sizeof(ulong)];
                         RandomNumberGenerator.Fill(bytes);
                         results[0] = ComponentValue.U64(BitConverter.ToUInt64(bytes));
+                    }
+                });
+                random.DefineFunction("get-random-bytes", static (arguments, results) =>
+                {
+                    if (results.Length == 1)
+                    {
+                        var length = arguments.Length == 1 ? (int)Math.Min(arguments[0].AsU64(), MaxRandomBytes) : 0;
+                        var bytes = RandomNumberGenerator.GetBytes(length);
+                        var items = new ComponentValue[length];
+                        for (var i = 0; i < length; i++)
+                        {
+                            items[i] = ComponentValue.U8(bytes[i]);
+                        }
+                        results[0] = ComponentValue.List(items);
                     }
                 });
             }

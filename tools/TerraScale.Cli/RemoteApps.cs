@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TerraScale.Sdk;
+using AppBundles = TerraScale.Hosting.AppBundles;
 using HostingJson = TerraScale.Hosting.HostingJson;
 using HostingLimits = TerraScale.Hosting.HostingLimits;
 
@@ -92,8 +93,11 @@ internal static class RemoteApps
                 {
                     return Error($"Compressed app is {request.Component.Length} bytes. Reduce it to 1 MiB or less.", json);
                 }
+                var digest = AppBundles.Digest(component);
                 return await apps.DeployAsync(projectId, appName, request, ct) switch
                 {
+                    HostedAppInfo app when app.Version != digest =>
+                        Error($"The server activated {app.Version}, not the uploaded build {digest}. Run ts status before retrying.", json),
                     HostedAppInfo app => Show(app, "Deployed", json),
                     ApiFailure failure => Error(failure, command, json),
                 };

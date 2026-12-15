@@ -47,6 +47,20 @@ public sealed class Request
         HasDatabase = root.TryGetProperty("hasDatabase", out var attached) && attached.GetBoolean();
         Documents = root.TryGetProperty("documents", out var data) && data.ValueKind == JsonValueKind.Object
             ? new Documents(data) : null;
+        if (root.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
+        {
+            var sets = new List<Documents>();
+            foreach (var item in results.EnumerateArray())
+            {
+                sets.Add(new Documents(item));
+            }
+            Results = sets;
+            Documents ??= sets.Count > 0 ? sets[0] : null;
+        }
+        else
+        {
+            Results = Documents is null ? null : [Documents];
+        }
         if (root.TryGetProperty("uploads", out var uploads) && uploads.ValueKind == JsonValueKind.Object)
         {
             var items = new List<Upload>();
@@ -77,6 +91,7 @@ public sealed class Request
     public bool HasDatabase { get; }
     public IReadOnlyList<Upload>? Uploads { get; }
     public Documents? Documents { get; }
+    public IReadOnlyList<Documents>? Results { get; }
     public IEnumerable<string> Keys => _state.Keys;
     public IEnumerable<string> SharedKeys => _shared.Keys;
 

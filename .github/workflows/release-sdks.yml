@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Expected SDK version (optional, leading v or sdk-v is stripped). Must match both SDK manifests.
+        description: Expected SDK version (optional, leading v or sdk-v is stripped). Must match the SDK and CLI manifests.
         required: false
         type: string
         default: ''
       dry_run:
-        description: Verify and pack only, without publishing to NuGet or npm.
+        description: Verify, pack and smoke test only, without publishing to NuGet or npm.
         required: false
         type: boolean
         default: true
@@ -101,8 +101,15 @@ jobs:
             exit 1
           fi
           dotnet_version="$(sed -n 's:.*<Version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</Version>.*:\1:p' "$csproj")"
+          cli_csproj=tools/TerraScale.Cli/TerraScale.Cli.csproj
+          cli_count="$(grep -c '<Version>' "$cli_csproj" || true)"
+          if [ "$cli_count" != 1 ]; then
+            echo "::error title=CLI version::$cli_csproj must declare exactly one <Version> element (found $cli_count)."
+            exit 1
+          fi
+          cli_version="$(sed -n 's:.*<Version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</Version>.*:\1:p' "$cli_csproj")"
           npm_version="$(jq -r '.version // empty' sdk/ts/package.json)"
-          for pair in "TerraScale.Sdk.csproj:$dotnet_version" "sdk/ts/package.json:$npm_version"; do
+          for pair in "TerraScale.Sdk.csproj:$dotnet_version" "TerraScale.Cli.csproj:$cli_version" "sdk/ts/package.json:$npm_version"; do
             source="${pair%%:*}"
             value="${pair#*:}"
             if ! [[ "$value" =~ $semver ]]; then
@@ -114,6 +121,16 @@ jobs:
             echo "::error title=SDK version::TerraScale.Sdk.csproj ($dotnet_version) and sdk/ts/package.json ($npm_version) versions differ."
             exit 1
           fi
+          if [ "$cli_version" != "$dotnet_version" ]; then
+            echo "::error title=CLI version::TerraScale.Cli.csproj ($cli_version) and TerraScale.Sdk.csproj ($dotnet_version) versions differ."
+            exit 1
+          fi
+          for project in sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj; do
+            if [ "$(grep -c '<Version>' "$project")" != 1 ] || ! grep -qF "<Version>$dotnet_version</Version>" "$project"; then
+              echo "::error title=SDK version::$project must declare version $dotnet_version."
+              exit 1
+            fi
+          done
           requested=""
           if [ "$EVENT_NAME" = push ] && [ "$REF_TYPE" = tag ]; then
             requested="$REF_NAME"
@@ -144,14 +161,25 @@ jobs:
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
         run: bash scripts/verify.sh --e2e
 
-      - name: Pack TerraScale.Sdk
+      - name: Pack the .NET client, portable codecs and UI kit
         env:
           NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
         run: |
           set -euo pipefail
           rm -rf "$NUGET_OUT"
           mkdir -p "$NUGET_OUT"
-          dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$NUGET_OUT" -p:ContinuousIntegrationBuild=true
+          for project in sdk/dotnet/TerraScale.Sdk.Core sdk/dotnet/TerraScale.Sdk sdk/ui/TerraScale.Apps.UIKit; do
+            dotnet pack "$project" -c Release -o "$NUGET_OUT" -p:ContinuousIntegrationBuild=true
+          done
+          core="$NUGET_OUT/TerraScale.Sdk.Core.$NUGET_VERSION"
+          kit="$NUGET_OUT/TerraScale.Apps.UIKit.$NUGET_VERSION.nupkg"
+          for entry in lib/net10.0/TerraScale.Sdk.Core.dll lib/net11.0/TerraScale.Sdk.Core.dll analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.Core.targets buildTransitive/Hosted/TypedDocuments.cs; do
+            unzip -tq "$core.nupkg" "$entry"
+          done
+          unzip -tq "$core.snupkg" lib/net11.0/TerraScale.Sdk.Core.pdb
+          for entry in lib/net10.0/TerraScale.Apps.UIKit.dll nwui-assets/styles/uikit.css buildTransitive/TerraScale.Apps.UIKit.targets; do
+            unzip -tq "$kit" "$entry"
+          done
           nupkg="$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.nupkg"
           snupkg="$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.snupkg"
           for file in "$nupkg" "$snupkg"; do
@@ -162,13 +190,18 @@ jobs:
             fi
           done
           listing="$(unzip -l "$nupkg")"
-          for entry in analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll lib/net11.0/TerraScale.Sdk.dll TerraScale.Sdk.nuspec; do
+          for entry in lib/net11.0/TerraScale.Sdk.dll TerraScale.Sdk.nuspec; do
             if ! grep -qF "$entry" <<< "$listing"; then
               printf '%s\n' "$listing"
               echo "::error title=NuGet pack::$(basename "$nupkg") is missing $entry."
               exit 1
             fi
           done
+          if grep -qF 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll' <<< "$listing"; then
+            echo "::error title=NuGet pack::Only Core should ship the document generator."
+            exit 1
+          fi
+          unzip -p "$nupkg" TerraScale.Sdk.nuspec | grep -F 'dependency id="TerraScale.Sdk.Core"'
           symbols="$(unzip -l "$snupkg")"
           if ! grep -qF 'lib/net11.0/TerraScale.Sdk.pdb' <<< "$symbols"; then
             printf '%s\n' "$symbols"
@@ -182,6 +215,72 @@ jobs:
             exit 1
           fi
           echo "Packed $(basename "$nupkg") and $(basename "$snupkg")"
+
+      - name: Pack TerraScale.Cli and smoke test the ts tool
+        env:
+          NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
+        run: |
+          set -euo pipefail
+          dotnet pack tools/TerraScale.Cli/TerraScale.Cli.csproj -c Release -o "$NUGET_OUT" -p:ContinuousIntegrationBuild=true
+          nupkg="$NUGET_OUT/TerraScale.Cli.$NUGET_VERSION.nupkg"
+          if [ ! -s "$nupkg" ]; then
+            ls -la "$NUGET_OUT"
+            echo "::error title=CLI pack::$(basename "$nupkg") was not produced."
+            exit 1
+          fi
+          size="$(stat -c %s "$nupkg")"
+          if [ "$size" -ge 200000000 ]; then
+            echo "::error title=CLI pack::$(basename "$nupkg") is $size bytes; NuGet.org accepts at most 250 MB."
+            exit 1
+          fi
+          listing="$(unzip -Z1 "$nupkg")"
+          for entry in TerraScale.Cli.nuspec tools/net11.0/any/ts.dll tools/net11.0/any/ts.runtimeconfig.json tools/net11.0/any/DotnetToolSettings.xml \
+            tools/net11.0/any/runtimes/linux-x64/native/libwasmtime.so tools/net11.0/any/runtimes/osx-arm64/native/libwasmtime.dylib tools/net11.0/any/runtimes/win-x64/native/wasmtime.dll; do
+            if ! grep -qxF "$entry" <<< "$listing"; then
+              printf '%s\n' "$listing"
+              echo "::error title=CLI pack::$(basename "$nupkg") is missing $entry."
+              exit 1
+            fi
+          done
+          unsupported="$(grep -E '^tools/net11\.0/any/runtimes/' <<< "$listing" | grep -vE '^tools/net11\.0/any/runtimes/(linux-x64|linux-arm64|linux-musl-x64|linux-musl-arm64|osx-x64|osx-arm64|win-x64|win-arm64|unix|win|linux|osx)/' || true)"
+          if [ -n "$unsupported" ]; then
+            printf '%s\n' "$unsupported"
+            echo "::error title=CLI pack::$(basename "$nupkg") ships native files for platforms ts does not support."
+            exit 1
+          fi
+          nuspec="$(unzip -p "$nupkg" TerraScale.Cli.nuspec)"
+          for expected in "<version>$NUGET_VERSION</version>" '<packageType name="DotnetTool" />' '<license type="expression">MIT</license>'; do
+            if ! grep -qF "$expected" <<< "$nuspec"; then
+              printf '%s\n' "$nuspec"
+              echo "::error title=CLI pack::nuspec is missing $expected."
+              exit 1
+            fi
+          done
+          smoke="$RUNNER_TEMP/cli-smoke"
+          rm -rf "$smoke"
+          mkdir -p "$smoke"
+          dotnet tool install --tool-path "$smoke/tool" TerraScale.Cli --version "$NUGET_VERSION" --add-source "$NUGET_OUT"
+          ts="$smoke/tool/ts"
+          reported="$("$ts" --version)"
+          if [ "${reported%%+*}" != "$NUGET_VERSION" ]; then
+            echo "::error title=CLI smoke::ts --version reported $reported, expected $NUGET_VERSION."
+            exit 1
+          fi
+          "$ts" new "$smoke/demo"
+          if ! diff -r sdk/apps "$smoke/demo/TerraScale"; then
+            echo "::error title=CLI smoke::ts new did not scaffold every sdk/apps file unchanged."
+            exit 1
+          fi
+          (cd "$smoke/demo" && "$ts" build)
+          test -s "$smoke/demo/bin/demo.wasm"
+          reuse="$(cd "$smoke/demo" && "$ts" build 2>&1 >/dev/null)"
+          if ! grep -qF 'Reused the previous build' <<< "$reuse"; then
+            printf '%s\n' "$reuse"
+            echo "::error title=CLI smoke::a second ts build with unchanged sources did not reuse the build."
+            exit 1
+          fi
+          (cd "$smoke/demo" && "$ts" info --json) | jq -e --arg v "$reported" '.version == $v and .app.sdk == "matches this ts" and (.appSdkFiles | length) > 0' >/dev/null
+          echo "Packed $(basename "$nupkg") ($size bytes) and smoke tested ts $reported"
 
       - name: Pack @terrascale/sdk and smoke test the tarball
         env:
@@ -271,7 +370,7 @@ jobs:
           fi
           exit "$missing"
 
-      - name: Publish TerraScale.Sdk to NuGet
+      - name: Publish the .NET packages to NuGet
         id: nuget
         if: env.DRY_RUN != 'true'
         env:
@@ -283,15 +382,34 @@ jobs:
             echo "::error title=Missing secret::NUGET_API_KEY is not configured."
             exit 1
           fi
+          for package in TerraScale.Sdk.Core TerraScale.Sdk TerraScale.Apps.UIKit; do
+            dotnet nuget push "$NUGET_OUT/$package.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --no-symbols
+            if [ -f "$NUGET_OUT/$package.$NUGET_VERSION.snupkg" ]; then
+              dotnet nuget push "$NUGET_OUT/$package.$NUGET_VERSION.snupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+            fi
+          done
+          echo "status=published or already present" >> "$GITHUB_OUTPUT"
+
+      - name: Publish TerraScale.Cli to NuGet
+        id: cli
+        if: env.DRY_RUN != 'true'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "::error title=Missing secret::NUGET_API_KEY is not configured."
+            exit 1
+          fi
           lower_version="$(printf '%s' "$NUGET_VERSION" | tr '[:upper:]' '[:lower:]')"
-          if curl -fsS "https://api.nuget.org/v3-flatcontainer/terrascale.sdk/index.json" 2>/dev/null \
+          if curl -fsS "https://api.nuget.org/v3-flatcontainer/terrascale.cli/index.json" 2>/dev/null \
             | jq -e --arg v "$lower_version" '.versions | index($v) != null' >/dev/null; then
-            echo "TerraScale.Sdk@$NUGET_VERSION is already published on NuGet; skipping."
+            echo "TerraScale.Cli@$NUGET_VERSION is already published on NuGet; skipping."
             echo "status=skipped (already published)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          dotnet nuget push "$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --no-symbols
-          dotnet nuget push "$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.snupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          dotnet nuget push "$NUGET_OUT/TerraScale.Cli.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
           echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Publish @terrascale/sdk to npm
@@ -320,15 +438,17 @@ jobs:
         env:
           SDK_VERSION: ${{ steps.version.outputs.version }}
           NUGET_STATUS: ${{ steps.nuget.outputs.status }}
+          CLI_STATUS: ${{ steps.cli.outputs.status }}
           NPM_STATUS: ${{ steps.npm.outputs.status }}
         run: |
           {
             echo "### TerraScale SDK $SDK_VERSION"
             echo ""
             if [ "$DRY_RUN" = true ]; then
-              echo "Dry run: verified and packed TerraScale.Sdk and @terrascale/sdk without publishing."
+              echo "Dry run: verified and packed TerraScale.Sdk.Core, TerraScale.Sdk, TerraScale.Apps.UIKit, TerraScale.Cli and @terrascale/sdk without publishing."
             else
-              echo "- NuGet (\`TerraScale.Sdk\`): ${NUGET_STATUS:-unknown}"
+              echo "- NuGet (SDK, Core and UI kit): ${NUGET_STATUS:-unknown}"
+              echo "- NuGet (\`TerraScale.Cli\`): ${CLI_STATUS:-unknown}"
               echo "- npm (\`@terrascale/sdk\`): ${NPM_STATUS:-unknown}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

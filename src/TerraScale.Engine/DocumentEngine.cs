@@ -604,11 +604,12 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
     }
 
-    private async ValueTask<TransactionOutcome> ExecuteTransactionOperationsAsync(
+    private async ValueTask<ConditionalTransactionOutcome> ExecuteTransactionOperationsAsync(
         SqliteConnection conn,
         string databaseKey,
         TransactionRequest request,
         CompiledSchemaCatalog catalog,
+        IReadOnlyList<DateTimeOffset?>? expected,
         CancellationToken cancellationToken)
     {
         if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
@@ -618,6 +619,12 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
+        if (expected is not null && CheckTransactionPreconditions(conn, databaseKey, request, catalog, expected, cancellationToken) is { } unmet)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return unmet;
+        }
+
         var results = new List<TransactionResultItem>(request.Operations.Count);
         var pendingOps = new List<PendingOp>(request.Operations.Count);
 
@@ -655,7 +662,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                     if (batchFailure is { } failedBatch)
                     {
                         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                        return failedBatch;
+                        return Widen(failedBatch);
                     }
 
                     i = runEnd - 1;
@@ -667,7 +674,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
             if (stepFailure is { } failed)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failed;
+                return Widen(failed);
             }
         }
 

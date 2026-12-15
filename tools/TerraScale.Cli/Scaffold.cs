@@ -23,11 +23,14 @@ internal static class Scaffold
 
         """;
 
-    private static readonly string[] SdkFiles = ["App.props", "application.wit", "Request.cs", "AppDate.cs", "StateTable.cs", "Documents.cs", "Storage.cs", "Wire.cs", "UI.cs"];
-
     internal static async Task<int> CreateAsync(string directory, string name, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (CliInfo.SdkFiles.Count == 0)
+        {
+            Console.Error.WriteLine("The app SDK is missing from this ts build. Reinstall the TerraScale CLI.");
+            return 1;
+        }
         if (!AppOrigins.IsValidName(name))
         {
             Console.Error.WriteLine("Use 1–32 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.");
@@ -48,13 +51,13 @@ internal static class Scaffold
             await WriteAsync(root, "global.json", GlobalJson);
             await WriteAsync(root, ".gitignore", "bin/\nobj/\n.terrascale-data/\n*.user\n*.suo\n.DS_Store\n");
             await WriteAsync(root, "terrascale.json", JsonSerializer.Serialize(new { name }, HostingJson.Options) + "\n");
-            await WriteAsync(root, "App.cs", await ReadAsync("Starter.cs", ct));
+            await WriteAsync(root, "App.cs", CliInfo.ReadResource("Starter.cs"));
 
             var sdk = root.CreateSubdirectory("TerraScale");
             created.Push(sdk);
-            foreach (var file in SdkFiles)
+            foreach (var file in CliInfo.SdkFiles)
             {
-                await WriteAsync(sdk, file, await ReadAsync($"Sdk.{file}", ct));
+                await WriteAsync(sdk, file, CliInfo.ReadSdkFile(file));
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
@@ -91,11 +94,30 @@ internal static class Scaffold
         }
     }
 
-    private static async Task<string> ReadAsync(string resource, CancellationToken ct)
+    internal static async Task<int> UpdateSdkAsync(string directory, CancellationToken ct)
     {
-        using var stream = typeof(Scaffold).Assembly.GetManifestResourceStream(resource)
-            ?? throw new IOException($"Missing template '{resource}'. Reinstall the TerraScale CLI.");
-        using var reader = new StreamReader(stream);
-        return await reader.ReadToEndAsync(ct);
+        var root = Path.GetFullPath(directory);
+        if (!Directory.EnumerateFiles(root, "*.csproj").Any())
+        {
+            Console.Error.WriteLine($"No app project found in '{root}'. Run ts sdk update in an app created with ts new.");
+            return 1;
+        }
+
+        var status = await CliInfo.CheckSdkAsync(root, ct);
+        if (status.Current)
+        {
+            Console.WriteLine($"TerraScale/ already matches the app SDK bundled with ts {CliInfo.Version}.");
+            return 0;
+        }
+
+        var folder = Directory.CreateDirectory(Path.Combine(root, "TerraScale")).FullName;
+        foreach (var file in status.Missing.Concat(status.Changed))
+        {
+            await AppBuild.SaveAsync(Path.Combine(folder, file), Encoding.UTF8.GetBytes(CliInfo.ReadSdkFile(file)), ct);
+            Console.WriteLine($"Updated TerraScale/{file}");
+        }
+
+        Console.WriteLine("Run ts dev or ts build to rebuild with the updated SDK.");
+        return 0;
     }
 }

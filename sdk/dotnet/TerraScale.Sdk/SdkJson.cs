@@ -12,9 +12,20 @@ public static class SdkJson
         "Reflection-based JSON serialization is an explicit opt-in that is not trim or Native AOT safe. "
         + "Prefer [TerraScaleDocument], a source-generated JsonSerializerContext, or an explicit JsonTypeInfo<T>.";
 
-    public static readonly JsonSerializerOptions Options = Create(SdkJsonContext.Instance);
+    public static readonly JsonSerializerOptions Options = CreateWire();
 
-    public static JsonTypeInfo<T> TypeInfo<T>() => TerraScaleCodecRegistry.Resolve<T>();
+    public static JsonTypeInfo<T> TypeInfo<T>()
+    {
+        if (TerraScaleCodecRegistry.TryGetTypeInfo<T>(out var generated))
+        {
+            return generated;
+        }
+        if (Options.TryGetTypeInfo(typeof(T), out var fromWire) && fromWire is JsonTypeInfo<T> typedWire)
+        {
+            return typedWire;
+        }
+        throw TerraScaleCodecRegistry.MissingCodecException<T>();
+    }
 
     [RequiresUnreferencedCode(ReflectionMessage)]
     [RequiresDynamicCode(ReflectionMessage)]
@@ -29,6 +40,13 @@ public static class SdkJson
     {
         ArgumentNullException.ThrowIfNull(resolver);
         return Create(JsonTypeInfoResolver.Combine(resolver, SdkWireJsonContext.Default));
+    }
+
+    private static JsonSerializerOptions CreateWire()
+    {
+        var options = Create(SdkJsonContext.Instance);
+        TerraScaleCoreJson.UseWireOptions(options);
+        return options;
     }
 
     private static JsonSerializerOptions Create(IJsonTypeInfoResolver resolver)

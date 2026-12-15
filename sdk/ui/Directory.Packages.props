@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="NwUi" Version="0.21.0" />
+    <PackageVersion Include="NwUi.Browser" Version="0.21.0" />
+  </ItemGroup>
+</Project>

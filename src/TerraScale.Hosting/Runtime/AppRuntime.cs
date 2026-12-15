@@ -1,30 +1,35 @@
 namespace TerraScale.Hosting;
 
-public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDisposable
+public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles, TimeProvider time) : IDisposable
 {
     private const int MaxInvocations = 8;
+    private const int MaxQueued = 1024;
+    private const int MaxQueuedPerApp = 256;
     private const int MaxLoads = 2;
     private const int CacheCapacity = 16;
 
+    private static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(5);
+
+    private readonly AppInvocationGate _invocations = new(MaxInvocations, MaxQueued, MaxQueuedPerApp, MaxWait, time);
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, LinkedListNode<Entry>> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<CacheKey, LinkedListNode<Entry>> _cache = [];
     private readonly LinkedList<Entry> _lru = new();
-    private readonly Dictionary<string, TaskCompletionSource<HostingError?>> _loading = new(StringComparer.Ordinal);
-    private int _active;
-    private TaskCompletionSource? _drained;
+    private readonly Dictionary<CacheKey, TaskCompletionSource<HostingError?>> _loading = [];
+    private bool _disposed;
 
     public async ValueTask<AppReplyResult> InvokeAsync(
         AppKey key, string version, AppRequest request, byte[]? candidate, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!TryEnter())
+        if (!await _invocations.EnterAsync(key, ct).ConfigureAwait(false))
         {
             return HostingError.Busy();
         }
 
         try
         {
-            var loaded = await AcquireAsync(key, version, candidate, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var loaded = await AcquireAsync(new CacheKey(key, version), candidate, ct).ConfigureAwait(false);
             return loaded switch
             {
                 Entry ready => Invoke(ready, request, ct),
@@ -33,36 +38,11 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         }
         finally
         {
-            Exit();
+            _invocations.Exit();
         }
     }
 
-    private bool TryEnter()
-    {
-        lock (_gate)
-        {
-            if (_drained is not null || _active >= MaxInvocations)
-            {
-                return false;
-            }
-
-            _active++;
-            return true;
-        }
-    }
-
-    private void Exit()
-    {
-        lock (_gate)
-        {
-            if (--_active == 0)
-            {
-                _drained?.TrySetResult();
-            }
-        }
-    }
-
-    private async ValueTask<LoadResult> AcquireAsync(AppKey key, string version, byte[]? candidate, CancellationToken ct)
+    private async ValueTask<LoadResult> AcquireAsync(CacheKey version, byte[]? candidate, CancellationToken ct)
     {
         TaskCompletionSource<HostingError?> load;
         while (true)
@@ -103,7 +83,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         HostingError? failure = null;
         try
         {
-            var loaded = await LoadAsync(key, version, candidate, ct).ConfigureAwait(false);
+            var loaded = await LoadAsync(version, candidate, ct).ConfigureAwait(false);
             failure = loaded switch
             {
                 Entry => null,
@@ -121,7 +101,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         }
     }
 
-    private async ValueTask<LoadResult> LoadAsync(AppKey key, string version, byte[]? candidate, CancellationToken ct)
+    private async ValueTask<LoadResult> LoadAsync(CacheKey version, byte[]? candidate, CancellationToken ct)
     {
         if (candidate is { Length: 0 or > HostingLimits.MaxComponentBytes })
         {
@@ -129,12 +109,12 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         }
 
         AppBytesResult source = candidate is null
-            ? await bundles.GetAsync(key, version, ct).ConfigureAwait(false)
+            ? await bundles.GetAsync(version.App, version.Version, ct).ConfigureAwait(false)
             : candidate.AsSpan().ToArray();
         ct.ThrowIfCancellationRequested();
         WasmCompileResult compiled = source switch
         {
-            byte[] bytes when AppBundles.Digest(bytes) == version => runtime.Compile(bytes),
+            byte[] bytes when AppBundles.Digest(bytes) == version.Version => runtime.Compile(bytes),
             byte[] => HostingError.Invalid("The component does not match the release version."),
             HostingError error => error,
         };
@@ -145,12 +125,17 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         };
     }
 
-    private Entry Publish(string version, CompiledApp app)
+    private Entry Publish(CacheKey version, CompiledApp app)
     {
         Entry? evicted = null;
         var entry = new Entry(version, app);
         lock (_gate)
         {
+            if (_disposed)
+            {
+                return entry;
+            }
+
             _cache.Add(version, _lru.AddFirst(entry));
             entry.Acquire();
             if (_cache.Count > CacheCapacity && _lru.Last is { } oldest)
@@ -180,16 +165,15 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
 
     public void Dispose()
     {
-        Task drained;
+        _invocations.CloseAsync().GetAwaiter().GetResult();
         lock (_gate)
         {
-            _drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-            drained = _active == 0 ? Task.CompletedTask : _drained.Task;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        drained.GetAwaiter().GetResult();
-        lock (_gate)
-        {
+            _disposed = true;
             foreach (var entry in _lru)
             {
                 entry.Release();
@@ -202,10 +186,12 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
 
     private readonly union LoadResult(Entry, HostingError);
 
-    private sealed class Entry(string version, CompiledApp app)
+    private readonly record struct CacheKey(AppKey App, string Version);
+
+    private sealed class Entry(CacheKey version, CompiledApp app)
     {
         private int _references = 1;
-        public string Version { get; } = version;
+        public CacheKey Version { get; } = version;
         public CompiledApp App { get; } = app;
 
         public void Acquire() => Interlocked.Increment(ref _references);

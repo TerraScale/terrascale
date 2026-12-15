@@ -1,0 +1,27 @@
+@using Microsoft.AspNetCore.Http.HttpResults
+@{
+    var pt = Language?.StartsWith("pt", StringComparison.OrdinalIgnoreCase) == true;
+    var href = PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? PageUrl : "/";
+}
+<div id="ts-release" class="ts-release" role="status" hidden="@(!Stale)" data-state="updated">
+    <div class="ts-release-inner">
+        <span class="ts-release-icon" aria-hidden="true">@UiIcons.Svg("RefreshCw", 18)</span>
+        <p class="ts-release-copy">
+            <strong>@(pt ? "Este app foi atualizado." : "This app was updated.")</strong>
+            <span class="ts-release-updated">@(pt ? "Alterações não salvas continuam nesta página até você carregar a versão mais recente." : "Unsaved changes stay on this page until you load the latest version.")</span>
+            <span class="ts-release-rejected">@(pt ? "Suas alterações não foram enviadas e nada foi salvo. Copie o que precisar e carregue a versão mais recente." : "Your changes weren’t sent, so nothing was saved. Copy what you need, then load the latest version.")</span>
+        </p>
+        <a class="ts-button ts-tone-primary" href="@href">@(pt ? "Carregar versão mais recente" : "Load latest version")</a>
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public bool Stale { get; set; }
+
+    [Parameter]
+    public string? Language { get; set; }
+
+    [Parameter, EditorRequired]
+    public string PageUrl { get; set; } = "/";
+}

@@ -60,6 +60,12 @@
 <DocsHeadingAnchor Level="3" Id="ui-forms-and-exports" Text="Forms and text exports" />
 <p>Pair <code>Form</code> with <code>Input</code>, <code>Select</code> or <code>TextArea</code>. In the handler, check <code>request.Method</code>, <code>request.Action</code> and the user's permissions, then read <code>request.Field("name")</code>. Validate every value on the server, including hidden fields. Use <code>Response.Download("practice.csv", csv)</code> to return a text export.</p>
 
+<DocsHeadingAnchor Level="3" Id="ui-browser-assets" Text="Browser code and assets" />
+<p>To run browser code next to a page, such as a NetWasm browser build or a chart script, put the files in <code>dist/browser</code>. <code>ts build</code>, <code>ts dev</code> and <code>ts deploy</code> bundle them into the release:</p>
+<CodeSnippet Title="Browser assets in the app folder" Language="Text" Code="@AppsSnippets.BrowserAssets" Id="apps-browser-assets" ShowLanguage="false" />
+<p>The host serves each file at <code>/_assets/{version}/{path}</code>, pinned to the release that rendered the page and cached as immutable, so an open page keeps loading matching code after a new deploy. When <code>netwasm.browser.mjs</code> is present, successful pages load it as a module next to an empty <code>#ts-island</code> element that live updates leave alone. Set <code>data-unsaved</code> on that element while it holds unsaved work.</p>
+<p>Only <code>.mjs</code>, <code>.js</code>, <code>.wasm</code>, <code>.css</code>, <code>.json</code>, <code>.tz-info</code> and <code>.type-symbols</code> files are bundled; hidden files, links and other types are skipped. Names use letters, digits, dots, hyphens and underscores, and names that suggest settings or secrets are rejected. Never put credentials in browser assets: anyone can download them.</p>
+
 <DocsHeadingAnchor Level="3" Id="ui-shared-uploads" Text="Shared uploads" />
 <p>To share files with selected members, use <code>Uploads</code> in place of <code>Files</code>. This uses separate storage and tells the uploader that your app can share the files:</p>
 <ul>
@@ -102,7 +108,22 @@
 <p>Add this branch before the path check for <code>/</code>. It records a session on POST and counts the first page of this member's sessions on GET. The member ID comes from the host; use a JSON writer for user-entered text.</p>
 <CodeSnippet Title="Query and write a bound project database in App.cs" Language="C#" Code="@AppsSnippets.Database" Id="apps-database" />
 <p>Local development connects a local <code>main</code> database and can create a collection on first insert. Deploy with <code>./ts deploy ../practice-club --database club</code> to bind an existing project database named <code>club</code>, or add <code>--read-only</code> for reports. This grants your code access across that database, so apply user and tenant restrictions inside the app. A release built without a binding cannot use project documents; bindings are fixed per release and restored on rollback.</p>
-<p>Return <code>Response.Find(collection, id)</code> or <code>Response.Query</code> once, then read <code>request.Documents.Rows</code> and <code>HasMore</code> on the next pass. For edits, use <code>Replace(collection, row.Id, row.UpdatedAt, json)</code> or <code>Delete(collection, row.Id, row.UpdatedAt)</code> on a successful POST response, keeping the version the user actually edited (a conflict returns 409). One request can write one project document or change app state; keep related updates in a single record.</p>
+<p>Return <code>Response.Find(collection, id)</code> or <code>Response.Query</code> once, then read <code>request.Documents.Rows</code> and <code>HasMore</code> on the next pass. For edits, use <code>Replace(collection, row.Id, row.UpdatedAt, json)</code> or <code>Delete(collection, row.Id, row.UpdatedAt)</code> on a successful POST response, keeping the version the user actually edited (a conflict returns 409). <code>Update(collection, row.Id, row.UpdatedAt, json)</code> merges only the fields you send. A successful POST can return up to 25 writes, committed together in one transaction, or change app state, but not both.</p>
+<p>To read more than one shape in a pass, build up to four <code>DocumentQuery.From(collection)</code> queries with <code>Equal</code>, <code>In</code>, <code>OrderByDescending</code>, <code>Take</code> and <code>After(next)</code>, return them in one <code>Response.Query</code>, and read each result from <code>request.Results</code> in the same order.</p>
+
+<DocsHeadingAnchor Level="3" Id="database-typed" Text="Typed documents (opt-in)" />
+<p>The guest uses JSON strings by default. To read and write C# records instead, add the portable <code>TerraScale.Sdk.Core</code> package to the app. It is not published yet, so pack it from the repository root:</p>
+<CodeSnippet Title="Pack and add TerraScale.Sdk.Core" Language="Shell" Code="@AppsSnippets.TypedProject" Id="apps-typed-project" />
+<p>Then opt in from <code>practice-club.csproj</code>. The property adds typed helpers to the build; apps without it compile exactly as before.</p>
+<CodeSnippet Title="practice-club.csproj" Language="XML" Code="@AppsSnippets.TypedProperty" Id="apps-typed-property" />
+<p>Mark each document record with <code>[TerraScaleCollection]</code>; the bundled source generator writes its JSON codec at compile time, with no reflection in the guest. Add <code>using TerraScale.Sdk;</code> to <code>App.cs</code>, replace the earlier <code>/api/mine</code> branch with this one, and put the record at the end of the file. It stores the same fields:</p>
+<CodeSnippet Title="Typed project documents in App.cs" Language="C#" Code="@AppsSnippets.TypedDatabase" Id="apps-typed-database" />
+<p><code>request.Read&lt;T&gt;()</code> returns <code>Documents&lt;T&gt;</code> with typed <code>Rows</code>, plus <code>Undecodable</code> for stored rows that no longer match the record. <code>request.Find&lt;T&gt;(id)</code> returns a <code>DocumentLookup&lt;T&gt;</code> union of <code>Document&lt;T&gt;</code>, <code>NoDocumentFound</code> and <code>UndecodableDocument</code>. Pass the loaded <code>Document&lt;T&gt;</code> to <code>Replace</code>, <code>Update</code> or <code>Delete</code> so the write keeps the version the user edited.</p>
+
+<DocsHeadingAnchor Level="2" Id="queues" Text="Enqueue background work" />
+<p>A hosted app can hand slow work, such as reminder emails, to a worker that uses the <DocsLink Href="/docs/sdk-dotnet#queues">.NET SDK queue client</DocsLink>. <code>Queues.Prepare</code> validates the message and builds a document in the bound database's <code>queue_messages</code> collection, the format workers lease from. With an idempotency key, check for the message first so a repeated POST does not queue it twice:</p>
+<CodeSnippet Title="Enqueue a reminder from App.cs" Language="C#" Code="@AppsSnippets.Queue" Id="apps-queue" />
+<p>Enqueue only on POST with a database bound with write access. <code>EnqueueOptions</code> sets <code>Tenant</code>, <code>Delay</code> and <code>MaxAttempts</code>, and the message is saved only when the response succeeds. Run <code>EnsureAsync</code> from the worker once so the collection has its scan index.</p>
 
 <DocsHeadingAnchor Level="2" Id="payments" Text="Accept a one-time payment" />
 <p>On a signed-in GET page, load an open order belonging to the current member and render <code>Checkout("Pay", reference, 2500, "brl")</code> for R$25.00. Persist a unique reference per order and use the saved price; the host checks the page again before opening checkout. <code>request.PaymentMode</code> is empty when payments are disabled, and the local CLI uses <code>local</code> to simulate payments.</p>
@@ -123,7 +144,8 @@
 
 <DocsHeadingAnchor Level="2" Id="deploy" Text="Build and deploy" />
 <DocsHeadingAnchor Level="3" Id="deploy-preview" Text="Fast preview deploys" />
-<p>For the fastest repeat deployment, run <code>ts deploy --preview</code> from the app directory. Each successful <code>ts dev</code> activation saves <code>bin/preview/app.wasm</code>, and this command uploads that exact component without recompiling. If the newest edit failed to build, the previous working preview stays in place. Include <code>--database</code> and its access level when the app needs project data.</p>
+<p>For the fastest repeat deployment, run <code>ts deploy --preview</code> from the app directory. Each successful <code>ts dev</code> activation saves <code>bin/preview/app.wasm</code>, and this command uploads that exact component without recompiling. If your latest edit fails to build, the last working preview stays open locally. Fix the edit or restore the matching source before deploying that preview. Include <code>--database</code> and its access level when the app needs project data.</p>
+<p>Before uploading, the CLI checks that the preview still matches your app. It stops with a message when sources changed since the last <code>ts dev</code> build, when a different <code>ts</code> version built it, or when <code>TerraScale/</code> no longer matches the app SDK bundled with <code>ts</code>. Run <code>ts sdk update</code> to refresh <code>TerraScale/</code>, let <code>ts dev</code> rebuild, or run <code>ts deploy</code> to build from source. <code>ts info</code> shows the CLI version, app SDK, preview and remote settings.</p>
 
 <DocsHeadingAnchor Level="3" Id="deploy-dashboard-and-cli" Text="Dashboard and CLI deploys" />
 <p>To deploy from the dashboard, run <code>ts build</code> in the app directory. In the project's <strong>Apps</strong> tab, select <strong>Deploy a new app</strong>, enter a name, choose the <code>.wasm</code> file from <code>bin</code>, and confirm deployment. To update an existing app, use <strong>Deploy a release</strong> under its name and review its current database permissions before confirming. Creating a new app with a name already in use leaves the existing app unchanged; the CLI offers the same safeguard with <code>ts deploy --create-only</code>.</p>
@@ -141,6 +163,15 @@
         <p><code>--wasm</code> uploads the exact component you built; run <code>./ts deploy ../practice-club</code> to build and deploy in one step. Before activation, the server checks an anonymous <code>GET /</code> against the current app state, so keep a successful home page available to signed-out visitors. Deployment leaves your local data on your machine.</p>
     </div>
 </div>
+
+<DocsHeadingAnchor Level="3" Id="release-updates" Text="Open pages after a release" />
+<p>Each form on a page carries the release that rendered it. After a deploy or rollback, open pages show <strong>This app was updated</strong>:</p>
+<ul>
+    <li><strong>Clean pages refresh.</strong> A page with no unsaved input, pending submission or unsaved browser island loads the latest version on its own.</li>
+    <li><strong>Edits stay put.</strong> A page with typed but unsent changes keeps them on screen. Selecting <strong>Load latest version</strong> reloads the page and discards those edits, so copy what you need first.</li>
+    <li><strong>Stale submissions are rejected.</strong> A form sent from the older release returns <code>409</code> and nothing is saved. The page keeps the draft and says the changes weren’t sent.</li>
+    <li><strong>No replay.</strong> The browser never resends a rejected POST to the new release. Submit again after loading the latest version.</li>
+</ul>
 
 <DocsHeadingAnchor Level="2" Id="admin-invocation" Text="Invoke a function as a project admin" />
 <p>Run this command against the deployed app. The CLI reads the body from standard input and authenticates to <code>POST /projects/{projectId}/apps/{app}/invoke</code> on the TerraScale API.</p>
@@ -179,7 +210,8 @@
     <tr><td>Request</td><td>64 KiB each for the body and serialized fields, 512 KiB total serialized input including state and query results</td></tr>
     <tr><td>Reply</td><td>512 KiB serialized guest reply including any changed state</td></tr>
     <tr><td>App state</td><td>128 KiB of JSON and 256 entries in the root and in each separate state partition. Each collection in that state uses one entry per collection partition.</td></tr>
-    <tr><td>Project documents</td><td>Up to 50 rows or 128 KiB per read, 64 KiB per document write</td></tr>
+    <tr><td>Project documents</td><td>Up to 50 rows or 128 KiB per read and 4 queries per pass, 64 KiB per document write, 25 writes per response</td></tr>
+    <tr><td>Browser assets</td><td>512 files in <code>dist/browser</code>, up to 8 folder levels, bundled within the 4 MiB component limit</td></tr>
     <tr><td>Page</td><td>1,024 UI nodes across at most 16 levels</td></tr>
     <tr><td>Hosted app traffic</td><td>Per client address on one server, 600 requests per minute per app and 3,000 across apps. Account forms have a separate shared limit. Respect <code>Retry-After</code> on HTTP 429.</td></tr>
 </ApiParameterTable>

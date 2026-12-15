@@ -202,7 +202,7 @@ build_dotnet() {
     local solution_projects project
     local -a sdk_projects
     solution_projects="$(dotnet sln TerraScale.slnx list)"
-    mapfile -t sdk_projects < <(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print | sort)
+    mapfile -t sdk_projects < <(find sdk/dotnet sdk/ui \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print 2>/dev/null | sort)
     for project in "${sdk_projects[@]}"; do
       if ! grep -Fxq -- "$project" <<< "$solution_projects"; then
         step "sdk build $project"
@@ -212,33 +212,186 @@ build_dotnet() {
   fi
 }
 
+dotnet_sdk_packages=(
+  sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj
+  sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj
+  sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj
+)
+
+check_sdk_project_paths() {
+  local project reference resolved sdk_root bad=""
+  sdk_root="$(realpath sdk)"
+  for project in "$@"; do
+    while IFS= read -r reference; do
+      [[ -n "$reference" ]] || continue
+      resolved="$(realpath -m "$(dirname "$project")/${reference//\\//}")"
+      if [[ "$resolved" != "$sdk_root"/* || ! -f "$resolved" ]]; then
+        bad+="$project -> $reference"$'\n'
+      fi
+    done < <(sed -n 's/.*<ProjectReference[^>]*Include="\([^"]*\)".*/\1/p' "$project")
+  done
+  if [[ -n "$bad" ]]; then
+    printf '%s' "$bad" >&2
+    echo "verify: packable SDK projects may only reference existing projects under sdk/" >&2
+    return 1
+  fi
+}
+
+write_sdk_consumer() {
+  local dir="$1" source="$2" version="$3" program="$4"
+  shift 4
+  mkdir -p "$dir"
+  printf '%s\n' '<Project />' > "$dir/Directory.Build.props"
+  printf '%s\n' '<Project />' > "$dir/Directory.Build.targets"
+  printf '%s\n' '<Project><PropertyGroup><ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally></PropertyGroup></Project>' > "$dir/Directory.Packages.props"
+  cat > "$dir/NuGet.config" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="verify" value="$source" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+  </packageSources>
+</configuration>
+XML
+  {
+    printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">' '  <PropertyGroup>' \
+      '    <OutputType>Exe</OutputType>' '    <TargetFramework>net11.0</TargetFramework>' \
+      '    <LangVersion>preview</LangVersion>' '    <Nullable>enable</Nullable>' '    <ImplicitUsings>enable</ImplicitUsings>' \
+      '    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>' '    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>' \
+      '    <EnableAotAnalyzer>true</EnableAotAnalyzer>' '    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>' \
+      '  </PropertyGroup>' '  <ItemGroup>'
+    local package
+    for package in "$@"; do
+      printf '    <PackageReference Include="%s" Version="%s" />\n' "$package" "$version"
+    done
+    printf '%s\n' '  </ItemGroup>' '</Project>'
+  } > "$dir/Consumer.csproj"
+  printf '%s\n' "$program" > "$dir/Program.cs"
+}
+
 check_dotnet_sdk_package() (
   step "sdk/dotnet pack check"
-  local pack_dir
+  local pack_dir packages_root version
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
-  trap 'rm -rf -- "$pack_dir"' EXIT
-  dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$pack_dir" --no-build
-  local nupkg_path="" snupkg_path="" candidate nupkg_listing
-  for candidate in "$pack_dir"/TerraScale.Sdk.*.nupkg; do
-    if [[ -f "$candidate" ]]; then
-      nupkg_path="$candidate"
+  version="0.1.0-verify.$(date +%s).$$"
+  packages_root="$(dotnet nuget locals global-packages --list | sed -n 's/^global-packages: //p')"
+  cleanup_sdk_pack() {
+    local id
+    for id in terrascale.sdk terrascale.sdk.core terrascale.apps.uikit; do
+      if [[ -n "$packages_root" ]]; then
+        rm -rf -- "${packages_root%/}/$id/$version"
+      fi
+    done
+    rm -rf -- "$pack_dir"
+  }
+  trap cleanup_sdk_pack EXIT
+  local project
+  local -a packed=()
+  for project in "${dotnet_sdk_packages[@]}"; do
+    if [[ -f "$project" ]]; then
+      packed+=("$project")
     fi
   done
-  for candidate in "$pack_dir"/TerraScale.Sdk.*.snupkg; do
-    if [[ -f "$candidate" ]]; then
-      snupkg_path="$candidate"
-    fi
+  check_sdk_project_paths "${packed[@]}"
+  for project in "${packed[@]}"; do
+    dotnet pack "$project" -c Release -o "$pack_dir/nupkg" --no-build -p:PackageVersion="$version"
   done
-  if [[ -z "$nupkg_path" || -z "$snupkg_path" ]]; then
-    ls -la "$pack_dir" >&2
-    echo "verify: dotnet pack did not produce TerraScale.Sdk .nupkg and .snupkg" >&2
+
+  local id nupkg_path listing nuspec dependency
+  for project in "${packed[@]}"; do
+    id="$(basename "$project" .csproj)"
+    nupkg_path="$pack_dir/nupkg/$id.$version.nupkg"
+    if [[ ! -f "$nupkg_path" ]]; then
+      ls -la "$pack_dir/nupkg" >&2
+      echo "verify: dotnet pack did not produce $id.$version.nupkg" >&2
+      exit 1
+    fi
+    if grep -q '<IncludeSymbols>true</IncludeSymbols>' "$project" && [[ ! -f "$pack_dir/nupkg/$id.$version.snupkg" ]]; then
+      echo "verify: dotnet pack did not produce $id.$version.snupkg" >&2
+      exit 1
+    fi
+    listing="$(unzip -l "$nupkg_path")"
+    nuspec="$(unzip -p "$nupkg_path" "$id.nuspec")"
+    while IFS= read -r dependency; do
+      [[ -n "$dependency" ]] || continue
+      if [[ ! -f "$pack_dir/nupkg/$dependency.$version.nupkg" ]]; then
+        printf '%s\n' "$nuspec" >&2
+        echo "verify: $id depends on $dependency, which is not one of the packed SDK packages" >&2
+        exit 1
+      fi
+    done < <(grep -o '<dependency id="TerraScale\.[^"]*"' <<< "$nuspec" | sed 's/<dependency id="\(.*\)"/\1/' | sort -u)
+    case "$id" in
+      TerraScale.Sdk|TerraScale.Sdk.Core)
+        if [[ "$id" == TerraScale.Sdk ]] && grep -q '<dependency id="TerraScale.Sdk.Core"' <<< "$nuspec"; then
+          continue
+        fi
+        if ! grep -qF 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll' <<< "$listing"; then
+          printf '%s\n' "$listing" >&2
+          echo "verify: $id .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
+          exit 1
+        fi
+        ;;
+      TerraScale.Apps.UIKit)
+        if ! grep -qF 'nwui-assets/styles/uikit.css' <<< "$listing" || ! grep -qF "buildTransitive/$id.targets" <<< "$listing"; then
+          printf '%s\n' "$listing" >&2
+          echo "verify: $id .nupkg is missing nwui-assets/styles/uikit.css or buildTransitive/$id.targets" >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done
+  if [[ -f "$pack_dir/nupkg/TerraScale.Sdk.Core.$version.nupkg" ]] \
+    && ! unzip -p "$pack_dir/nupkg/TerraScale.Sdk.$version.nupkg" TerraScale.Sdk.nuspec | grep -q '<dependency id="TerraScale.Sdk.Core"'; then
+    echo "verify: TerraScale.Sdk .nupkg must depend on the TerraScale.Sdk.Core package" >&2
     exit 1
   fi
-  nupkg_listing="$(unzip -l "$nupkg_path")"
-  if ! grep -qF 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll' <<< "$nupkg_listing"; then
-    printf '%s\n' "$nupkg_listing" >&2
-    echo "verify: TerraScale.Sdk .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
-    exit 1
+
+  local codec_check
+  codec_check="$(cat <<'CS'
+if (!TerraScale.Sdk.TerraScaleCodecRegistry.TryGetCodec<VerifyItem>(out _)
+    || !TerraScale.Sdk.TerraScaleCodecRegistry.TryGetCollectionName<VerifyItem>(out var name)
+    || name != "verify_items")
+{
+    return 1;
+}
+CS
+)"
+  local -a consumers=(sdk)
+  write_sdk_consumer "$pack_dir/sdk" "$pack_dir/nupkg" "$version" "$codec_check
+using var client = new TerraScale.Sdk.TerraScaleClient(new Uri(\"http://127.0.0.1:9\"));
+return client is null ? 2 : 0;
+
+[TerraScale.Sdk.TerraScaleCollection(\"verify_items\")]
+public sealed record VerifyItem(string Name);" TerraScale.Sdk
+  if [[ -f "$pack_dir/nupkg/TerraScale.Sdk.Core.$version.nupkg" ]]; then
+    local -a portable_packages=(TerraScale.Sdk.Core)
+    local uikit_check=""
+    if [[ -f "$pack_dir/nupkg/TerraScale.Apps.UIKit.$version.nupkg" ]]; then
+      portable_packages+=(TerraScale.Apps.UIKit)
+      uikit_check="if (typeof(TerraScale.Apps.UIKit.Draft<VerifyItem>).Name.Length == 0) { return 3; }"
+    fi
+    consumers+=(portable)
+    write_sdk_consumer "$pack_dir/portable" "$pack_dir/nupkg" "$version" "$codec_check
+$uikit_check
+return 0;
+
+[TerraScale.Sdk.TerraScaleCollection(\"verify_items\")]
+public sealed record VerifyItem(string Name);" "${portable_packages[@]}"
+  fi
+  local consumer
+  for consumer in "${consumers[@]}"; do
+    step "sdk/dotnet $consumer package consumer"
+    dotnet build "$pack_dir/$consumer/Consumer.csproj" -c Release -warnaserror -o "$pack_dir/$consumer/out"
+    dotnet "$pack_dir/$consumer/out/Consumer.dll"
+  done
+  if [[ -f "$pack_dir/nupkg/TerraScale.Sdk.Core.$version.nupkg" ]]; then
+    test -s "$pack_dir/sdk/out/TerraScale.Sdk.Core.dll"
+    test -s "$pack_dir/portable/out/TerraScale.Sdk.Core.dll"
+    if [[ -e "$pack_dir/portable/out/TerraScale.Sdk.dll" ]]; then
+      echo "verify: TerraScale.Sdk.Core must not pull in TerraScale.Sdk" >&2
+      exit 1
+    fi
   fi
   echo "ok"
 )

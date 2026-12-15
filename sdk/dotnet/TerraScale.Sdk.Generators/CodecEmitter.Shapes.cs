@@ -54,6 +54,34 @@ internal sealed partial class CodecEmitter
                     writer.WriteStringValue(buffer);
                 }
 
+                internal static global::System.DateTimeOffset ReadDateTimeOffset(ref global::System.Text.Json.Utf8JsonReader reader) =>
+        #if NETWASM
+                    global::TerraScale.Sdk.TerraScaleJsonTime.ReadDateTimeOffset(ref reader);
+        #else
+                    reader.GetDateTimeOffset();
+        #endif
+
+                internal static global::System.DateTime ReadDateTime(ref global::System.Text.Json.Utf8JsonReader reader) =>
+        #if NETWASM
+                    global::TerraScale.Sdk.TerraScaleJsonTime.ReadDateTime(ref reader);
+        #else
+                    reader.GetDateTime();
+        #endif
+
+                internal static void WriteDateTime(global::System.Text.Json.Utf8JsonWriter writer, global::System.DateTime value) =>
+        #if NETWASM
+                    global::TerraScale.Sdk.TerraScaleJsonTime.WriteDateTime(writer, value);
+        #else
+                    writer.WriteStringValue(value);
+        #endif
+
+                internal static void WriteDateTimeOffset(global::System.Text.Json.Utf8JsonWriter writer, global::System.DateTimeOffset value) =>
+        #if NETWASM
+                    global::TerraScale.Sdk.TerraScaleJsonTime.WriteDateTimeOffset(writer, value);
+        #else
+                    writer.WriteStringValue(value);
+        #endif
+
                 internal static global::System.DateOnly ReadDateOnly(ref global::System.Text.Json.Utf8JsonReader reader)
                 {
                     global::System.Span<char> buffer = stackalloc char[64];
@@ -212,8 +240,8 @@ internal sealed partial class CodecEmitter
         ShapeKind.Single => "reader.GetSingle()",
         ShapeKind.Double => "reader.GetDouble()",
         ShapeKind.Decimal => "reader.GetDecimal()",
-        ShapeKind.DateTime => "reader.GetDateTime()",
-        ShapeKind.DateTimeOffset => "reader.GetDateTimeOffset()",
+        ShapeKind.DateTime => Shapes + ".ReadDateTime(ref reader)",
+        ShapeKind.DateTimeOffset => Shapes + ".ReadDateTimeOffset(ref reader)",
         ShapeKind.Guid => "reader.GetGuid()",
         ShapeKind.Char => Shapes + ".ReadChar(ref reader)",
         ShapeKind.DateOnly => Shapes + ".ReadDateOnly(ref reader)",
@@ -236,7 +264,9 @@ internal sealed partial class CodecEmitter
         ShapeKind.Byte or ShapeKind.SByte or ShapeKind.Int16 or ShapeKind.UInt16 => "writer.WriteNumberValue((int)" + value + ");",
         ShapeKind.Int32 or ShapeKind.UInt32 or ShapeKind.Int64 or ShapeKind.UInt64 or ShapeKind.Single or ShapeKind.Double or ShapeKind.Decimal =>
             "writer.WriteNumberValue(" + value + ");",
-        ShapeKind.DateTime or ShapeKind.DateTimeOffset or ShapeKind.Guid => "writer.WriteStringValue(" + value + ");",
+        ShapeKind.Guid => "writer.WriteStringValue(" + value + ");",
+        ShapeKind.DateTime => Shapes + ".WriteDateTime(writer, " + value + ");",
+        ShapeKind.DateTimeOffset => Shapes + ".WriteDateTimeOffset(writer, " + value + ");",
         ShapeKind.Char => Shapes + ".WriteChar(writer, " + value + ");",
         ShapeKind.DateOnly => Shapes + ".WriteDateOnly(writer, " + value + ");",
         ShapeKind.TimeOnly => Shapes + ".WriteTimeOnly(writer, " + value + ");",

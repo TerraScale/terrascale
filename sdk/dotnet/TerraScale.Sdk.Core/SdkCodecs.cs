@@ -39,7 +39,7 @@ public abstract class TerraScaleDocumentCodec<T> : JsonConverter<T>, ITerraScale
 
     public virtual string? CollectionName => null;
 
-    public JsonTypeInfo<T> TypeInfo => _typeInfo ??= JsonMetadataServices.CreateValueInfo<T>(SdkJson.Options, this);
+    public JsonTypeInfo<T> TypeInfo => _typeInfo ??= JsonMetadataServices.CreateValueInfo<T>(TerraScaleCoreJson.CodecOptions, this);
 
     public abstract T? Read(ref Utf8JsonReader reader);
 
@@ -109,7 +109,7 @@ public static class TerraScaleCodecRegistry
         {
             return generated;
         }
-        if (SdkJson.Options.TryGetTypeInfo(typeof(T), out var fromWire) && fromWire is JsonTypeInfo<T> typedWire)
+        if (TerraScaleCoreJson.Fallback.TryGetTypeInfo(typeof(T), out var fromWire) && fromWire is JsonTypeInfo<T> typedWire)
         {
             return typedWire;
         }
@@ -127,14 +127,14 @@ public static class TerraScaleCodecRegistry
             var info = Slot<T>.TypeInfo ??= codec.TypeInfo;
             return (info, codec);
         }
-        if (SdkJson.Options.TryGetTypeInfo(typeof(T), out var fromWire) && fromWire is JsonTypeInfo<T> typedWire)
+        if (TerraScaleCoreJson.Fallback.TryGetTypeInfo(typeof(T), out var fromWire) && fromWire is JsonTypeInfo<T> typedWire)
         {
             return (typedWire, null);
         }
         throw MissingCodecException<T>();
     }
 
-    private static NotSupportedException MissingCodecException<T>() =>
+    internal static NotSupportedException MissingCodecException<T>() =>
         new(
             $"No TerraScale JSON codec or JsonTypeInfo is registered for '{typeof(T).FullName}'. "
             + "Add [TerraScaleDocument] or [TerraScaleCollection(\"name\")] to the type, pass JsonTypeInfo<T> explicitly, "

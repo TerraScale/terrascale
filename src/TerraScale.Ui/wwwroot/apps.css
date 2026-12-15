@@ -930,3 +930,57 @@ textarea.ts-input {
     appearance: auto;
   }
 }
+
+.ts-release {
+  position: sticky;
+  top: 0;
+  z-index: 150;
+  border-block-end: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
+  background: color-mix(in srgb, var(--warning) 9%, var(--paper));
+  color: var(--ink);
+}
+
+.ts-release[hidden] {
+  display: none;
+}
+
+.ts-release-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  inline-size: min(67.5rem, 100% - 2 * var(--gutter));
+  margin-inline: auto;
+  padding-block: 0.75rem;
+}
+
+.ts-release-icon {
+  display: inline-flex;
+  color: var(--warning);
+}
+
+.ts-release-copy {
+  flex: 1 1 20rem;
+  display: grid;
+  gap: 0.125rem;
+  font-size: 0.9375rem;
+}
+
+.ts-release-copy strong {
+  font-weight: 600;
+}
+
+.ts-release-copy span {
+  color: var(--ink-body);
+}
+
+.ts-release[data-state="rejected"] .ts-release-updated,
+.ts-release:not([data-state="rejected"]) .ts-release-rejected {
+  display: none;
+}
+
+@media (max-width: 40rem) {
+  .ts-release-inner > .ts-button {
+    flex-grow: 1;
+  }
+}

@@ -9,9 +9,10 @@ internal static class AppBuild
     private static readonly string[] BuildEnvironment =
     [
         "PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "DOTNET_ROOT", "DOTNET_CLI_HOME", "NUGET_PACKAGES",
+        "DOTNET_PROCESSOR_COUNT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64",
     ];
 
-    public static async ValueTask<AppBytesResult> PublishAsync(string directory, CancellationToken ct)
+    public static async ValueTask<AppBuildResult> PublishAsync(string directory, bool rebuild, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         try
@@ -21,6 +22,19 @@ internal static class AppBuild
             if (projects.Length != 1)
             {
                 return HostingError.Invalid("The app directory must contain exactly one .csproj file.");
+            }
+
+            var toolchain = await ToolchainAsync(root, ct);
+            if (toolchain is null)
+            {
+                return HostingError.Invalid("Could not run dotnet --version. Check that the .NET SDK in global.json is installed and on PATH.");
+            }
+
+            var sources = await AppSources.FingerprintAsync(root, ct);
+            var cache = BuildStore.CacheDirectory(root);
+            if (!rebuild && await BuildStore.ReadAsync(cache, ct) is StampedComponent { Stamp: var cached } hit && cached.Matches(toolchain, sources))
+            {
+                return new AppBuildOutput(hit.Component, cached, Cached: true);
             }
 
             var output = Directory.CreateDirectory(Path.Combine(root, "obj", "terrascale", Path.GetRandomFileName()));
@@ -39,11 +53,36 @@ internal static class AppBuild
                     return HostingError.Invalid("Expected dotnet publish to produce one .wasm component.");
                 }
 
-                return await ReadAsync(components[0].FullName, ct);
+                return BrowserAssets.Attach(root, await ReadAsync(components[0].FullName, ct)) switch
+                {
+                    byte[] bytes => await StampAsync(bytes),
+                    HostingError error => error,
+                };
             }
             finally
             {
                 output.Delete(recursive: true);
+            }
+
+            async Task<AppBuildResult> StampAsync(byte[] bytes)
+            {
+                if (await AppSources.FingerprintAsync(root, ct) != sources)
+                {
+                    return new AppBuildOutput(bytes, null, Cached: false);
+                }
+
+                var stamp = new BuildStamp(BuildStamp.CurrentFormat, CliInfo.Version, CliInfo.Sdk, toolchain, sources,
+                    AppBundles.Digest(bytes), bytes.LongLength, TimeProvider.System.GetUtcNow());
+                try
+                {
+                    await BuildStore.WriteAsync(cache, bytes, stamp, ct);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine($"Could not cache the build. {error.Message}");
+                }
+
+                return new AppBuildOutput(bytes, stamp, Cached: false);
             }
         }
         catch (Win32Exception)
@@ -57,7 +96,19 @@ internal static class AppBuild
         }
     }
 
-    internal static string PreviewPath(string directory) => Path.Combine(directory, "bin", "preview", "app.wasm");
+    private static async Task<string?> ToolchainAsync(string root, CancellationToken ct)
+    {
+        var start = Command(root);
+        start.ArgumentList.Add("--version");
+        using var process = new Process { StartInfo = start };
+        process.Start();
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+        var version = (await stdout).Trim();
+        await stderr;
+        return process.ExitCode == 0 && version.Length is > 0 and < 64 ? version : null;
+    }
 
     internal static async Task SaveAsync(string file, byte[] bytes, CancellationToken ct)
     {
@@ -107,17 +158,24 @@ internal static class AppBuild
 
     private static ProcessStartInfo PublishCommand(string root, string project, string output)
     {
+        var start = Command(root);
+        foreach (var argument in (string[])["publish", project, "--configuration", "Release", "--output", output,
+            "--nologo", "--verbosity", "quiet", "--disable-build-servers"])
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        return start;
+    }
+
+    private static ProcessStartInfo Command(string root)
+    {
         var start = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = root,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            ArgumentList =
-            {
-                "publish", project, "--configuration", "Release", "--output", output,
-                "--nologo", "--verbosity", "quiet", "--disable-build-servers",
-            },
         };
         start.Environment.Clear();
         foreach (var name in BuildEnvironment)
@@ -130,6 +188,7 @@ internal static class AppBuild
 
         start.Environment["DOTNET_NOLOGO"] = "1";
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        start.Environment["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1";
         return start;
     }
 

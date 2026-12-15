@@ -62,6 +62,10 @@ public sealed partial class AppService(
         {
             return HostingError.Invalid("Supply a Wasm component up to 4 MiB, within 1 MiB raw or gzip encoded.");
         }
+        if (AppAssets.Read(component) is null)
+        {
+            return HostingError.Invalid("The component or its bundled browser assets are malformed.");
+        }
         if (request.ReadOnly && request.Database is null)
         {
             return HostingError.Invalid("Read-only access requires a project database.");

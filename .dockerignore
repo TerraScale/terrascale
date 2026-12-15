@@ -14,3 +14,4 @@ benchmarks/
 sdk/ts/
 sdk/go/
 sdk/rust/
+sdk/ui/
