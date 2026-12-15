@@ -243,6 +243,7 @@ public sealed partial class QueueJetStreamBroker
         }
         catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
         {
+            InvalidateBrokerOnNotFound(channel, ex);
             LogBrokerWarning(_logger, "outbox_publish", ex.GetType().Name);
             return (acks, BrokerUnavailable());
         }
@@ -269,6 +270,7 @@ public sealed partial class QueueJetStreamBroker
         }
         catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
         {
+            InvalidateBrokerOnNotFound(channel, ex);
             LogBrokerWarning(_logger, "outbox_publish_item", ex.GetType().Name);
             return null;
         }
