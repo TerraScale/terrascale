@@ -192,7 +192,7 @@ public sealed class WorkspaceTabRenderer(
 
             case AppsTabModel.Tab:
                 {
-                    var model = await AppsViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, cancellationToken);
+                    var model = await AppsViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, options.HostingEnabled, cancellationToken);
                     var html = await razor.RenderAsync<AppsTab>(
                         DashboardResponses.Parameters((nameof(AppsTab.Model), model)),
                         cancellationToken);

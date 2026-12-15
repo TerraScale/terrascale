@@ -223,7 +223,12 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            await using var tx = conn.BeginTransaction();
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+            {
+                return refused;
+            }
+
+            await using var tx = opened;
             var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
             var written = epoch switch
             {
