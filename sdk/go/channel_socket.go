@@ -2,7 +2,10 @@ package terrascale
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,23 +40,23 @@ type ChannelSocket struct {
 	cancel   context.CancelFunc
 	opts     ChannelSocketOptions
 	mu       sync.Mutex
-	conn     *wsConn
+	conn     atomic.Pointer[wsConn]
 	channels map[string]*Channel
 	status   atomic.Value
-	lastRead atomic.Int64
 	err      error
 	done     chan struct{}
 }
 
 type Channel struct {
-	s       *ChannelSocket
-	name    string
-	events  chan ChannelEvent
-	joined  chan error
-	waiting bool
-	tracked json.RawMessage
-	members []PresenceMember
-	left    bool
+	s               *ChannelSocket
+	name            string
+	broadcastPrefix []byte
+	events          chan ChannelEvent
+	joined          chan error
+	waiting         bool
+	tracked         json.RawMessage
+	members         []PresenceMember
+	left            bool
 }
 
 func (db *Database) ConnectChannels(ctx context.Context, opts *ChannelSocketOptions) (*ChannelSocket, error) {
@@ -86,8 +89,7 @@ func (db *Database) ConnectChannels(ctx context.Context, opts *ChannelSocketOpti
 		close(s.done)
 		return nil, err
 	}
-	s.conn = conn
-	s.lastRead.Store(time.Now().UnixNano())
+	s.conn.Store(conn)
 	s.setStatus(ChannelSocketOpen, nil)
 	go s.run(conn)
 	return s, nil
@@ -110,10 +112,7 @@ func (s *ChannelSocket) Err() error {
 
 func (s *ChannelSocket) Close() error {
 	s.cancel()
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-	if conn != nil {
+	if conn := s.conn.Load(); conn != nil {
 		conn.close()
 	}
 	<-s.done
@@ -137,6 +136,9 @@ func (s *ChannelSocket) Join(ctx context.Context, name string) (*Channel, error)
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, contextError(ctx, err)
+	}
 	s.mu.Lock()
 	if s.Status() == ChannelSocketClosed {
 		s.mu.Unlock()
@@ -146,9 +148,16 @@ func (s *ChannelSocket) Join(ctx context.Context, name string) (*Channel, error)
 		s.mu.Unlock()
 		return nil, NewSdkError(KindInvalid, CodeConflict, "Channel "+name+" is already joined on this socket.", 0, nil)
 	}
-	ch := &Channel{s: s, name: name, events: make(chan ChannelEvent, s.opts.Buffer), joined: make(chan error, 1), waiting: true}
+	ch := &Channel{
+		s:               s,
+		name:            name,
+		broadcastPrefix: channelBroadcastPrefix(name),
+		events:          make(chan ChannelEvent, s.opts.Buffer),
+		joined:          make(chan error, 1),
+		waiting:         true,
+	}
 	s.channels[name] = ch
-	conn := s.conn
+	conn := s.conn.Load()
 	s.mu.Unlock()
 	if conn != nil {
 		_ = s.send(conn, channelFrame{Op: "subscribe", Channel: name})
@@ -188,30 +197,111 @@ func (s *ChannelSocket) forget(ch *Channel) {
 	}
 }
 
-func (s *ChannelSocket) write(frame channelFrame) error {
-	s.mu.Lock()
-	conn := s.conn
-	closed := s.Status() == ChannelSocketClosed
-	s.mu.Unlock()
-	if closed {
+func (s *ChannelSocket) activeConn() (*wsConn, error) {
+	if s.Status() == ChannelSocketClosed {
+		return nil, s.closedError()
+	}
+	conn := s.conn.Load()
+	if conn == nil {
+		if s.Status() == ChannelSocketClosed {
+			return nil, s.closedError()
+		}
+		return nil, NewSdkError(KindNetwork, CodeNetworkError, "The channel socket is reconnecting.", 0, nil)
+	}
+	return conn, nil
+}
+
+func (s *ChannelSocket) writeError(ctx context.Context, err error) error {
+	if sdkErr, ok := AsSdkError(err); ok {
+		return sdkErr
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return contextError(ctx, ctx.Err())
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return timeoutError("Channel write timed out.", err)
+	}
+	if errors.Is(err, errWSClosed) && s.Status() == ChannelSocketClosed {
 		return s.closedError()
 	}
-	if conn == nil {
-		return NewSdkError(KindNetwork, CodeNetworkError, "The channel socket is reconnecting.", 0, nil)
+	return networkError(err)
+}
+
+func (s *ChannelSocket) write(frame channelFrame) error {
+	conn, err := s.activeConn()
+	if err != nil {
+		return err
 	}
 	return s.send(conn, frame)
 }
 
 func (s *ChannelSocket) send(conn *wsConn, frame channelFrame) error {
-	data, err := marshalJSON(frame)
-	if err != nil {
-		return invalidDocumentError("Channel message could not be encoded as JSON: " + err.Error())
+	payloadBuf := getBuffer()
+	defer putBuffer(payloadBuf)
+	if err := encodeChannelFrame(payloadBuf, frame); err != nil {
+		return err
 	}
-	if len(data) > MaxChannelFrameBytes {
+	if payloadBuf.Len() > MaxChannelFrameBytes {
 		return validationError("Channel messages must be at most 64 KiB.")
 	}
-	if err := conn.writeFrame(wsOpText, data); err != nil {
-		return networkError(err)
+	if err := conn.writeFrame(wsOpText, payloadBuf.Bytes()); err != nil {
+		return s.writeError(nil, err)
+	}
+	return nil
+}
+
+func (s *ChannelSocket) sendFrames(conn *wsConn, frames []channelFrame) error {
+	if len(frames) == 0 {
+		return nil
+	}
+	payloadBuf := getBuffer()
+	defer putBuffer(payloadBuf)
+	wireBuf := getBuffer()
+	defer putBuffer(wireBuf)
+	wireBuf.Grow(min(len(frames)*96, channelWriteCoalesceBytes))
+	wire := wireBuf.AvailableBuffer()
+	var stackEnds [8]int
+	ends := stackEnds[:0]
+	chunkStart := 0
+	var masks [wsMaskPoolBytes]byte
+	maskPos := len(masks)
+	maskEnd := len(masks)
+	for i := range frames {
+		if err := encodeChannelFrame(payloadBuf, frames[i]); err != nil {
+			return err
+		}
+		payload := payloadBuf.Bytes()
+		if len(payload) > MaxChannelFrameBytes {
+			return validationError("Channel messages must be at most 64 KiB.")
+		}
+		if maskPos+4 > maskEnd {
+			n := min((len(frames)-i)*4, len(masks))
+			if _, err := rand.Read(masks[:n]); err != nil {
+				return invalidRequestError("Failed to generate a WebSocket mask: "+err.Error(), err)
+			}
+			maskPos = 0
+			maskEnd = n
+		}
+		var mask [4]byte
+		copy(mask[:], masks[maskPos:maskPos+4])
+		maskPos += 4
+		wireLen := wsHeaderLen(len(payload)) + len(payload)
+		if len(wire) > chunkStart && (len(wire)-chunkStart)+wireLen > channelWriteCoalesceBytes {
+			ends = append(ends, len(wire))
+			chunkStart = len(wire)
+		}
+		wire = appendWSFrame(wire, wsOpText, payload, mask)
+	}
+	if len(wire) > chunkStart {
+		ends = append(ends, len(wire))
+	}
+	start := 0
+	for _, end := range ends {
+		if err := conn.writeRawContext(s.ctx, wire[start:end]); err != nil {
+			return s.writeError(s.ctx, err)
+		}
+		start = end
 	}
 	return nil
 }
@@ -222,7 +312,7 @@ func (s *ChannelSocket) run(conn *wsConn) {
 	for {
 		err := s.serve(conn)
 		s.mu.Lock()
-		s.conn = nil
+		s.conn.Store(nil)
 		s.mu.Unlock()
 		conn.close()
 		if s.ctx.Err() != nil {
@@ -243,6 +333,11 @@ func (s *ChannelSocket) run(conn *wsConn) {
 			}
 			next, dialErr := dialWebSocket(s.ctx, s.t, s.path)
 			if dialErr == nil {
+				if s.ctx.Err() != nil {
+					next.abort()
+					s.finish(nil)
+					return
+				}
 				conn = next
 				break
 			}
@@ -257,9 +352,8 @@ func (s *ChannelSocket) run(conn *wsConn) {
 			s.setStatus(ChannelSocketConnecting, dialErr)
 		}
 		attempt = 0
-		s.lastRead.Store(time.Now().UnixNano())
 		s.mu.Lock()
-		s.conn = conn
+		s.conn.Store(conn)
 		frames := make([]channelFrame, 0, len(s.channels)*2)
 		for name, ch := range s.channels {
 			frames = append(frames, channelFrame{Op: "subscribe", Channel: name})
@@ -269,15 +363,14 @@ func (s *ChannelSocket) run(conn *wsConn) {
 		}
 		s.mu.Unlock()
 		s.setStatus(ChannelSocketOpen, nil)
-		for _, frame := range frames {
-			_ = s.send(conn, frame)
-		}
+		_ = s.sendFrames(conn, frames)
 	}
 }
 
 func (s *ChannelSocket) finish(err error) {
 	s.mu.Lock()
 	s.err = err
+	s.conn.Store(nil)
 	for name, ch := range s.channels {
 		delete(s.channels, name)
 		if ch.waiting {
@@ -305,14 +398,15 @@ func (s *ChannelSocket) serve(conn *wsConn) error {
 	stop := make(chan struct{})
 	defer close(stop)
 	go s.keepAlive(conn, stop)
+	var cache channelEventCache
 	for {
 		data, err := conn.readMessage()
 		if err != nil {
 			return err
 		}
-		s.lastRead.Store(time.Now().UnixNano())
-		var event ChannelEvent
-		if json.Unmarshal(data, &event) != nil {
+		event, ok := unmarshalChannelEvent(data, &cache)
+		conn.maybeShrinkReadBuf()
+		if !ok {
 			continue
 		}
 		s.dispatch(event)
@@ -330,13 +424,13 @@ func (s *ChannelSocket) keepAlive(conn *wsConn, stop chan struct{}) {
 			conn.close()
 			return
 		case <-ticker.C:
-			idle := time.Since(time.Unix(0, s.lastRead.Load()))
+			idle := time.Since(time.Unix(0, conn.lastRead.Load()))
 			if idle > 2*s.opts.PingInterval {
-				conn.close()
+				conn.abort()
 				return
 			}
 			if conn.writeFrame(wsOpPing, nil) != nil {
-				conn.close()
+				conn.abort()
 				return
 			}
 		}
@@ -401,11 +495,93 @@ func (c *Channel) Broadcast(event string, data any) error {
 	if event == "" {
 		return validationError("Broadcast requires an event name.")
 	}
-	raw, err := marshalJSON(data)
-	if err != nil {
-		return invalidDocumentError("Broadcast data could not be encoded as JSON: " + err.Error())
+	payloadBuf := getBuffer()
+	defer putBuffer(payloadBuf)
+	if err := encodeBroadcastPayload(payloadBuf, nil, c.broadcastPrefix, event, data); err != nil {
+		return err
 	}
-	return c.s.write(channelFrame{Op: "broadcast", Channel: c.name, Event: event, Data: raw})
+	if payloadBuf.Len() > MaxChannelFrameBytes {
+		return validationError("Channel messages must be at most 64 KiB.")
+	}
+	conn, err := c.s.activeConn()
+	if err != nil {
+		return err
+	}
+	if err := conn.writeFrame(wsOpText, payloadBuf.Bytes()); err != nil {
+		return c.s.writeError(nil, err)
+	}
+	return nil
+}
+
+func (c *Channel) BroadcastBatch(ctx context.Context, messages []ChannelBroadcast) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return contextError(ctx, err)
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	for i := range messages {
+		if messages[i].Event == "" {
+			return validationError("Broadcast requires an event name.")
+		}
+	}
+	conn, err := c.s.activeConn()
+	if err != nil {
+		return err
+	}
+	payloadBuf := getBuffer()
+	defer putBuffer(payloadBuf)
+	var enc *json.Encoder
+	wireBuf := getBuffer()
+	defer putBuffer(wireBuf)
+	wireBuf.Grow(min(len(messages)*128, channelWriteCoalesceBytes))
+	wire := wireBuf.AvailableBuffer()
+	var stackEnds [8]int
+	ends := stackEnds[:0]
+	chunkStart := 0
+	var masks [wsMaskPoolBytes]byte
+	maskPos := len(masks)
+	maskEnd := len(masks)
+	for i := range messages {
+		if err := encodeBroadcastPayload(payloadBuf, &enc, c.broadcastPrefix, messages[i].Event, messages[i].Data); err != nil {
+			return err
+		}
+		payload := payloadBuf.Bytes()
+		if len(payload) > MaxChannelFrameBytes {
+			return validationError("Channel messages must be at most 64 KiB.")
+		}
+		if maskPos+4 > maskEnd {
+			n := min((len(messages)-i)*4, len(masks))
+			if _, err := rand.Read(masks[:n]); err != nil {
+				return invalidRequestError("Failed to generate a WebSocket mask: "+err.Error(), err)
+			}
+			maskPos = 0
+			maskEnd = n
+		}
+		var mask [4]byte
+		copy(mask[:], masks[maskPos:maskPos+4])
+		maskPos += 4
+		wireLen := wsHeaderLen(len(payload)) + len(payload)
+		if len(wire) > chunkStart && (len(wire)-chunkStart)+wireLen > channelWriteCoalesceBytes {
+			ends = append(ends, len(wire))
+			chunkStart = len(wire)
+		}
+		wire = appendWSFrame(wire, wsOpText, payload, mask)
+	}
+	if len(wire) > chunkStart {
+		ends = append(ends, len(wire))
+	}
+	start := 0
+	for _, end := range ends {
+		if err := conn.writeRawContext(ctx, wire[start:end]); err != nil {
+			return c.s.writeError(ctx, err)
+		}
+		start = end
+	}
+	return nil
 }
 
 func (c *Channel) Track(data any) error {
@@ -413,13 +589,25 @@ func (c *Channel) Track(data any) error {
 	if err != nil {
 		return invalidDocumentError("Presence data could not be encoded as JSON: " + err.Error())
 	}
-	if len(raw) > MaxChannelFrameBytes {
+	payloadBuf := getBuffer()
+	defer putBuffer(payloadBuf)
+	if err := encodeChannelFrame(payloadBuf, channelFrame{Op: "track", Channel: c.name, Data: raw}); err != nil {
+		return err
+	}
+	if payloadBuf.Len() > MaxChannelFrameBytes {
 		return validationError("Channel messages must be at most 64 KiB.")
 	}
 	c.s.mu.Lock()
 	c.tracked = raw
 	c.s.mu.Unlock()
-	return c.s.write(channelFrame{Op: "track", Channel: c.name, Data: raw})
+	conn, err := c.s.activeConn()
+	if err != nil {
+		return err
+	}
+	if err := conn.writeFrame(wsOpText, payloadBuf.Bytes()); err != nil {
+		return c.s.writeError(nil, err)
+	}
+	return nil
 }
 
 func (c *Channel) Untrack() error {

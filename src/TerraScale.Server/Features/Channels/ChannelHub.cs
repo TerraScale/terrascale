@@ -44,7 +44,7 @@ internal sealed class ChannelTopic(ChannelScope scope, string name, string subje
 
     public long IdleSince { get; set; }
 
-    public INatsSub<byte[]>? Relay { get; set; }
+    public IAsyncDisposable? Relay { get; set; }
 
     public bool RelayStarting { get; set; }
 
@@ -56,19 +56,25 @@ internal sealed class ChannelTopic(ChannelScope scope, string name, string subje
 public sealed partial class ChannelHub : BackgroundService
 {
     private const string TopicSeparator = "\u001e";
+    private const int RelayBufferSize = 262_144;
 
     private readonly ChannelsConfig _config;
     private readonly TimeProvider _time;
     private readonly ILogger<ChannelHub> _logger;
     private readonly INatsConnection? _nats;
+    private readonly INatsConnection? _relayNats;
+    private readonly NatsConnection? _ownedNats;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, ChannelTopic> _topics = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _scopeCounts = new(StringComparer.Ordinal);
     private readonly Channel<RelayOutbound> _relay;
     private readonly CancellationTokenSource _stopping = new();
     private readonly byte[] _nodeIdUtf8;
+    private readonly byte[] _relaySelfPrefix;
     private readonly byte[] _relayBroadcastPrefix;
+    private readonly long _burstWindowTicks;
     private int _connections;
+    private int _relayPending;
     private long _relayDropped;
 
     public ChannelHub(ChannelsConfig config, TimeProvider time, ILogger<ChannelHub> logger, INatsConnection? nats = null)
@@ -80,8 +86,27 @@ public sealed partial class ChannelHub : BackgroundService
         _time = time;
         _logger = logger;
         _nats = nats;
+        if (nats is NatsConnection nc && (nc.Opts.Echo || nc.Opts.WriterBufferSize < RelayBufferSize || nc.Opts.ReaderBufferSize < RelayBufferSize))
+        {
+            var relayName = string.IsNullOrEmpty(nc.Opts.Name) ? "terrascale-channels" : string.Concat(nc.Opts.Name, "-channels");
+            _ownedNats = new NatsConnection(nc.Opts with
+            {
+                Echo = false,
+                WriterBufferSize = Math.Max(nc.Opts.WriterBufferSize, RelayBufferSize),
+                ReaderBufferSize = Math.Max(nc.Opts.ReaderBufferSize, RelayBufferSize),
+                Name = relayName,
+            });
+            _relayNats = _ownedNats;
+        }
+        else
+        {
+            _relayNats = nats;
+        }
+
         _nodeIdUtf8 = Encoding.UTF8.GetBytes(NodeId);
+        _relaySelfPrefix = Encoding.UTF8.GetBytes($"{{\"node\":\"{NodeId}\"");
         _relayBroadcastPrefix = Encoding.UTF8.GetBytes($"{{\"node\":\"{NodeId}\",\"kind\":\"broadcast\",\"event\":\"");
+        _burstWindowTicks = Math.Max(1L, time.TimestampFrequency / 20_000);
         _relay = Channel.CreateBounded<RelayOutbound>(new BoundedChannelOptions(config.RelayQueueMessages)
         {
             SingleReader = true,
@@ -177,7 +202,7 @@ public sealed partial class ChannelHub : BackgroundService
 
     internal void Unsubscribe(ChannelConnection connection, string name)
     {
-        INatsSub<byte[]>? stopped = null;
+        IAsyncDisposable? stopped = null;
         ChannelConnection[] targets = [];
         OutboundFrame? presence = null;
         string? subject = null;
@@ -221,26 +246,29 @@ public sealed partial class ChannelHub : BackgroundService
         ref byte[]? slab,
         ref int slabOffset,
         List<ChannelConnection>? wakeList,
-        ReadOnlySpan<byte> eventUtf8,
-        bool eventSafeAscii,
-        string? eventString,
-        ReadOnlySpan<byte> rawData,
-        bool hasData)
+        byte[]? sourceBuffer,
+        int payloadOffset,
+        in ParsedFrame parsed,
+        out ValueTask relayWrite)
     {
         topic.IncrementPublished();
         var targets = topic.Subscribers;
         var hitHighWater = false;
         if (targets.Length > 1 || (targets.Length == 1 && !ReferenceEquals(targets[0], sender)))
         {
-            var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, eventUtf8, eventSafeAscii, eventString, rawData, hasData);
+            var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, parsed.EventUtf8, parsed.EventSafeAscii, parsed.EventString, parsed.DataUtf8, parsed.HasData);
             hitHighWater = wakeList is not null
                 ? FanoutDeferred(targets, in frame, sender, wakeList)
                 : Fanout(targets, in frame, sender);
         }
 
-        if (_nats is not null)
+        if (_relayNats is not null)
         {
-            PublishRaw(topic.Subject, ChannelFrameCodec.EncodeRelayBroadcast(_relayBroadcastPrefix, eventUtf8, eventSafeAscii, eventString, rawData, hasData, sender.IdUtf8));
+            relayWrite = PublishBroadcastRelay(topic.Subject, sourceBuffer, payloadOffset, in parsed);
+        }
+        else
+        {
+            relayWrite = ValueTask.CompletedTask;
         }
 
         return hitHighWater;
@@ -273,9 +301,9 @@ public sealed partial class ChannelHub : BackgroundService
             Fanout(targets, in frame, sender);
         }
 
-        if (_nats is not null)
+        if (_relayNats is not null)
         {
-            PublishRaw(subject ?? scope.Subject(_config.SubjectPrefix, name), ChannelFrameCodec.EncodeRelayBroadcast(_relayBroadcastPrefix, default, false, eventName, rawData, hasData, sender?.IdUtf8));
+            PublishRaw(subject ?? scope.Subject(_config.SubjectPrefix, name), ChannelFrameCodec.EncodeRelayBroadcast(_relayBroadcastPrefix, default, false, eventName, rawData, hasData));
         }
 
         return true;
@@ -342,7 +370,12 @@ public sealed partial class ChannelHub : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var linked = stoppingToken.Register(static state => ((CancellationTokenSource)state!).Cancel(), _stopping);
-        var pump = _nats is null ? Task.CompletedTask : PumpRelayAsync(_nats, stoppingToken);
+        if (_ownedNats is { } owned)
+        {
+            _ = ConnectOwnedRelayAsync(owned, stoppingToken);
+        }
+
+        var pump = _relayNats is null ? Task.CompletedTask : PumpRelayAsync(_relayNats, stoppingToken);
         using var timer = new PeriodicTimer(_config.PresenceRefresh, _time);
         try
         {
@@ -369,7 +402,7 @@ public sealed partial class ChannelHub : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await _stopping.CancelAsync().ConfigureAwait(false);
-        List<INatsSub<byte[]>> relays = [];
+        List<IAsyncDisposable> relays = [];
         lock (_lock)
         {
             foreach (var topic in _topics.Values)
@@ -387,11 +420,27 @@ public sealed partial class ChannelHub : BackgroundService
         }
 
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        if (_ownedNats is { } owned)
+        {
+            try
+            {
+                await owned.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogRelayFailed(_logger, "dispose", ex);
+            }
+        }
     }
 
     public override void Dispose()
     {
         _stopping.Dispose();
+        if (_ownedNats is { } owned)
+        {
+            _ = DisposeRelayAsync(owned);
+        }
+
         base.Dispose();
     }
 

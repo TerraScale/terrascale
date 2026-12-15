@@ -215,4 +215,21 @@ public static class MessagingSnippets
         return db.Broadcast(ctx, "orders", "queued", job)
         """;
 
+    public const string GoBroadcastBatch = """
+        func notify(ctx context.Context, db *terrascale.Database) error {
+            socket, err := db.ConnectChannels(ctx, nil)
+            if err != nil {
+                return err
+            }
+            defer socket.Close()
+            orders, err := socket.Join(ctx, "orders")
+            if err != nil {
+                return err
+            }
+            return orders.BroadcastBatch(ctx, []terrascale.ChannelBroadcast{
+                {Event: "queued", Data: map[string]string{"order": "o1"}},
+                {Event: "queued", Data: map[string]string{"order": "o2"}},
+            })
+        }
+        """;
 }

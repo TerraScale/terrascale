@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -8,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks.Sources;
 using Microsoft.Extensions.Primitives;
+using NATS.Client.Core;
 
 namespace TerraScale.Server.Features.Channels;
 
@@ -197,10 +199,11 @@ internal static class ChannelWebSocketWire
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void UnmaskInPlace(Span<byte> payload, uint maskKey, int offset = 0)
+    public static bool UnmaskInPlace(Span<byte> payload, uint maskKey, int offset = 0)
     {
         var len = payload.Length;
-        if (len == 0 || maskKey == 0) { return; }
+        if (len == 0) { return true; }
+        if (maskKey == 0) { return false; }
         var shift = offset & 3;
         if (shift != 0)
         {
@@ -211,20 +214,54 @@ internal static class ChannelWebSocketWire
 
         ref var start = ref MemoryMarshal.GetReference(payload);
         var i = 0;
+        uint nonAscii = 0;
         if (Vector256.IsHardwareAccelerated && len >= 32)
         {
             var mv = Vector256.Create(maskKey).AsByte();
-            for (var lim = len - 32; i <= lim; i += 32) { Vector256.StoreUnsafe(Vector256.LoadUnsafe(ref start, (nuint)i) ^ mv, ref start, (nuint)i); }
+            var acc = Vector256<byte>.Zero;
+            for (var lim = len - 32; i <= lim; i += 32)
+            {
+                var u = Vector256.LoadUnsafe(ref start, (nuint)i) ^ mv;
+                acc |= u;
+                Vector256.StoreUnsafe(u, ref start, (nuint)i);
+            }
+
+            nonAscii |= acc.ExtractMostSignificantBits();
         }
         else if (Vector128.IsHardwareAccelerated && len >= 16)
         {
             var mv = Vector128.Create(maskKey).AsByte();
-            for (var lim = len - 16; i <= lim; i += 16) { Vector128.StoreUnsafe(Vector128.LoadUnsafe(ref start, (nuint)i) ^ mv, ref start, (nuint)i); }
+            var acc = Vector128<byte>.Zero;
+            for (var lim = len - 16; i <= lim; i += 16)
+            {
+                var u = Vector128.LoadUnsafe(ref start, (nuint)i) ^ mv;
+                acc |= u;
+                Vector128.StoreUnsafe(u, ref start, (nuint)i);
+            }
+
+            nonAscii |= acc.ExtractMostSignificantBits();
         }
 
         var m64 = ((ulong)maskKey << 32) | maskKey;
-        for (var lim = len - 8; i <= lim; i += 8) { ref var s = ref Unsafe.Add(ref start, i); Unsafe.WriteUnaligned(ref s, Unsafe.ReadUnaligned<ulong>(ref s) ^ m64); }
-        for (var m = 0; i < len; i++, m++) { Unsafe.Add(ref start, i) ^= Unsafe.Add(ref Unsafe.As<uint, byte>(ref maskKey), m & 3); }
+        ulong acc64 = 0;
+        for (var lim = len - 8; i <= lim; i += 8)
+        {
+            ref var s = ref Unsafe.Add(ref start, i);
+            var u = Unsafe.ReadUnaligned<ulong>(ref s) ^ m64;
+            acc64 |= u;
+            Unsafe.WriteUnaligned(ref s, u);
+        }
+
+        if ((acc64 & 0x8080808080808080UL) != 0) { nonAscii |= 1; }
+        byte acc8 = 0;
+        for (var m = 0; i < len; i++, m++)
+        {
+            var u = (byte)(Unsafe.Add(ref start, i) ^ Unsafe.Add(ref Unsafe.As<uint, byte>(ref maskKey), m & 3));
+            acc8 |= u;
+            Unsafe.Add(ref start, i) = u;
+        }
+
+        return (nonAscii | (uint)(acc8 & 0x80)) == 0;
     }
 }
 
@@ -232,17 +269,153 @@ internal ref struct ParsedFrame
 {
     public ReadOnlySpan<byte> Slot1Utf8, Slot2Utf8, EventUtf8, DataUtf8;
     public string? Slot1String, Slot2String, EventString;
+    public int EventOffset, EventLength, DataOffset, DataLength;
     public bool HasSlot1, HasSlot2, HasEvent, EventSafeAscii, HasData;
+}
+
+internal readonly struct RelayBroadcastPayload(
+    byte[] relayPrefix,
+    byte[]? sourceBuffer,
+    int eventOffset,
+    int eventLength,
+    byte[]? encodedEvent,
+    int dataOffset,
+    int dataLength,
+    bool hasData)
+{
+    public byte[] RelayPrefix { get; } = relayPrefix;
+    public byte[]? SourceBuffer { get; } = sourceBuffer;
+    public int EventOffset { get; } = eventOffset;
+    public int EventLength { get; } = eventLength;
+    public byte[]? EncodedEvent { get; } = encodedEvent;
+    public int DataOffset { get; } = dataOffset;
+    public int DataLength { get; } = dataLength;
+    public bool HasData { get; } = hasData;
+}
+
+internal sealed class RelayBroadcastSerializer : INatsSerialize<RelayBroadcastPayload>
+{
+    public static readonly RelayBroadcastSerializer Instance = new();
+
+    public void Serialize(IBufferWriter<byte> bufferWriter, RelayBroadcastPayload value)
+    {
+        var eventSpan = value.EncodedEvent is { } enc
+            ? enc.AsSpan()
+            : value.SourceBuffer.AsSpan(value.EventOffset, value.EventLength);
+        var dataSpan = value.HasData && value.SourceBuffer is not null
+            ? value.SourceBuffer.AsSpan(value.DataOffset, value.DataLength)
+            : default;
+        ChannelFrameCodec.WriteRelayBroadcast(bufferWriter, value.RelayPrefix, eventSpan, dataSpan, value.HasData);
+    }
+}
+
+internal sealed class RawBytesNatsSerializer : INatsSerialize<byte[]>
+{
+    public static readonly RawBytesNatsSerializer Instance = new();
+
+    public void Serialize(IBufferWriter<byte> bufferWriter, byte[] value)
+    {
+        if (value is { Length: > 0 }) { bufferWriter.Write(value); }
+    }
 }
 
 internal static class ChannelFrameCodec
 {
-    private const int SlabBytes = 32_768;
+    private const int SlabBytes = 65_536;
     private const int SlabMaxItemBytes = 4_096;
+    private static ReadOnlySpan<byte> RelayNodePrefix => "{\"node\":\""u8;
+    private static ReadOnlySpan<byte> RelayBroadcastMid => "\",\"kind\":\"broadcast\",\"event\":\""u8;
     private static ReadOnlySpan<byte> DataSep => "\",\"data\":"u8;
     private static ReadOnlySpan<byte> EndStrObj => "\"}"u8;
-    private static ReadOnlySpan<byte> IdAfterData => ",\"id\":\""u8;
-    private static ReadOnlySpan<byte> IdNoData => "\",\"id\":\""u8;
+
+    public static bool TryParseCanonicalRelayBroadcast(
+        ReadOnlySpan<byte> payload,
+        ReadOnlySpan<byte> localNodeUtf8,
+        out bool isSelf,
+        out ReadOnlySpan<byte> eventUtf8,
+        out ReadOnlySpan<byte> dataUtf8,
+        out bool hasData)
+    {
+        isSelf = false;
+        eventUtf8 = default;
+        dataUtf8 = default;
+        hasData = false;
+        if (payload.Length < RelayNodePrefix.Length + 1 + RelayBroadcastMid.Length + 3 || !payload.StartsWith(RelayNodePrefix))
+        {
+            return false;
+        }
+
+        var pos = RelayNodePrefix.Length;
+        var nodeRel = payload[pos..].IndexOf((byte)'"');
+        if (nodeRel <= 0 || payload.Slice(pos, nodeRel).IndexOf((byte)'\\') >= 0)
+        {
+            return false;
+        }
+
+        if (payload.Slice(pos, nodeRel).SequenceEqual(localNodeUtf8))
+        {
+            isSelf = true;
+            return true;
+        }
+
+        pos += nodeRel;
+        if (!payload[pos..].StartsWith(RelayBroadcastMid))
+        {
+            return false;
+        }
+
+        pos += RelayBroadcastMid.Length;
+        var evStart = pos;
+        var evLimit = Math.Min(payload.Length, evStart + ChannelNames.MaxEventLength + 1);
+        var evEnd = -1;
+        for (var i = evStart; i < evLimit; i++)
+        {
+            var b = payload[i];
+            if (b == (byte)'"')
+            {
+                evEnd = i;
+                break;
+            }
+
+            if (b < 0x20 || b >= 0x7F || b is (byte)'\\' or (byte)'<' or (byte)'>' or (byte)'&' or (byte)'\'' or (byte)'+' or (byte)'`')
+            {
+                return false;
+            }
+        }
+
+        if (evEnd <= evStart)
+        {
+            return false;
+        }
+
+        var ev = payload[evStart..evEnd];
+        var tail = payload[evEnd..];
+        if (tail.Length == 2 && tail[1] == (byte)'}')
+        {
+            eventUtf8 = ev;
+            return true;
+        }
+
+        if (tail.Length > DataSep.Length + 2 && tail.StartsWith(DataSep) && tail[^1] == (byte)'}')
+        {
+            var data = tail[DataSep.Length..^1];
+            if (data.SequenceEqual("null"u8))
+            {
+                eventUtf8 = ev;
+                return true;
+            }
+
+            if (data.Length >= 2 && data[0] == (byte)'{' && data[^1] == (byte)'}')
+            {
+                eventUtf8 = ev;
+                dataUtf8 = data;
+                hasData = true;
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     public static bool TryParse(ReadOnlySpan<byte> payload, bool relay, out ParsedFrame result, ReadOnlySpan<byte> localNodeUtf8 = default, bool relayFastStop = false)
     {
@@ -259,24 +432,33 @@ internal static class ChannelFrameCodec
                 if (!reader.Read()) { return false; }
                 if (prop == 1)
                 {
-                    if (!ReadStringOrNull(ref reader, payload, out result.HasSlot1, out result.Slot1Utf8, out result.Slot1String)) { return false; }
+                    if (!ReadStringOrNull(ref reader, payload, out result.HasSlot1, out result.Slot1Utf8, out result.Slot1String, out _, out _)) { return false; }
                     if (relayFastStop && result.HasSlot1 && result.Slot1String is null && result.Slot1Utf8.SequenceEqual(localNodeUtf8)) { return true; }
                 }
                 else if (prop == 2)
                 {
-                    if (!ReadStringOrNull(ref reader, payload, out result.HasSlot2, out result.Slot2Utf8, out result.Slot2String)) { return false; }
+                    if (!ReadStringOrNull(ref reader, payload, out result.HasSlot2, out result.Slot2Utf8, out result.Slot2String, out _, out _)) { return false; }
                     if (relayFastStop && (!result.HasSlot2 || (result.Slot2String is null ? !result.Slot2Utf8.SequenceEqual("broadcast"u8) : result.Slot2String != ChannelRelayKinds.Broadcast))) { return true; }
                 }
                 else if (prop == 3)
                 {
-                    if (!ReadStringOrNull(ref reader, payload, out result.HasEvent, out result.EventUtf8, out result.EventString)) { return false; }
+                    if (!ReadStringOrNull(ref reader, payload, out result.HasEvent, out result.EventUtf8, out result.EventString, out result.EventOffset, out result.EventLength)) { return false; }
                     result.EventSafeAscii = result.HasEvent && result.EventString is null && IsSafeJsonAscii(result.EventUtf8);
                     if (result.HasEvent && !result.EventSafeAscii && result.EventString is null) { result.EventString = Encoding.UTF8.GetString(result.EventUtf8); }
                 }
                 else if (prop == 4)
                 {
-                    if (reader.TokenType == JsonTokenType.Null) { result.HasData = false; result.DataUtf8 = default; }
-                    else { var start = (int)reader.TokenStartIndex; reader.Skip(); result.DataUtf8 = payload[start..(int)reader.BytesConsumed]; result.HasData = true; }
+                    if (reader.TokenType == JsonTokenType.Null) { result.HasData = false; result.DataUtf8 = default; result.DataOffset = 0; result.DataLength = 0; }
+                    else
+                    {
+                        var start = (int)reader.TokenStartIndex;
+                        reader.Skip();
+                        var len = (int)reader.BytesConsumed - start;
+                        result.DataOffset = start;
+                        result.DataLength = len;
+                        result.DataUtf8 = payload.Slice(start, len);
+                        result.HasData = true;
+                    }
                 }
                 else { reader.Skip(); }
             }
@@ -318,21 +500,24 @@ internal static class ChannelFrameCodec
         return new OutboundFrame(buf, off, total, hlen);
     }
 
-    public static byte[] EncodeRelayBroadcast(byte[] relayPrefix, ReadOnlySpan<byte> eventUtf8, bool eventSafeAscii, string? eventString, ReadOnlySpan<byte> rawData, bool hasData, byte[]? senderIdUtf8)
+    public static void WriteRelayBroadcast(IBufferWriter<byte> writer, byte[] relayPrefix, ReadOnlySpan<byte> encodedEvent, ReadOnlySpan<byte> rawData, bool hasData)
+    {
+        var total = relayPrefix.Length + encodedEvent.Length + (hasData ? DataSep.Length + rawData.Length + 1 : 2);
+        var dst = writer.GetSpan(total);
+        var pos = Copy(dst, Copy(dst, 0, relayPrefix), encodedEvent);
+        if (hasData) { dst[Copy(dst, Copy(dst, pos, DataSep), rawData)] = (byte)'}'; }
+        else { Copy(dst, pos, EndStrObj); }
+        writer.Advance(total);
+    }
+
+    public static byte[] EncodeRelayBroadcast(byte[] relayPrefix, ReadOnlySpan<byte> eventUtf8, bool eventSafeAscii, string? eventString, ReadOnlySpan<byte> rawData, bool hasData)
     {
         var enc = eventSafeAscii ? eventUtf8 : JsonEncodedText.Encode(eventString!).EncodedUtf8Bytes;
-        var idLen = senderIdUtf8 is null ? 0 : senderIdUtf8.Length + 2;
-        var extra = hasData ? DataSep.Length + rawData.Length + (senderIdUtf8 is not null ? IdAfterData.Length + idLen : 1) : (senderIdUtf8 is not null ? IdNoData.Length + idLen : 2);
-        var buf = GC.AllocateUninitializedArray<byte>(relayPrefix.Length + enc.Length + extra);
+        var total = relayPrefix.Length + enc.Length + (hasData ? DataSep.Length + rawData.Length + 1 : 2);
+        var buf = GC.AllocateUninitializedArray<byte>(total);
         var dst = buf.AsSpan();
         var pos = Copy(dst, Copy(dst, 0, relayPrefix), enc);
-        if (hasData)
-        {
-            pos = Copy(dst, Copy(dst, pos, DataSep), rawData);
-            if (senderIdUtf8 is not null) { Copy(dst, Copy(dst, Copy(dst, pos, IdAfterData), senderIdUtf8), EndStrObj); }
-            else { dst[pos] = (byte)'}'; }
-        }
-        else if (senderIdUtf8 is not null) { Copy(dst, Copy(dst, Copy(dst, pos, IdNoData), senderIdUtf8), EndStrObj); }
+        if (hasData) { dst[Copy(dst, Copy(dst, pos, DataSep), rawData)] = (byte)'}'; }
         else { Copy(dst, pos, EndStrObj); }
         return buf;
     }
@@ -341,14 +526,21 @@ internal static class ChannelFrameCodec
     private static int Copy(Span<byte> dst, int pos, ReadOnlySpan<byte> src) { src.CopyTo(dst[pos..]); return pos + src.Length; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool ReadStringOrNull(scoped ref Utf8JsonReader reader, ReadOnlySpan<byte> payload, out bool has, out ReadOnlySpan<byte> utf8, out string? str)
+    private static bool ReadStringOrNull(scoped ref Utf8JsonReader reader, ReadOnlySpan<byte> payload, out bool has, out ReadOnlySpan<byte> utf8, out string? str, out int offset, out int length)
     {
         utf8 = default;
         str = null;
+        offset = 0;
+        length = 0;
         if (reader.TokenType == JsonTokenType.Null) { has = false; return true; }
         if (reader.TokenType != JsonTokenType.String) { has = false; return false; }
         has = true;
-        if (!reader.ValueIsEscaped) { utf8 = payload.Slice((int)reader.TokenStartIndex + 1, reader.ValueSpan.Length); }
+        if (!reader.ValueIsEscaped)
+        {
+            offset = (int)reader.TokenStartIndex + 1;
+            length = reader.ValueSpan.Length;
+            utf8 = payload.Slice(offset, length);
+        }
         else { str = reader.GetString(); }
         return true;
     }
@@ -368,12 +560,12 @@ internal static class ChannelFrameCodec
             var s = reader.ValueSpan;
             return s.Length switch
             {
-                2 when !relay && EqAscii(s, "op"u8) => 1,
-                7 when !relay && EqAscii(s, "channel"u8) => 2,
-                4 when relay && EqAscii(s, "node"u8) => 1,
-                4 when relay && EqAscii(s, "kind"u8) => 2,
-                5 when EqAscii(s, "event"u8) => 3,
-                4 when EqAscii(s, "data"u8) => 4,
+                2 when !relay && (s.SequenceEqual("op"u8) || EqAscii(s, "op"u8)) => 1,
+                7 when !relay && (s.SequenceEqual("channel"u8) || EqAscii(s, "channel"u8)) => 2,
+                4 when relay && (s.SequenceEqual("node"u8) || EqAscii(s, "node"u8)) => 1,
+                4 when relay && (s.SequenceEqual("kind"u8) || EqAscii(s, "kind"u8)) => 2,
+                5 when s.SequenceEqual("event"u8) || EqAscii(s, "event"u8) => 3,
+                4 when s.SequenceEqual("data"u8) || EqAscii(s, "data"u8) => 4,
                 _ => 0,
             };
         }
