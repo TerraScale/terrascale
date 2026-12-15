@@ -27,6 +27,11 @@ internal static class AppHostRegistration
     internal static IServiceCollection AddHostedApps(this IServiceCollection services, ServerConfig config)
     {
         var domain = Environment.GetEnvironmentVariable("TS_APPS_DOMAIN")?.Trim().TrimEnd('.').ToLowerInvariant();
+        var file = Environment.GetEnvironmentVariable("TS_APP_ROUTES_FILE");
+        if (!string.IsNullOrEmpty(file) && (string.IsNullOrEmpty(domain) || !Path.IsPathFullyQualified(file)))
+        {
+            throw new InvalidOperationException("Set TS_APPS_DOMAIN and use an absolute path for TS_APP_ROUTES_FILE.");
+        }
         if (string.IsNullOrEmpty(domain))
         {
             return services;
@@ -42,7 +47,20 @@ internal static class AppHostRegistration
             throw new InvalidOperationException("Use a separate domain for TS_APPS_DOMAIN or localhost with TS_LOCAL_DEV.");
         }
 
-        services.AddSingleton(AppMerchantPayments.Configure(origins, local));
+        if (!string.IsNullOrEmpty(file))
+        {
+            services.AddSingleton(sp => new AppRoutes(file, publicHost, domain,
+                sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<AppRoutes>>()));
+            services.AddHostedService(sp => sp.GetRequiredService<AppRoutes>());
+            services.AddSingleton<AppRouteCurrent>(sp =>
+            {
+                var routes = sp.GetRequiredService<AppRoutes>();
+                return (key, request) => origins.Owns(request.Host)
+                    || routes.Resolve(request.Host, request.PathBase + request.Path, out _) is { } match
+                        && match.Key == key && match.Prefix == request.PathBase;
+            });
+        }
+        services.AddSingleton(sp => AppMerchantPayments.Configure(origins, local, sp.GetService<AppRoutes>()));
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
         services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);
         services.AddSingleton<ResolveAppDatabase>(static provider =>
@@ -91,24 +109,50 @@ internal static class AppHostRegistration
             return;
         }
 
+        var routes = app.Services.GetService<AppRoutes>();
+        var assets = app.Services.GetRequiredService<DashboardAssets>();
         var limiter = app.Services.GetRequiredService<LocalRateLimiter>();
         app.Use((context, next) =>
         {
             var request = context.Request;
-            if (!TryGetOwnedAppHost(request.Host, origins, out var host))
+            AppKey? key;
+            var mount = "";
+            var known = false;
+            if (TryGetOwnedAppHost(request.Host, origins, out var host))
+            {
+                key = origins.Resolve(host);
+                known = key is not null;
+            }
+            else if (routes is not null)
+            {
+                host = request.Host.Host.TrimEnd('.').ToLowerInvariant();
+                if (routes.IsPlatform(host))
+                {
+                    return next(context);
+                }
+                var match = routes.Resolve(host, request.Path.Value ?? "/", out known);
+                key = match?.Key;
+                mount = match?.Prefix ?? "";
+            }
+            else
             {
                 return next(context);
             }
 
-            if (origins.Resolve(host) is not { } key)
+            if (known && AppWeb.IsAsset(request, assets))
             {
-                context.Response.StatusCode = 404;
+                return next(context);
+            }
+            if (key is null)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return Task.CompletedTask;
             }
-
-            if (AppWeb.IsAsset(request, context.RequestServices.GetRequiredService<DashboardAssets>()))
+            if (mount.Length != 0)
             {
-                return next(context);
+                request.PathBase = new PathString(mount);
+                var path = request.Path.Value![mount.Length..];
+                request.Path = new PathString(path.Length == 0 ? "/" : path);
             }
 
             var account = request.Path.StartsWithSegments("/_auth") && HttpMethods.IsPost(request.Method);

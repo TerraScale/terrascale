@@ -19,9 +19,9 @@
 </head>
 <body class="ts-app" data-accent="@(Page.Accent ?? "blue")" data-app-view="@Guid.NewGuid().ToString("N")">
     <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
-    <AppReleaseNotice Language="@Page.Language" PageUrl="@PageUrl" />
-    <AppContent Page="@Page" PageUrl="@PageUrl" Version="@Version" />
-    <AppIsland Entry="@Island" Version="@Version" />
+    <AppReleaseNotice Language="@Page.Language" PageUrl="@PageUrl" Mount="@Mount" />
+    <AppContent Page="@Page" PageUrl="@PageUrl" Version="@Version" Mount="@Mount" />
+    <AppIsland Entry="@Island" Version="@Version" Mount="@Mount" />
 </body>
 </html>
 
@@ -37,4 +37,7 @@
 
     [Parameter]
     public string? Island { get; set; }
+
+    [Parameter]
+    public string Mount { get; set; } = "";
 }

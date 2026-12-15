@@ -70,7 +70,9 @@ public sealed record AppRequest(
     string PaymentMode = "",
     AppPayment? Payment = null,
     AppFileList? Uploads = null,
-    IReadOnlyList<AppDocuments>? Results = null);
+    IReadOnlyList<AppDocuments>? Results = null,
+    string Host = "",
+    string PathBase = "");
 
 public sealed record AppReply(
     AppPage? Page = null,

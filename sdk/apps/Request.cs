@@ -34,6 +34,8 @@ public sealed class Request
     internal Request(JsonElement root)
     {
         Method = root.GetProperty("method").GetString() ?? "";
+        Host = root.TryGetProperty("host", out var host) ? host.GetString() ?? "" : "";
+        PathBase = root.TryGetProperty("pathBase", out var pathBase) ? pathBase.GetString() ?? "" : "";
         Path = root.GetProperty("path").GetString() ?? "";
         Action = root.GetProperty("action").GetString() ?? "";
         UserId = root.GetProperty("userId").GetString() ?? "";
@@ -78,6 +80,8 @@ public sealed class Request
     }
 
     public string Method { get; }
+    public string Host { get; }
+    public string PathBase { get; }
     public string Path { get; }
     public string Action { get; }
     public string UserId { get; }

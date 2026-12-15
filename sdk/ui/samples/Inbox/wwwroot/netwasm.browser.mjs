@@ -1,4 +1,4 @@
-const version = /^\/_assets\/([^/]+)\//.exec(new URL(import.meta.url).pathname)?.[1] ?? "";
+const version = /\/_assets\/([a-f0-9]{64})\/netwasm\.browser\.mjs$/.exec(new URL(import.meta.url).pathname)?.[1] ?? "";
 const host = document.getElementById("ts-island");
 const content = () => document.getElementById("ts-content");
 

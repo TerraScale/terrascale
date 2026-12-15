@@ -2,6 +2,15 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class AppsSnippets
 {
+    public const string Routes = """
+        [
+          { "host": "club.example", "projectId": "01J8H71RSDFQBR6N2TSVVJGM95", "app": "site" },
+          { "host": "club.example", "path": "/team", "projectId": "01J8H71RSDFQBR6N2TSVVJGM95", "app": "practice-club" },
+          { "host": "*.club.example", "projectId": "01J8H71RSDFQBR6N2TSVVJGM95", "app": "practice-club" },
+          { "host": "partner.example", "projectId": "01J8H71RSDFQBR6N2TSVVJGM95", "app": "practice-club" }
+        ]
+        """;
+
     public const string Start = """
         ./ts new ../practice-club
         ./ts dev ../practice-club

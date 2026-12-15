@@ -4,6 +4,7 @@ using TerraScale.Engine.Storage;
 namespace TerraScale.Hosting;
 
 public sealed record CheckoutRedirect(string Location);
+public sealed record CheckoutReturn(string Host, string PathBase);
 public sealed record CheckoutOpened(string Session, string Location);
 public sealed record PaymentNotice(AppPayment Payment, string Session);
 public readonly record struct PaymentIgnored;
@@ -28,16 +29,17 @@ public sealed class AppPayments(
     internal AppMerchant? Merchant(AppKey key) => merchants.For(key);
 
     internal async ValueTask<CheckoutResult> StartAsync(AppKey key, AppMerchant merchant, string userId, string page,
-        string reference, string currency, int amount, CancellationToken ct)
+        string reference, string currency, int amount, CheckoutReturn target, CancellationToken ct)
     {
         using var lease = await gates.AcquireAsync(key.Id + "/" + reference, ct);
         var payment = new AppPayment(reference, Guid.NewGuid().ToString("N"), amount, currency, merchant.Mode);
-        var candidate = new CheckoutOrder(payment, userId, page, merchant.Id, time.GetUtcNow());
+        var candidate = new CheckoutOrder(payment, userId, page, merchant.Id, time.GetUtcNow(), Origin: target);
         PaymentSaved record = await store.ReadAsync(key, reference, ct) switch
         {
             MissingOrder => await store.CreateAsync(key, candidate, ct),
             SavedOrder found when found.Order.Payment with { Receipt = payment.Receipt } == payment
-                && found.Order.Merchant == merchant.Id && found.Order.UserId == userId && found.Order.Page == page => found,
+                && found.Order.Merchant == merchant.Id && found.Order.UserId == userId && found.Order.Page == page
+                && (found.Order.Origin is null || found.Order.Origin == target) => found,
             SavedOrder => HostingError.Conflict(),
             HostingError error => error,
         };
@@ -129,7 +131,8 @@ public sealed class AppPayments(
         var order = record.Order;
         var path = PathString.FromUriComponent(order.Page.Split('?', 2)[0]).Value!;
         var request = new AppRequest("POST", path, "", new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal), "", order.UserId, Payment: order.Payment);
+            new Dictionary<string, string>(StringComparer.Ordinal), "", order.UserId, Payment: order.Payment,
+            Host: order.Origin?.Host ?? "", PathBase: order.Origin?.PathBase ?? "");
         return await apps.ExecuteAsync(key, request, null, ct) switch
         {
             AppExecution { Reply: { Status: 200, Format: "text", Body: "accepted" } } =>

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -74,10 +74,10 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       const first = str(deployed["version"], "deployed version");
       let version = first;
       const origin = new URL(str(deployed["url"], "app URL"));
-      const send = async (method: "GET" | "POST", route: string, accept?: string) => {
+      const send = async (method: "GET" | "POST", route: string, accept?: string, address = origin) => {
         const headers: Record<string, string> = method === "POST"
-          ? { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded" }
-          : { Host: origin.host };
+          ? { Host: address.host, Origin: address.origin, "Content-Type": "application/x-www-form-urlencoded" }
+          : { Host: address.host };
         if (accept !== undefined) {
           headers["Accept"] = accept;
         }
@@ -104,6 +104,33 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       };
       const results = async () => JSON.parse(await visit("GET", "/api/results"));
 
+      const routeFile = path.join(ctx.dataDir, "app-routes.json");
+      const mount = "/classes/inbox";
+      const tenant = new URL("http://demo.club.example");
+      const scoped = (route: string, host = tenant) => send("GET", route, undefined, host);
+      await writeFile(routeFile + ".new", JSON.stringify([
+        { host: "club.example", projectId: a.id, app: name },
+        { host: "*.club.example", projectId: a.id, app: name },
+        { host: tenant.hostname, path: "/classes", projectId: a.id, app: "other" },
+        { host: tenant.hostname, path: mount, projectId: a.id, app: name },
+      ]));
+      await rename(routeFile + ".new", routeFile);
+      const loaded = Date.now() + 6_000;
+      let mounted = await scoped(mount);
+      while (mounted.status === 404 && Date.now() < loaded) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        mounted = await scoped(mount);
+      }
+      equal(mounted.status, 200, "longest mount on an exact host");
+      ok(mounted.body.includes(`src="${mount}/_assets/${first}/netwasm.browser.mjs"`)
+        && mounted.body.includes(`action="${mount}/_events?`) && mounted.body.includes(`href="${mount}/api/results"`), "mounted assets, stream and links");
+      equal((await scoped(`${mount}/_assets/${first}/scripts/brew.js`)).body, script, "mounted browser asset");
+      ok((await scoped(mount + "/_auth/login")).body.includes(`${mount}/_auth/register?`), "mounted account links");
+      equal((await scoped("/")).status, 404, "exact host never falls through to wildcard");
+      equal((await scoped(mount + "-other")).headers["x-app-version"], undefined, "prefix must end at a segment boundary");
+      equal((await scoped("/", new URL("http://club.example"))).status, 200, "apex domain");
+      equal((await scoped("/", new URL("http://other.club.example"))).headers["x-app-version"], first, "single tenant label");
+      equal((await scoped("/", new URL("http://a.b.club.example"))).status, 404, "wildcard excludes multiple labels");
       const home = await send("GET", "/");
       equal(home.status, 200, "starter home");
       equal(home.headers["x-app-version"], first, "starter home release");
@@ -117,7 +144,11 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       }
       const action = str(/action="(\/_actions\/coffee\?[^"]+)"/.exec(page)?.[1], "coffee form action").replaceAll("&amp;", "&");
       ok(action.includes(`version=${first}`), "form action pins the rendered release");
-      const voted = await visit("POST", action);
+      const mountedAction = str(/action="([^"]+\/_actions\/coffee\?[^"]+)"/.exec(mounted.body)?.[1], "mounted action").replaceAll("&amp;", "&");
+      equal(mountedAction, mount + action, "mounted form stays on the selected app");
+      const vote = await send("POST", mountedAction, undefined, tenant);
+      equal(vote.status, 200, "mounted submission");
+      const voted = vote.body;
       ok(voted.includes("1 vote in total"), "starter shows the recorded vote");
       await asset(first);
       equal((await send("GET", `/_assets/${first}/scripts/missing.js`)).status, 404, "unknown asset");

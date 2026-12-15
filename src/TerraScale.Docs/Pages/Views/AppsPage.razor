@@ -2,6 +2,7 @@
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#run-locally">Run locally</a>
     <a href="#deploy">Deploy</a>
+    <a href="#app-routes">Domains and paths</a>
     <a href="/docs/operations#app-execution-logs">Review app runs</a>
     <a href="#scheduled-jobs">Schedule a job</a>
     <a href="#rollback">Roll back</a>
@@ -165,6 +166,17 @@
         <p><code>--wasm</code> uploads the exact component you built; run <code>./ts deploy ../practice-club</code> to build and deploy in one step. Before activation, the server checks an anonymous <code>GET /</code> against the current app state, so keep a successful home page available to signed-out visitors. Deployment leaves your local data on your machine.</p>
     </div>
 </div>
+
+<DocsHeadingAnchor Level="3" Id="app-routes" Text="Domains, subdomains and paths" />
+<p>An operator can serve one app at several addresses or run several trusted apps from one project on the same host. First verify ownership and provision DNS, HTTPS certificates and edge routing for each host pattern. Forward the original host and full path to TerraScale. Keep the platform and generated app domains separate.</p>
+<CodeSnippet Title="Example route file for two apps" Language="JSON" Code="@AppsSnippets.Routes" Id="apps-routes" />
+<p>Set <code>TS_APPS_DOMAIN</code> for generated addresses and <code>TS_APP_ROUTES_FILE</code> to the absolute path of this operator-managed JSON file on every serving instance. Substitute the actual project ID and deployed app names. Replace the file atomically. Each server checks for a new modification time every second. Invalid startup files prevent startup. An invalid replacement leaves the previous routes active. Use <code>[]</code> to remove all custom routes. Open streams check their routes before delivering updates and at each heartbeat.</p>
+<ul>
+    <li>An exact host wins for all paths. <code>*.club.example</code> matches <code>east.club.example</code> only one level down. Add the apex and any deeper patterns separately.</li>
+    <li>The longest complete, case-sensitive path wins. <code>/team</code> matches <code>/team</code> and <code>/team/api/goal</code>. <code>/teammate</code> stays on the site. Omitting the path mounts the app at <code>/</code>. Use letters A–Z or a–z, digits, hyphens and underscores in each segment. A leading underscore is reserved. Omit the trailing slash from a prefix. Without a matching route the host returns 404.</li>
+    <li>At <code>club.example/team/api/goal</code>, the C# handler sees <code>request.Host</code> as <code>club.example</code>, <code>request.PathBase</code> as <code>/team</code> and <code>request.Path</code> as <code>/api/goal</code>. Give built-in links app-relative paths. Use the path base when constructing browser requests yourself. Update older source scaffolds with <code>ts sdk update</code> using a CLI that includes these request fields.</li>
+    <li>For dynamic tenant slugs, mount the app at the root and resolve the first path segment or the hostname in the app. Verify membership before loading data. All addresses of the same app share its storage. Apps at different paths share a browser origin, so put separately trusted apps on separate domains.</li>
+</ul>
 
 <DocsHeadingAnchor Level="3" Id="release-updates" Text="Open pages after a release" />
 <p>Each form on a page carries the release that rendered it. After a deploy or rollback, open pages show <strong>This app was updated</strong>:</p>

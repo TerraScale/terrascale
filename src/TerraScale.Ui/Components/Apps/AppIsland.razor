@@ -1,7 +1,7 @@
 @if (Accepted)
 {
     <div id="ts-island" class="ts-island" data-ignore data-ignore-morph data-version="@Version"></div>
-    <script type="module" src="@Entry"></script>
+    <script type="module" src="@(AppNodes.Prefix(Mount) + Entry)"></script>
 }
 
 @code {
@@ -10,6 +10,9 @@
 
     [Parameter, EditorRequired]
     public string Version { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Mount { get; set; } = "";
 
     private bool Accepted =>
         Version.Length != 0 && Entry is { Length: > 0 } entry
