@@ -64,7 +64,7 @@
 <p>To run browser code next to a page, such as a chart script, put the files in <code>dist/browser</code>. <code>ts build</code>, <code>ts dev</code> and <code>ts deploy</code> bundle them into the release:</p>
 <CodeSnippet Title="Browser assets in the app folder" Language="Text" Code="@AppsSnippets.BrowserAssets" Id="apps-browser-assets" ShowLanguage="false" />
 <p>The host serves each file at <code>/_assets/{version}/{path}</code>, pinned to the release that rendered the page and cached as immutable, so an open page keeps loading matching code after a new deploy. When <code>netwasm.browser.mjs</code> is present, successful pages load it as a module next to an empty <code>#ts-island</code> element that live updates leave alone. Set <code>data-unsaved</code> on that element while it holds unsaved work.</p>
-<p>Use same-origin modules. The browser policy blocks modules imported from <code>blob:</code> URLs, including the NetWasm 0.16.1 browser adapter. The server component runs independently.</p>
+<p>Only successful app pages that load the versioned entry allow <code>blob:</code> scripts for the NetWasm browser adapter. Account and payment pages keep their existing script policies.</p>
 <p>Only <code>.mjs</code>, <code>.js</code>, <code>.wasm</code>, <code>.css</code>, <code>.json</code>, <code>.tz-info</code> and <code>.type-symbols</code> files are bundled; hidden files, links and other types are skipped. Names use letters, digits, dots, hyphens and underscores, and names that suggest settings or secrets are rejected. Never put credentials in browser assets: anyone can download them.</p>
 
 <DocsHeadingAnchor Level="3" Id="ui-shared-uploads" Text="Shared uploads" />

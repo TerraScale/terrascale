@@ -12,6 +12,7 @@ public sealed partial class AppWeb
         if (status is >= 200 and < 300 && execution.Version.Length != 0
             && await apps.BrowserEntryAsync(key, execution.Version, context.RequestAborted) is { } entry)
         {
+            context.Response.Headers.ContentSecurityPolicy = BrowserPagePolicy;
             parameters[nameof(AppPageView.Island)] = entry;
         }
 

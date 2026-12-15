@@ -17,6 +17,8 @@ public sealed partial class AppWeb(
     AppPayments payments,
     ResolveAuthBranding? branding = null)
 {
+    private const string PagePolicy = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+    private static readonly string BrowserPagePolicy = PagePolicy.Replace("script-src 'self'", "script-src 'self' blob:", StringComparison.Ordinal);
     private static readonly string[] AuthStylesheets = ["tokens.css", "core.css", "app.css", "components.css"];
 
     public static bool IsAsset(HttpRequest request, DashboardAssets assets)
@@ -43,7 +45,7 @@ public sealed partial class AppWeb(
         headers.XFrameOptions = "DENY";
         headers["Referrer-Policy"] = "same-origin";
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
-        headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+        headers.ContentSecurityPolicy = PagePolicy;
         var input = context.Request;
         var ct = context.RequestAborted;
         var token = input.Cookies[CookieName(input)] ?? "";

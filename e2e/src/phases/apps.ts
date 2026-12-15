@@ -40,6 +40,7 @@ async function buildStarter(): Promise<Buffer> {
     await run("dotnet", [cliDll, "new", cwd]);
     await mkdir(path.join(cwd, "dist", "browser", "scripts"), { recursive: true });
     await writeFile(path.join(cwd, "dist", "browser", "scripts", "brew.js"), script);
+    await writeFile(path.join(cwd, "dist", "browser", "netwasm.browser.mjs"), script);
     await run("dotnet", [cliDll, "build", cwd]);
     return await readFile(path.join(cwd, "bin", `${name}.wasm`));
   } finally {
@@ -103,7 +104,17 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       };
       const results = async () => JSON.parse(await visit("GET", "/api/results"));
 
-      const page = await visit("GET", "/");
+      const home = await send("GET", "/");
+      equal(home.status, 200, "starter home");
+      equal(home.headers["x-app-version"], first, "starter home release");
+      const page = home.body;
+      ok(page.includes(`/_assets/${first}/netwasm.browser.mjs`), "home loads its own release entry");
+      ok(/script-src [^;]*blob:/.test(home.headers["content-security-policy"] ?? ""), "browser entry can load its adapter");
+      for (const route of ["/_auth/login", "/_pay", "/api/results", `/_assets/${first}/netwasm.browser.mjs`]) {
+        const other = await send("GET", route);
+        const policy = str(other.headers["content-security-policy"], route);
+        ok(!policy.includes("blob:"), `${route} keeps the default policy`);
+      }
       const action = str(/action="(\/_actions\/coffee\?[^"]+)"/.exec(page)?.[1], "coffee form action").replaceAll("&amp;", "&");
       ok(action.includes(`version=${first}`), "form action pins the rendered release");
       const voted = await visit("POST", action);
@@ -116,6 +127,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       ok(version !== first, "second release has a new version");
       equal(arr(updated["releases"], "releases").map((item, i) => str(obj(item, `release ${i}`)["version"], `release ${i}.version`)), [version, first], "release history");
       const stale = await send("POST", action, "text/html");
+      ok(!str(stale.headers["content-security-policy"], "error policy").includes("blob:"), "stale errors keep the default policy");
       equal(stale.status, 409, `stale submission ${stale.body.slice(0, 200)}`);
       ok(stale.body.includes("nothing was saved"), "stale submission explains that nothing was saved");
       equal(await results(), { coffee: 1, tea: 0, total: 1 }, "stale submission changes nothing");
