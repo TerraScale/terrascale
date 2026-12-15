@@ -66,6 +66,8 @@ public readonly record struct OverviewCount(int? Value, string Detail, bool AtLe
     public static OverviewCount Restricted => new(null, "Owners and admins only");
 
     public static OverviewCount Unavailable => new(null, "Could not load");
+
+    public static OverviewCount HostingOff => new(null, "App hosting is off on this server");
 }
 
 public sealed record OverviewResource(string Id, string Label, string Icon, OverviewCount Count, string Href);

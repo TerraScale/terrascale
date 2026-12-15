@@ -36,7 +36,7 @@ public static class OverviewViewModel
         var databases = DatabasesOf(await databasesTask, project.IsPlatform);
         var buckets = CountOf(await bucketsTask, "Object storage buckets");
         var members = MembersOf(await membersTask);
-        var apps = appsTask is null ? OverviewCount.Unavailable : AppsOf(await appsTask);
+        var apps = appsTask is null ? OverviewCount.HostingOff : AppsOf(await appsTask);
         var keys = keysTask is null ? OverviewCount.Restricted : CountOf(await keysTask, "Project API keys");
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);
@@ -101,6 +101,7 @@ public static class OverviewViewModel
     private static OverviewCount AppsOf(ListAppsOutcome outcome) => outcome switch
     {
         HostedAppList list => new(list.Items.Count, "Hosted apps"),
+        ApiFailure failure when failure.Code == "hosting_disabled" => OverviewCount.HostingOff,
         ApiFailure failure => Failed(failure),
     };
 
