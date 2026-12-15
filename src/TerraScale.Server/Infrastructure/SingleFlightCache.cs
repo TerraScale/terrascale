@@ -41,7 +41,13 @@ internal sealed class SingleFlightCache<TKey, TValue>(
                 {
                     if (Interlocked.CompareExchange(ref current.Refreshing, 1, 0) == 0)
                     {
-                        _ = RefreshAsync(key, current, state, compute);
+                        if (!ThreadPool.UnsafeQueueUserWorkItem(
+                            static work => _ = work.Cache.RefreshAsync(work.Key, work.Previous, work.State, work.Compute),
+                            (Cache: this, Key: key, Previous: current, State: state, Compute: compute),
+                            preferLocal: false))
+                        {
+                            Volatile.Write(ref current.Refreshing, 0);
+                        }
                     }
 
                     return current.Result.Task;
@@ -87,7 +93,7 @@ internal sealed class SingleFlightCache<TKey, TValue>(
     {
         try
         {
-            var result = await compute(state, key);
+            var result = await compute(state, key).ConfigureAwait(false);
             if (!cacheable(result))
             {
                 Volatile.Write(ref previous.Refreshing, 0);
