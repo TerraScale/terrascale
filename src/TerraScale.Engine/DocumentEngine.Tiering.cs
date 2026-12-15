@@ -352,6 +352,8 @@ public sealed partial class DocumentEngine
         {
             SqliteAdapter.ClearPool(slot.Path);
         }
+
+        BumpDatabaseWriteEpoch(databaseKey);
     }
 
     private static async ValueTask<long> ReadSnapshotEpochAsync(string sourcePath, CancellationToken cancellationToken)
@@ -537,6 +539,7 @@ public sealed partial class DocumentEngine
     {
         _hot.Remove(databaseKey, HotState.Cold);
         DeleteDatabaseFileSet(path);
+        BumpDatabaseWriteEpoch(databaseKey);
         return new DatabaseEvicted(databaseKey, verified.ObjectKey, meta.SizeBytes, meta.LastSeq, meta.MaxHlc);
     }
 
@@ -578,9 +581,13 @@ public sealed partial class DocumentEngine
             DbNotInColdStore => false,
             StorageFailure => false,
         };
-        if (succeeded && Volatile.Read(ref _hydrationInstalled) is { } notify)
+        if (succeeded)
         {
-            await notify(hydrated, CancellationToken.None).ConfigureAwait(false);
+            BumpDatabaseWriteEpoch(hydrated.DatabaseKey);
+            if (Volatile.Read(ref _hydrationInstalled) is { } notify)
+            {
+                await notify(hydrated, CancellationToken.None).ConfigureAwait(false);
+            }
         }
 
         return installed;

@@ -8,7 +8,8 @@ namespace TerraScale.Server.Infrastructure;
 internal sealed class ThresholdCompressionFeature(
     HttpContext context,
     IHttpResponseBodyFeature original,
-    ThresholdCompressionKind kind) : IHttpResponseBodyFeature, IAsyncDisposable, IDisposable
+    ThresholdCompressionKind kind,
+    int minimumBytes = ThresholdCompressionMiddleware.MinimumBytes) : IHttpResponseBodyFeature, IAsyncDisposable, IDisposable
 {
     private const int InitialBufferSize = 4096;
 
@@ -32,6 +33,8 @@ internal sealed class ThresholdCompressionFeature(
 
     internal ThresholdCompressionKind Kind => kind;
 
+    internal int MinimumBytes => minimumBytes;
+
     public Stream Stream
     {
         get
@@ -43,7 +46,8 @@ internal sealed class ThresholdCompressionFeature(
 
             if (_state == FeatureState.Buffering
                 && _bufferedLength == 0
-                && context.Response.ContentLength is < ThresholdCompressionMiddleware.MinimumBytes)
+                && context.Response.ContentLength is { } contentLength
+                && contentLength < minimumBytes)
             {
                 _state = FeatureState.Passthrough;
                 return _original.Stream;
@@ -64,7 +68,8 @@ internal sealed class ThresholdCompressionFeature(
 
             if (_state == FeatureState.Buffering
                 && _bufferedLength == 0
-                && context.Response.ContentLength is < ThresholdCompressionMiddleware.MinimumBytes)
+                && context.Response.ContentLength is { } contentLength
+                && contentLength < minimumBytes)
             {
                 _state = FeatureState.Passthrough;
                 return _original.Writer;
@@ -133,7 +138,7 @@ internal sealed class ThresholdCompressionFeature(
                 return ValueTask.CompletedTask;
             }
 
-            if ((_bufferedLength >= ThresholdCompressionMiddleware.MinimumBytes || IsCompressibleEventStream())
+            if ((_bufferedLength >= minimumBytes || IsCompressibleEventStream())
                 && IsCompressible(requireKnownLargeLength: false))
             {
                 return FinishBufferedCompressionAsync(cancellationToken);
@@ -241,7 +246,7 @@ internal sealed class ThresholdCompressionFeature(
 
         if (response.ContentLength is { } contentLength)
         {
-            if (contentLength < ThresholdCompressionMiddleware.MinimumBytes)
+            if (contentLength < minimumBytes)
             {
                 return false;
             }
@@ -544,7 +549,7 @@ internal sealed class ThresholdCompressionFeature(
                 return FlushPassthroughAsync(cancellationToken);
             }
 
-            if (owner._bufferedLength >= ThresholdCompressionMiddleware.MinimumBytes || owner.IsCompressibleEventStream())
+            if (owner._bufferedLength >= owner.MinimumBytes || owner.IsCompressibleEventStream())
             {
                 return FlushCompressingAsync(cancellationToken);
             }
@@ -575,7 +580,7 @@ internal sealed class ThresholdCompressionFeature(
                 return WritePassthroughAsync(source, cancellationToken);
             }
 
-            if (owner._bufferedLength + source.Length >= ThresholdCompressionMiddleware.MinimumBytes)
+            if (owner._bufferedLength + source.Length >= owner.MinimumBytes)
             {
                 return WriteCompressingAsync(source, cancellationToken);
             }
@@ -678,7 +683,7 @@ internal sealed class ThresholdCompressionFeature(
                 return;
             }
 
-            if (owner._bufferedLength >= ThresholdCompressionMiddleware.MinimumBytes || owner.IsCompressibleEventStream())
+            if (owner._bufferedLength >= owner.MinimumBytes || owner.IsCompressibleEventStream())
             {
                 await owner.SwitchToCompressingAsync(cancellationToken);
                 if (owner._isEventStream)
@@ -718,7 +723,7 @@ internal sealed class ThresholdCompressionFeature(
                 return;
             }
 
-            if (owner._bufferedLength + buffer.Length >= ThresholdCompressionMiddleware.MinimumBytes)
+            if (owner._bufferedLength + buffer.Length >= owner.MinimumBytes)
             {
                 owner.SwitchToCompressingSync();
                 owner._compressorStream!.Write(buffer);
@@ -754,7 +759,7 @@ internal sealed class ThresholdCompressionFeature(
                 return WritePassthroughAsync(buffer, cancellationToken);
             }
 
-            if (owner._bufferedLength + buffer.Length >= ThresholdCompressionMiddleware.MinimumBytes)
+            if (owner._bufferedLength + buffer.Length >= owner.MinimumBytes)
             {
                 return WriteCompressingAsync(buffer, cancellationToken);
             }

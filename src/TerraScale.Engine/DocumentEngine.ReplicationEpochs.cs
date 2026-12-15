@@ -216,7 +216,7 @@ public sealed partial class DocumentEngine
             entries = [OpLogWriter.CreateTransientEntry(nodeId, Clock, in op, epoch, Encoding.UTF8.GetString(nowUtf8), timeProvider)];
         }
 
-        var outcome = FinalizeCommitRaw(db, state, slot, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken);
+        var outcome = FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken);
         if (outcome is int)
         {
             committedSeq = maxSeq;
@@ -268,7 +268,7 @@ public sealed partial class DocumentEngine
             entries = OpLogWriter.CreateTransientEntries(nodeId, Clock, ops, singleEpoch, epochs, Encoding.UTF8.GetString(nowUtf8), timeProvider);
         }
 
-        var outcome = FinalizeCommitRaw(db, state, slot, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken);
+        var outcome = FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, ref deferredCommits, cancellationToken);
         if (outcome is int)
         {
             committedSeq = maxSeq;
@@ -282,6 +282,7 @@ public sealed partial class DocumentEngine
         sqlite3 db,
         RawHandleState? state,
         DbLeaseSlot slot,
+        string databaseKey,
         List<OpLogEntry>? entries,
         long maxSeq,
         long maxHlc,
@@ -296,6 +297,7 @@ public sealed partial class DocumentEngine
             return commit;
         }
 
+        BumpDatabaseWriteEpoch(databaseKey);
         if (maxSeq > 0) { slot.UpdateOriginWatermark(nodeId, maxSeq, maxHlc); }
         deferredCommits.Add(entries, slot.RestoreEpoch);
         return rows;

@@ -168,14 +168,23 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private void RaiseDatabaseOpened(DatabaseOpenedEvent opened) =>
+    private void RaiseDatabaseOpened(DatabaseOpenedEvent opened)
+    {
+        BumpDatabaseWriteEpoch(opened.DatabaseKey);
         Raise(Volatile.Read(ref _openedListeners), opened);
+    }
 
-    private void RaiseDatabaseDeleted(DatabaseDeletedEvent deleted) =>
+    private void RaiseDatabaseDeleted(DatabaseDeletedEvent deleted)
+    {
+        BumpDatabaseWriteEpoch(deleted.DatabaseKey);
         Raise(Volatile.Read(ref _deletedListeners), deleted);
+    }
 
-    private void RaiseDatabaseRestored(DatabaseRestoredEvent restored) =>
+    private void RaiseDatabaseRestored(DatabaseRestoredEvent restored)
+    {
+        BumpDatabaseWriteEpoch(restored.DatabaseKey);
         Raise(Volatile.Read(ref _restoredListeners), restored);
+    }
 
     private void Raise<T>(Action<T>[] listeners, T value)
     {

@@ -20,10 +20,12 @@ public sealed class CachedAnalyticsJson(byte[] raw) : IResult
         var response = httpContext.Response;
         response.ContentType = "application/json; charset=utf-8";
         var bytes = raw;
-        if (raw.Length >= ThresholdCompressionMiddleware.MinimumBytes)
+        var feature = httpContext.Features.Get<IHttpResponseBodyFeature>() as ThresholdCompressionFeature;
+        var minimumBytes = feature?.MinimumBytes ?? ThresholdCompressionMiddleware.ResolveMinimumBytes(httpContext);
+        if (raw.Length >= minimumBytes)
         {
             ThresholdCompressionFeature.AppendVaryAcceptEncoding(response.Headers);
-            if (httpContext.Features.Get<IHttpResponseBodyFeature>() is ThresholdCompressionFeature feature)
+            if (feature is not null)
             {
                 var brotli = feature.Kind == ThresholdCompressionKind.Brotli;
                 bytes = Compressed(brotli);

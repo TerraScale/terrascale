@@ -5,7 +5,13 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache, TenantReadView reads) : Endpoint<ListDocumentsRequest, IResult>
+public sealed class ListDocumentsEndpoint(
+    DatabaseAccess dbAccess,
+    DocumentEngine engine,
+    ServerConfig config,
+    ReadCacheDependencies cache,
+    TenantReadView reads,
+    ReadResponseCache readCache) : Endpoint<ListDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -90,20 +96,81 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
 
     private ValueTask<IResult> QueryAsync(AuthorizedDocumentRead db, string collection, QueryRequest request, CancellationToken cancellationToken)
     {
+        string? queryKey = null;
+        var canCache = readCache.IsEnabled
+            && engine.IsLocalHot(db.EngineKey)
+            && ReadResponseCache.TryBuildQueryStringKey(HttpContext.Request.QueryString, out queryKey);
+        var cacheKey = canCache
+            ? new ReadCacheKey(ReadCacheKind.ListDocuments, db.EngineKey, collection, string.Empty, queryKey)
+            : default;
+        var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(db.EngineKey) : 0L;
+        if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
+        {
+            return ServeCachedAsync(db, collection, request, hit, cancellationToken);
+        }
+
         var buf = DirectJson.RentAsyncBuffer();
         var readTask = engine.WriteQueryJsonAsync(db.EngineKey, collection, request, buf, cancellationToken);
         if (readTask.IsCompletedSuccessfully)
         {
-            return FinishQuerySyncOrTagsAsync(db, collection, request, readTask.Result, buf, cancellationToken);
+            return FinishQuerySyncOrTagsAsync(db, collection, request, canCache, in cacheKey, writeEpoch, readTask.Result, buf, cancellationToken);
         }
 
-        return FinishQueryAsync(db, collection, request, readTask, buf, cancellationToken);
+        return FinishQueryAsync(db, collection, request, canCache, cacheKey, writeEpoch, readTask, buf, cancellationToken);
+    }
+
+    private ValueTask<IResult> ServeCachedAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest request,
+        ReadCacheEntry hit,
+        CancellationToken cancellationToken)
+    {
+        if (!db.EdgeCacheable)
+        {
+            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            return ValueTask.FromResult(ReadResponseCache.RawResult(hit));
+        }
+
+        if (hit.CacheTags is { } cachedTags)
+        {
+            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            return ValueTask.FromResult(ReadResponseCache.CacheableResult(hit, config, cachedTags));
+        }
+
+        return ServeCachedEdgeAsync(db, collection, request, hit, cancellationToken);
+    }
+
+    private async ValueTask<IResult> ServeCachedEdgeAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest request,
+        ReadCacheEntry hit,
+        CancellationToken cancellationToken)
+    {
+        var tags = await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include);
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+        if (tags is null)
+        {
+            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+            return ReadResponseCache.RawResult(hit);
+        }
+
+        if (engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == hit.WriteEpoch)
+        {
+            hit.SetCacheTags(tags);
+        }
+
+        return ReadResponseCache.CacheableResult(hit, config, tags);
     }
 
     private async ValueTask<IResult> FinishQueryAsync(
         AuthorizedDocumentRead db,
         string collection,
         QueryRequest request,
+        bool canCache,
+        ReadCacheKey cacheKey,
+        long writeEpoch,
         ValueTask<DirectJsonReadOutcome> pendingRead,
         PooledUtf8Buffer buf,
         CancellationToken cancellationToken)
@@ -119,13 +186,16 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
             throw;
         }
 
-        return await FinishQuerySyncOrTagsAsync(db, collection, request, res, buf, cancellationToken);
+        return await FinishQuerySyncOrTagsAsync(db, collection, request, canCache, in cacheKey, writeEpoch, res, buf, cancellationToken);
     }
 
     private ValueTask<IResult> FinishQuerySyncOrTagsAsync(
         AuthorizedDocumentRead db,
         string collection,
         QueryRequest request,
+        bool canCache,
+        in ReadCacheKey cacheKey,
+        long writeEpoch,
         DirectJsonReadOutcome res,
         PooledUtf8Buffer buf,
         CancellationToken cancellationToken)
@@ -134,11 +204,16 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         {
             if (!db.EdgeCacheable)
             {
+                if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)
+                {
+                    readCache.Set(in cacheKey, buf.WrittenSpan, written.ItemCount, writeEpoch);
+                }
+
                 HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: written.ItemCount));
                 return ValueTask.FromResult(DirectJson.RawUtf8(buf));
             }
 
-            return FinishEdgeCacheableAsync(db, collection, request, written.ItemCount, buf, cancellationToken);
+            return FinishEdgeCacheableAsync(db, collection, request, canCache, cacheKey, writeEpoch, written.ItemCount, buf, cancellationToken);
         }
 
         buf.Dispose();
@@ -156,6 +231,9 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         AuthorizedDocumentRead db,
         string collection,
         QueryRequest request,
+        bool canCache,
+        ReadCacheKey cacheKey,
+        long writeEpoch,
         int count,
         PooledUtf8Buffer buf,
         CancellationToken cancellationToken)
@@ -174,8 +252,20 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
         if (tags is null)
         {
+            if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)
+            {
+                readCache.Set(in cacheKey, buf.WrittenSpan, count, writeEpoch);
+            }
+
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             return DirectJson.RawUtf8(buf);
+        }
+
+        if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch
+            && readCache.Set(in cacheKey, buf.WrittenSpan, count, writeEpoch, cacheTags: tags) is { } stored)
+        {
+            buf.Dispose();
+            return ReadResponseCache.CacheableResult(stored, config, tags);
         }
 
         return DirectJson.CacheableRawUtf8(buf, config, tags);

@@ -668,6 +668,7 @@ public sealed partial class DocumentEngine
 
     private SqliteWriteOutcome OnLocalBatchCommitted(string databaseKey, List<OpLogEntry>? entries, bool hasDdl, long maxSeq, long maxHlc, int rows, long restoreEpoch)
     {
+        BumpDatabaseWriteEpoch(databaseKey);
         if (maxSeq > 0 && _hot.Peek(databaseKey) is { } slot)
         {
             slot.UpdateOriginWatermark(nodeId, maxSeq, maxHlc);

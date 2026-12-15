@@ -1,10 +1,12 @@
 using System.Runtime.ExceptionServices;
+using Sentry;
 using TerraScale.Endpoints;
 
 namespace TerraScale.Server.Infrastructure;
 
-public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger)
+public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger, ServerConfig? config = null)
 {
+    internal const int UnhandledEventId = 9000;
     public const string ErrorCode = "internal_error";
     public const string ErrorMessage = "An unexpected error occurred. Quote the request id when contacting support.";
     public const string NoStore = "no-store";
@@ -58,6 +60,7 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
 
         if (!context.Response.HasStarted)
         {
+            CaptureUnhandled(context, exception);
             LogUnhandled(logger, exception, context.Request.Method, context.Request.Path.Value ?? "/", context.TraceIdentifier);
             ResetErrorResponse(context, StatusCodes.Status500InternalServerError);
             return context.Response.WriteAsJsonAsync(
@@ -67,8 +70,17 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
                 cancellationToken: CancellationToken.None);
         }
 
+        CaptureUnhandled(context, exception);
         ExceptionDispatchInfo.Capture(exception).Throw();
         return Task.CompletedTask;
+    }
+
+    private void CaptureUnhandled(HttpContext context, Exception exception)
+    {
+        if (SentrySdk.IsEnabled)
+        {
+            SentrySdk.CaptureException(exception, scope => TelemetryConfig.ApplyScope(scope, context, config));
+        }
     }
 
     private static void ResetErrorResponse(HttpContext context, int statusCode)
@@ -111,7 +123,7 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
         int other => other is >= 400 and < 500 ? "The request is malformed." : ErrorMessage,
     };
 
-    [LoggerMessage(EventId = 9000, Level = LogLevel.Error, Message = "Unhandled exception for {Method} {Path} (request {RequestId})")]
+    [LoggerMessage(EventId = UnhandledEventId, Level = LogLevel.Error, Message = "Unhandled exception for {Method} {Path} (request {RequestId})")]
     private static partial void LogUnhandled(ILogger logger, Exception exception, string method, string path, string requestId);
 
     [LoggerMessage(EventId = 9002, Level = LogLevel.Information, Message = "Rejected {Method} {Path} with {StatusCode}: {Reason} (request {RequestId})")]

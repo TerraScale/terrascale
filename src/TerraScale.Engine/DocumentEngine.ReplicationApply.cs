@@ -614,6 +614,11 @@ public sealed partial class DocumentEngine
             };
             if (databaseKey is not null && outcome is RemoteOpApplied or RemoteOpSuperseded)
             {
+                if (outcome is RemoteOpApplied)
+                {
+                    BumpDatabaseWriteEpoch(databaseKey);
+                }
+
                 var localSeq = outcome switch
                 {
                     RemoteOpApplied applied => applied.LocalSeq,

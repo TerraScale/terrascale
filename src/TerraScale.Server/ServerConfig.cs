@@ -122,6 +122,8 @@ public sealed record ServerConfig(
 
     public const string LocalDevVariable = "TS_LOCAL_DEV";
 
+    public const string UnixSocketVariable = "TS_UNIX_SOCKET";
+
     public bool IsProduction { get; init; }
 
     public bool PublicUrlExplicit { get; init; }
@@ -142,6 +144,8 @@ public sealed record ServerConfig(
     public IReadOnlyList<string> AllowedOrigins { get; init; } = [];
 
     public IReadOnlyList<string> ListenUrls { get; init; } = [];
+
+    public string? UnixSocket { get; init; }
 
     public string PlatformOwnerEmail { get; init; } = string.Empty;
 
@@ -190,6 +194,9 @@ public sealed record ServerConfig(
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), ".terrascale-data"));
 
         var (port, resolvedInternalBind, internalPort, listenUrls) = ReadListeners();
+        var unixSocket = Environment.GetEnvironmentVariable(UnixSocketVariable)?.Trim() is { Length: > 0 } socketPath
+            ? Path.GetFullPath(socketPath)
+            : null;
         var region = Environment.GetEnvironmentVariable("TS_REGION") is { Length: > 0 } r ? r : "local";
         var node = Environment.GetEnvironmentVariable("TS_NODE") is { Length: > 0 } n ? n : $"{region}-1";
         var explicitPublicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u ? ValidatePublicUrl(u.Trim().TrimEnd('/')) : null;
@@ -257,6 +264,7 @@ public sealed record ServerConfig(
             PeersFile = Environment.GetEnvironmentVariable("TS_PEERS_FILE") is { Length: > 0 } peersFile ? peersFile.Trim() : null,
             AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
             ListenUrls = listenUrls,
+            UnixSocket = unixSocket,
             PlatformOwnerEmail = ReadPlatformOwnerEmail(),
             PlatformSplit = ReadPlatformSplit(),
             CloudflareZoneId = cloudflareZoneId,

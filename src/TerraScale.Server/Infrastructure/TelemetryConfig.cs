@@ -24,31 +24,16 @@ public sealed record TelemetryConfig(string Dsn, string Environment, double Trac
             : DefaultTracesSampleRate,
         Read("TS_SENTRY_RELEASE") is { Length: > 0 } release ? release : AssemblyRelease());
 
-    private static string Read(string name) => System.Environment.GetEnvironmentVariable(name)?.Trim() ?? string.Empty;
-
-    private static string AssemblyRelease()
+    public static void ApplyScope(Scope scope, HttpContext context, ServerConfig? config)
     {
-        var assembly = typeof(TelemetryConfig).Assembly;
-        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? assembly.GetName().Version?.ToString()
-            ?? "0.0.0";
-        return $"terrascale@{version}";
-    }
-}
-
-public sealed class TelemetryScopeMiddleware(RequestDelegate next, ServerConfig config)
-{
-    public Task InvokeAsync(HttpContext context)
-    {
+        ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(context);
-        SentrySdk.ConfigureScope(scope => ApplyScope(scope, context, config));
-        return next(context);
-    }
+        if (config is not null)
+        {
+            scope.SetTag("region", config.Region);
+            scope.SetTag("node", config.Node);
+        }
 
-    private static void ApplyScope(Scope scope, HttpContext context, ServerConfig config)
-    {
-        scope.SetTag("region", config.Region);
-        scope.SetTag("node", config.Node);
         scope.SetTag("request_id", context.TraceIdentifier);
         if (RouteText(context, "projectId") is { } projectId)
         {
@@ -76,6 +61,50 @@ public sealed class TelemetryScopeMiddleware(RequestDelegate next, ServerConfig 
 
         return endpoint?.DisplayName is { Length: > 0 } name ? name : $"{context.Request.Method} (unmatched)";
     }
+
+    private static string Read(string name) => System.Environment.GetEnvironmentVariable(name)?.Trim() ?? string.Empty;
+
+    private static string AssemblyRelease()
+    {
+        var assembly = typeof(TelemetryConfig).Assembly;
+        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? assembly.GetName().Version?.ToString()
+            ?? "0.0.0";
+        return $"terrascale@{version}";
+    }
+}
+
+public sealed class TelemetryScopeMiddleware(RequestDelegate next, ServerConfig config)
+{
+    public Task InvokeAsync(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        SentrySdk.ConfigureScope(scope => TelemetryConfig.ApplyScope(scope, context, config));
+        return next(context);
+    }
+}
+
+internal sealed class SentryShutdownService(IDisposable handle) : IHostedService, IDisposable
+{
+    private static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(5);
+
+    private IDisposable? _handle = handle;
+
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SentrySdk.FlushAsync(FlushTimeout);
+        }
+        finally
+        {
+            Dispose();
+        }
+    }
+
+    public void Dispose() => Interlocked.Exchange(ref _handle, null)?.Dispose();
 }
 
 internal static class FastRequestId

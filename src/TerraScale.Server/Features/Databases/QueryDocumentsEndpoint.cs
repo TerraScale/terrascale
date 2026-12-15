@@ -5,7 +5,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<QueryRequest, IResult>
+public sealed class QueryDocumentsEndpoint(
+    DatabaseAccess dbAccess,
+    DocumentEngine engine,
+    TenantReadView reads,
+    ReadResponseCache readCache) : Endpoint<QueryRequest, IResult>
 {
     public override void Configure()
     {
@@ -36,6 +40,20 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> QueryAsync(string dbKey, string collection, QueryRequest request, CancellationToken cancellationToken)
     {
+        string? queryKey = null;
+        var canCache = readCache.IsEnabled
+            && engine.IsLocalHot(dbKey)
+            && ReadResponseCache.TryBuildJsonRequestKey(request, out queryKey);
+        var cacheKey = canCache
+            ? new ReadCacheKey(ReadCacheKind.QueryPost, dbKey, collection, string.Empty, queryKey)
+            : default;
+        var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(dbKey) : 0L;
+        if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
+        {
+            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            return ReadResponseCache.RawResult(hit);
+        }
+
         var buf = DirectJson.RentAsyncBuffer();
         var handedOff = false;
         try
@@ -43,7 +61,7 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
             var res = await engine.WriteQueryJsonAsync(dbKey, collection, request, buf, cancellationToken);
             return res switch
             {
-                DirectJsonWritten written => HandOffSuccess(written.ItemCount, buf, ref handedOff),
+                DirectJsonWritten written => HandOffSuccess(dbKey, canCache, in cacheKey, writeEpoch, written.ItemCount, buf, ref handedOff),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -59,8 +77,20 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
     }
 
-    private IResult HandOffSuccess(int count, PooledUtf8Buffer buf, ref bool handedOff)
+    private IResult HandOffSuccess(
+        string dbKey,
+        bool canCache,
+        in ReadCacheKey cacheKey,
+        long writeEpoch,
+        int count,
+        PooledUtf8Buffer buf,
+        ref bool handedOff)
     {
+        if (canCache && engine.IsLocalHot(dbKey) && engine.GetDatabaseWriteEpoch(dbKey) == writeEpoch)
+        {
+            readCache.Set(in cacheKey, buf.WrittenSpan, count, writeEpoch);
+        }
+
         HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
         var result = DirectJson.RawUtf8(buf);
         handedOff = true;

@@ -15,6 +15,7 @@ internal enum ThresholdCompressionKind : byte
 public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
 {
     public const int MinimumBytes = 4096;
+    public const int CloudflareApiMinimumBytes = 65536;
 
     private static readonly FrozenSet<string> CompressibleMimeTypes = ResponseCompressionDefaults.MimeTypes
         .Concat(["text/event-stream", "image/svg+xml"])
@@ -38,8 +39,13 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return next(context);
         }
 
-        return InvokeWithCompressionAsync(context, original, kind);
+        return InvokeWithCompressionAsync(context, original, kind, ResolveMinimumBytes(context));
     }
+
+    internal static int ResolveMinimumBytes(HttpContext context) =>
+        context.Request.Headers.ContainsKey("CF-Ray") && IsCloudflareApiPath(context.Request.Path)
+            ? CloudflareApiMinimumBytes
+            : MinimumBytes;
 
     internal static bool IsCompressibleMimeType(string? contentType)
     {
@@ -67,9 +73,9 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         return mime.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task InvokeWithCompressionAsync(HttpContext context, IHttpResponseBodyFeature original, ThresholdCompressionKind kind)
+    private async Task InvokeWithCompressionAsync(HttpContext context, IHttpResponseBodyFeature original, ThresholdCompressionKind kind, int minimumBytes)
     {
-        await using var feature = new ThresholdCompressionFeature(context, original, kind);
+        await using var feature = new ThresholdCompressionFeature(context, original, kind, minimumBytes);
         context.Features.Set<IHttpResponseBodyFeature>(feature);
         try
         {
@@ -254,6 +260,29 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             && (value.StartsWith("/databases/", StringComparison.OrdinalIgnoreCase)
                 || value.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase));
     }
+
+    private static bool IsCloudflareApiPath(PathString path)
+    {
+        var value = path.Value;
+        return value is not null
+            && (StartsWithSegment(value, "/databases")
+                || StartsWithSegment(value, "/projects")
+                || StartsWithSegment(value, "/auth")
+                || StartsWithSegment(value, "/analytics")
+                || StartsWithSegment(value, "/audit")
+                || StartsWithSegment(value, "/billing")
+                || StartsWithSegment(value, "/buckets")
+                || StartsWithSegment(value, "/events")
+                || StartsWithSegment(value, "/metrics")
+                || StartsWithSegment(value, "/webhooks")
+                || StartsWithSegment(value, "/usage")
+                || StartsWithSegment(value, "/schema-templates")
+                || StartsWithSegment(value, "/schema-rollouts"));
+    }
+
+    private static bool StartsWithSegment(string value, string prefix) =>
+        value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+        && (value.Length == prefix.Length || value[prefix.Length] == '/');
 
     private static bool IsUncompressedRoute(string method, PathString path)
     {

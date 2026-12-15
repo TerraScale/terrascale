@@ -1,9 +1,12 @@
+using System.Net;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Sentry;
+using Sentry.Extensions.Logging;
 using TerraScale.Dashboard;
 using TerraScale.Docs;
 using TerraScale.Endpoints;
@@ -54,12 +57,30 @@ public static class ServicesExtension
             var minThreads = Math.Max(16, Environment.ProcessorCount * 8);
             ThreadPool.SetMinThreads(Math.Max(curWorker, minThreads), Math.Max(curIo, minThreads));
             builder.WebHost.UseStaticWebAssets();
-            builder.WebHost.UseUrls([.. config.ListenUrls]);
             builder.WebHost.ConfigureKestrel(options =>
             {
                 options.AddServerHeader = false;
                 options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes;
+                options.ListenAnyIP(config.Port, listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                if (config.InternalPort is { } internalPort)
+                {
+                    ConfigureInternalListener(options, config.InternalBind ?? "0.0.0.0", internalPort);
+                }
+
+                if (config.UnixSocket is { Length: > 0 } unixSocket)
+                {
+                    PrepareUnixSocketPath(unixSocket);
+                    options.ListenUnixSocket(unixSocket, listenOptions => listenOptions.Protocols = HttpProtocols.Http1AndHttp2);
+                }
             });
+            if (config.UnixSocket is { Length: > 0 } configuredSocket)
+            {
+                builder.Services.AddHostedService(sp => new UnixSocketPermissionsService(
+                    configuredSocket,
+                    sp.GetRequiredService<IHostApplicationLifetime>(),
+                    sp.GetRequiredService<ILogger<UnixSocketPermissionsService>>()));
+            }
+
             builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit =
                 Math.Max(Hosting.HostingLimits.MaxComponentBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
@@ -82,7 +103,7 @@ public static class ServicesExtension
             if (telemetry.IsEnabled)
             {
                 var scrubber = new SentryEventScrubber(accessor: null, config: config);
-                builder.WebHost.UseSentry(options =>
+                var sentryHandle = SentrySdk.Init(options =>
                 {
                     options.Dsn = telemetry.Dsn;
                     options.Environment = telemetry.Environment;
@@ -90,14 +111,23 @@ public static class ServicesExtension
                     options.ServerName = config.Node;
                     options.SendDefaultPii = false;
                     options.EnableLogs = true;
-                    options.MinimumBreadcrumbLevel = LogLevel.Information;
-                    options.MinimumEventLevel = LogLevel.Error;
                     options.TracesSampleRate = telemetry.TracesSampleRate;
                     options.DiagnosticLevel = SentryLevel.Warning;
                     options.SetBeforeSend(scrubber.BeforeSend);
                     options.SetBeforeSendTransaction(scrubber.BeforeSendTransaction);
                     options.SetBeforeBreadcrumb(scrubber.BeforeBreadcrumb);
                     options.SetBeforeSendLog(SentryEventScrubber.BeforeSendLog);
+                });
+                builder.Services.AddHostedService(_ => new SentryShutdownService(sentryHandle));
+                builder.Logging.AddSentry(options =>
+                {
+                    options.InitializeSdk = false;
+                    options.EnableLogs = true;
+                    options.MinimumBreadcrumbLevel = LogLevel.Information;
+                    options.MinimumEventLevel = LogLevel.Error;
+                    options.AddLogEntryFilter(static (category, _, eventId, _) =>
+                        eventId.Id == CrashBarrier.UnhandledEventId
+                        && string.Equals(category, typeof(CrashBarrier).FullName, StringComparison.Ordinal));
                 });
             }
 
@@ -176,6 +206,7 @@ public static class ServicesExtension
             services.AddSingleton<CloudflarePurgeQueue>();
             services.AddHostedService(static sp => sp.GetRequiredService<CloudflarePurgeQueue>());
             services.AddServerInitializer<ReadCacheDependencies>();
+            services.AddSingleton<ReadResponseCache>();
             services.AddSingleton<TenantDatabaseActivation>();
             services.AddSingleton<TenantReadView>();
             services.AddSingleton<DatabaseAccess>();
@@ -640,5 +671,36 @@ public static class ServicesExtension
         logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
         logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
         logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Information);
+    }
+
+    private static void ConfigureInternalListener(KestrelServerOptions options, string bind, int port)
+    {
+        if (string.Equals(bind, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            options.ListenLocalhost(port);
+            return;
+        }
+
+        if (bind is "*" or "+" or "0.0.0.0")
+        {
+            options.ListenAnyIP(port);
+            return;
+        }
+
+        var address = IPAddress.Parse(bind.Trim('[', ']'));
+        options.Listen(address, port);
+    }
+
+    private static void PrepareUnixSocketPath(string socketPath)
+    {
+        if (Path.GetDirectoryName(socketPath) is { Length: > 0 } directory)
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        if (Path.Exists(socketPath))
+        {
+            File.Delete(socketPath);
+        }
     }
 }

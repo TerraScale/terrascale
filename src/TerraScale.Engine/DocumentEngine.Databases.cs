@@ -281,6 +281,7 @@ public sealed partial class DocumentEngine
 
     private PeerCursorOutcome OnLocalTombstoneCommitted(string databaseKey, OpLogEntry recorded, int rows)
     {
+        BumpDatabaseWriteEpoch(SystemDatabaseKey);
         if (_hot.Peek(SystemDatabaseKey) is { } systemSlot)
         {
             systemSlot.UpsertTombstone(databaseKey, recorded.Hlc, nodeId);

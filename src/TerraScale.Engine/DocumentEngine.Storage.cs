@@ -730,6 +730,8 @@ public sealed partial class DocumentEngine
         {
             DeleteDatabaseFileSet(ShardedDatabasePath(databaseKey));
         }
+
+        BumpDatabaseWriteEpoch(databaseKey);
     }
 
     private static void DeleteDatabaseFileSet(string path)

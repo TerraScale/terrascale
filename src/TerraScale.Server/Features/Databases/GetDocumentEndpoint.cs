@@ -5,7 +5,13 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache, TenantReadView reads) : Endpoint<GetDocumentRequest, IResult>
+public sealed class GetDocumentEndpoint(
+    DatabaseAccess dbAccess,
+    DocumentEngine engine,
+    ServerConfig config,
+    ReadCacheDependencies cache,
+    TenantReadView reads,
+    ReadResponseCache readCache) : Endpoint<GetDocumentRequest, IResult>
 {
     public override void Configure()
     {
@@ -51,12 +57,13 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             AuthorizedDocumentRead db => DocumentQueryStringParser.ParseRead(request) switch
             {
                 DocumentQueryInvalid invalid => ValueTask.FromResult(RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message)),
-                DocumentReadOptions options => ResolveAndGetAsync(db, collection, id, options, cancellationToken),
+                DocumentReadOptions options => ResolveAndGetAsync(db, request, collection, id, options, cancellationToken),
             },
         };
 
     private ValueTask<IResult> ResolveAndGetAsync(
         AuthorizedDocumentRead db,
+        GetDocumentRequest request,
         string collection,
         string id,
         DocumentReadOptions options,
@@ -65,24 +72,26 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var resolveTask = reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken);
         if (resolveTask.IsCompletedSuccessfully)
         {
-            return FinishResolveAndGetAsync(resolveTask.Result, db, collection, id, options, cancellationToken);
+            return FinishResolveAndGetAsync(resolveTask.Result, db, request, collection, id, options, cancellationToken);
         }
 
-        return ResolveAndGetSlowAsync(resolveTask, db, collection, id, options, cancellationToken);
+        return ResolveAndGetSlowAsync(resolveTask, db, request, collection, id, options, cancellationToken);
     }
 
     private async ValueTask<IResult> ResolveAndGetSlowAsync(
         ValueTask<TenantReadOutcome> pendingResolve,
         AuthorizedDocumentRead db,
+        GetDocumentRequest request,
         string collection,
         string id,
         DocumentReadOptions options,
         CancellationToken cancellationToken) =>
-        await FinishResolveAndGetAsync(await pendingResolve, db, collection, id, options, cancellationToken);
+        await FinishResolveAndGetAsync(await pendingResolve, db, request, collection, id, options, cancellationToken);
 
     private ValueTask<IResult> FinishResolveAndGetAsync(
         TenantReadOutcome resolved,
         AuthorizedDocumentRead db,
+        GetDocumentRequest request,
         string collection,
         string id,
         DocumentReadOptions options,
@@ -90,25 +99,86 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         resolved switch
         {
             ApiServiceUnavailable unavailable => ValueTask.FromResult<IResult>(unavailable),
-            LiveDatabaseRead => GetAsync(db, collection, id, options, cancellationToken),
+            LiveDatabaseRead => GetAsync(db, request, collection, id, options, cancellationToken),
             TemplateDatabaseRead template => ValueTask.FromResult(TemplateReadResults.Document(HttpContext, template.Document(collection, id, options))),
         };
 
     private ValueTask<IResult> GetAsync(
         AuthorizedDocumentRead db,
+        GetDocumentRequest request,
         string collection,
         string id,
         DocumentReadOptions options,
         CancellationToken cancellationToken)
     {
+        string? queryKey = null;
+        var canCache = readCache.IsEnabled
+            && engine.IsLocalHot(db.EngineKey)
+            && ReadResponseCache.TryBuildGetDocumentQueryKey(request.Include, request.Select, out queryKey);
+        var cacheKey = canCache
+            ? new ReadCacheKey(ReadCacheKind.GetDocument, db.EngineKey, collection, id, queryKey)
+            : default;
+        var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(db.EngineKey) : 0L;
+        if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
+        {
+            return ServeCachedAsync(db, collection, id, options, hit, cancellationToken);
+        }
+
         var buf = DirectJson.RentAsyncBuffer();
         var readTask = engine.WriteDocumentJsonAsync(db.EngineKey, collection, id, buf, options.Include, options.Select, cancellationToken);
         if (readTask.IsCompletedSuccessfully)
         {
-            return FinishGetSyncOrTagsAsync(db, collection, id, options, readTask.Result, buf, cancellationToken);
+            return FinishGetSyncOrTagsAsync(db, collection, id, options, canCache, in cacheKey, writeEpoch, readTask.Result, buf, cancellationToken);
         }
 
-        return FinishGetAsync(db, collection, id, options, readTask, buf, cancellationToken);
+        return FinishGetAsync(db, collection, id, options, canCache, cacheKey, writeEpoch, readTask, buf, cancellationToken);
+    }
+
+    private ValueTask<IResult> ServeCachedAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        string id,
+        DocumentReadOptions options,
+        ReadCacheEntry hit,
+        CancellationToken cancellationToken)
+    {
+        if (!db.EdgeCacheable)
+        {
+            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            return ValueTask.FromResult(ReadResponseCache.RawResult(hit));
+        }
+
+        if (hit.CacheTags is { } cachedTags)
+        {
+            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            return ValueTask.FromResult(ReadResponseCache.CacheableResult(hit, config, cachedTags));
+        }
+
+        return ServeCachedEdgeAsync(db, collection, id, options, hit, cancellationToken);
+    }
+
+    private async ValueTask<IResult> ServeCachedEdgeAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        string id,
+        DocumentReadOptions options,
+        ReadCacheEntry hit,
+        CancellationToken cancellationToken)
+    {
+        var tags = await cache.TagsAsync(db, collection, cancellationToken, include: options.Include, id: id);
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+        if (tags is null)
+        {
+            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
+            return ReadResponseCache.RawResult(hit);
+        }
+
+        if (engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == hit.WriteEpoch)
+        {
+            hit.SetCacheTags(tags);
+        }
+
+        return ReadResponseCache.CacheableResult(hit, config, tags);
     }
 
     private async ValueTask<IResult> FinishGetAsync(
@@ -116,6 +186,9 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         string collection,
         string id,
         DocumentReadOptions options,
+        bool canCache,
+        ReadCacheKey cacheKey,
+        long writeEpoch,
         ValueTask<DirectJsonReadOutcome> pendingRead,
         PooledUtf8Buffer buf,
         CancellationToken cancellationToken)
@@ -131,7 +204,7 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             throw;
         }
 
-        return await FinishGetSyncOrTagsAsync(db, collection, id, options, res, buf, cancellationToken);
+        return await FinishGetSyncOrTagsAsync(db, collection, id, options, canCache, in cacheKey, writeEpoch, res, buf, cancellationToken);
     }
 
     private ValueTask<IResult> FinishGetSyncOrTagsAsync(
@@ -139,6 +212,9 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         string collection,
         string id,
         DocumentReadOptions options,
+        bool canCache,
+        in ReadCacheKey cacheKey,
+        long writeEpoch,
         DirectJsonReadOutcome res,
         PooledUtf8Buffer buf,
         CancellationToken cancellationToken)
@@ -147,11 +223,16 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         {
             if (!db.EdgeCacheable)
             {
+                if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)
+                {
+                    readCache.Set(in cacheKey, buf.WrittenSpan, written.ItemCount, writeEpoch);
+                }
+
                 HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: written.ItemCount));
                 return ValueTask.FromResult(DirectJson.RawUtf8(buf));
             }
 
-            return FinishEdgeCacheableAsync(db, collection, id, options, written.ItemCount, buf, cancellationToken);
+            return FinishEdgeCacheableAsync(db, collection, id, options, canCache, cacheKey, writeEpoch, written.ItemCount, buf, cancellationToken);
         }
 
         buf.Dispose();
@@ -170,6 +251,9 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         string collection,
         string id,
         DocumentReadOptions options,
+        bool canCache,
+        ReadCacheKey cacheKey,
+        long writeEpoch,
         int count,
         PooledUtf8Buffer buf,
         CancellationToken cancellationToken)
@@ -188,8 +272,20 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
         if (tags is null)
         {
+            if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)
+            {
+                readCache.Set(in cacheKey, buf.WrittenSpan, count, writeEpoch);
+            }
+
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             return DirectJson.RawUtf8(buf);
+        }
+
+        if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch
+            && readCache.Set(in cacheKey, buf.WrittenSpan, count, writeEpoch, cacheTags: tags) is { } stored)
+        {
+            buf.Dispose();
+            return ReadResponseCache.CacheableResult(stored, config, tags);
         }
 
         return DirectJson.CacheableRawUtf8(buf, config, tags);

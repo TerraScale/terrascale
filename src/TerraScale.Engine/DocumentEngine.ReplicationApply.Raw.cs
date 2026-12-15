@@ -253,6 +253,7 @@ public sealed partial class DocumentEngine
             var commitOutcome = SqliteRaw.CommitRaw(db, state);
             if (commitOutcome is not int) { return MapRawStepOutcome(commitOutcome); }
             committed = true;
+            if (appliedAny) { BumpDatabaseWriteEpoch(databaseKey); }
         }
         finally
         {
@@ -357,6 +358,7 @@ public sealed partial class DocumentEngine
 
             var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
             if (commitOutcome is not int) { return await RollbackCleanAsync(tx, CleanWriteFailureOrFallback(commitOutcome)).ConfigureAwait(false); }
+            BumpDatabaseWriteEpoch(databaseKey);
 
             var hotSlot = _hot.Peek(databaseKey);
             var clearedDisplaced = false;
