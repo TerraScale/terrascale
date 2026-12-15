@@ -176,7 +176,7 @@
 <DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Tenant databases" />
 <p>Give each organization or person in your app a database of its own when their data must stay apart. <code>ts.tenancy(projectId)</code> returns a <code>TenancyClient</code> for tenant types, tenants, the database directory and versioned schemas. Read <DocsLink Href="/docs/data-model#tenant-databases">Tenant databases</DocsLink> to choose between ordinary and per-tenant databases.</p>
 <div class="ts-callout ts-callout-info" role="note">
-    <div><strong>Trusted backend only:</strong> Tenancy and schema calls need a project admin session or an API key with the <code>admin</code> scope. Make them from a server, Route Handler or Worker, never from a browser bundle or a <code>'use client'</code> component. Your backend decides which of its own user or organization IDs becomes <code>externalId</code>, after checking that the caller belongs to it. <code>databaseDirectory</code> accepts the <code>read</code> scope for ordinary databases. Tenant filters require the <code>admin</code> scope.</div>
+    <div><strong>Trusted backend only:</strong> Tenancy and schema calls need a project admin session or an API key with the <code>admin</code> scope. Make them from a server, Route Handler or Worker, never from a browser bundle or a <code>'use client'</code> component. Your backend decides which of its own user or organization IDs becomes <code>externalId</code>, after checking that the caller belongs to it. <code>databaseDirectory</code> accepts the <code>read</code> scope for ordinary databases.</div>
 </div>
 
 <DocsHeadingAnchor Level="3" Id="versioned-schemas" Text="Versioned schemas" />
@@ -232,6 +232,7 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="tenant-directory" Text="Search tenant databases" />
+<p>To list tenant databases, use a project admin session or a server-side key with both <code>read</code> and <code>admin</code> scopes. The <code>read</code> scope alone lists ordinary databases.</p>
 <p>Set <code>acrossTenants: true</code> on <code>databaseDirectory</code> to search only tenant databases across every tenant. It cannot be combined with <code>tenantId</code>. Search matches the start of the logical database name, and <code>template</code>, <code>version</code> and <code>state</code> narrow the results to databases bound to a template version or in a given state. Each entry adds <code>tenantDisplayName</code>, <code>tenantType</code> and <code>storageState</code>.</p>
 <p>The storage state says how to read the size: <code>measured</code> is a current measurement, <code>remote</code> means the database is in object storage or hosted outside the region that answered, <code>unavailable</code> means no measurement could be taken, and <code>empty</code> means the database holds no data. A missing measurement is never reported as zero.</p>
 <CodeSnippet Language="TypeScript" Title="Find tenant databases on an older template version" Code="@SdkTypeScriptSnippets.DirectoryAcrossTenants" Id="sdk-typescript-code-tenant-directory" />

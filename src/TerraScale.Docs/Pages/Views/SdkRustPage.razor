@@ -192,6 +192,7 @@
 <CodeSnippet Language="Rust" Title="Review and retry provisioning issues" Code="@SdkRustSnippets.ProvisioningIssues" Id="sdk-rust-code-provisioning-issues" />
 
 <DocsHeadingAnchor Level="3" Id="tenant-directory" Text="Search tenant databases" />
+<p>To list tenant databases, use a project admin session or a server-side key with both <code>read</code> and <code>admin</code> scopes. The <code>read</code> scope alone lists ordinary databases.</p>
 <p>Set <code>across_tenants: true</code> on <code>DatabaseDirectoryOptions</code> to search only tenant databases across every tenant. It cannot be combined with <code>tenant_id</code>. Search matches the start of the logical database name, and <code>template</code>, <code>version</code> and <code>state</code> narrow the results to databases bound to a template version or in a given state. Each entry adds <code>tenant_display_name</code>, <code>tenant_type</code> and <code>storage_state</code>.</p>
 <p>The storage state says how to read the size: <code>measured</code> is a current measurement, <code>remote</code> means the database is in object storage or hosted outside the region that answered, <code>unavailable</code> means no measurement could be taken, and <code>empty</code> means the database holds no data. A missing measurement is never reported as zero.</p>
 <CodeSnippet Language="Rust" Title="Find tenant databases on an older template version" Code="@SdkRustSnippets.DirectoryAcrossTenants" Id="sdk-rust-code-tenant-directory" />

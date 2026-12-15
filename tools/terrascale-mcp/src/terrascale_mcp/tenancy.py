@@ -134,7 +134,7 @@ def register_tenancy_tools(
         description=(
             "List databases in the scoped project directory with bounded cursor pagination and optional filters "
             "(search, tenant_id, across_tenants, environment, service, template, version, state). "
-            "Tenant-scoped and cross-tenant filters require project admin permissions on the server."
+            "API keys need read scope for the directory and both read and admin scopes for tenant filters."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
         structured_output=False,
@@ -240,7 +240,7 @@ def register_tenancy_tools(
         name="get_tenant",
         description=(
             "Inspect one tenant by ID in the scoped project, optionally including a bounded page of its databases. "
-            "Requires project admin permissions on the server."
+            "API keys need admin scope. Including databases also requires read scope."
         ),
         annotations=_READ_ONLY_ANNOTATIONS,
         structured_output=False,
