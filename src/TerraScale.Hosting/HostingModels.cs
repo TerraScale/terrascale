@@ -75,6 +75,8 @@ public sealed record AppRequest(
     AppPayment? Payment = null,
     AppFileList? Uploads = null,
     IReadOnlyList<AppDocuments>? Results = null,
+    string Host = "",
+    string PathBase = "",
     AppQueueMessage? Message = null);
 
 public sealed record AppReply(

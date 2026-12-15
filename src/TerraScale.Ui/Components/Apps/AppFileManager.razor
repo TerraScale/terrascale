@@ -3,7 +3,7 @@
 
 @{
     var pt = Page.Language?.StartsWith("pt", StringComparison.OrdinalIgnoreCase) == true;
-    var returnUrl = PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? PageUrl : "/";
+    var returnUrl = PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? Mount + PageUrl : Mount + "/";
     var full = Items.Count >= MaxFiles;
     var deleteLabel = pt ? "Excluir" : "Delete";
 }
@@ -23,7 +23,7 @@
         @if (Page.Brand is { Length: > 0 })
         {
             <header class="ts-header">
-                <a class="ts-brand" href="/">@Page.Brand</a>
+                <a class="ts-brand" href="@(Mount)/">@Page.Brand</a>
             </header>
         }
         <div class="ts-intro">
@@ -104,6 +104,9 @@
 
     [Parameter]
     public string? Error { get; set; }
+
+    [Parameter]
+    public string Mount { get; set; } = string.Empty;
 
     [Parameter]
     public bool Submitted { get; set; }

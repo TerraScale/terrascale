@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using TerraScale.Endpoints.Razor;
@@ -8,7 +10,18 @@ namespace TerraScale.Hosting;
 
 public sealed partial class AppWeb
 {
-    private static string CookieName(HttpRequest request) => request.IsHttps ? "__Host-ts-app" : "ts-local-app";
+    private static string CookieName(HttpRequest request)
+    {
+        var name = request.IsHttps ? "__Host-ts-app" : "ts-local-app";
+        return request.PathBase.HasValue
+            ? name + "-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(request.PathBase.Value!)))[..16]
+            : name;
+    }
+
+    private static string Mount(HttpRequest request) => request.PathBase.ToUriComponent();
+
+    private static string Mounted(HttpRequest request, string url) =>
+        url is ['/', not ('/' or '\\'), ..] or ['/'] ? Mount(request) + url : url;
 
     private async Task AccountAsync(HttpContext context, AppKey key, string token, CancellationToken ct)
     {
@@ -117,7 +130,9 @@ public sealed partial class AppWeb
         var suffix = language == "pt-BR" ? "&lang=pt-BR" : "";
         var page = Uri.EscapeDataString(url);
         var other = mode == HostedAuthPage.RegisterMode ? HostedAuthPage.LoginMode : HostedAuthPage.RegisterMode;
-        var routes = new HostedAuthRoutes($"/_auth/{mode}?page={page}{suffix}", $"/_auth/{other}?page={page}{suffix}", url);
+        var mount = Mount(context.Request);
+        var routes = new HostedAuthRoutes(
+            $"{mount}/_auth/{mode}?page={page}{suffix}", $"{mount}/_auth/{other}?page={page}{suffix}", Mounted(context.Request, url));
         await RazorResults.Page<HostedAuthPage>(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             [nameof(HostedAuthPage.AppName)] = key.Name,
@@ -148,7 +163,7 @@ public sealed partial class AppWeb
     private static Task ReturnAsync(HttpContext context, string url)
     {
         context.Response.StatusCode = StatusCodes.Status303SeeOther;
-        context.Response.Headers.Location = url;
+        context.Response.Headers.Location = Mounted(context.Request, url);
         return Task.CompletedTask;
     }
 }

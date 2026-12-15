@@ -3,7 +3,7 @@ const inflight = new Map();
 const failed = new WeakSet();
 let focus = null;
 
-const actionForm = (el) => el instanceof HTMLFormElement && el.id && el.getAttribute("action")?.startsWith("/_actions/") ? el : null;
+const actionForm = (el) => el instanceof HTMLFormElement && el.id && /^(?:\/[^/?#\\]+)*\/_actions\//.test(el.getAttribute("action") ?? "") ? el : null;
 
 const tracked = (field) => field instanceof Element && field.matches("input[name], select[name], textarea[name]")
   && !field.matches("[type=password], [type=hidden], [type=file], [type=submit], [type=button], [type=reset], [type=image]");

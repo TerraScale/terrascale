@@ -19,7 +19,7 @@
 <body class="ts-app ts-account" data-accent="@(Accent ?? "blue")">
     <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
     <main id="ts-content" class="ts-content">
-        <header class="ts-header"><a class="ts-brand" href="/">@AppName</a></header>
+        <header class="ts-header"><a class="ts-brand" href="@(Mount)/">@AppName</a></header>
         <div class="ts-intro">
             <h1>@(pt ? "Confira o pagamento" : "Review payment")</h1>
             <p>@Title</p>
@@ -30,13 +30,13 @@
                 <p class="ts-notice ts-tone-warning">@(pt ? "Ambiente de teste. Nenhum valor será cobrado." : "Test checkout. You won’t be charged.")</p>
             }
             <dl class="ts-metric"><dt>Total</dt><dd>@amount</dd></dl>
-            <form class="ts-form" method="post" action="@($"/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
+            <form class="ts-form" method="post" action="@($"{Mount}/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
                 <input type="hidden" name="amount" value="@Amount" />
                 <input type="hidden" name="currency" value="@Currency" />
                 <input type="hidden" name="mode" value="@Mode" />
                 <button class="ts-button ts-tone-primary" type="submit">@action</button>
             </form>
-            <a class="ts-link ts-tone-default" href="@PageUrl">@(pt ? "Voltar ao pedido" : "Back to order")</a>
+            <a class="ts-link ts-tone-default" href="@(Mount + PageUrl)">@(pt ? "Voltar ao pedido" : "Back to order")</a>
         </div>
     </main>
 </body>
@@ -47,6 +47,7 @@
     [Parameter] public string Title { get; set; } = "";
     [Parameter] public string Language { get; set; } = "en";
     [Parameter] public string PageUrl { get; set; } = "/";
+    [Parameter] public string Mount { get; set; } = "";
     [Parameter] public string Version { get; set; } = "";
     [Parameter] public string Reference { get; set; } = "";
     [Parameter] public string Currency { get; set; } = "";

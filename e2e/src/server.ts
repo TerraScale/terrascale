@@ -234,6 +234,7 @@ export class ServerProcess {
     }
     const purgeCapture = await CloudflarePurgeCapture.start();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
+    fs.writeFileSync(path.join(dataDir, "app-routes.json"), "[]");
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
     const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
     return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, resolveDotnetRoot());
@@ -256,6 +257,7 @@ export class ServerProcess {
       TS_PUBLIC_URL: this.baseUrl,
       TS_LOCAL_DEV: "true",
       TS_APPS_DOMAIN: "localhost",
+      TS_APP_ROUTES_FILE: path.join(this.dataDir, "app-routes.json"),
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),

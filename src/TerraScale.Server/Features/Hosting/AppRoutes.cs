@@ -1,0 +1,160 @@
+using System.Collections.Frozen;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using TerraScale.Hosting;
+
+namespace TerraScale.Server.Features.Hosting;
+
+internal sealed partial class AppRoutes : BackgroundService
+{
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record Binding(string Host, string ProjectId, string App, string Path = "/");
+
+    internal sealed record Mount(AppKey Key, string Prefix);
+    private sealed record Snapshot(FrozenDictionary<string, FrozenDictionary<string, Mount>> Hosts);
+
+    private readonly string _file;
+    private readonly string _platform;
+    private readonly string _domain;
+    private readonly TimeProvider _time;
+    private readonly ILogger<AppRoutes> _logger;
+    private Snapshot _current;
+    private DateTime _modified;
+
+    public AppRoutes(string file, string platform, string domain, TimeProvider time, ILogger<AppRoutes> logger)
+    {
+        _file = file;
+        _platform = platform.TrimEnd('.').ToLowerInvariant();
+        _domain = domain;
+        _time = time;
+        _logger = logger;
+        _modified = File.GetLastWriteTimeUtc(file);
+        _current = Load();
+    }
+
+    internal bool IsPlatform(string host) =>
+        InZone(host, _platform) || host == "localhost" || IPAddress.TryParse(host, out _);
+
+    internal Mount? Resolve(string host, string path, out bool knownHost)
+    {
+        var hosts = Volatile.Read(ref _current).Hosts;
+        var dot = host.IndexOf('.');
+        if (!hosts.TryGetValue(host, out var paths)
+            && (dot <= 0 || !hosts.TryGetValue("*" + host[dot..], out paths) || !AppOrigins.IsValidDomain(host)))
+        {
+            knownHost = false;
+            return null;
+        }
+
+        knownHost = true;
+        var lookup = paths.GetAlternateLookup<ReadOnlySpan<char>>();
+        var prefix = path.AsSpan();
+        while (!prefix.IsEmpty)
+        {
+            if (lookup.TryGetValue(prefix, out var mount))
+            {
+                return mount;
+            }
+            var slash = prefix.LastIndexOf('/');
+            if (slash <= 0)
+            {
+                break;
+            }
+            prefix = prefix[..slash];
+        }
+        return paths.GetValueOrDefault("");
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), _time);
+        var failed = false;
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                var modified = File.GetLastWriteTimeUtc(_file);
+                if (modified == _modified && !failed)
+                {
+                    continue;
+                }
+                var snapshot = Load();
+                Volatile.Write(ref _current, snapshot);
+                _modified = modified;
+                failed = false;
+                LogReloaded(_logger, snapshot.Hosts.Count);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                if (!failed)
+                {
+                    LogRejected(_logger, e);
+                }
+                failed = true;
+            }
+        }
+    }
+
+    private Snapshot Load()
+    {
+        using var stream = File.Open(_file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (stream.Length > 32 * 1024 * 1024)
+        {
+            throw new InvalidDataException("The hosted application route file exceeds 32 MiB.");
+        }
+        var bindings = JsonSerializer.Deserialize<Binding[]>(stream, HostingJson.Options)
+            ?? throw new InvalidDataException("Use an array of routes in TS_APP_ROUTES_FILE.");
+        var hosts = new Dictionary<string, Dictionary<string, Mount>>(StringComparer.Ordinal);
+        foreach (var binding in bindings)
+        {
+            if (binding is not { Host.Length: > 0 } || !AppOrigins.IsValidName(binding.App)
+                || !AppOrigins.IsValidProjectId(binding.ProjectId) || !ValidPath(binding.Path))
+            {
+                throw new InvalidDataException("Invalid host, app, project ID or mount path in TS_APP_ROUTES_FILE.");
+            }
+            var host = binding.Host.ToLowerInvariant();
+            var zone = host.StartsWith("*.", StringComparison.Ordinal) ? host[2..] : host;
+            if (!AppOrigins.IsValidDomain(zone) || zone.EndsWith('.') || InZone(zone, "localhost")
+                || InZone(zone, _platform) || InZone(_platform, zone)
+                || InZone(zone, _domain) || InZone(_domain, zone))
+            {
+                throw new InvalidDataException("Use a separate DNS domain for hosted application routes.");
+            }
+            if (!hosts.TryGetValue(host, out var paths))
+            {
+                paths = new Dictionary<string, Mount>(StringComparer.Ordinal);
+                hosts.Add(host, paths);
+            }
+            var prefix = binding.Path == "/" ? "" : binding.Path;
+            var key = new AppKey(binding.ProjectId.ToUpperInvariant(), binding.App);
+            if (paths.Count != 0 && paths.Values.First().Key.ProjectId != key.ProjectId
+                || !paths.TryAdd(prefix, new Mount(key, prefix)))
+            {
+                throw new InvalidDataException("Use one project per host and a unique path for each application route.");
+            }
+        }
+        return new Snapshot(hosts.ToFrozenDictionary(static entry => entry.Key,
+            static entry => entry.Value.ToFrozenDictionary(StringComparer.Ordinal), StringComparer.Ordinal));
+    }
+
+    private static bool ValidPath(string? path)
+    {
+        if (path == "/")
+        {
+            return true;
+        }
+        return path is { Length: >= 2 and <= 1024 } && path[0] == '/'
+            && path[1..].Split('/').All(static part => part.Length > 0 && part[0] != '_'
+                && part.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
+    }
+
+    private static bool InZone(string host, string zone) =>
+        host == zone || host.EndsWith("." + zone, StringComparison.Ordinal);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to refresh hosted application routes. Keeping the previous configuration.")]
+    private static partial void LogRejected(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Refreshed hosted application routes for {HostCount} host patterns.")]
+    private static partial void LogReloaded(ILogger logger, int hostCount);
+}

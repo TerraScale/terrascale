@@ -45,7 +45,7 @@ public sealed partial class AppWeb
         {
             AppUser { Id.Length: 0 } => ErrorAsync(context, new HostingError(401, "sign_in_required", "Sign in to manage your files.")),
             AppUser user => AuthorizeFolderAsync(context, new AppFileScope(key, user.Id, shared ? AppFiles.UploadPrefix + folder : folder), version, page,
-                new AppRequest("GET", path.Value!, "", fields, new Dictionary<string, string>(StringComparer.Ordinal), "", user.Id), ct),
+                WithOrigin(request, new AppRequest("GET", path.Value!, "", fields, new Dictionary<string, string>(StringComparer.Ordinal), "", user.Id)), ct),
             HostingError error => ErrorAsync(context, error),
         });
     }
@@ -131,7 +131,8 @@ public sealed partial class AppWeb
                 [nameof(AppFileManager.Title)] = title,
                 [nameof(AppFileManager.Page)] = page,
                 [nameof(AppFileManager.PageUrl)] = url,
-                [nameof(AppFileManager.BaseUrl)] = baseUrl,
+                [nameof(AppFileManager.BaseUrl)] = Mount(request) + baseUrl,
+                [nameof(AppFileManager.Mount)] = Mount(request),
                 [nameof(AppFileManager.Items)] = list.Items.Select(item => (item.Id, item.Name, item.Bytes)).ToArray(),
                 [nameof(AppFileManager.Error)] = problem?.Code switch
                 {

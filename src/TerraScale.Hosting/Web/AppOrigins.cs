@@ -70,6 +70,10 @@ public sealed class AppOrigins(string domain, int localPort)
         return _domain == "localhost" ? $"http://{host}:{localPort}" : $"https://{host}";
     }
 
+    public static bool IsValidProjectId(string? value) =>
+        value is { Length: ProjectIdLength } && value[0] is >= '0' and <= '7'
+        && !value.ToLowerInvariant().AsSpan().ContainsAnyExcept(ProjectIdChars);
+
     public static bool IsValidName(string? value) =>
         value is { Length: >= 1 and <= 32 } && char.IsAsciiLetterLower(value[0]) && value[^1] != '-'
         && !value.AsSpan().ContainsAnyExcept(LabelChars);

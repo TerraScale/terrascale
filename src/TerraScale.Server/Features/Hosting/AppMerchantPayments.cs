@@ -11,7 +11,7 @@ internal static class AppMerchantPayments
     private static readonly HostingError ProviderError = new(502, "checkout_unavailable", "The payment provider is unavailable.");
     private static readonly HostingError InvalidEvent = new(400, "invalid_payment_event", "Invalid payment event.");
 
-    internal static AppMerchantDirectory Configure(AppOrigins origins, bool local)
+    internal static AppMerchantDirectory Configure(AppOrigins origins, bool local, AppRoutes? routes)
     {
         var path = Environment.GetEnvironmentVariable("TS_APP_PAYMENTS_FILE");
         var simulate = string.Equals(Environment.GetEnvironmentVariable("TS_APP_TEST_PAYMENTS"), "true", StringComparison.OrdinalIgnoreCase);
@@ -55,10 +55,24 @@ internal static class AppMerchantPayments
             var service = new SessionService(new StripeClient(secret));
             var mode = live ? "stripe" : "stripe_test";
             merchants.Add(key, new AppMerchant(binding.Merchant, mode,
-                (order, ct) => CreateAsync(service, origins.Url(key), key, order, ct),
+                (order, ct) => ReturnOrigin(origins, routes, key, order.Origin) is { } origin
+                    ? CreateAsync(service, origin, key, order, ct)
+                    : ValueTask.FromResult<CheckoutCreated>(ProviderError),
                 (body, signature) => Verify(key, binding.Merchant, mode, body, signature, signingSecret)));
         }
         return new AppMerchantDirectory(key => merchants.GetValueOrDefault(key));
+    }
+
+    private static string? ReturnOrigin(AppOrigins origins, AppRoutes? routes, AppKey key, CheckoutReturn? target)
+    {
+        if (target is null || origins.Resolve(target.Host) == key && target.PathBase.Length == 0)
+        {
+            return origins.Url(key);
+        }
+        return routes?.Resolve(target.Host, target.PathBase, out _) is { } match
+            && match.Key == key && match.Prefix == target.PathBase
+            ? "https://" + target.Host + match.Prefix
+            : null;
     }
 
     private static async ValueTask<CheckoutCreated> CreateAsync(

@@ -3,6 +3,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Tiering;
 using static TerraScale.Server.Features.DashboardPreferences.DashboardPreferencesSchema;
@@ -147,28 +148,38 @@ public sealed partial class PlatformMigrator
 
     private async ValueTask<MigrationCheck> ProbePersonalAsync(TieredStorageStore residency, string check, string key, CancellationToken ct)
     {
-        var exists = Live.DatabaseExists(key);
-        if (!exists)
+        var local = Live.DatabaseExists(key);
+        DatabaseStorageState? cold = null;
+        if (!local)
         {
-            var issue = await residency.GetAsync(key, ct) switch
+            var state = await residency.GetAsync(key, ct);
+            var (known, snapshot) = state switch
             {
-                TierStateMissing => null,
-                DatabaseStorageState { Tier: StorageTier.Cold } => "Cold storage requires a separate restore check.",
-                DatabaseStorageState or TierStorageFailure => "Cannot establish an unused reservation.",
+                TierStateMissing => (true, (DatabaseStorageState?)null),
+                DatabaseStorageState { Tier: StorageTier.Cold } storage => (true, storage),
+                DatabaseStorageState or TierStorageFailure => (false, null),
             };
-            if (issue is not null)
+            cold = snapshot;
+            if (!known)
             {
-                return Fail(check, issue);
+                return Fail(check, "Cannot establish database residency.");
             }
         }
 
+        var exists = local || cold is not null;
         var root = Directory.CreateTempSubdirectory("ts-personal-");
         try
         {
-            if (exists)
+            var path = Path.Combine(root.CreateSubdirectory("dbs").FullName, key + ".db");
+            if (cold is not null)
             {
-                var dbs = root.CreateSubdirectory("dbs");
-                var path = Path.Combine(dbs.FullName, key + ".db");
+                if (await RestoreColdCopyAsync(key, cold, path, ct) is { } failure)
+                {
+                    return Fail(check, failure);
+                }
+            }
+            else if (local)
+            {
                 var exported = await Live.ExportSnapshotAsync(key, path, durable: false, ct) switch
                 {
                     SnapshotExported => true,
@@ -203,12 +214,69 @@ public sealed partial class PlatformMigrator
                     return Fail(check, $"Read/write check failed for {schema.Name} in isolated storage.");
                 }
             }
-            return Pass(check, initialized ? "snapshot verified" : exists ? "empty file verified" : "unused reservation verified");
+            var result = initialized ? "snapshot verified" : exists ? "empty file verified" : "unused reservation verified";
+            return Pass(check, cold is null ? result : "cold " + result);
         }
         finally
         {
             root.Delete(recursive: true);
         }
+    }
+
+    private async ValueTask<string?> RestoreColdCopyAsync(string key, DatabaseStorageState state, string path, CancellationToken ct)
+    {
+        using var objects = new Storage.ObjectStoreClient(Storage.StorageConfig.FromEnvironment(), _time);
+        if (!objects.IsEnabled)
+        {
+            return "Object storage is unavailable.";
+        }
+        var node = _options.Node;
+        var manifestKey = state.Legacy ? TieredStorageService.LegacyManifestKey(key) : TieredStorageService.ManifestKey(node, key);
+        var manifest = await objects.GetBytesAsync(manifestKey, TieredStorageService.MaxManifestBytes, skipSidecar: true, ct) switch
+        {
+            Storage.ObjectBytes bytes => TieredStorageService.ParseManifest(key, bytes.Content),
+            Storage.ObjectNotFound or Storage.StorageError => null,
+        };
+        if (manifest is null)
+        {
+            return "Cold manifest missing or unreadable.";
+        }
+
+        var snapshot = manifest.SnapshotKey ?? TieredStorageService.LegacySnapshotKey(key);
+        if (state.Legacy ? snapshot != TieredStorageService.LegacySnapshotKey(key)
+            : !snapshot.StartsWith(TieredStorageService.NodePrefix(node, key), StringComparison.Ordinal)
+                || snapshot != state.S3Key || !string.Equals(state.RawSha256, manifest.RawSha256, StringComparison.OrdinalIgnoreCase)
+                || state.RestoreEpoch != manifest.RestoreEpoch || state.LastSeq != manifest.LastSeq || state.MaxHlc != manifest.Hlc)
+        {
+            return "Cold manifest does not match the recorded snapshot.";
+        }
+
+        using var backups = new BackupStore(Live);
+        var current = await backups.GetAuthoritativeEpochAsync(key, ct) switch
+        {
+            long epoch => epoch <= manifest.RestoreEpoch,
+            BackupStorageFailure => false,
+        };
+        var active = await Live.GetDatabaseTombstoneAsync(key, ct) switch
+        {
+            DatabaseTombstone found => found.Hlc < manifest.Hlc,
+            DatabaseTombstoneMissing => true,
+            StorageFailure => false,
+        };
+        if (!current || !active)
+        {
+            return "Snapshot is stale or its status cannot be confirmed.";
+        }
+
+        var codec = new Storage.SnapshotStreamCodec(_time);
+        var download = await codec.DownloadAndDecompressAsync(objects, snapshot, path, manifest.RawSha256, manifest.CompressedSha256,
+            manifest.RawBytes, manifest.CompressedBytes, durable: false, ct);
+        return download switch
+        {
+            Storage.DecompressedSnapshotInfo info when info.RawBytes == manifest.RawBytes && info.CompressedBytes == manifest.CompressedBytes => null,
+            Storage.DecompressedSnapshotInfo or Storage.SnapshotCorrupt => "Cold snapshot failed integrity or size checks.",
+            Storage.SnapshotNotFound or Storage.StorageError => "Cold snapshot unavailable.",
+        };
     }
 
     private static async ValueTask<bool> IntegrityOkAsync(DocumentEngine probe, string key, CancellationToken ct) =>

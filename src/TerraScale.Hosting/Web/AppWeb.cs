@@ -6,6 +6,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Hosting;
 
+public delegate bool AppRouteCurrent(AppKey key, AppRequest request);
 public delegate ValueTask<AuthBranding> ResolveAuthBranding(string projectId, CancellationToken ct);
 
 public sealed partial class AppWeb(
@@ -15,7 +16,8 @@ public sealed partial class AppWeb(
     TimeProvider time,
     AppFiles files,
     AppPayments payments,
-    ResolveAuthBranding? branding = null)
+    ResolveAuthBranding? branding = null,
+    AppRouteCurrent? routeCurrent = null)
 {
     private const string PagePolicy = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
     private static readonly string BrowserPagePolicy = PagePolicy.Replace("script-src 'self'", "script-src 'self' blob:", StringComparison.Ordinal);
@@ -34,6 +36,9 @@ public sealed partial class AppWeb(
         return path is "/apps.css" or "/apps.js" or "/fonts/Geist-Variable.woff2" or "/fonts/GeistMono-Variable.woff2" or "/vendor/datastar/datastar.js"
             || AuthStylesheets.Any(sheet => string.Equals(path, assets.Url(sheet), StringComparison.Ordinal));
     }
+
+    private static AppRequest WithOrigin(HttpRequest input, AppRequest request) =>
+        request with { Host = input.Host.Host.TrimEnd('.').ToLowerInvariant(), PathBase = input.PathBase.Value ?? "" };
 
     public async Task HandleAsync(HttpContext context, AppKey key)
     {
@@ -75,7 +80,7 @@ public sealed partial class AppWeb(
         var request = await AppRequestReader.ReadAsync(input, ct);
         await (request switch
         {
-            AppRequest parsed => DispatchAsync(context, key, parsed, token, ct),
+            AppRequest parsed => DispatchAsync(context, key, WithOrigin(input, parsed), token, ct),
             HostingError error => ErrorAsync(context, error),
         });
     }
@@ -139,6 +144,7 @@ public sealed partial class AppWeb(
             [nameof(AppPageView.Page)] = page,
             [nameof(AppPageView.PageUrl)] = url,
             [nameof(AppPageView.Version)] = string.Empty,
+            [nameof(AppPageView.Mount)] = context.Request.PathBase.Value ?? "",
         }, error.Status).ExecuteAsync(context);
     }
 
@@ -189,7 +195,7 @@ public sealed partial class AppWeb(
             return ReturnAsync(context, $"/_auth/login?page={Uri.EscapeDataString(url)}{language}");
         }
 
-        var parameters = Parameters(execution, url);
+        var parameters = Parameters(execution, url, context.Request.PathBase.Value ?? "");
         if (action && context.Request.Headers["Datastar-Request"] == "true")
         {
             return DatastarResults.Patch<AppContent>(parameters, "#ts-content").ExecuteAsync(context);
@@ -197,9 +203,10 @@ public sealed partial class AppWeb(
         return PageAsync(context, key, execution, parameters);
     }
 
-    private static Dictionary<string, object?> Parameters(AppExecution execution, string url) =>
+    private static Dictionary<string, object?> Parameters(AppExecution execution, string url, string mount) =>
         new(StringComparer.Ordinal)
         {
+            [nameof(AppContent.Mount)] = mount,
             [nameof(AppContent.Page)] = execution.Reply.Page,
             [nameof(AppContent.PageUrl)] = url,
             [nameof(AppContent.Version)] = execution.Version,
@@ -247,6 +254,10 @@ public sealed partial class AppWeb(
 
     private async ValueTask StreamAsync(DatastarWriter writer, AppWatch watch, AppWatchFrame first, CancellationToken ct)
     {
+        if (!watch.Current(routeCurrent))
+        {
+            return;
+        }
         await watch.WriteAsync(writer, first, ct);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20), time);
         var heartbeat = timer.WaitForNextTickAsync(ct).AsTask();
@@ -256,7 +267,7 @@ public sealed partial class AppWeb(
             var completed = await Task.WhenAny(heartbeat, changed);
             if (completed == heartbeat)
             {
-                if (!await heartbeat)
+                if (!await heartbeat || !watch.Current(routeCurrent))
                 {
                     return;
                 }
@@ -270,7 +281,7 @@ public sealed partial class AppWeb(
             }
             watch.Subscription.Reader.TryRead(out _);
             var frame = await watch.RefreshAsync(this, ct);
-            if (frame.Error is not null)
+            if (frame.Error is not null || !watch.Current(routeCurrent))
             {
                 return;
             }
@@ -287,6 +298,8 @@ public sealed partial class AppWeb(
         private bool? _shownStale;
 
         public AppSubscription Subscription => subscription;
+
+        public bool Current(AppRouteCurrent? check) => check is null || check(key, request);
 
         public async ValueTask<AppWatchFrame> RefreshAsync(AppWeb web, CancellationToken ct)
         {
@@ -333,7 +346,7 @@ public sealed partial class AppWeb(
         {
             if (frame.Content is { } content)
             {
-                await writer.PatchComponentAsync<AppContent>(Parameters(content, url), "#ts-content", cancellationToken: ct);
+                await writer.PatchComponentAsync<AppContent>(Parameters(content, url, request.PathBase), "#ts-content", cancellationToken: ct);
             }
             if (_shownStale != frame.Stale)
             {
@@ -341,6 +354,7 @@ public sealed partial class AppWeb(
                 await writer.PatchComponentAsync<AppReleaseNotice>(new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     [nameof(AppReleaseNotice.Stale)] = frame.Stale,
+                    [nameof(AppReleaseNotice.Mount)] = request.PathBase,
                     [nameof(AppReleaseNotice.Language)] = language,
                     [nameof(AppReleaseNotice.PageUrl)] = url,
                 }, "#ts-release", cancellationToken: ct);
