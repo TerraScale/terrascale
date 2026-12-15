@@ -244,7 +244,7 @@ internal static class AuthTabViewModel
 
     private static async ValueTask<AppsLoad> AppsAsync(TerraScaleClient sdk, string projectId, bool hostingEnabled, CancellationToken cancellationToken) =>
         !hostingEnabled
-            ? new AppsLoad([], null)
+            ? new AppsLoad([], DashboardErrorMapper.Map(new ServiceUnavailable("hosting_disabled", "App hosting is disabled.", null)))
             : await sdk.Apps.ListAsync(projectId, cancellationToken) switch
             {
                 HostedAppList list => new AppsLoad([.. list.Items.OrderBy(static app => app.Name, StringComparer.Ordinal)], null),

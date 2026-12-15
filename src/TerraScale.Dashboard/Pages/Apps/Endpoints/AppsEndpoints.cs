@@ -6,14 +6,14 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Apps.Endpoints;
 
-public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : WorkspaceTabEndpoint(scopes, live)
+public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => AppsTabModel.Tab;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        RenderAppsAsync(writer, scope, cancellationToken);
+        RenderAppsAsync(writer, scope, options.HostingEnabled, cancellationToken);
 
-    internal static async ValueTask RenderAppsAsync(DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
+    internal static async ValueTask RenderAppsAsync(DatastarWriter writer, DashboardTabScope scope, bool hostingEnabled, CancellationToken cancellationToken)
     {
         if (scope.ProjectId is not { Length: > 0 } projectId)
         {
@@ -21,12 +21,12 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
             return;
         }
 
-        var model = await AppsViewModel.LoadAsync(scope.Client, projectId, scope.InitialProject, cancellationToken);
+        var model = await AppsViewModel.LoadAsync(scope.Client, projectId, scope.InitialProject, hostingEnabled, cancellationToken);
         await DashboardResponses.PatchTabAsync<AppsTab>(writer, DashboardResponses.Parameters((nameof(AppsTab.Model), model)), cancellationToken);
     }
 }
 
-public sealed class RollbackAppActionEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)
+public sealed class RollbackAppActionEndpoint(DashboardTabScopes scopes, DashboardOptions options) : ConsoleCommandEndpoint(scopes)
 {
     protected override string TabKey => AppsTabModel.Tab;
 
@@ -36,10 +36,10 @@ public sealed class RollbackAppActionEndpoint(DashboardTabScopes scopes) : Conso
         AppsViewModel.RollbackAsync(scope.Client, projectId, form, cancellationToken);
 
     protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AppsTabEndpoint.RenderAppsAsync(writer, scope, cancellationToken);
+        AppsTabEndpoint.RenderAppsAsync(writer, scope, options.HostingEnabled, cancellationToken);
 }
 
-public sealed class DeployAppActionEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)
+public sealed class DeployAppActionEndpoint(DashboardTabScopes scopes, DashboardOptions options) : ConsoleCommandEndpoint(scopes)
 {
     protected override string TabKey => AppsTabModel.Tab;
 
@@ -55,10 +55,10 @@ public sealed class DeployAppActionEndpoint(DashboardTabScopes scopes) : Console
     }
 
     protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AppsTabEndpoint.RenderAppsAsync(writer, scope, cancellationToken);
+        AppsTabEndpoint.RenderAppsAsync(writer, scope, options.HostingEnabled, cancellationToken);
 }
 
-public sealed class DeleteAppActionEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)
+public sealed class DeleteAppActionEndpoint(DashboardTabScopes scopes, DashboardOptions options) : ConsoleCommandEndpoint(scopes)
 {
     protected override string TabKey => AppsTabModel.Tab;
 
@@ -68,5 +68,5 @@ public sealed class DeleteAppActionEndpoint(DashboardTabScopes scopes) : Console
         AppsViewModel.DeleteAsync(scope.Client, projectId, form, cancellationToken);
 
     protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AppsTabEndpoint.RenderAppsAsync(writer, scope, cancellationToken);
+        AppsTabEndpoint.RenderAppsAsync(writer, scope, options.HostingEnabled, cancellationToken);
 }

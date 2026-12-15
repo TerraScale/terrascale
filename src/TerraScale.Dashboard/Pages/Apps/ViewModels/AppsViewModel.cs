@@ -9,11 +9,12 @@ internal static class AppsViewModel
         TerraScaleClient client,
         string projectId,
         ProjectInfo? initialProject,
+        bool hostingEnabled,
         CancellationToken cancellationToken)
     {
         var hasInitial = initialProject?.Id == projectId;
         var projectTask = hasInitial ? null : client.Projects.GetProjectAsync(projectId, cancellationToken);
-        var appsTask = client.Apps.ListAsync(projectId, cancellationToken);
+        var appsTask = hostingEnabled ? client.Apps.ListAsync(projectId, cancellationToken) : null;
         var databasesTask = DatabaseTargets.ChoicesAsync(client, projectId, null, null, cancellationToken);
         await Task.WhenAll(new Task?[] { projectTask, appsTask, databasesTask }.OfType<Task>());
 
@@ -39,11 +40,13 @@ internal static class AppsViewModel
 
         var canManage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
         var (databases, more) = OrdinaryOf(await databasesTask);
-        return await appsTask switch
-        {
-            HostedAppList apps => new AppsTabModel(project.Id, apps.Items, canManage, Databases: databases) { MoreDatabases = more },
-            ApiFailure failure => new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(failure), databases) { MoreDatabases = more },
-        };
+        return appsTask is null
+            ? new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(new ServiceUnavailable("hosting_disabled", "App hosting is disabled.", null)), Databases: databases) { MoreDatabases = more }
+            : await appsTask switch
+            {
+                HostedAppList apps => new AppsTabModel(project.Id, apps.Items, canManage, Databases: databases) { MoreDatabases = more },
+                ApiFailure failure => new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(failure), databases) { MoreDatabases = more },
+            };
     }
 
     private static (IReadOnlyList<string> Names, bool More) OrdinaryOf(DatabaseChoicesOutcome outcome) => outcome switch

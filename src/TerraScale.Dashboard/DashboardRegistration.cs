@@ -32,6 +32,7 @@ public static class DashboardRegistration
             services.AddFrame<Pages.Explorer.Endpoints.ExplorerStreamEndpoint>("explorer");
             services.AddFrame<Pages.Files.Endpoints.FilesStreamEndpoint>("files");
             services.AddFrame<Pages.Apps.Endpoints.AppsTabEndpoint>("apps");
+            services.AddFrame<Pages.Containers.Endpoints.ContainersTabEndpoint>("containers");
             services.AddFrame<Pages.Webhooks.Endpoints.WebhooksStreamEndpoint>("webhooks");
             services.AddFrame<Pages.Auth.Endpoints.AuthStreamEndpoint>(DashboardTabs.Auth);
             services.AddFrame<Pages.Keys.Endpoints.KeysStreamEndpoint>("keys");

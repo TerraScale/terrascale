@@ -1,0 +1,218 @@
+using System.Globalization;
+using TerraScale.Dashboard.Runtime;
+
+namespace TerraScale.Dashboard.Pages.Containers.Models;
+
+public enum ContainersAccess
+{
+    Owner,
+    OwnerOnly,
+    Disabled,
+}
+
+public sealed record ContainersTabModel(
+    string ProjectId,
+    ContainersAccess Access,
+    IReadOnlyList<ContainerServiceView> Services,
+    DashboardError? Error = null)
+{
+    public const string Tab = "containers";
+    public const string Deploy = "deploy";
+    public const string Rollback = "rollback";
+    public const int MaxReleasesPerDay = 20;
+    public const string DigestPrefix = "@sha256:";
+
+    public ContainerUsageView? Usage { get; init; }
+
+    public DashboardError? UsageError { get; init; }
+
+    public bool UsageCollected { get; init; } = true;
+
+    public string PageUrl => DashboardTabs.PageUrl(Tab, ProjectId);
+
+    public string RefreshUrl => DashboardTabs.FragmentUrl(Tab, ProjectId);
+
+    public string DeployUrl => DashboardTabs.ActionUrl(Tab, Deploy, ProjectId);
+
+    public string RollbackUrl => DashboardTabs.ActionUrl(Tab, Rollback, ProjectId);
+
+    public string AppsUrl => DashboardTabs.PageUrl("apps", ProjectId);
+
+    public int ActiveServices => Services.Count(static service => service.Active is not null);
+
+    public int AwaitingOperator => Services.Count(static service => service.InProgress);
+
+    public int FailedServices => Services.Count(static service => service.Rollout == ContainerRolloutStates.Failed);
+
+    public static string DeployFormId(string service) => "container-deploy-" + service;
+
+    public static string DeployPanelId(string service) => "container-deploy-panel-" + service;
+
+    public static string ToggleSignal(string service) =>
+        "_containerDeployOpen_" + string.Concat(service.Select(static c => char.IsAsciiLetterOrDigit(c) ? c : '_'));
+
+    public static string ImagePattern(string repository) =>
+        string.Concat(repository.Select(static c => "\\^$.|?*+()[]{}/".Contains(c, StringComparison.Ordinal) ? $"\\{c}" : c.ToString())) + "@sha256:[0-9a-f]{64}";
+
+    public static string Digest(string image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        var at = image.LastIndexOf('@');
+        return at < 0 ? image : image[(at + 1)..];
+    }
+
+    public static string ShortDigest(string image)
+    {
+        var digest = Digest(image);
+        const string prefix = "sha256:";
+        return digest.StartsWith(prefix, StringComparison.Ordinal) && digest.Length > prefix.Length + 12
+            ? digest[..(prefix.Length + 12)]
+            : digest;
+    }
+
+    public static string VersionLabel(long version) => string.Create(CultureInfo.InvariantCulture, $"v{version}");
+
+    public static (string Label, string Tone) RolloutStatus(string rollout) => rollout switch
+    {
+        ContainerRolloutStates.Active => ("Active", DashboardTones.Ok),
+        ContainerRolloutStates.Pending => ("Waiting for operator", DashboardTones.Info),
+        ContainerRolloutStates.Applying => ("Applying", DashboardTones.Info),
+        ContainerRolloutStates.Failed => ("Failed", DashboardTones.Danger),
+        ContainerRolloutStates.Superseded => ("Superseded", DashboardTones.Muted),
+        _ => ("No release yet", DashboardTones.Muted),
+    };
+
+    public static (string Label, string Tone) ServiceStatus(ContainerServiceView service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        if (service.ManagedInRegion is not null)
+        {
+            return ("Other region", DashboardTones.Muted);
+        }
+
+        return RolloutStatus(service.Rollout);
+    }
+
+    public static string KindLabel(ContainerReleaseView release)
+    {
+        ArgumentNullException.ThrowIfNull(release);
+        return release.Kind == "rollback" && release.RollbackOf is { } target
+            ? $"Rollback to {VersionLabel(target)}"
+            : release.Kind == "rollback" ? "Rollback" : "Deploy";
+    }
+
+    public static string CpuTime(long nanos)
+    {
+        var seconds = nanos / 1_000_000_000d;
+        return seconds < 3_600
+            ? string.Create(CultureInfo.InvariantCulture, $"{seconds:0.##} CPU-s")
+            : string.Create(CultureInfo.InvariantCulture, $"{seconds / 3_600:0.###} core-h");
+    }
+
+    public static string MemoryTime(long byteSeconds)
+    {
+        var gibHours = byteSeconds / (1_073_741_824d * 3_600);
+        return gibHours >= 0.01
+            ? string.Create(CultureInfo.InvariantCulture, $"{gibHours:0.###} GiB-h")
+            : string.Create(CultureInfo.InvariantCulture, $"{byteSeconds / (1_048_576d * 3_600):0.###} MiB-h");
+    }
+
+    public static string Duration(long milliseconds)
+    {
+        var span = TimeSpan.FromMilliseconds(milliseconds);
+        return span.TotalHours >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{span.TotalHours:0.#} h")
+            : span.TotalMinutes >= 1
+                ? string.Create(CultureInfo.InvariantCulture, $"{span.TotalMinutes:0.#} min")
+                : string.Create(CultureInfo.InvariantCulture, $"{span.TotalSeconds:0.#} s");
+    }
+
+    public static string Money(string amount, string currency) =>
+        decimal.TryParse(amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var value)
+            ? string.Create(CultureInfo.InvariantCulture, $"{value:0.00##} {currency}")
+            : $"{amount} {currency}";
+
+    public static (string Color, string Label) HourCell(ContainerUsageHourView hour)
+    {
+        ArgumentNullException.ThrowIfNull(hour);
+        return hour.State switch
+        {
+            ContainerUsageHourStates.Final => ("var(--ts-ok)", "final"),
+            ContainerUsageHourStates.Provisional => ("var(--ts-info)", "provisional"),
+            _ => ("var(--ts-warn)", "missing"),
+        };
+    }
+
+    public static IReadOnlyList<string> CoverageWarnings(ContainerUsageView usage)
+    {
+        ArgumentNullException.ThrowIfNull(usage);
+        var coverage = usage.Coverage;
+        var warnings = new List<string>();
+        if (coverage.MissingHours > 0)
+        {
+            warnings.Add(Plural(coverage.MissingHours, "hour has", "hours have") + " no usage export yet. Those hours count as zero.");
+        }
+
+        if (coverage.HasGaps)
+        {
+            warnings.Add($"Sampling gaps total {Duration(usage.Totals.GapMs)}. Memory is unmeasured across gaps longer than 30 seconds.");
+        }
+
+        if (coverage.HasUnmeteredNetwork)
+        {
+            warnings.Add($"Network traffic was unmetered for {Duration(usage.Totals.NetUnmeteredMs)}.");
+        }
+
+        if (coverage.HasUnattributedUsage)
+        {
+            warnings.Add("Some usage could not be attributed to a service and is excluded.");
+        }
+
+        if (coverage.HasAttributionConflicts)
+        {
+            warnings.Add("Some containers were claimed by more than one project. That usage is disputed and excluded.");
+        }
+
+        if (coverage.RejectedSourceFiles > 0)
+        {
+            warnings.Add(Plural(coverage.RejectedSourceFiles, "usage export was", "usage exports were") + " rejected and not counted.");
+        }
+
+        if (usage.Totals.Resets > 0)
+        {
+            warnings.Add(Plural((int)Math.Min(usage.Totals.Resets, int.MaxValue), "counter reset was", "counter resets were") + " detected in this window. Compare totals with care.");
+        }
+
+        return warnings;
+    }
+
+    public string ConfirmDeploy(ContainerServiceView service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        var current = service.Active is { } active
+            ? $"{VersionLabel(active.Version)} remains the active release on record until the operator confirms the change."
+            : "The operator must apply the release before it appears as active.";
+        return ConsoleActions.ConfirmSubmit(
+            DeployUrl,
+            $"This records {VersionLabel(service.Version + 1)} of {service.Service} with the image digest you entered. {current} Each service accepts {MaxReleasesPerDay} requests per day.",
+            $"Request a release of {service.Service}?",
+            "Request release",
+            danger: false);
+    }
+
+    public string ConfirmRollback(ContainerServiceView service, ContainerReleaseView release)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        ArgumentNullException.ThrowIfNull(release);
+        var active = service.Active is { } current ? VersionLabel(current.Version) : "The active release";
+        return ConsoleActions.ConfirmSubmit(
+            RollbackUrl,
+            $"This records {VersionLabel(service.Version + 1)} using the image of {VersionLabel(release.Version)} ({ShortDigest(release.Image)}). {active} remains the active release on record until the operator confirms the change.",
+            $"Roll back {service.Service} to {VersionLabel(release.Version)}?",
+            "Request rollback",
+            danger: false);
+    }
+
+    private static string Plural(int count, string one, string many) =>
+        string.Create(CultureInfo.InvariantCulture, $"{count} {(count == 1 ? one : many)}");
+}
