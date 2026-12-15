@@ -186,6 +186,7 @@
 </ul>
 
 <DocsHeadingAnchor Level="3" Id="container-releases" Text="Container releases and usage" />
+<p>In the dashboard, select your project and open <strong>Build → Containers</strong>. Project owners can review each approved service’s region, repository and release history. Compare the requested image with the active image before switching traffic. A rollback creates a new request. The usage totals cover the selected project across its services.</p>
 <p>On servers with container management enabled, the project owner can request a new image for an operator-approved service. Set <code>WORKER_IMAGE</code> to the approved repository followed by <code>@@sha256:</code> and the 64-character digest. Read <code>VERSION</code> from the service list before each change.</p>
 <CodeSnippet Title="Request an image and check rollout progress" Language="Shell" Code="@AppsSnippets.ManageService" Id="apps-container-cli" />
 <p>A pending request needs the operator’s reconciler. Check that the active image matches before relying on it. <code>ts container rollback worker --expected-version NUMBER --to PREVIOUS</code> requests an older image. An app rollback leaves containers and persistent volumes alone.</p>

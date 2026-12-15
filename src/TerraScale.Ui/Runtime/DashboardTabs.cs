@@ -65,6 +65,7 @@ public static class DashboardTabs
         new("explorer", "Documents", DataSection, "Search", "Query, insert, edit and delete documents in a database.", true, InNav: false, Parent: DatabasesKey),
         new("files", "Files", DataSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
         new("apps", "Apps", BuildSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
+        new("containers", "Containers", BuildSection, "Server", "Inspect container usage and manage releases for approved services as the project owner.", true, Live: false),
         new("webhooks", "Webhooks", DataSection, "RadioTower", "Signed event deliveries to your endpoints when data changes.", true, InNav: false, Parent: DatabasesKey),
         new(Auth, "Auth", AccessSection, "ShieldCheck", "Sign-in methods, hosted login page, OAuth apps, sessions, feature gates and audit.", true),
         new("keys", "API keys", AccessSection, "KeyRound", "Project API keys for SDKs and MCP clients.", true),

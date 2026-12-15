@@ -26,7 +26,7 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
   await step("owner-only container releases stay requested until the operator reports them active, replay idempotently, reject stale versions and roll back to an observed release", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
-    const { a } = await ctx.ensureProjects();
+    const { a, b } = await ctx.ensureProjects();
     const key = await ctx.ensureApiKey();
     const base = `/projects/${a.id}/containers`;
     const deploy = (body: unknown, idempotencyKey?: string) =>
@@ -72,5 +72,16 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
     equal(requested["rollbackOf"], 1, "rollback names its source release");
     equal(field(rollback, "service.active.version", "rollback"), 2, "active release stays until the operator applies the rollback");
     ok(Array.isArray(field(rollback, "service.releases", "rollback")), "release history is returned");
+    const cookie = `ts_session=${token}`;
+    const page = await http.get(`/app/containers?projectId=${a.id}`, { headers: { cookie } });
+    expectStatus(page, 200, "open the owner's Containers dashboard");
+    ok(page.text.includes('data-tab="containers"') && page.text.includes(repository), "the dashboard lists the approved repository");
+    const tab = await http.get(`/app/_/tabs/containers?projectId=${a.id}`, { headers: { cookie, "datastar-request": "true" } });
+    expectStatus(tab, 200, "refresh the Containers tab");
+    ok(tab.text.includes(repository) && tab.text.includes("sha256:aaaaaaaaaaaa") && tab.text.includes("sha256:bbbbbbbbbbbb"), "the tab keeps the requested and active images visible");
+    const other = await http.get(`/app/containers?projectId=${b.id}`, { headers: { cookie } });
+    expectStatus(other, 200, "switch to a project with no services");
+    ok(other.text.includes("No approved container services") && other.text.includes('class="stat-value">0</strong>'), "an empty project shows a confirmed zero");
+    ok(!other.text.includes(repository), "another project never sees the service");
   });
 }
