@@ -557,7 +557,7 @@ async function main(): Promise<number> {
     const csharpDll = opts.sdks.includes("csharp") ? prepareCsharp(dotnet) : "";
 
     cluster = await BenchCluster.create();
-    const hasWorker = fs.existsSync(path.join(opts.workerDir, "package.json"));
+    const hasWorker = fs.existsSync(path.join(opts.workerDir, "src", "index.ts"));
     atlas = hasWorker ? await WorkerdAtlas.create(opts.workerDir) : null;
     const c = cluster;
     const a = atlas;
@@ -721,7 +721,10 @@ async function main(): Promise<number> {
       dotnet: versionOf("dotnet", ["--version"], dotnet),
       workerd: workerdVersion,
     },
-    topology: "2-node TerraScale cluster (gru-1 <-> fra-1 replication + S3 tiering/backups + webhooks) + workerd (celld) Worker Atlas & Edge router",
+    topology:
+      atlas !== null
+        ? "2-node TerraScale cluster (gru-1 <-> fra-1 replication + S3 tiering/backups + webhooks) + workerd (celld) Worker Atlas & Edge router"
+        : "2-node TerraScale cluster (gru-1 <-> fra-1 replication + S3 tiering/backups + webhooks)",
     workload,
     runners: outcomes,
   };

@@ -211,11 +211,16 @@ export async function runStorageBenchmarks(env: BenchEnv, clients: BenchClients,
         check(evicted.compressedBytes < evicted.rawBytes, "zstd must compress below rawBytes");
         totalRaw += evicted.rawBytes;
         ratios.push(evicted.rawBytes / Math.max(evicted.compressedBytes, 1));
-        const { value: doc, ms } = await timed(async () => must(await col.get(probeId), `cold hydrate read ${r}`));
+        const doc = must(await col.get(probeId), `cold point read ${r}`);
+        check(doc.id === probeId, `cold doc mismatch ${doc.id}`);
+        const coldStatus = must(await tierDb.getStorage(), `storage after cold read ${r}`);
+        check(coldStatus.tier === "cold", `expected cold after point read, got ${coldStatus.tier}`);
+        check(coldStatus.localBytes === 0, `expected 0 localBytes after cold point read, got ${coldStatus.localBytes}`);
+        const { value: hydrated, ms } = await timed(async () => must(await tierDb.hydrate(), `cold hydrate ${r}`));
         hydrateSamples.push(ms);
-        check(doc.id === probeId, `hydrated doc mismatch ${doc.id}`);
+        check(hydrated.tier === "hot" && hydrated.hydrated, `expected hot hydrated response, got tier=${hydrated.tier} hydrated=${hydrated.hydrated}`);
         const status = must(await tierDb.getStorage(), `storage after hydrate ${r}`);
-        check(status.tier === "hot", `expected hot after read, got ${status.tier}`);
+        check(status.tier === "hot", `expected hot after hydrate, got ${status.tier}`);
       }
       return seqRow("tiering", "tiering_evict", evictSamples, s.tieringRuns, "evicts", {
         docs: s.tieringDocs,

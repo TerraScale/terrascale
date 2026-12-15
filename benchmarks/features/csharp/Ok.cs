@@ -232,6 +232,12 @@ public static class Ok
         ApiFailure failure => throw Fail(label, failure),
     };
 
+    public static HydrateDatabaseResponse Hydrate(HydrateDatabaseOutcome outcome, string label) => outcome switch
+    {
+        HydrateDatabaseResponse response => response,
+        ApiFailure failure => throw Fail(label, failure),
+    };
+
     public static DatabaseStorageStatus Storage(GetDatabaseStorageOutcome outcome, string label) => outcome switch
     {
         DatabaseStorageStatus status => status,
