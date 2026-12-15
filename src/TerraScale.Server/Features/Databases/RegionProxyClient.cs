@@ -90,12 +90,11 @@ public sealed class RegionProxyClient : IDisposable
     public async ValueTask<RegionProxyOutcome> ForwardAsync(
         HttpContext context,
         PeerDescriptor peer,
-        IReadOnlyList<string> regions,
+        IReadOnlyList<string>? regions,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(peer);
-        ArgumentNullException.ThrowIfNull(regions);
 
         var targetUri = new Uri(
             $"{peer.Url}{context.Request.PathBase.ToUriComponent()}{context.Request.Path.ToUriComponent()}{context.Request.QueryString.ToUriComponent()}",
@@ -162,7 +161,7 @@ public sealed class RegionProxyClient : IDisposable
         }
     }
 
-    private static void CopyResponseHeaders(HttpResponseMessage upstream, HttpResponse target, IReadOnlyList<string> regions)
+    private static void CopyResponseHeaders(HttpResponseMessage upstream, HttpResponse target, IReadOnlyList<string>? regions)
     {
         target.StatusCode = (int)upstream.StatusCode;
         var connectionTokens = CollectConnectionTokens(upstream.Headers);
@@ -189,7 +188,11 @@ public sealed class RegionProxyClient : IDisposable
         target.Headers.Remove("CDN-Cache-Control");
         target.Headers.Remove("Cloudflare-CDN-Cache-Control");
         target.Headers.Remove("Cache-Tag");
-        target.Headers[DatabaseRegions.RegionsHeader] = DatabaseRegions.FormatHeader(regions);
+        if (regions is not null)
+        {
+            target.Headers[DatabaseRegions.RegionsHeader] = DatabaseRegions.FormatHeader(regions);
+        }
+
         target.Headers.CacheControl = "private, no-store";
     }
 

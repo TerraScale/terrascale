@@ -29,6 +29,7 @@ internal static class ContainerRegistration
 
     internal static IServiceCollection AddContainerDeployments(this IServiceCollection services)
     {
+        services.AddSingleton(ContainerAuthorityConfig.FromEnvironment());
         var allowlist = Environment.GetEnvironmentVariable(AllowlistVariable)?.Trim();
         var ledger = Environment.GetEnvironmentVariable(LedgerVariable)?.Trim();
         if (string.IsNullOrEmpty(allowlist) && string.IsNullOrEmpty(ledger))

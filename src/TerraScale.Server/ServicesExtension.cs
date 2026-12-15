@@ -19,6 +19,7 @@ using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.DashboardPreferences;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Databases.SchemaVersions;
@@ -557,6 +558,7 @@ public static class ServicesExtension
             app.UseMiddleware<LocalRateLimiterMiddleware>();
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseMiddleware<DatabaseRegionProxyMiddleware>();
+            app.UseMiddleware<ContainerAuthorityMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();

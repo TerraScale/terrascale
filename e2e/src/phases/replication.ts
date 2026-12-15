@@ -13,7 +13,7 @@ import { follow, Mirror } from "../live-wire.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
-import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
@@ -105,12 +105,14 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
+    TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
   };
   fs.mkdirSync(sharedEnv.TS_SMTP_CAPTURE_DIR);
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
     const dataDir = path.join(root, `${name}-data`);
     fs.mkdirSync(dataDir, { recursive: true });
-    const node = new ClusterNode(binary, dotnetRoot, { name, region, port, internalPort, dataDir, env: { ...sharedEnv, TS_INTERNAL_PORT: String(internalPort) } });
+    const env = { ...sharedEnv, TS_INTERNAL_PORT: String(internalPort), TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(dataDir), TS_CONTAINERS_LEDGER: containerLedgerFile(dataDir) };
+    const node = new ClusterNode(binary, dotnetRoot, { name, region, port, internalPort, dataDir, env });
     nodes.push(node);
     return node;
   };
@@ -180,6 +182,12 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await write(h2, { id: "o_fra", from: "fra" });
     const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
+    const repository = "registry.example.com/e2e/api";
+    fs.writeFileSync(containerAllowlistFile(n1.spec.dataDir), JSON.stringify({ services: [{ projectId, service: "api", repository, region: "gru" }] }));
+    const release = (client: HttpClient) => client.post(`/projects/${projectId}/containers/api/deploy`,
+      { image: `${repository}@sha256:${"a".repeat(64)}`, expectedVersion: 0 }, { token, headers: { "idempotency-key": "cross-region-release" } });
+    expectStatus(await release(h2), 202, "fra-1 forwards the owner request to gru-1");
+    equal(expectJson(await release(h1), 200, "retry at the authority")["replayed"], true, "both regions share one release");
   });
 
   await step("only authenticated peers can manage platform OAuth clients and see each new secret once", async () => {
@@ -526,6 +534,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     let acked: JsonObject;
     try {
       await peersSeen(0);
+      const containers = `${dbBase.slice(0, dbBase.lastIndexOf("/databases/"))}/containers`;
+      equal(expectJson(await h2.get(containers, { token }), 503, "release authority unreachable")["code"], "containers_authority_unavailable", "fra-1 cannot fall back to a separate ledger");
       acked = expectJson(await h1.post(`${dbBase}/collections/durable/documents`, { id: "d_crash", from: "gru-before-kill", n: 1 }, { token }), 201, "insert d_crash on gru-1");
       equal((await n1.kill()).signal, "SIGKILL", "gru-1 ended by SIGKILL");
       n1.start();
