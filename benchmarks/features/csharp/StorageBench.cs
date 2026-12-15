@@ -265,12 +265,18 @@ public sealed partial class StorageBench(BenchEnv env, BenchRunner runner, Terra
                 totalRaw += evicted.RawBytes;
                 lastRatio = Stats.Round((double)evicted.RawBytes / Math.Max(evicted.CompressedBytes, 1), 2);
 
+                var doc = Ok.Doc(await col.GetAsync(probeId), $"cold point read {r}");
+                Ok.Check(doc.Id == probeId, $"cold doc mismatch {doc.Id}");
+                var coldStatus = Ok.Storage(await tierDb.GetStorageAsync(), $"storage after cold read {r}");
+                Ok.Check(coldStatus.Tier == StorageTiers.Cold, $"expected cold after point read, got {coldStatus.Tier}");
+                Ok.Check(coldStatus.LocalBytes == 0, $"expected 0 localBytes after cold point read, got {coldStatus.LocalBytes}");
+
                 var th0 = Stopwatch.GetTimestamp();
-                var doc = Ok.Doc(await col.GetAsync(probeId), $"cold hydrate read {r}");
+                var hydrated = Ok.Hydrate(await tierDb.HydrateAsync(), $"cold hydrate {r}");
                 hydrateSamples.Add(Stats.Ms(th0));
-                Ok.Check(doc.Id == probeId, $"hydrated doc mismatch {doc.Id}");
+                Ok.Check(hydrated.Tier == StorageTiers.Hot && hydrated.Hydrated, $"expected hot hydrated response, got tier={hydrated.Tier} hydrated={hydrated.Hydrated}");
                 var status = Ok.Storage(await tierDb.GetStorageAsync(), $"storage after hydrate {r}");
-                Ok.Check(status.Tier == StorageTiers.Hot, $"expected hot after read, got {status.Tier}");
+                Ok.Check(status.Tier == StorageTiers.Hot, $"expected hot after hydrate, got {status.Tier}");
             }
             return Stats.Latency(
                 "tiering",
