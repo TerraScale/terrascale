@@ -69,7 +69,7 @@ public sealed partial class ContainerReleases
         {
             if (!IsLocal(entry))
             {
-                services.Add(new ContainerService(entry.Service, entry.Region, entry.Repository, 0, null, null, ContainerRollouts.None));
+                services.Add(new ContainerService(entry.Service, entry.Region, entry.Repository, 0, null, null, ContainerRollouts.None, entry.Digests));
                 continue;
             }
 
@@ -78,7 +78,7 @@ public sealed partial class ContainerReleases
                 case LedgerSnapshot snapshot:
                     var detail = Detail(entry, snapshot);
                     services.Add(new ContainerService(detail.Service, detail.Region, detail.Repository, detail.Version,
-                        detail.Requested, detail.Active, detail.Rollout));
+                        detail.Requested, detail.Active, detail.Rollout, detail.Digests));
                     break;
                 case ContainerError error:
                     return error;
@@ -109,6 +109,8 @@ public sealed partial class ContainerReleases
         {
             AllowedContainer entry when !IsPinnedImage(entry.Repository, request.Image ?? string.Empty) => ContainerError.Invalid(
                 $"Use an image of {entry.Repository} pinned by digest, such as {entry.Repository}@sha256:<64 hex characters>."),
+            AllowedContainer entry when !entry.Permits(request.Image![(entry.Repository.Length + 1)..]) => ContainerError.Invalid(
+                $"Use one of the digests approved for this service: {string.Join(", ", entry.Digests!)}."),
             AllowedContainer entry => await SubmitAsync(entry, idempotencyKey, request.ExpectedVersion,
                 $"deploy\n{request.Image}", new DeployIntent(request.Image ?? string.Empty), cancellationToken),
             ContainerError error => error,
@@ -124,7 +126,7 @@ public sealed partial class ContainerReleases
         {
             AllowedContainer when request.ToVersion is <= 0 => ContainerError.Invalid("toVersion must be a positive release version."),
             AllowedContainer entry => await SubmitAsync(entry, idempotencyKey, request.ExpectedVersion,
-                $"rollback\n{request.ToVersion}", new RollbackIntent(request.ToVersion), cancellationToken),
+                $"rollback\n{request.ToVersion}", new RollbackIntent(request.ToVersion, entry), cancellationToken),
             ContainerError error => error,
         };
 
@@ -184,7 +186,7 @@ public sealed partial class ContainerReleases
         var requested = releases.Length == 0 ? null : releases[0];
         var active = snapshot.Active is { } current ? ContainerReleaseState.Describe(current, snapshot) : null;
         return new ContainerServiceDetail(entry.Service, entry.Region, entry.Repository, snapshot.Version, requested, active,
-            requested?.State ?? ContainerRollouts.None, releases);
+            requested?.State ?? ContainerRollouts.None, releases, entry.Digests);
     }
 
     [GeneratedRegex("^@sha256:[0-9a-f]{64}\\z", RegexOptions.CultureInvariant)]

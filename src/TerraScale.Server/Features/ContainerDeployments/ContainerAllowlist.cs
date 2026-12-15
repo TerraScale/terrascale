@@ -5,7 +5,10 @@ using System.Text.RegularExpressions;
 
 namespace TerraScale.Server.Features.ContainerDeployments;
 
-public sealed record AllowedContainer(string ProjectId, string Service, string Repository, string Region);
+public sealed record AllowedContainer(string ProjectId, string Service, string Repository, string Region, IReadOnlyList<string>? Digests = null)
+{
+    internal bool Permits(string digest) => Digests is not { } digests || digests.Contains(digest, StringComparer.Ordinal);
+}
 
 internal sealed record AllowedContainers(FrozenDictionary<string, IReadOnlyList<AllowedContainer>> ByProject)
 {
@@ -25,11 +28,14 @@ internal sealed partial class ContainerAllowlist(string file)
     internal const int MaxEntries = 256;
     internal const int MaxServicesPerProject = 8;
     internal const int MaxFileBytes = 256 * 1024;
+    internal const int MaxDigestsPerService = 32;
 
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         AllowTrailingCommas = false,
+        AllowDuplicateProperties = false,
+        PropertyNameCaseInsensitive = false,
         ReadCommentHandling = JsonCommentHandling.Disallow,
     };
 
@@ -41,7 +47,7 @@ internal sealed partial class ContainerAllowlist(string file)
     private AllowlistOutcome _current = ContainerError.Unavailable("The container allowlist has not been read.");
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record Entry(string ProjectId, string Service, string Repository, string Region);
+    private sealed record Entry(string ProjectId, string Service, string Repository, string Region, JsonElement Digests);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Document(IReadOnlyList<Entry> Services);
@@ -147,6 +153,11 @@ internal sealed partial class ContainerAllowlist(string file)
                 return Misconfigured("has an entry with an invalid projectId, service, repository or region");
             }
 
+            if (Digests(entry.Digests) is not { } digests)
+            {
+                return Misconfigured($"has an entry whose digests is not an array of 1 to {MaxDigestsPerService} unique sha256 digests");
+            }
+
             if (!seen.Add((projectId, service)))
             {
                 return Misconfigured("lists the same project service twice");
@@ -162,7 +173,7 @@ internal sealed partial class ContainerAllowlist(string file)
                 return Misconfigured($"lists more than {MaxServicesPerProject} services for one project");
             }
 
-            list.Add(new AllowedContainer(projectId, service, repository, region));
+            list.Add(new AllowedContainer(projectId, service, repository, region, digests.Length == 0 ? null : digests));
         }
 
         return new AllowedContainers(byProject.ToFrozenDictionary(
@@ -171,11 +182,41 @@ internal sealed partial class ContainerAllowlist(string file)
             StringComparer.Ordinal));
     }
 
+    private static string[]? Digests(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Undefined)
+        {
+            return [];
+        }
+
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() is 0 or > MaxDigestsPerService)
+        {
+            return null;
+        }
+
+        var digests = new List<string>(element.GetArrayLength());
+        foreach (var item in element.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } digest
+                || !ManifestDigestPattern().IsMatch(digest) || digests.Contains(digest, StringComparer.Ordinal))
+            {
+                return null;
+            }
+
+            digests.Add(digest);
+        }
+
+        return [.. digests];
+    }
+
     private static ContainerError Misconfigured(string reason) =>
         ContainerError.Unavailable($"The container allowlist {reason}.");
 
     [GeneratedRegex("^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?\\z", RegexOptions.CultureInvariant)]
     private static partial Regex ServicePattern();
+
+    [GeneratedRegex("^sha256:[0-9a-f]{64}\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ManifestDigestPattern();
 
     [GeneratedRegex("^[A-Za-z0-9_-]+\\z", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectPattern();

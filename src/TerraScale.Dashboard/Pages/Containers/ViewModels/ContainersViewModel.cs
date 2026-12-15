@@ -192,6 +192,7 @@ internal static class ContainersViewModel
         "release_unchanged" => new ConsoleInvalid("Already active", failure.Message),
         "release_limit" => new ConsoleInvalid("Daily release limit reached", failure.Message),
         "nothing_to_roll_back" or "rollback_target_invalid" => new ConsoleInvalid("Can’t roll back to that release", failure.Message),
+        "digest_not_allowed" => new ConsoleInvalid("Image approval changed", "Refresh Containers to see the current approved images."),
         "validation_error" => new ConsoleInvalid("Check the image", failure.Message),
         WrongRegionCode => new ConsoleInvalid("Managed in another region", failure.Message),
         DisabledCode => new ConsoleInvalid("Container releases are off", "This deployment no longer accepts container release requests."),

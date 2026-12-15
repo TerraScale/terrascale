@@ -1,0 +1,41 @@
+<ConsolePage data-tab="setup" data-step="@SetupRoutes.StepName(Model.Step)" id="setup">
+    <PageHeader Id="setup-title" Eyebrow="@($"Step {Model.StepNumber} of {SetupModel.StepCount}")" Title="@Title" Description="@Description" />
+    <div class="ts-setup">
+        <SetupProgress Model="@Model" />
+        <section class="ts-setup-main" aria-labelledby="setup-title" tabindex="-1" data-init="@RestoreFocus">
+            @switch (Model.Step)
+            {
+                case SetupStep.Plan:
+                    <SetupPlanStep Model="@Model" />
+                    break;
+                case SetupStep.Project:
+                    <SetupProjectStep Model="@Model" />
+                    break;
+                case SetupStep.Database:
+                    <SetupDatabaseStep Model="@Model" />
+                    break;
+                case SetupStep.Review:
+                    <SetupReviewStep Model="@Model" />
+                    break;
+            }
+        </section>
+    </div>
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public SetupModel Model { get; set; } = default!;
+
+    private const string RestoreFocus =
+        "(document.activeElement === document.body || !document.activeElement?.isConnected) && (el.querySelector('[autofocus]') ?? el).focus({ preventScroll: true })";
+
+    private string Title => Model.Step == SetupStep.Plan ? "Choose a plan"
+        : Model.Step == SetupStep.Project ? (Model.ProjectDone ? "Your project is ready" : "Create your project")
+        : Model.Step == SetupStep.Database ? (Model.DatabaseDone ? "Your database is ready" : "Create your first database")
+        : "You're all set";
+
+    private string Description => Model.Step == SetupStep.Plan ? "Start free and upgrade later, or subscribe now. Paid limits apply once Stripe confirms your payment."
+        : Model.Step == SetupStep.Project ? "A project groups your databases, files, API keys and members."
+        : Model.Step == SetupStep.Database ? "Each database is isolated in its own file and placed in the regions you choose."
+        : "Review what you set up, then open your database or go to the project overview.";
+}

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using TerraScale.Dashboard.Components;
+using TerraScale.Dashboard.Pages.Setup.Models;
 using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Pages.Shell.ViewModels;
 using TerraScale.Dashboard.Pages.Shell.Views;
@@ -66,6 +67,11 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
                 ? new ShellMessageModel("Choose another project", error, DashboardTabs.PageUrl(DashboardTabs.ProjectsKey, null), "Open Projects")
                 : new ShellMessageModel("Could not load projects", error, DashboardUrls.CurrentPathAndQuery(HttpContext), "Try again");
             return RenderMessage(message, state.ProjectsError is null ? StatusCodes.Status404NotFound : StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (SetupRoutes.StartsFirstRun(tab, requested, state))
+        {
+            return Results.Redirect(SetupRoutes.PageUrl());
         }
 
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);

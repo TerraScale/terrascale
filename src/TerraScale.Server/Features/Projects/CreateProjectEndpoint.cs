@@ -2,6 +2,7 @@ using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Projects;
 
@@ -28,13 +29,13 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore fea
         return caller switch
         {
             AuthenticatedUser user => await PlatformFeatures.RunAsync(
-                features, PlatformFeatures.Projects, user.UserId, () => CheckQuotaAsync(user.UserId, request.Name, cancellationToken), cancellationToken),
+                features, PlatformFeatures.Projects, user.UserId, () => CheckQuotaAsync(user.UserId, request.Name, FirstRunContract.Requested(HttpContext.Request.Headers), cancellationToken), cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required to create projects."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
         };
     }
 
-    private async ValueTask<IResult> CheckQuotaAsync(string ownerId, string? name, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CheckQuotaAsync(string ownerId, string? name, bool firstRun, CancellationToken cancellationToken)
     {
         if (name is null)
         {
@@ -45,6 +46,7 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore fea
         return await billingStore.PersonalProjectAsync(ownerId, cancellationToken) switch
         {
             BillingNotFound => await CreateForOwnerAsync(ownerId, name, true, cancellationToken),
+            string when firstRun => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, FirstRunContract.ProjectExistsCode, "Your Personal Project already exists."),
             string => await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken) switch
             {
                 QuotaAvailable => await CreateForOwnerAsync(ownerId, name, false, cancellationToken),

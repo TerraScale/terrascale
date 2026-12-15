@@ -1,4 +1,4 @@
-<span class="@CssClass" id="@Id" title="@CollectionCounts.Label(Count, Noun)" data-count-state="@State"><span aria-hidden="true" data-text="@LiveText">@CollectionCounts.Text(Count)</span><span class="sr-only">@CollectionCounts.Label(Count, Noun)</span></span>
+<span class="@CssClass" id="@Id" title="@CollectionCounts.Label(Count, Noun)" data-count-state="@State" data-attr:title="@LiveLabel" data-attr:data-count-state="@LiveState"><span aria-hidden="true" data-text="@LiveDigits">@CollectionCounts.Text(Count)</span><span class="sr-only" data-text="@LiveLabel">@CollectionCounts.Label(Count, Noun)</span></span>
 
 @code {
     [Parameter, EditorRequired]
@@ -14,7 +14,17 @@
     public string? Class { get; set; }
 
     [Parameter]
-    public string? LiveText { get; set; }
+    public string? LiveTotal { get; set; }
+
+    private string? Live => LiveTotal is { Length: > 0 } total ? $"(+({total}))" : null;
+
+    private string? LiveDigits => Live is { } v ? $"({v} >= 0 ? {v}.toLocaleString('en-US') : '—')" : null;
+
+    private string? LiveLabel => Live is { } v
+        ? $"({v} >= 0 ? {v}.toLocaleString('en-US') + ({v} === 1 ? {DashboardJson.JsString(" " + Noun.Singular)} : {DashboardJson.JsString(" " + Noun.Plural)}) : {DashboardJson.JsString($"Number of {Noun.Plural} unavailable")})"
+        : null;
+
+    private string? LiveState => Live is { } v ? $"({v} >= 0 ? 'exact' : 'unknown')" : null;
 
     private string CssClass => Class is { Length: > 0 } ? $"ts-tab-count ts-count {Class}" : "ts-tab-count ts-count";
 

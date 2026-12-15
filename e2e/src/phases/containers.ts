@@ -9,6 +9,7 @@ import { containerAllowlistFile, containerLedgerFile, serverIdentity } from "../
 const repository = "registry.example.com/e2e/api";
 const imageA = `${repository}@sha256:${"a".repeat(64)}`;
 const imageB = `${repository}@sha256:${"b".repeat(64)}`;
+const digestC = `sha256:${"c".repeat(64)}`;
 
 function observe(dataDir: string, projectId: string, version: number, image: string): void {
   const ledger = new DatabaseSync(containerLedgerFile(dataDir));
@@ -23,7 +24,7 @@ function observe(dataDir: string, projectId: string, version: number, image: str
 }
 
 export async function containersPhase(ctx: Context, step: Step): Promise<void> {
-  await step("owner-only container releases stay requested until the operator reports them active, replay idempotently, reject stale versions and roll back to an observed release", async () => {
+  await step("owner-only container releases stay requested until the operator reports them active, replay idempotently, reject stale versions, roll back to an observed release and stay within approved digests", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
     const { a, b } = await ctx.ensureProjects();
@@ -83,5 +84,24 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(other, 200, "switch to a project with no services");
     ok(other.text.includes("No approved container services") && other.text.includes('class="stat-value">0</strong>'), "an empty project shows a confirmed zero");
     ok(!other.text.includes(repository), "another project never sees the service");
+
+    const allow = (digests: unknown) =>
+      writeFile(containerAllowlistFile(ctx.dataDir), JSON.stringify({ services: [{ projectId: a.id, service: "api", repository, region: serverIdentity.region, digests }] }));
+    await allow(null);
+    equal(expectJson(await http.get(base, { token }), 503, "GET containers with null digests")["code"], "containers_unavailable", "null digests fail closed");
+    await allow([]);
+    expectStatus(await http.get(base, { token }), 503, "GET containers with empty digests");
+    await allow([digestC]);
+    observe(ctx.dataDir, a.id, 3, imageA);
+    const pinned = expectJson(await http.get(`${base}/api`, { token }), 200, "GET service with approved digests");
+    equal(JSON.stringify(field(pinned, "digests", "pinned")), JSON.stringify([digestC]), "approved digests are listed");
+    const restricted = await http.get(`/app/containers?projectId=${a.id}`, { headers: { cookie } });
+    expectStatus(restricted, 200, "open the dashboard with digest restrictions");
+    ok(restricted.text.includes("Approved image") && restricted.text.includes(`<option value="${repository}@${digestC}">`), "the owner can select the approved image");
+    ok(!restricted.text.includes(`<option value="${imageB}">`) && !restricted.text.includes('name="toVersion"'), "an unapproved release is unavailable for deploy or rollback");
+    expectStatus(await deploy({ image: imageB, expectedVersion: 3 }, "e2e-digest-0001"), 400, "deploy an unapproved digest");
+    const blocked = expectJson(await http.post(`${base}/api/rollback`, { expectedVersion: 3 }, { token, headers: { "idempotency-key": "e2e-digest-0002" } }), 409, "roll back to an unapproved digest");
+    equal(blocked["code"], "digest_not_allowed", "rollback never leaves the approved digests");
+    equal(field(expectJson(await deploy({ image: `${repository}@${digestC}`, expectedVersion: 3 }, "e2e-digest-0003"), 202, "deploy an approved digest"), "version", "approved"), 4, "approved digest is requested");
   });
 }

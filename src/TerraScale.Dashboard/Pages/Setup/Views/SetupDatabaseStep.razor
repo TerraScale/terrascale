@@ -1,0 +1,102 @@
+<div class="ts-setup-body" id="setup-database">
+    @if (Model.DatabaseError is { } error)
+    {
+        <ErrorBanner Error="@error" Title="We couldn't check this project's databases" RetryUrl="@Model.UrlFor(SetupStep.Database)" RetryLabel="Try again" Id="setup-databases-error" />
+        <p class="ts-hint">Nothing was created. Retry so setup never creates a second database.</p>
+        <div class="ts-setup-actions">
+            <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
+        </div>
+    }
+    else if (Model.Database is { } database)
+    {
+        <dl class="ts-setup-facts" id="setup-database-summary">
+            <div>
+                <dt>Database</dt>
+                <dd class="mono">@database.Name</dd>
+            </div>
+            <div>
+                <dt>Regions</dt>
+                <dd class="mono">@SetupModel.RegionCodes(database.Regions)</dd>
+            </div>
+            <div>
+                <dt>Project</dt>
+                <dd class="mono">@Model.Project?.Name</dd>
+            </div>
+        </dl>
+        <p class="ts-hint">Add more databases anytime from Databases.</p>
+        <div class="ts-setup-actions">
+            <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
+            <a class="ts-btn ts-btn-primary btn btn-primary" href="@Model.UrlFor(SetupStep.Review)" data-on:click="@DashboardNav.Page" id="setup-continue">Continue @UiIcons.Svg("ArrowRight", 15)</a>
+        </div>
+    }
+    else
+    {
+        <form class="ts-setup-form" id="@SetupRoutes.FormId" method="post" action="@Model.DatabaseActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(Model.DatabaseActionUrl)">
+            <input type="hidden" name="plan" value="@Model.ChosenPlan" />
+            <FormField Label="Database name" For="setup-database-name" Required="true" Hint="Start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters).">
+                <input class="ts-input input mono" id="setup-database-name" name="name" type="text" value="@SetupRoutes.DefaultDatabaseName" required
+                       pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" autofocus
+                       title="Start with a lowercase letter and use only a-z, 0-9 or _ (up to 63 characters)." />
+            </FormField>
+
+            <fieldset class="ts-field ts-stack-sm ts-setup-regions" id="setup-regions" data-region-picker="setup-regions" aria-describedby="setup-regions-hint">
+                <legend class="ts-label">@(Model.SingleRegion ? "Region" : "Regions")</legend>
+                @if (Model.EntitlementPending)
+                {
+                    <div class="ts-callout ts-callout-info" role="status" id="setup-entitlement-pending">
+                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+                        <div class="ts-callout-body">
+                            <strong class="ts-callout-title">@Model.SelectedPlanName limits start after payment confirms</strong>
+                            <p class="ts-callout-text">Until Stripe confirms your subscription, new databases use @Model.EffectivePlanName limits. You can add regions later from the database's Regions tab.</p>
+                        </div>
+                    </div>
+                }
+                <ErrorBanner Error="@Model.RegionsError" RetryUrl="@Model.UrlFor(SetupStep.Database)" Id="setup-regions-error" />
+                @if (Model.Regions.Count > 0)
+                {
+                    <RegionMap Regions="@MapItems" UseDefaultRegions="false" Picker="true" ShowPinLabels="true" PickerTarget="setup-regions" Bleed="false" Compact="false" ShowCards="false" AriaLabel="Select database regions" />
+                    <div class="ts-region-callouts">
+                        @foreach (var region in Model.Regions)
+                        {
+                            <RegionSelectorCard Name="regions"
+                                                Code="@region.Code"
+                                                DisplayName="@region.Name"
+                                                Subtitle="@region.Country"
+                                                Checked="@region.Selected"
+                                                Disabled="@(!region.Available)"
+                                                SingleSelect="@Model.SingleRegion"
+                                                Badge="@(!region.Available ? "Unavailable" : region.Local ? "Closest" : null)"
+                                                Id="@($"setup-region-{region.Code}")" />
+                        }
+                    </div>
+                }
+                else if (Model.RegionsError is null)
+                {
+                    <p class="ts-hint" id="setup-regions-empty">No regions were reported. The database will use the default placement for your plan.</p>
+                }
+                <p class="ts-hint" id="setup-regions-hint">@RegionsHint</p>
+            </fieldset>
+            <div class="ts-setup-actions">
+                <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
+                <SubmitButton Id="setup-database-submit" Busy="@BusySignal" Variant="primary" Disabled="@(Model.RegionsError is not null)" BusyLabel="Creating database…" Icon="Database">Create database</SubmitButton>
+            </div>
+        </form>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SetupModel Model { get; set; } = default!;
+
+    private static readonly string BusySignal = DashboardBusy.Signal("setup", "database");
+
+    private IReadOnlyList<RegionMap.RegionMapItem> MapItems =>
+        [.. Model.Regions.Select(static region => new RegionMap.RegionMapItem(region.Code, region.Selected, region.Country, region.Available ? null : "Unavailable", region.Available ? DashboardTones.Ok : DashboardTones.Warn))];
+
+    private string RegionsHint => Model.MaxRegions switch
+    {
+        1 => $"{Model.EffectivePlanName} places each database in one region. Pro replicates across up to three.",
+        { } max => $"{Model.EffectivePlanName} replicates each database across up to {max} regions. Writes return a bookmark so reads in other regions can wait for them.",
+        null => "Choose where your database lives. Writes replicate between the selected regions.",
+    } + (Model.Regions.Any(static region => region.Code == "gru") ? " Hosted backups and cold storage use São Paulo (GRU)." : string.Empty);
+}

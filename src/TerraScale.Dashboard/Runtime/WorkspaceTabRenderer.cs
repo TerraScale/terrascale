@@ -37,6 +37,9 @@ using TerraScale.Dashboard.Pages.Overview.Views;
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Pages.Projects.ViewModels;
 using TerraScale.Dashboard.Pages.Projects.Views;
+using TerraScale.Dashboard.Pages.Setup.Models;
+using TerraScale.Dashboard.Pages.Setup.ViewModels;
+using TerraScale.Dashboard.Pages.Setup.Views;
 using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Pages.Team.Models;
 using TerraScale.Dashboard.Pages.Team.ViewModels;
@@ -63,6 +66,7 @@ public sealed class WorkspaceTabRenderer(
     FilesViewModel filesViewModel,
     KeysViewModel keysViewModel,
     ProjectsViewModel projectsViewModel,
+    SetupViewModel setupViewModel,
     TeamViewModel teamViewModel,
     WebhooksViewModel webhooksViewModel)
 {
@@ -297,6 +301,15 @@ public sealed class WorkspaceTabRenderer(
                     var model = await billingViewModel.LoadAsync(scope, null, cancellationToken);
                     var html = await razor.RenderAsync<BillingTab>(
                         DashboardResponses.Parameters((nameof(BillingTab.Model), model)),
+                        cancellationToken);
+                    return (html, null);
+                }
+
+            case SetupRoutes.Key:
+                {
+                    var model = await setupViewModel.LoadAsync(scope, view, cancellationToken);
+                    var html = await razor.RenderAsync<SetupTab>(
+                        DashboardResponses.Parameters((nameof(SetupTab.Model), model)),
                         cancellationToken);
                     return (html, null);
                 }

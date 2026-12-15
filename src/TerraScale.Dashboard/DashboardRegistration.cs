@@ -21,6 +21,7 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Files.ViewModels.FilesViewModel>();
             services.AddSingleton<Pages.Keys.ViewModels.KeysViewModel>();
             services.AddSingleton<Pages.Projects.ViewModels.ProjectsViewModel>();
+            services.AddSingleton<Pages.Setup.ViewModels.SetupViewModel>();
             services.AddSingleton<Pages.Shell.ViewModels.ShellViewModel>();
             services.AddSingleton<Pages.Team.ViewModels.TeamViewModel>();
             services.AddSingleton<Pages.Webhooks.ViewModels.WebhooksViewModel>();
@@ -41,6 +42,7 @@ public static class DashboardRegistration
             services.AddFrame<Pages.Billing.Endpoints.BillingStreamEndpoint>("billing");
             services.AddFrame<Pages.Health.Endpoints.HealthStreamEndpoint>("health");
             services.AddFrame<Pages.Account.Endpoints.AccountTabEndpoint>("account");
+            services.AddFrame<Pages.Setup.Endpoints.SetupTabEndpoint>(DashboardTabs.SetupKey);
             return services;
         }
 

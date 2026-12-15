@@ -37,6 +37,10 @@ public sealed record ContainerServiceView(
     string Rollout,
     IReadOnlyList<ContainerReleaseView> Releases)
 {
+    public IReadOnlyList<string>? Digests { get; init; }
+
+    public bool CanDeploy => CanRequest && (Digests is null || Digests.Any(digest => digest != ContainersTabModel.Digest(Active?.Image ?? string.Empty)));
+
     public string? ManagedInRegion { get; init; }
 
     public DashboardError? DetailError { get; init; }
@@ -52,6 +56,8 @@ public sealed record ContainerServiceView(
         ArgumentNullException.ThrowIfNull(release);
         return CanRequest
             && Active is { } active
+            && release.Image.StartsWith(Repository + "@", StringComparison.Ordinal)
+            && (Digests is null || Digests.Contains(ContainersTabModel.Digest(release.Image), StringComparer.Ordinal))
             && release.Version < active.Version
             && release.ObservedAt is not null
             && release.State == ContainerRolloutStates.Superseded

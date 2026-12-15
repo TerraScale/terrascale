@@ -1,0 +1,58 @@
+<nav class="ts-setup-progress" aria-label="Setup progress">
+    <div class="ts-setup-progress-head">
+        <span class="ts-setup-progress-label">Get started</span>
+        <span class="ts-setup-progress-count tabular-nums">@Done of @SetupModel.StepCount done</span>
+    </div>
+    <div class="ts-setup-meter" role="progressbar" aria-label="Steps completed" aria-valuemin="0" aria-valuemax="@SetupModel.StepCount" aria-valuenow="@Done">
+        <span style="@($"width: {Done * 100 / SetupModel.StepCount}%")"></span>
+    </div>
+    <ol class="ts-setup-steps">
+        @foreach (var step in Model.Steps)
+        {
+            var current = step.Step == Model.Step;
+            var state = current ? "is-current" : step.Done ? "is-done" : step.Reachable ? "is-open" : "is-locked";
+            <li class="@($"ts-setup-step {state}")" id="@($"setup-step-{SetupRoutes.StepName(step.Step)}")">
+                @if (!current && step.Reachable)
+                {
+                    <a class="ts-setup-step-link" href="@step.Url" data-on:click="@DashboardNav.Page">@Content(step)</a>
+                }
+                else
+                {
+                    <span class="ts-setup-step-link" aria-current="@(current ? "step" : null)" aria-disabled="@(current || step.Reachable ? null : "true")">@Content(step)</span>
+                }
+            </li>
+        }
+    </ol>
+</nav>
+
+@code {
+    [Parameter, EditorRequired]
+    public SetupModel Model { get; set; } = default!;
+
+    private int Done => Model.Steps.Count(static step => step.Done);
+
+    private static RenderFragment Content(SetupStepState step) =>
+        @<text>
+            <span class="ts-setup-step-marker" aria-hidden="true">
+                @if (step.Done)
+                {
+                    @UiIcons.Svg("Check", 14)
+                }
+                else
+                {
+                    @step.Number
+                }
+            </span>
+            <span class="ts-setup-step-copy">
+                <span class="ts-setup-step-title">@step.Title</span>
+                @if (step.Summary is { Length: > 0 } summary)
+                {
+                    <span class="ts-setup-step-summary mono truncate">@summary</span>
+                }
+                @if (step.Done)
+                {
+                    <span class="sr-only">(complete)</span>
+                }
+            </span>
+        </text>;
+}

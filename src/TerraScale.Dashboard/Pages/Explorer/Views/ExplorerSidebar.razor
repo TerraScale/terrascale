@@ -3,7 +3,13 @@
 <div class="ts-section-flat stack">
     <div class="stack-sm">
         <div class="row-between">
-            <span class="ts-label">@(CanOpenSchema ? $"Collections ({Model.Collections.Count})" : "Collections")</span>
+            <span class="ts-label ts-page-title-row">
+                <span>Collections</span>
+                @if (CanOpenSchema)
+                {
+                    <CountBadge Count="@CollectionCounts.Of(Model.Collections.Count)" Noun="@CollectionNoun" Id="explorer-collections-count" />
+                }
+            </span>
             @if (CanOpenSchema)
             {
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Create collection" aria-label="Create collection" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
@@ -45,6 +51,8 @@
 </div>
 
 @code {
+    private static readonly CountNoun CollectionNoun = new("collection", "collections");
+
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
 

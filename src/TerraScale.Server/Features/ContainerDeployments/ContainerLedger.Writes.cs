@@ -4,7 +4,7 @@ namespace TerraScale.Server.Features.ContainerDeployments;
 
 internal sealed record DeployIntent(string Image);
 
-internal sealed record RollbackIntent(long? ToVersion);
+internal sealed record RollbackIntent(long? ToVersion, AllowedContainer Entry);
 
 internal readonly union LedgerIntent(DeployIntent, RollbackIntent);
 
@@ -137,8 +137,15 @@ internal sealed partial class ContainerLedger
         }
 
         var release = found[0];
-        return release.Version == active.Version || release.Image == active.Image
-            ? ContainerError.Conflict("release_unchanged", "That release is already active.")
+        if (release.Version == active.Version || release.Image == active.Image)
+        {
+            return ContainerError.Conflict("release_unchanged", "That release is already active.");
+        }
+
+        return !ContainerReleases.IsPinnedImage(rollback.Entry.Repository, release.Image)
+            || !rollback.Entry.Permits(release.Image[(rollback.Entry.Repository.Length + 1)..])
+            ? ContainerError.Conflict("digest_not_allowed",
+                $"The image of version {release.Version} is not among the digests approved for this service.")
             : new PlannedRelease(release.Image, ContainerReleaseKinds.Rollback, release.Version);
     }
 
