@@ -7,6 +7,8 @@ namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
 public sealed class OAuthConsentPageEndpoint(DashboardSession session, IOAuthConsentBridge bridge) : EndpointWithoutRequest<IResult>
 {
+    public static IResult InvalidRequest(string message) => AuthRenderer.ConsentError(message, StatusCodes.Status400BadRequest);
+
     public override void Configure()
     {
         Get("/oauth/consent");

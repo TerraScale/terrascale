@@ -91,7 +91,7 @@ public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config
             cancellationToken);
     }
 
-    private OAuthConsentVerifyOutcome Verify(string token, string userId, string sessionToken)
+    public OAuthConsentVerifyOutcome ReadSigned(string token)
     {
         if (token.Length is 0 or > MaxTokenLength || token.Split('.') is not [var encodedBody, var encodedSignature])
         {
@@ -118,22 +118,23 @@ public sealed class OAuthConsentTokens(CryptoService crypto, ServerConfig config
         {
             return new OAuthConsentInvalid("The consent request payload is empty.");
         }
-        if (payload.ExpiresAt <= timeProvider.GetUtcNow().ToUnixTimeSeconds())
-        {
-            return new OAuthConsentInvalid("The consent request expired. Start the sign-in again from the application.");
-        }
-        if (!string.Equals(payload.UserId, userId, StringComparison.Ordinal)
-            || !FixedEquals(payload.SessionBinding, SessionBinding(sessionToken)))
-        {
-            return new OAuthConsentInvalid("The consent request belongs to a different session.");
-        }
-        if (IsConsumed(payload.Jti))
-        {
-            return new OAuthConsentInvalid("The consent request was already used. Start the sign-in again from the application.");
-        }
 
-        return payload;
+        return payload.ExpiresAt <= timeProvider.GetUtcNow().ToUnixTimeSeconds()
+            ? new OAuthConsentInvalid("The consent request expired. Start the sign-in again from the application.")
+            : payload;
     }
+
+    private OAuthConsentVerifyOutcome Verify(string token, string userId, string sessionToken) =>
+        ReadSigned(token) switch
+        {
+            OAuthConsentPayload payload when !string.Equals(payload.UserId, userId, StringComparison.Ordinal)
+                || !FixedEquals(payload.SessionBinding, SessionBinding(sessionToken)) =>
+                new OAuthConsentInvalid("The consent request belongs to a different session."),
+            OAuthConsentPayload payload when IsConsumed(payload.Jti) =>
+                new OAuthConsentInvalid("The consent request was already used. Start the sign-in again from the application."),
+            OAuthConsentPayload payload => payload,
+            OAuthConsentInvalid invalid => invalid,
+        };
 
     private bool TryConsume(OAuthConsentPayload payload)
     {

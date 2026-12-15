@@ -1,6 +1,7 @@
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Server.Features.Auth.OAuth;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -10,7 +11,7 @@ public readonly union AccountRecoveryOutcome(AccountRecovered, SystemStorageErro
 
 public sealed class AccountTakeoverRecovery(
     SystemStore systemStore,
-    AuthStore authStore,
+    OAuthGrantStore grants,
     MfaStore mfaStore,
     MemberCredentialOffboarding offboarding)
 {
@@ -33,7 +34,7 @@ public sealed class AccountTakeoverRecovery(
             return sessionFailure;
         }
 
-        var refresh = await authStore.RevokeUserRefreshTokensAsync(userId, cancellationToken);
+        var refresh = await grants.RevokeSubjectAsync(userId, cancellationToken);
         if (refresh is SystemStorageError refreshFailure)
         {
             return refreshFailure;

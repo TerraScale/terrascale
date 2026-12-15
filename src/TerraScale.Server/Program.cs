@@ -58,7 +58,7 @@ builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
     .AddTerraScaleHttp(config)
     .AddTerraScaleProjects()
-    .AddTerraScaleAuth()
+    .AddTerraScaleAuth(config)
     .AddTerraScaleBilling()
     .AddHostedApps(config)
     .AddTerraScaleObjectStorage()

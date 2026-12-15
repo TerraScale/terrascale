@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using TerraScale.Dashboard.Pages.Billing.Models;
 using TerraScale.Dashboard.Components;
 using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Pages.Shell.ViewModels;
@@ -7,7 +9,14 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Shell.Endpoints;
 
-public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdkFactory sdk, ShellViewModel viewModel) : EndpointWithoutRequest<DatastarResponse>
+public sealed partial class AppNavigationEndpoint(
+    DashboardSession session,
+    DashboardSdkFactory sdk,
+    ShellViewModel viewModel,
+    DashboardTabScopes scopes,
+    DashboardLiveFeed live,
+    TimeProvider clock,
+    ILogger<AppNavigationEndpoint> logger) : EndpointWithoutRequest<DatastarResponse>
 {
     public override void Configure()
     {
@@ -31,18 +40,20 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             return DatastarResults.Redirect(DashboardUrls.AppHome);
         }
 
+        var start = clock.GetTimestamp();
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
-            DashboardUser user => await NavigateAsync(user, tab, target, cancellationToken),
+            DashboardUser user => await NavigateAsync(user, tab, target, start, cancellationToken),
             DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(target.Path, anonymous.SessionEnded),
             DashboardUnavailable => DatastarResults.Redirect(target.Path),
         };
     }
 
-    private async ValueTask<DatastarResponse> NavigateAsync(DashboardUser user, DashboardTab tab, ShellTarget target, CancellationToken cancellationToken)
+    private async ValueTask<DatastarResponse> NavigateAsync(DashboardUser user, DashboardTab tab, ShellTarget target, long start, CancellationToken cancellationToken)
     {
+        var client = sdk.ForToken(HttpContext, user.Token);
         var state = await ShellViewModel.LoadAsync(
-            sdk.ForToken(HttpContext, user.Token),
+            client,
             target.ProjectId,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
@@ -53,6 +64,11 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
 
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var navigation = viewModel.BuildNavigation(tab, target, state);
+        var active = state.ActiveProject;
+        var frame = navigation.StreamUrl is null || scopes.IsPlatformProject(active?.Id)
+            || tab.Key == BillingRoutes.Key && target.Query.ContainsKey(BillingRoutes.CheckoutQuery)
+            ? null
+            : HttpContext.RequestServices.GetKeyedService<IWorkspaceFrame>(tab.Key);
         var main = DashboardResponses.Parameters(
             (nameof(WorkspaceMain.User), user),
             (nameof(WorkspaceMain.Options), sdk.Options),
@@ -62,7 +78,7 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             (nameof(WorkspaceMain.ProjectsError), navigation.State.ProjectsError),
             (nameof(WorkspaceMain.Summary), navigation.State.Summary),
             (nameof(WorkspaceMain.PlatformOwner), navigation.State.PlatformOwner),
-            (nameof(WorkspaceMain.StreamUrl), navigation.StreamUrl),
+            (nameof(WorkspaceMain.StreamUrl), frame is null ? navigation.StreamUrl : null),
             (nameof(WorkspaceMain.Pending), true));
         return DatastarResults.Stream(async (writer, ct) =>
         {
@@ -70,6 +86,26 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             await writer.PatchSignalsAsync(DashboardResponses.Signals(navigation.Signals), cancellationToken: ct);
             await writer.PatchComponentAsync<WorkspaceMain>(main, DashboardTabs.LeavingMainSelector, DatastarPatchMode.After, ct);
             await writer.ExecuteScriptAsync($"document.title = {navigation.PageTitle};", autoRemove: true, ct);
+            if (frame is not null)
+            {
+                var scope = new DashboardTabScope(user, client, tab, active?.Id) { InitialProject = active, InitialShell = state };
+                var mark = tab.Live ? live.RenderMark() : null;
+                await frame.RenderAsync(writer, scope, WorkspaceView.FromQuery(target.Query), ct);
+                await DashboardResponses.TabLoadedAsync(writer, ct);
+                if (mark is not null)
+                {
+                    await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(navigation.StreamUrl!, mark), ct);
+                }
+            }
+
+            var elapsed = clock.GetElapsedTime(start);
+            if (elapsed >= TimeSpan.FromSeconds(1))
+            {
+                LogSlowNavigation(logger, tab.Key, (long)elapsed.TotalMilliseconds);
+            }
         });
     }
+
+    [LoggerMessage(EventId = 7312, Level = LogLevel.Warning, Message = "Console navigation to {Tab} took {ElapsedMs} ms")]
+    private static partial void LogSlowNavigation(ILogger logger, string tab, long elapsedMs);
 }

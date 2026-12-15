@@ -28,7 +28,7 @@ public static class DashboardCookies
         context.Response.Cookies.Delete(Session, Options(context, maxAge: null, httpOnly: true));
 
     public static void SetBookmark(HttpContext context, string bookmark) =>
-        context.Response.Cookies.Append(Bookmark, bookmark, Options(context, SessionLifetime, httpOnly: true));
+        context.Response.Cookies.Append(Bookmark, bookmark, Options(context, TimeSpan.FromHours(6), httpOnly: true));
 
     public static void SetProject(HttpContext context, string projectId) =>
         context.Response.Cookies.Append(Project, projectId, Options(context, PreferenceLifetime, httpOnly: true));

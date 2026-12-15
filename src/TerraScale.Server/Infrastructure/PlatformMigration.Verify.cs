@@ -7,7 +7,7 @@ namespace TerraScale.Server.Infrastructure;
 public sealed partial class PlatformMigrator
 {
     private static readonly string[] AccountCollections =
-        ["users", "sessions", "auth_ledger", "oauth_refresh_tokens", "api_key_ledger", "project_members", "subscriptions"];
+        ["users", "sessions", "auth_ledger", "oauth_refresh_tokens", "oauth_authorizations", "oauth_tokens", "api_key_ledger", "project_members", "subscriptions"];
 
     public async ValueTask<MigrationOutcome> VerifyAsync(CancellationToken cancellationToken) =>
         await RunAsync(

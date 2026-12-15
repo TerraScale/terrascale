@@ -22,6 +22,7 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     public const string TokenHashContext = "terrascale:token-hash:v1";
     public const string SecretEncryptionContext = "terrascale:secret-enc:v1";
     public const string ConsentSigningContext = "terrascale:oauth-consent:v1";
+    public const string OAuthTokenEncryptionContext = "terrascale:oauth-token-enc:v1";
 
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -35,11 +36,14 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     private readonly byte[] _tokenHashKey = DeriveSubkey(config.MasterKey, TokenHashContext);
     private readonly byte[] _secretEncryptionKey = DeriveSubkey(config.MasterKey, SecretEncryptionContext);
     private readonly byte[] _consentSigningKey = DeriveSubkey(config.MasterKey, ConsentSigningContext);
+    private readonly byte[] _oauthTokenEncryptionKey = DeriveSubkey(config.MasterKey, OAuthTokenEncryptionContext);
 
     public CryptoService(ServerConfig config) : this(config, new PasswordHasher())
     {
         _ownsPasswordHasher = true;
     }
+
+    public byte[] OAuthTokenEncryptionKey() => _oauthTokenEncryptionKey.ToArray();
 
     public async ValueTask<PasswordHashOutcome> HashPasswordAsync(string password, CancellationToken cancellationToken) =>
         await passwordHasher.HashAsync(password, cancellationToken) switch

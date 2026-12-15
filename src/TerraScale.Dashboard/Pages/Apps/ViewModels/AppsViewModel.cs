@@ -5,8 +5,13 @@ namespace TerraScale.Dashboard.Pages.Apps.ViewModels;
 
 internal static class AppsViewModel
 {
-    internal static async ValueTask<AppsTabModel> LoadAsync(TerraScaleClient client, string projectId, CancellationToken cancellationToken)
+    internal static async ValueTask<AppsTabModel> LoadAsync(TerraScaleClient client, string projectId, ProjectInfo? initial, CancellationToken cancellationToken)
     {
+        if (initial?.Id == projectId)
+        {
+            return await LoadProjectAppsAsync(client, initial, cancellationToken);
+        }
+
         return await client.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
             ProjectInfo project => await LoadProjectAppsAsync(client, project, cancellationToken),

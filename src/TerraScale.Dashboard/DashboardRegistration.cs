@@ -25,7 +25,25 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Team.ViewModels.TeamViewModel>();
             services.AddSingleton<Pages.Webhooks.ViewModels.WebhooksViewModel>();
             GeneratedEndpoints.AddTerraScaleEndpoints(services);
+            services.AddFrame<Pages.Overview.Endpoints.OverviewTabEndpoint>(DashboardTabs.DefaultKey);
+            services.AddFrame<Pages.Projects.Endpoints.ProjectsStreamEndpoint>(DashboardTabs.ProjectsKey);
+            services.AddFrame<Pages.Databases.Endpoints.DatabasesStreamEndpoint>(DashboardTabs.DatabasesKey);
+            services.AddFrame<Pages.Explorer.Endpoints.ExplorerStreamEndpoint>("explorer");
+            services.AddFrame<Pages.Files.Endpoints.FilesStreamEndpoint>("files");
+            services.AddFrame<Pages.Apps.Endpoints.AppsTabEndpoint>("apps");
+            services.AddFrame<Pages.Webhooks.Endpoints.WebhooksStreamEndpoint>("webhooks");
+            services.AddFrame<Pages.Auth.Endpoints.AuthStreamEndpoint>(DashboardTabs.Auth);
+            services.AddFrame<Pages.Keys.Endpoints.KeysStreamEndpoint>("keys");
+            services.AddFrame<Pages.Team.Endpoints.TeamStreamEndpoint>(DashboardTabs.Team);
+            services.AddFrame<Pages.Analytics.Endpoints.AnalyticsStreamEndpoint>(DashboardTabs.MetricsKey);
+            services.AddFrame<Pages.Billing.Endpoints.BillingStreamEndpoint>("billing");
+            services.AddFrame<Pages.Account.Endpoints.AccountTabEndpoint>("account");
             return services;
+        }
+
+        private void AddFrame<TEndpoint>(string key) where TEndpoint : class, IWorkspaceFrame
+        {
+            services.AddKeyedTransient<IWorkspaceFrame>(key, static (provider, _) => provider.GetRequiredService<TEndpoint>());
         }
     }
 }

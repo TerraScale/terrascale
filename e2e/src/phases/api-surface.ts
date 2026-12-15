@@ -278,22 +278,30 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(login, 303, "POST /login");
     const cookie = sessionCookie(login.headers.getSetCookie());
     const query = `projectId=${projectId}&db=${db}&col=${col}`;
-    const live = await SseStream.open(http.baseUrl, `/app/_/explorer/live-query?${query}`, { headers: { cookie } });
+    const datastarHeaders = { cookie, accept: "text/event-stream, text/html, application/json", "accept-encoding": "gzip, br", "datastar-request": "true" };
+    const live = await SseStream.open(http.baseUrl, `/app/_/explorer/live-query?${query}`, { headers: datastarHeaders });
     const docs = `/databases/${db}/collections/${col}/documents`;
     try {
       const [explorer, nav] = await Promise.all([
         http.get(`/app/explorer?${query}`, { headers: { cookie } }),
-        http.get(`/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}`, { headers: { cookie } }),
+        http.get(`/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}`, { headers: datastarHeaders }),
       ]);
       expectStatus(explorer, 200, "GET /app/explorer");
       ok(explorer.text.includes('id="ts-confirm"'), "explorer must render the ts-confirm dialog");
       ok(explorer.text.includes("/api/docs"), "explorer must link the API reference");
       ok(!explorer.text.includes("window.confirm("), "explorer must not use window.confirm(");
       expectStatus(nav, 200, "GET /app/_/navigate");
+      equal(nav.headers.get("content-encoding"), "br", "dashboard navigation compresses Datastar patches");
+      equal(live.headers.get("content-encoding"), "br", "live dashboard rows use negotiated compression");
       ok((nav.headers.get("content-type") ?? "").startsWith("text/event-stream"), "navigate content-type");
       ok(nav.text.includes('"_tab":"databases"'), "navigate patches _tab signal");
       ok(nav.text.split("\n\n").some((block) => block.includes("event: datastar-patch-elements") && block.includes("data: selector #ts-main-leaving\n") && block.includes("data: mode after\n")), "navigate stages the next #ts-main after the current view");
       ok(/<main id="ts-main"[^>]* hidden[ >]/.test(nav.text), "navigate keeps the next view hidden until its first frame arrives");
+      const frame = nav.text.indexOf("data: selector #ts-tab\n");
+      const ready = nav.text.indexOf('data: signals {"_tabLoading":false');
+      const follow = nav.text.indexOf("data: selector #ts-tab-link\n");
+      ok(frame > nav.text.indexOf("data: selector #ts-main-leaving") && ready > frame && follow > ready, "navigation renders and reveals the tab before subscribing");
+      ok(nav.text.slice(follow).includes(`/app/_/stream/databases?projectId=${projectId}`) && nav.text.slice(follow).includes("rendered="), "the live feed resumes from the first render");
       const signals = (total: number) => (e: SseEvent) => e.event === "datastar-patch-signals" && e.data.includes(`"_explorerLiveTotal":${total}`);
       const sync = (e: SseEvent) => e.event === "datastar-patch-elements" && e.data.includes("window.tsLiveList.sync(");
       const initial = await live.next("initial rows staged", (e) => e.event === "datastar-patch-elements" && lines(e).includes("selector #explorer-documents-incoming"));

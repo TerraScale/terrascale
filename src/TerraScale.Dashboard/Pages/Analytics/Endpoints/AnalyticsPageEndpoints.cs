@@ -51,8 +51,11 @@ public sealed class AnalyticsTabEndpoint(DashboardTabScopes scopes, AnalyticsVie
 }
 
 public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, AnalyticsViewModel viewModel)
-    : EndpointWithoutRequest<DatastarResponse>
+    : EndpointWithoutRequest<DatastarResponse>, IWorkspaceFrame
 {
+    ValueTask IWorkspaceFrame.RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        AnalyticsRenderer.RenderAsync(viewModel, writer, scope, view, null, null, cancellationToken);
+
     public override void Configure()
     {
         Get("/app/_/stream/metrics");
@@ -69,6 +72,7 @@ public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, Dashboard
             return ValueTask.FromResult(live.Stream(
                 scope,
                 (writer, trigger, ct) => AnalyticsRenderer.RenderAsync(viewModel, writer, scope, view, trigger, known, ct),
-                AnalyticsRoutes.Relevant));
+                AnalyticsRoutes.Relevant,
+                DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery)));
         }, cancellationToken);
 }

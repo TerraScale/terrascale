@@ -37,8 +37,11 @@ public abstract class WorkspaceActionEndpoint(DashboardTabScopes scopes) : Endpo
         WorkspaceResponses.Invalid("Select or create a project first.");
 }
 
-public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : EndpointWithoutRequest<DatastarResponse>
+public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : EndpointWithoutRequest<DatastarResponse>, IWorkspaceFrame
 {
+    ValueTask IWorkspaceFrame.RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        RenderAsync(writer, scope, view, cancellationToken);
+
     protected abstract string TabKey { get; }
 
     public override void Configure()
@@ -83,8 +86,11 @@ public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes, DashboardL
     protected abstract ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken);
 }
 
-public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : EndpointWithoutRequest<DatastarResponse>
+public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : EndpointWithoutRequest<DatastarResponse>, IWorkspaceFrame
 {
+    ValueTask IWorkspaceFrame.RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        RenderAsync(writer, scope, view, null, cancellationToken);
+
     protected abstract string TabKey { get; }
 
     public override void Configure()

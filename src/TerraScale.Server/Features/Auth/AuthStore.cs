@@ -56,8 +56,8 @@ public sealed partial class AuthStore(
     CryptoService crypto,
     ServerConfig config,
     TimeProvider timeProvider,
-    AuthHardeningConfig hardening,
     AuthLedger ledger,
+    OAuth.OAuthGrantStore oauthGrants,
     FeatureGateStore features,
     RevokedCredentials revoked) : IDisposable, IServerInitializer
 {
@@ -73,14 +73,10 @@ public sealed partial class AuthStore(
     private const string ProjectsCol = "projects";
     private const string SigningKeysCol = "signing_keys";
     public const string OAuthClientsCol = "oauth_clients";
-    public const string OAuthCodesCol = "oauth_codes";
-    public const string RefreshTokensCol = "oauth_refresh_tokens";
     private const string SocialAccountsCol = "social_accounts";
     private const string SocialStatesCol = "social_states";
     private const string ExpectedUserIdField = "expected_user_id";
     private const string ConsumedConsentsCol = "oauth_consumed_consents";
-    private const string FamilyIdField = "family_id";
-    private const string ParentTokenIdField = "parent_token_id";
 
     private readonly record struct NoMatchingDocument(string Collection);
 
@@ -134,33 +130,6 @@ public sealed partial class AuthStore(
                     new FieldDefinition("redirect_uris", FieldType.Json, Required: true),
                     new FieldDefinition("scopes", FieldType.Text, Required: true),
                     new FieldDefinition("is_public", FieldType.Bool, Required: true),
-                ]),
-            new(
-                OAuthCodesCol,
-                CollectionMode.Schema,
-                [
-                    new FieldDefinition("code_hash", FieldType.Text, Required: true, Unique: true),
-                    new FieldDefinition("client_id", FieldType.Text, Required: true),
-                    new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
-                    new FieldDefinition("redirect_uri", FieldType.Text, Required: true),
-                    new FieldDefinition("scope", FieldType.Text, Required: true),
-                    new FieldDefinition("code_challenge", FieldType.Text, Required: true),
-                    new FieldDefinition("code_challenge_method", FieldType.Text, Required: true),
-                    new FieldDefinition("nonce", FieldType.Text),
-                    new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
-                    new FieldDefinition("consumed", FieldType.Bool, Required: true),
-                ]),
-            new(
-                RefreshTokensCol,
-                CollectionMode.Schema,
-                [
-                    new FieldDefinition("token_hash", FieldType.Text, Required: true, Unique: true),
-                    new FieldDefinition("client_id", FieldType.Text, Required: true),
-                    new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
-                    new FieldDefinition("scope", FieldType.Text, Required: true),
-                    new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
-                    new FieldDefinition("revoked", FieldType.Bool, Required: true),
-                    new FieldDefinition(FamilyIdField, FieldType.Text),
                 ]),
             new(
                 SocialAccountsCol,

@@ -6,17 +6,20 @@ namespace TerraScale.Dashboard.Pages.Team.ViewModels;
 public sealed class TeamViewModel(TimeProvider timeProvider)
 {
     public async ValueTask<TeamTabModel> LoadAsync(
-        TerraScaleClient sdk,
+        DashboardTabScope scope,
         string projectId,
-        string currentUserId,
         string action,
         string auditCursor,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(scope);
+        var sdk = scope.Client;
+        var currentUserId = scope.User.Id;
         ArgumentNullException.ThrowIfNull(auditCursor);
-        var projectTask = sdk.Projects.GetProjectAsync(projectId, cancellationToken);
+        var projectTask = trigger is null && scope.InitialProject is { } active && active.Id == projectId
+            ? Task.FromResult<GetProjectOutcome>(active)
+            : sdk.Projects.GetProjectAsync(projectId, cancellationToken);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
         var auditTask = sdk.Projects.ListAuditLogsAsync(
             projectId,
