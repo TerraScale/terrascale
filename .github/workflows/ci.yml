@@ -120,31 +120,17 @@ jobs:
       cancel-in-progress: true
     outputs:
       digest: ${{ steps.prove.outputs.digest }}
-      reused: ${{ steps.published.outputs.cache-hit }}
+      reused: ${{ steps.cache.outputs.published }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Identify ARM64 publish inputs
-        id: inputs
-        run: |
-          set -euo pipefail
-          tree=$(git ls-tree HEAD -- src sdk/dotnet Directory.Build.props Directory.Packages.props global.json NuGet.config TerraScale.slnx BannedSymbols.txt .editorconfig Dockerfile scripts/prepare-image.sh .github/workflows/ci.yml .github/scripts/CompileCache.targets .github/scripts/ReadyToRunCache.cs .github/scripts/publish-arm64.sh .github/actions/compile-cache | sha256sum | cut -d ' ' -f 1)
-          echo "tree=$tree" >> "$GITHUB_OUTPUT"
-
-      - name: Cache exact ARM64 publish output
-        id: published
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          key: terrascale-linux-arm64-${{ steps.inputs.outputs.tree }}
-          path: ${{ runner.temp }}/publish
-
       - uses: ./.github/actions/compile-cache
-        if: steps.published.outputs.cache-hit != 'true'
+        id: cache
 
-      - name: Prepare native ARM64 runtime, Podman and registry
+      - name: Prepare native ARM64 runtime and Podman
         env:
-          CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
+          CACHE_HIT: ${{ steps.cache.outputs.published }}
         run: |
           set -euo pipefail
           if ! command -v podman >/dev/null 2>&1; then
@@ -158,8 +144,10 @@ jobs:
           if ! grep -q "^${USER}:" /etc/subgid 2>/dev/null; then
             printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subgid >/dev/null
           fi
-          podman run --detach --publish 127.0.0.1:5000:5000 docker.io/library/registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469 &
-          registry_pid=$!
+          base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
+          [[ $base =~ @sha256:[0-9a-f]{64}$ ]]
+          podman pull --quiet --platform linux/arm64 "$base" &
+          base_pid=$!
           if [[ "$CACHE_HIT" != true ]]; then
             bash .github/scripts/publish-arm64.sh
           fi
@@ -168,12 +156,7 @@ jobs:
           bash scripts/prepare-image.sh "$RUNNER_TEMP/runtime"
           echo "ARM64 publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
           du -sh "$RUNNER_TEMP/runtime/"{deps,out} >> "$GITHUB_STEP_SUMMARY"
-          wait "$registry_pid"
-
-      - name: Set up ORAS
-        uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
-        with:
-          version: 1.3.6
+          wait "$base_pid"
 
       - name: Build linux/arm64 image once
         id: build
@@ -184,6 +167,7 @@ jobs:
           podman build \
             --platform linux/arm64 \
             --format oci \
+            --timestamp 0 \
             --file ./Dockerfile \
             --build-arg PUBLISH_STAGE=native \
             --build-arg "TS_SENTRY_RELEASE=terrascale@${GITHUB_SHA}" \
@@ -191,36 +175,25 @@ jobs:
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --tag localhost/terrascale:build \
             "$RUNNER_TEMP/runtime"
-          rm -rf "$RUNNER_TEMP/terrascale-oci"
-          podman push --format oci localhost/terrascale:build "oci:$RUNNER_TEMP/terrascale-oci"
-          digest=$(jq -er '.manifests[0].digest' "$RUNNER_TEMP/terrascale-oci/index.json")
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Stage the built image by digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          set -euo pipefail
           layout="$RUNNER_TEMP/terrascale-oci"
-          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-          jq -e --arg digest "$DIGEST" '.manifests | length == 1 and .[0].digest == $digest' "$layout/index.json"
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null 2>&1; then
-              break
-            fi
-            sleep 0.5
-          done
-          oras copy --from-oci-layout "$layout@$DIGEST" --to-plain-http "127.0.0.1:5000/terrascale:$GITHUB_SHA"
-          staged="$(oras resolve --plain-http "127.0.0.1:5000/terrascale:$GITHUB_SHA")"
-          [[ "$staged" == "$DIGEST" ]]
+          podman push --format oci --compression-level 1 --digestfile "$RUNNER_TEMP/image.digest" localhost/terrascale:build "oci:$layout"
+          digest=$(cat "$RUNNER_TEMP/image.digest")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          jq -e --arg digest "$digest" '.manifests | length == 1 and .[0].digest == $digest' "$layout/index.json"
+          podman image rm localhost/terrascale:build
+          image=$(podman pull --quiet "oci:$layout")
+          [[ $(podman image inspect --format '{{.Digest}}' "$image") == "$digest" ]]
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Prove the image with data (register, project, database, write, read, SIGTERM, restart, read)
         id: prove
         env:
+          IMAGE: ${{ steps.build.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          bash .github/scripts/prove-image.sh "127.0.0.1:5000/terrascale@$DIGEST"
+          bash .github/scripts/prove-image.sh "$IMAGE"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "proven linux/arm64 image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -228,7 +201,7 @@ jobs:
         if: ${{ !inputs.verify_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: terrascale-image-${{ github.sha }}
+          name: terrascale-image-${{ github.run_id }}
           path: ${{ runner.temp }}/terrascale-oci
           if-no-files-found: error
           compression-level: 0
@@ -255,7 +228,7 @@ jobs:
       - name: Download the proven image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: terrascale-image-${{ github.sha }}
+          name: terrascale-image-${{ github.run_id }}
           path: ${{ runner.temp }}/terrascale-oci
 
       - name: Authenticate to OCIR with GitHub OIDC
@@ -319,7 +292,7 @@ jobs:
         if: needs.stage-image.result != 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: terrascale-image-${{ github.sha }}
+          name: terrascale-image-${{ github.run_id }}
           path: ${{ runner.temp }}/terrascale-oci
 
       - name: Authenticate to OCIR with GitHub OIDC
