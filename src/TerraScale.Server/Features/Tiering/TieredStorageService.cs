@@ -756,7 +756,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     public ValueTask MarkHydratedHotAsync(string databaseKey, CancellationToken cancellationToken) =>
         MarkHotLoggedAsync(databaseKey, cancellationToken);
 
-    private static TieredManifest? ParseManifest(string databaseKey, byte[] bytes)
+    internal static TieredManifest? ParseManifest(string databaseKey, byte[] bytes)
     {
         try
         {
