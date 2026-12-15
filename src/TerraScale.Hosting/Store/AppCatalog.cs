@@ -155,7 +155,8 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
         {
             if (release is null || !AppOrigins.IsValidVersion(release.Version)
                 || release.CreatedAt == default || release.Bytes is < 1 or > HostingLimits.MaxComponentBytes
-                || release.Database is { } db && (!Identifiers.IsValidName(db.Name) || !Identifiers.IsValidDocumentId(db.Id))
+                || release.Database is { } db && !AppPersonalDatabase.IsBinding(db)
+                    && (!Identifiers.IsValidName(db.Name) || !Identifiers.IsValidDocumentId(db.Id))
                 || !versions.Add(release.Version))
             {
                 return false;

@@ -18,7 +18,7 @@ public sealed class Document
     public string this[string field] => Data.TryGetProperty(field, out var value) ? value.ToString() : "";
 }
 
-public sealed class Documents
+public sealed partial class Documents
 {
     internal Documents(JsonElement result)
     {
@@ -31,6 +31,8 @@ public sealed class Documents
             rows.Add(new Document(item));
         }
         Rows = rows;
+        Count = result.TryGetProperty("count", out var count) && count.ValueKind == JsonValueKind.Number ? count.GetInt64() : null;
+        Groups = ReadGroups(result);
     }
 
     public string Collection { get; }
@@ -74,7 +76,7 @@ public readonly struct DocumentValue
     }
 }
 
-public sealed class DocumentQuery
+public sealed partial class DocumentQuery
 {
     private readonly List<Action<Utf8JsonWriter>> _where = [];
     private readonly List<(string Field, bool Descending)> _sort = [];
@@ -194,6 +196,7 @@ public sealed class DocumentQuery
             }
             writer.WriteEndArray();
         }
+        WriteComputed(writer);
         writer.WriteEndObject();
     }
 }

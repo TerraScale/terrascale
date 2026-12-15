@@ -165,7 +165,7 @@ public sealed partial class AppService(
             return Describe(current);
         }
         var isNew = release is null;
-        if (await CheckReleaseAsync(key, version, component, database, ct) is HostingError invalid)
+        if (isNew && await CheckReleaseAsync(key, version, component, database, ct) is HostingError invalid)
         {
             return invalid;
         }

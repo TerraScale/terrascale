@@ -358,6 +358,11 @@
 <CodeSnippet Language="Go" Title="Pool and deduplicate live queries" Code="@SdkGoSnippets.LiveCache" Id="sdk-go-code-live-cache" />
 <p><code>NewLiveQueryCache</code> deduplicates identical queries into pooled sessions of up to <code>MaxQueriesPerSession</code> (default <span class="tabular-nums">16</span>). Call <code>Retain()</code> on the returned <code>*CachedLiveSubscription</code> and invoke the release function when finished; unretained handles close after <code>Grace</code> (default <span class="tabular-nums">300</span>ms).</p>
 
+<DocsHeadingAnchor Level="2" Id="queues" Text="Consume hosted app queues" />
+<p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps#queues">hosted C# app</DocsLink>. Run <code>queues.Ensure(ctx)</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
+<p>Use the same tenant and queue name as the producer. Run workers in one region. Delivery is at least once, so make <code>save</code> idempotent by message ID. If saving fails, the message can be leased again after the timeout. Import <code>context</code>, <code>time</code> and <code>github.com/TerraScale/terrascale/sdk/go</code> as <code>terrascale</code>.</p>
+<CodeSnippet Language="Go" Title="Process one order" Code="@SdkGoSnippets.ConsumeQueue" Id="sdk-go-consume-queue" />
+
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
 <p>For raw change events instead of maintained result sets, subscribe at collection, database or project scope:</p>
 <CodeSnippet Language="Go" Title="Subscribe to a collection change stream" Code="@SdkGoSnippets.Subscribe" Id="sdk-go-code-subscribe" />

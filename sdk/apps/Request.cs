@@ -40,6 +40,9 @@ public sealed class Request
         Action = root.GetProperty("action").GetString() ?? "";
         UserId = root.GetProperty("userId").GetString() ?? "";
         UnixTime = root.TryGetProperty("unixTime", out var unixTime) ? unixTime.GetInt64() : 0;
+        UnixTimeMs = root.TryGetProperty("unixTimeMs", out var unixTimeMs) && unixTimeMs.ValueKind == JsonValueKind.Number
+            ? unixTimeMs.GetInt64()
+            : UnixTime is > 0 and <= Queues.MaxTimestampMs / 1000 ? UnixTime * 1000 : 0;
         IsAdmin = root.TryGetProperty("isAdmin", out var isAdmin) && isAdmin.GetBoolean();
         InvocationId = root.TryGetProperty("invocationId", out var invocationId) ? invocationId.GetString() ?? "" : "";
         PaymentMode = root.TryGetProperty("paymentMode", out var mode) ? mode.GetString() ?? "" : "";
@@ -86,6 +89,7 @@ public sealed class Request
     public string Action { get; }
     public string UserId { get; }
     public long UnixTime { get; }
+    public long UnixTimeMs { get; }
     public bool IsAdmin { get; }
     public string InvocationId { get; }
     public string Body { get; }

@@ -34,6 +34,7 @@ public sealed record HostingError(int Status, string Code, string Message)
     public static HostingError Invalid(string message) => new(400, "invalid_app", message);
     public static HostingError Missing() => new(404, "app_not_found", "The application or release was not found.");
     public static HostingError Conflict() => new(409, "app_conflict", "The application changed. Refresh and try again.");
+    public static HostingError DataConflict() => new(409, "app_data_conflict", "The data changed before this change was saved. Reload it and try again.");
     public static HostingError Storage() => new(503, "app_storage_unavailable", "Application storage is unavailable.");
     public static HostingError Busy() => new(503, "app_busy", "Application capacity is temporarily unavailable.");
     public static HostingError Failed() => new(502, "app_failed", "The application did not complete the request.");
@@ -72,7 +73,8 @@ public sealed record AppRequest(
     AppFileList? Uploads = null,
     IReadOnlyList<AppDocuments>? Results = null,
     string Host = "",
-    string PathBase = "");
+    string PathBase = "",
+    long UnixTimeMs = 0);
 
 public sealed record AppReply(
     AppPage? Page = null,

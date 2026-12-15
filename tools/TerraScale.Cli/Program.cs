@@ -16,7 +16,7 @@ internal static class Program
         ts deploy --preview           Publish the exact ts dev build if sources still match
         ts deploy --wasm FILE         Activate a prebuilt component
         ts deploy --create-only       Require a new app name
-        ts deploy --database NAME     Grant this release access to a project database
+        ts deploy --database NAME     Bind a project database or @personal for signed-in users
         ts invoke /api/PATH           Call an admin function with a body from stdin
         ts list                       List apps for the current project
         ts status [app]               Show the active URL and release history
@@ -25,6 +25,8 @@ internal static class Program
         ts migrate SOURCE PATH        Import Firebase JSON, Supabase CSV or a Turso export
         ts schema COMMAND             Generate, publish, preview and apply schema templates
         ts branch COMMAND             Create a schema-only branch database and compare schemas
+        ts domain COMMAND             Register, verify and manage app domains and paths
+        ts container COMMAND          Inspect usage and request a container release
         ts sdk update [folder]        Update TerraScale/ to the app SDK bundled with this ts
         ts info [folder]              Show the ts version, app SDK, preview and remote settings
         ts --version                  Print the ts version
@@ -43,6 +45,10 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["help", "domain" or "container"])
+        {
+            return ManagementCommand.Help(args[1]);
+        }
         if (args.Length == 2 && args[0] == "help" && args[1] == "migrate")
         {
             return MigrateCommand.WriteHelp();
@@ -89,6 +95,10 @@ internal static class Program
     private static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
         var command = args[0];
+        if (command is "domain" or "container")
+        {
+            return await ManagementCommand.RunAsync(args, ct);
+        }
         if (command == "migrate")
         {
             return await MigrateCommand.RunAsync(args, ct);
@@ -178,7 +188,7 @@ internal static class Program
         if (command == "build")
         {
             await WarnSdkAsync(directory, ct);
-            return await AppBuild.PublishAsync(directory, rebuild, ct) switch
+            return await AppBuild.PublishAsync(directory, rebuild, sharedCompiler: false, ct) switch
             {
                 AppBuildOutput { Stamp: null } => Error(ChangedDuringBuild),
                 AppBuildOutput output => await SaveAsync(directory, name, output, ct),
@@ -220,7 +230,7 @@ internal static class Program
         {
             return Error("Choose either --create-only or --expected-version.");
         }
-        if ((readOnly && database is null) || (database is not null && !Engine.Identifiers.IsValidName(database)))
+        if ((readOnly && database is null) || (database is not null && !AppPersonalDatabase.IsSelector(database) && !Engine.Identifiers.IsValidName(database)))
         {
             return Error("Use --database NAME with an optional --read-only.");
         }
@@ -253,7 +263,7 @@ internal static class Program
         }
 
         await WarnSdkAsync(directory, ct);
-        return await AppBuild.PublishAsync(directory, rebuild, ct) switch
+        return await AppBuild.PublishAsync(directory, rebuild, sharedCompiler: false, ct) switch
         {
             AppBuildOutput { Stamp: null } => Error(ChangedDuringBuild),
             AppBuildOutput { Cached: true, Stamp: { } stamp } output => await ReusedAsync(output.Component, stamp),
@@ -307,7 +317,7 @@ internal static class Program
         return stamped.Component;
     }
 
-    private static async Task WarnSdkAsync(string directory, CancellationToken ct)
+    internal static async Task WarnSdkAsync(string directory, CancellationToken ct)
     {
         if (!Directory.Exists(Path.Combine(directory, "TerraScale")))
         {
@@ -321,10 +331,10 @@ internal static class Program
         }
     }
 
-    internal static bool TryReadRemote(out Uri endpoint, out string projectId, out string token)
+    internal static bool TryReadRemote(out Uri endpoint, out string projectId, out string token, bool owner = false)
     {
         projectId = Environment.GetEnvironmentVariable("TS_PROJECT_ID") ?? "";
-        token = Environment.GetEnvironmentVariable("TS_API_KEY") ?? "";
+        token = Environment.GetEnvironmentVariable(owner ? "TS_OWNER_TOKEN" : "TS_API_KEY") ?? "";
         if (!Uri.TryCreate(Environment.GetEnvironmentVariable("TS_API_URL"), UriKind.Absolute, out var parsed)
             || (parsed.Scheme != Uri.UriSchemeHttps && !(parsed.IsLoopback && parsed.Scheme == Uri.UriSchemeHttp))
             || parsed.UserInfo.Length != 0 || parsed.Query.Length != 0 || parsed.Fragment.Length != 0

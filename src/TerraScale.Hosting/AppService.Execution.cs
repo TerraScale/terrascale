@@ -1,11 +1,14 @@
 namespace TerraScale.Hosting;
 
-public sealed record AppExecution(AppReply Reply, string Version, string StateId, string DatabaseKey, AppFileBody? File = null);
+public sealed record AppExecution(AppReply Reply, string Version, string StateId, string DatabaseKey, AppFileBody? File = null)
+{
+    public AppReadSet? Reads { get; init; }
+}
 public readonly union AppExecutionResult(AppExecution, HostingError);
 
 public sealed partial class AppService
 {
-    private sealed record ApplicationOutput(AppReply Reply, AppSnapshot Snapshot, string Partition, string DatabaseKey, string UserId, string InvocationId);
+    private sealed record ApplicationOutput(AppReply Reply, AppSnapshot Snapshot, string Partition, AppReadSet Reads, string UserId, string InvocationId);
     private readonly union OutputResult(ApplicationOutput, HostingError);
 
     public async ValueTask<AppExecutionResult> ExecuteAsync(
@@ -61,13 +64,15 @@ public sealed partial class AppService
     private async ValueTask<OutputResult> EvaluateAsync(
         AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, CancellationToken ct)
     {
+        var now = time.GetUtcNow();
         var input = request with
         {
-            UnixTime = time.GetUtcNow().ToUnixTimeSeconds(),
+            UnixTime = now.ToUnixTimeSeconds(),
+            UnixTimeMs = now.ToUnixTimeMilliseconds(),
             InvocationId = request.Method == "POST" ? Guid.NewGuid().ToString("N") : "",
             Partition = "",
             Shared = null,
-            HasDatabase = database is not null,
+            HasDatabase = AppPersonalDatabase.IsAvailable(database, request.UserId),
             Documents = null,
             Results = null,
             Uploads = null,
@@ -75,19 +80,19 @@ public sealed partial class AppService
         };
         return await states.ReadAsync(key, ct) switch
         {
-            AppSnapshot snapshot => await RunAsync(key, version, input, candidate, snapshot, database, "", ct),
+            AppSnapshot snapshot => await RunAsync(key, version, input, candidate, snapshot, database, AppReadSet.None, ct),
             HostingError error => error,
         };
     }
 
     private async ValueTask<OutputResult> RunAsync(AppKey key, string version, AppRequest input,
-        byte[]? candidate, AppSnapshot snapshot, AppDatabase? database, string dbKey, CancellationToken ct)
+        byte[]? candidate, AppSnapshot snapshot, AppDatabase? database, AppReadSet reads, CancellationToken ct)
     {
         var result = await runtime.InvokeAsync(key, version, input with { State = snapshot.State }, candidate, ct);
         return result switch
         {
             AppReply { Partition: null, Query: null, Queries: null, ListUploads: null } reply =>
-                new ApplicationOutput(reply, snapshot, input.Partition, dbKey, input.UserId, input.InvocationId),
+                new ApplicationOutput(reply, snapshot, input.Partition, reads, input.UserId, input.InvocationId),
             AppReply { Partition: null, Query: null, Queries: null, ListUploads: { } folder, Status: 200, Body: null, Page: null, Write: null,
                 Writes: null, State: null, Format: null, Attachment: var file, SaveFile: null, Filename: null }
                 when input.Uploads is null && input.Documents is null && input.Results is null && AppValidation.IsField(folder) && AppFiles.IsId(input.UserId)
@@ -97,21 +102,21 @@ public sealed partial class AppService
                     AppFileList list => await RunAsync(key, version, input with
                     {
                         Uploads = file is null ? list : new AppFileList(list.Items.Where(item => item.Id == file.Id).ToArray())
-                    }, candidate, snapshot, database, dbKey, ct),
+                    }, candidate, snapshot, database, reads, ct),
                     HostingError error => error,
                 },
             AppReply { Query: { } query, Queries: null, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Writes: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
-                when input.Documents is null && input.Results is null && input.Uploads is null => await documents.ReadAsync(key, database, query, ct) switch
+                when input.Documents is null && input.Results is null && input.Uploads is null => await documents.ReadAsync(key, database, input.UserId, query, ct) switch
                 {
                     AppRead read => await RunAsync(key, version, input with { Documents = read.Documents },
-                        candidate, snapshot, database, read.DatabaseKey, ct),
+                        candidate, snapshot, database, AppReadSet.From(read.DatabaseKey, [query]), ct),
                     HostingError error => error,
                 },
             AppReply { Queries: { } queries, Query: null, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Writes: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
-                when input.Documents is null && input.Results is null && input.Uploads is null => await documents.ReadManyAsync(key, database, queries, ct) switch
+                when input.Documents is null && input.Results is null && input.Uploads is null => await documents.ReadManyAsync(key, database, input.UserId, queries, ct) switch
                 {
-                    AppReads reads => await RunAsync(key, version, input with { Results = reads.Results },
-                        candidate, snapshot, database, reads.DatabaseKey, ct),
+                    AppReads many => await RunAsync(key, version, input with { Results = many.Results },
+                        candidate, snapshot, database, AppReadSet.From(many.DatabaseKey, queries), ct),
                     HostingError error => error,
                 },
             AppReply { Partition: { Length: > 0 and <= 96 } partition, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Writes: null, Query: null, Queries: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
@@ -122,7 +127,7 @@ public sealed partial class AppService
                     {
                         Partition = partition,
                         Shared = snapshot.State,
-                    }, candidate, data, database, dbKey, ct),
+                    }, candidate, data, database, reads, ct),
                     HostingError error => error,
                 },
             AppReply => HostingError.Failed(),
@@ -136,9 +141,9 @@ public sealed partial class AppService
     private async ValueTask<AppExecutionResult> CommitAsync(
         AppRecord record, ApplicationOutput output, CancellationToken ct)
     {
-        var (reply, snapshot, partition, dbKey, userId, invocationId) = output;
+        var (reply, snapshot, partition, reads, userId, invocationId) = output;
         var execution = new AppExecution(reply with { State = null, Write = null, Writes = null, SaveFile = null }, record.Version,
-            AppStateStore.StateId(record.Key, partition), dbKey);
+            AppStateStore.StateId(record.Key, partition), reads.DatabaseKey) { Reads = reads };
         if (reply.SaveFile is { } save)
         {
             if (!AppFiles.IsId(userId) || !AppFiles.IsId(invocationId))
@@ -164,7 +169,7 @@ public sealed partial class AppService
         }
         if (reply.Writes is { } writes)
         {
-            return await documents.WriteManyAsync(record.Key, record.Releases[0].Database, writes, ct) switch
+            return await documents.WriteManyAsync(record.Key, record.Releases[0].Database, userId, writes, ct) switch
             {
                 HostingSuccess => execution,
                 HostingError error => error,
@@ -172,7 +177,7 @@ public sealed partial class AppService
         }
         if (reply.Write is { } write)
         {
-            return await documents.WriteAsync(record.Key, record.Releases[0].Database, write, ct) switch
+            return await documents.WriteAsync(record.Key, record.Releases[0].Database, userId, write, ct) switch
             {
                 HostingSuccess => execution,
                 HostingError error => error,

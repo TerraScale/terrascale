@@ -498,6 +498,21 @@
 <CodeSnippet Language="C#" Title="Deploy and invoke a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
 <p><code>ListAsync</code> and <code>GetAsync</code> require read access; deploy, invoke, rollback and delete require admin access. Pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to guard against concurrent deployments. <code>DeleteAsync</code> removes the app and its local data without deleting bound project databases.</p>
 
+<DocsHeadingAnchor Level="3" Id="app-domains-and-containers" Text="Domains and containers" />
+<p>Use an owner session to manage a domain or an operator-approved container service. Set <code>WORKER_IMAGE</code> to the approved repository and a pinned SHA-256 digest. A successful request returns a <code>JsonElement</code> in <code>AppManagementOutcome</code>. Check the active image after a deployment request.</p>
+<CodeSnippet Language="C#" Title="Add a domain, deploy a container and read usage" Code="@SdkDotnetSnippets.AppManagement" Id="sdk-dotnet-app-management" />
+<ApiParameterTable Caption="AppsClient domain and container methods" Headers="@MemberEffectHeaders">
+    <tr><td><code>ListDomainsAsync(projectId)</code></td><td><code>GET /projects/{projectId}/app-domains</code>: lists custom domains and their routes.</td></tr>
+    <tr><td><code>AddDomainAsync(projectId, host, path, app)</code></td><td><code>POST /projects/{projectId}/app-domains</code> requests a binding and returns the ownership challenge.</td></tr>
+    <tr><td><code>VerifyDomainAsync(projectId, id)</code></td><td><code>POST /projects/{projectId}/app-domains/{id}/verify</code> checks DNS ownership. Inspect HTTPS readiness separately.</td></tr>
+    <tr><td><code>DeleteDomainAsync(projectId, id)</code></td><td><code>DELETE /projects/{projectId}/app-domains/{id}</code>: removes the domain route.</td></tr>
+    <tr><td><code>ListContainersAsync(projectId)</code></td><td><code>GET /projects/{projectId}/containers</code>: lists container services.</td></tr>
+    <tr><td><code>DeployContainerAsync(projectId, service, image, expectedVersion)</code></td><td><code>POST /projects/{projectId}/containers/{service}/deploy</code> requests the specified image if the service version still matches.</td></tr>
+    <tr><td><code>GetContainerAsync(projectId, service)</code></td><td>Inspect the latest request and active release.</td></tr>
+    <tr><td><code>RollbackContainerAsync(projectId, service, expectedVersion, toVersion)</code></td><td>Request a previous image without rolling back the application.</td></tr>
+    <tr><td><code>GetContainerUsageAsync(projectId)</code></td><td><code>GET /projects/{projectId}/containers/usage</code>: returns container usage for the project.</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <CodeSnippet Language="C#" Title="Inspect account usage and plan limits" Code="@SdkDotnetSnippets.S45" Id="sdk-dotnet-code-45" />
 <p><code>GetAccountUsageAsync</code> (<code>GET /billing/usage</code>, session token only) sums every owned project against effective plan limits; over-quota requests fail with <code>PlanLimitExceeded</code> (<span class="tabular-nums">402</span> <code>plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>

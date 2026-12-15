@@ -78,7 +78,12 @@ public sealed record QueueDeadLetter(
     DateTimeOffset EnqueuedAt,
     DateTimeOffset? DeadAt,
     JsonElement Payload,
-    DateTimeOffset Version);
+    DateTimeOffset Version)
+{
+    public string Tenant { get; init; } = string.Empty;
+
+    public string Queue { get; init; } = string.Empty;
+}
 
 public sealed record QueueDeadLetterPage(IReadOnlyList<QueueDeadLetter> Items, string? NextCursor);
 

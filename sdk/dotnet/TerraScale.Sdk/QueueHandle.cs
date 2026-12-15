@@ -58,7 +58,7 @@ public sealed partial class QueueHandle<T>
         for (var attempt = 0; attempt < MaxEnqueueAttempts; attempt++)
         {
             var now = NowMs();
-            var visibleAt = now + (long)options.Delay.TotalMilliseconds;
+            var visibleAt = now + CeilMilliseconds(options.Delay);
             var record = QueueRecordFormat.NewRecord(id, Tenant, Name, key, encoded?.DeepClone(), maxAttempts, now, visibleAt);
             var inserted = await Store.InsertAsync(record, cancellationToken).ConfigureAwait(false);
             outcome = await ResolveInsertAsync(inserted, id, key, visibleAt, cancellationToken).ConfigureAwait(false);
@@ -123,9 +123,10 @@ public sealed partial class QueueHandle<T>
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
         var timeout = visibilityTimeout ?? Options.VisibilityTimeout;
         ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromSeconds(1), nameof(visibilityTimeout));
-        var expiresAt = NowMs() + (long)timeout.TotalMilliseconds;
+        var expiresAt = NowMs() + CeilMilliseconds(timeout);
         var updated = await Store.UpdateAsync(
             lease.Id,
             new JsonObject { [QueueRecordFormat.VisibleAt] = expiresAt },
@@ -154,7 +155,7 @@ public sealed partial class QueueHandle<T>
                 cancellationToken).ConfigureAwait(false);
             return Skip(exhausted);
         }
-        var expiresAt = now + (long)timeout.TotalMilliseconds;
+        var expiresAt = now + CeilMilliseconds(timeout);
         var leaseId = Guid.NewGuid().ToString("N");
         var patch = new JsonObject
         {
@@ -282,6 +283,17 @@ public sealed partial class QueueHandle<T>
 
     private bool InScope(QueueRecord record) =>
         string.Equals(record.Tenant, Tenant, StringComparison.Ordinal) && string.Equals(record.Queue, Name, StringComparison.Ordinal);
+
+    private void CheckScope(string tenant, string queue, DateTimeOffset version, string parameter)
+    {
+        if (tenant != Tenant || queue != Name || version == default)
+        {
+            throw new ArgumentException("A versioned record from this tenant and queue is required.", parameter);
+        }
+    }
+
+    private static long CeilMilliseconds(TimeSpan delay) =>
+        delay.Ticks / TimeSpan.TicksPerMillisecond + (delay.Ticks % TimeSpan.TicksPerMillisecond > 0 ? 1 : 0);
 
     private long NowMs() => Client.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds();
 

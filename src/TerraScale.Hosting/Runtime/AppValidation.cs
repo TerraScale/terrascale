@@ -13,6 +13,7 @@ public static class AppValidation
     private const int MaxDepth = 16;
     private const int MaxNodeChars = 16 * 1024;
     private const string NameRule = "Use 1 to 63 lowercase ASCII letters, digits, hyphens or underscores, starting with a letter.";
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly SearchValues<char> FieldChars = SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789_-");
 
     public static HostingResult Validate(AppReply reply, string method)
@@ -88,24 +89,41 @@ public static class AppValidation
         }
 
         var body = reply.Body!;
-        if (Encoding.UTF8.GetByteCount(body) > HostingLimits.MaxResponseBytes)
+        if (body.Length > HostingLimits.MaxResponseBytes || Encoding.UTF8.GetByteCount(body) > HostingLimits.MaxResponseBytes)
         {
             return HostingError.Invalid($"Response body exceeds {HostingLimits.MaxResponseBytes} bytes.");
         }
 
-        if (reply.Format == "json" || reply.Filename is { } filename && Path.GetExtension(filename) == ".json")
+        if ((reply.Format == "json" || reply.Filename is { } filename && Path.GetExtension(filename) == ".json") && !IsJsonValue(body))
         {
-            try
-            {
-                using var document = JsonDocument.Parse(body);
-            }
-            catch (Exception error) when (error is JsonException or ArgumentException)
-            {
-                return HostingError.Invalid("A JSON body must contain one valid JSON value.");
-            }
+            return HostingError.Invalid("A JSON body must contain one valid JSON value.");
         }
 
         return new HostingSuccess();
+    }
+
+    private static bool IsJsonValue(string body)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(StrictUtf8.GetMaxByteCount(body.Length));
+        try
+        {
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, StrictUtf8.GetBytes(body, buffer)));
+            if (!reader.Read())
+            {
+                return false;
+            }
+
+            reader.Skip();
+            return !reader.Read();
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        {
+            return false;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static bool TextFilename(string name) =>

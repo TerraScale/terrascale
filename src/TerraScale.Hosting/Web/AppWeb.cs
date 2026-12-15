@@ -94,6 +94,15 @@ public sealed partial class AppWeb(
             : input.Path.ToUriComponent() + input.QueryString;
         Guid.TryParseExact(input.Headers["X-App-View"], "N", out var view);
         var expected = live || request.Action.Length != 0 ? ExpectedVersion(input) : null;
+        if (input.Path.StartsWithSegments("/api") && input.Headers.TryGetValue("X-App-Version", out var header))
+        {
+            if (header.Count != 1 || !AppOrigins.IsValidVersion(header[0]))
+            {
+                await ErrorAsync(context, HostingError.Invalid("Supply one valid application version."));
+                return;
+            }
+            expected = header[0];
+        }
         if (live)
         {
             await WatchAsync(context, key, request, token, pageUrl, expected, view);
@@ -104,16 +113,22 @@ public sealed partial class AppWeb(
         using var submission = request.Action.Length != 0 && view != Guid.Empty && datastar
             ? changes.BeginSubmission(view) : null;
         var result = await ExecuteAsync(key, request, token, expected, ct);
+        if (result is HostingError { Code: StaleCode or DataCode } conflict)
+        {
+            context.Response.Headers[ConflictHeader] = conflict.Code == StaleCode ? "release" : "data";
+        }
         await (result switch
         {
             AppExecution execution => SendAsync(context, key, execution, pageUrl, request.Action.Length != 0),
-            HostingError { Code: StaleCode } error when request.Action.Length != 0 && !datastar && AcceptsPage(input) =>
-                StalePageAsync(context, error, pageUrl),
+            HostingError { Code: StaleCode or DataCode } error when request.Action.Length != 0 && !datastar && AcceptsPage(input) =>
+                ConflictPageAsync(context, error, pageUrl),
             HostingError error => ErrorAsync(context, error),
         });
     }
 
     private const string StaleCode = "app_conflict";
+    private const string DataCode = "app_data_conflict";
+    private const string ConflictHeader = "X-App-Conflict";
 
     private static string? ExpectedVersion(HttpRequest input) =>
         input.Query["version"].LastOrDefault() is { } version && AppOrigins.IsValidVersion(version) ? version : null;
@@ -124,18 +139,31 @@ public sealed partial class AppWeb(
     private static bool AcceptsPage(HttpRequest input) =>
         input.Headers["Sec-Fetch-Mode"] == "navigate" || input.Headers.Accept.ToString().Contains("text/html", StringComparison.Ordinal);
 
-    private static Task StalePageAsync(HttpContext context, HostingError error, string url)
+    private static bool Portuguese(HttpRequest input) =>
+        input.Headers.AcceptLanguage.ToString().StartsWith("pt", StringComparison.OrdinalIgnoreCase) || Language(input) == "pt-BR";
+
+    private static Task ConflictPageAsync(HttpContext context, HostingError error, string url)
     {
-        var pt = context.Request.Headers.AcceptLanguage.ToString().StartsWith("pt", StringComparison.OrdinalIgnoreCase);
+        var pt = Portuguese(context.Request);
+        var data = error.Code == DataCode;
+        var title = data
+            ? pt ? "Estes dados mudaram" : "This data changed"
+            : pt ? "Este app foi atualizado" : "This app was updated";
+        var message = data
+            ? pt
+                ? "Outra alteração foi salva antes da sua, então nada foi salvo. Volte para copiar suas alterações, depois abra os dados mais recentes e tente de novo."
+                : "Another change was saved before yours, so nothing was saved. Go back to copy your changes, then open the latest data and try again."
+            : pt
+                ? "Uma nova versão foi publicada antes do envio das suas alterações, então nada foi salvo. Volte para copiar suas alterações e depois abra a versão mais recente."
+                : "A new version was published before your changes were sent, so nothing was saved. Go back to copy your changes, then open the latest version.";
+        var link = data
+            ? pt ? "Abrir os dados mais recentes" : "Open the latest data"
+            : pt ? "Abrir a versão mais recente" : "Open the latest version";
         var page = new AppPage(
-            pt ? "Este app foi atualizado" : "This app was updated",
+            title,
             [
-                new AppNode("notice", pt
-                    ? "Uma nova versão foi publicada antes do envio das suas alterações, então nada foi salvo. Volte para copiar suas alterações e depois abra a versão mais recente."
-                    : "A new version was published before your changes were sent, so nothing was saved. Go back to copy your changes, then open the latest version.",
-                    Tone: "warning"),
-                new AppNode("link", pt ? "Abrir a versão mais recente" : "Open the latest version",
-                    AppValidation.IsPageUrl(url) ? url : "/"),
+                new AppNode("notice", message, Tone: "warning"),
+                new AppNode("link", link, AppValidation.IsPageUrl(url) ? url : "/"),
             ],
             Language: pt ? "pt-BR" : "en",
             Live: false);
@@ -213,20 +241,25 @@ public sealed partial class AppWeb(
         };
 
     private static Task ErrorAsync(HttpContext context, HostingError error) =>
-        Results.Json(new { code = error.Code, message = PublicMessage(error.Status), requestId = context.TraceIdentifier },
+        Results.Json(new { code = error.Code, message = PublicMessage(error), requestId = context.TraceIdentifier },
             HostingJson.Options, statusCode: error.Status).ExecuteAsync(context);
 
-    private static string PublicMessage(int status) => status switch
+    private static string PublicMessage(HostingError error) => error switch
     {
-        400 => "Check your request and try again.",
-        401 => "Sign in to continue.",
-        403 => "You don’t have permission to do this.",
-        404 => "The requested item was not found.",
-        409 => "The application changed. Refresh and try again.",
-        413 => "Reduce the size of your upload or form.",
-        429 => "Too many requests. Try again later.",
+        { Code: DataCode } => "The data changed before your change was saved. Reload it and try again.",
+        { Status: 400 } => "Check your request and try again.",
+        { Status: 401 } => "Sign in to continue.",
+        { Status: 403 } => "You don’t have permission to do this.",
+        { Status: 404 } => "The requested item was not found.",
+        { Status: 409 } => "The application changed. Refresh and try again.",
+        { Status: 413 } => "Reduce the size of your upload or form.",
+        { Status: 429 } => "Too many requests. Try again later.",
         _ => "The application couldn’t complete your request.",
     };
+
+    private const string BusyCode = "app_busy";
+    private const int MaxBusyRetries = 8;
+    private static readonly TimeSpan Heartbeat = TimeSpan.FromSeconds(20);
 
     private async Task WatchAsync(
         HttpContext context, AppKey key, AppRequest request, string token, string url, string? expected, Guid view)
@@ -243,7 +276,7 @@ public sealed partial class AppWeb(
         var watch = new AppWatch(subscription, key, request, token, url, Language(context.Request), expected);
         switch (await watch.RefreshAsync(this, context.RequestAborted))
         {
-            case AppWatchFrame { Error: { } error }:
+            case AppWatchFrame { Error: { Code: not BusyCode } error }:
                 await ErrorAsync(context, error);
                 return;
             case var first:
@@ -252,19 +285,32 @@ public sealed partial class AppWeb(
         }
     }
 
+    internal static TimeSpan BusyDelay(int attempt) =>
+        TimeSpan.FromMilliseconds(Math.Min(15000d, 1000d * (1 << Math.Clamp(attempt - 1, 0, 4))) * (0.75 + Random.Shared.NextDouble() * 0.5));
+
+    private async Task<bool> DelayAsync(TimeSpan delay, CancellationToken ct)
+    {
+        await Task.Delay(delay, time, ct);
+        return true;
+    }
+
     private async ValueTask StreamAsync(DatastarWriter writer, AppWatch watch, AppWatchFrame first, CancellationToken ct)
     {
         if (!watch.Current(routeCurrent))
         {
             return;
         }
-        await watch.WriteAsync(writer, first, ct);
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20), time);
+        var busy = first.Error is null ? 0 : 1;
+        if (busy == 0)
+        {
+            await watch.WriteAsync(writer, first, ct);
+        }
+        using var timer = new PeriodicTimer(Heartbeat, time);
         var heartbeat = timer.WaitForNextTickAsync(ct).AsTask();
-        var changed = watch.Subscription.Reader.WaitToReadAsync(ct).AsTask();
+        var next = Next();
         while (!ct.IsCancellationRequested)
         {
-            var completed = await Task.WhenAny(heartbeat, changed);
+            var completed = await Task.WhenAny(heartbeat, next);
             if (completed == heartbeat)
             {
                 if (!await heartbeat || !watch.Current(routeCurrent))
@@ -275,19 +321,36 @@ public sealed partial class AppWeb(
                 heartbeat = timer.WaitForNextTickAsync(ct).AsTask();
                 continue;
             }
-            if (!await changed)
+            if (!await next || watch.Subscription.Reader.Completion.IsCompleted)
             {
                 return;
             }
-            watch.Subscription.Reader.TryRead(out _);
             var frame = await watch.RefreshAsync(this, ct);
-            if (frame.Error is not null || !watch.Current(routeCurrent))
+            if (!watch.Current(routeCurrent))
             {
                 return;
             }
+            if (frame.Error is { Code: BusyCode })
+            {
+                if (++busy > MaxBusyRetries)
+                {
+                    return;
+                }
+                next = Next();
+                continue;
+            }
+            if (frame.Error is not null)
+            {
+                return;
+            }
+            busy = 0;
             await watch.WriteAsync(writer, frame, ct);
-            changed = watch.Subscription.Reader.WaitToReadAsync(ct).AsTask();
+            next = Next();
         }
+
+        Task<bool> Next() => busy == 0
+            ? watch.Subscription.Reader.WaitToReadAsync(ct).AsTask()
+            : DelayAsync(BusyDelay(busy), ct);
     }
 
     private sealed record AppWatchFrame(bool Stale, AppExecution? Content = null, HostingError? Error = null);
@@ -303,29 +366,38 @@ public sealed partial class AppWeb(
 
         public async ValueTask<AppWatchFrame> RefreshAsync(AppWeb web, CancellationToken ct)
         {
-            if (subscription.ReleaseOnly)
+            var reads = subscription.Reads;
+            subscription.BeginRefresh();
+            try
             {
-                return await web.ReleaseAsync(key, ct) switch
+                if (subscription.ReleaseOnly)
                 {
-                    HostedAppInfo info => Compare(info.Version),
+                    return await web.ReleaseAsync(key, ct) switch
+                    {
+                        HostedAppInfo info => Compare(info.Version),
+                        HostingError error => new AppWatchFrame(false, Error: error),
+                    };
+                }
+
+                return await web.ExecuteAsync(key, request, token, expected, ct) switch
+                {
+                    AppExecution { Reply.Page: { } page } execution => Adopt(execution, page, out reads),
+                    AppExecution execution => Release(execution.Version),
+                    HostingError { Code: StaleCode } => new AppWatchFrame(true),
                     HostingError error => new AppWatchFrame(false, Error: error),
                 };
             }
-
-            return await web.ExecuteAsync(key, request, token, expected, ct) switch
+            finally
             {
-                AppExecution { Reply.Page: { } page } execution => Adopt(execution, page),
-                AppExecution execution => Release(execution.Version),
-                HostingError { Code: StaleCode } => new AppWatchFrame(true),
-                HostingError error => new AppWatchFrame(false, Error: error),
-            };
+                subscription.EndRefresh(reads);
+            }
         }
 
-        private AppWatchFrame Adopt(AppExecution execution, AppPage page)
+        private AppWatchFrame Adopt(AppExecution execution, AppPage page, out AppReadSet? reads)
         {
             expected ??= execution.Version;
+            reads = execution.Reads;
             subscription.StateId = execution.StateId;
-            subscription.DatabaseKey = execution.DatabaseKey;
             subscription.ReleaseOnly = !page.Live;
             return new AppWatchFrame(false, execution);
         }

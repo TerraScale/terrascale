@@ -13,6 +13,7 @@ public sealed partial class QueueHandle<T>
     public async Task<AckOutcome> AckAsync(QueueLease<T> lease, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
         if (Options.KeepCompletedKeys && lease.Key is not null)
         {
             var patch = new JsonObject
@@ -48,6 +49,7 @@ public sealed partial class QueueHandle<T>
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
         if (lease.Attempt >= lease.MaxAttempts)
         {
             var exhausted = await DeadLetterRecordAsync(lease.Id, lease.Version, QueueRecordFormat.ReasonMaxAttempts, error, cancellationToken)
@@ -61,7 +63,7 @@ public sealed partial class QueueHandle<T>
         }
         var wait = delay ?? Backoff(lease.Attempt);
         ArgumentOutOfRangeException.ThrowIfLessThan(wait, TimeSpan.Zero, nameof(delay));
-        var visibleAt = NowMs() + (long)wait.TotalMilliseconds;
+        var visibleAt = NowMs() + CeilMilliseconds(wait);
         var patch = new JsonObject
         {
             [QueueRecordFormat.State] = QueueRecordFormat.Ready,
@@ -87,6 +89,7 @@ public sealed partial class QueueHandle<T>
     public async Task<DeadLetterOutcome> DeadLetterAsync(QueueLease<T> lease, string? error = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
         var updated = await DeadLetterRecordAsync(lease.Id, lease.Version, QueueRecordFormat.ReasonRejected, error, cancellationToken)
             .ConfigureAwait(false);
         return updated switch
@@ -125,9 +128,10 @@ public sealed partial class QueueHandle<T>
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(letter);
+        CheckScope(letter.Tenant, letter.Queue, letter.Version, nameof(letter));
         var wait = delay ?? TimeSpan.Zero;
         ArgumentOutOfRangeException.ThrowIfLessThan(wait, TimeSpan.Zero, nameof(delay));
-        var visibleAt = NowMs() + (long)wait.TotalMilliseconds;
+        var visibleAt = NowMs() + CeilMilliseconds(wait);
         var patch = new JsonObject
         {
             [QueueRecordFormat.State] = QueueRecordFormat.Ready,
@@ -150,6 +154,7 @@ public sealed partial class QueueHandle<T>
     public async Task<DeleteDeadLetterOutcome> DeleteDeadLetterAsync(QueueDeadLetter letter, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(letter);
+        CheckScope(letter.Tenant, letter.Queue, letter.Version, nameof(letter));
         var deleted = await Store.DeleteAsync(letter.Id, letter.Version, cancellationToken).ConfigureAwait(false);
         return deleted switch
         {
@@ -162,7 +167,7 @@ public sealed partial class QueueHandle<T>
     public Task<BulkWriteOutcome> PurgeCompletedAsync(TimeSpan olderThan, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(olderThan, TimeSpan.Zero);
-        var cutoff = NowMs() - (long)olderThan.TotalMilliseconds;
+        var cutoff = NowMs() - CeilMilliseconds(olderThan);
         return Store.BulkDeleteAsync(
             Filter.And(
                 ScopeFilter(),
@@ -200,7 +205,7 @@ public sealed partial class QueueHandle<T>
                     FromMs(record.EnqueuedAtMs),
                     record.FinishedAtMs is { } finished ? FromMs(finished) : null,
                     record.Payload,
-                    record.Version));
+                    record.Version) { Tenant = record.Tenant, Queue = record.Queue });
             }
         }
         return letters;

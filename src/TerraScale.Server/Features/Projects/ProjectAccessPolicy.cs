@@ -26,6 +26,7 @@ public static class ProjectAccessPolicy
     private const string Webhook = "/webhooks/{webhookId}";
     private const string Bucket = "/buckets/{bucket}";
     private const string App = "/apps/{app}";
+    private const string Container = "/containers/{service}";
 
     private const ProjectRole Viewer = ProjectRole.Viewer;
     private const ProjectRole Member = ProjectRole.Member;
@@ -47,6 +48,7 @@ public static class ProjectAccessPolicy
         new(Get, "/analytics", Viewer, ReadKey),
         new(Get, "/metrics/summary", Viewer, ReadKey),
         new(Get, "/usage", Viewer, ReadKey),
+        new(Get, "/containers/usage", Owner, SessionOnly),
         new(Get, "/events", Viewer, ReadKey),
         new(Get, "/auth/features", Admin, SessionOnly),
         new(Get, "/auth/features/{key}", Viewer, ReadKey),
@@ -79,6 +81,14 @@ public static class ProjectAccessPolicy
         new(Get, App + "/logs", Admin, AdminKey),
         new(Post, App + "/rollback", Admin, AdminKey),
         new(Delete, App, Admin, AdminKey),
+        new(Get, "/app-domains", Owner, SessionOnly),
+        new(Post, "/app-domains", Owner, SessionOnly),
+        new(Post, "/app-domains/{id}/verify", Owner, SessionOnly),
+        new(Delete, "/app-domains/{id}", Owner, SessionOnly),
+        new(Get, "/containers", Owner, SessionOnly),
+        new(Get, Container, Owner, SessionOnly),
+        new(Post, Container + "/deploy", Owner, SessionOnly),
+        new(Post, Container + "/rollback", Owner, SessionOnly),
         new(Get, "/dashboard/database-capacity", Viewer, SessionOnly),
         new(Get, "/dashboard/views", Viewer, SessionOnly),
         new(Post, "/dashboard/views", Admin, SessionOnly),

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -20,6 +19,21 @@ public sealed class WasmRuntime : IDisposable
         .WithWasmThreads(false)
         .WithMemory64(false));
 
+    private readonly ComponentLinker linker;
+
+    public WasmRuntime()
+    {
+        try
+        {
+            linker = CompiledApp.CreateLinker(engine);
+        }
+        catch
+        {
+            engine.Dispose();
+            throw;
+        }
+    }
+
     public WasmCompileResult Compile(byte[] component)
     {
         if (component is not { Length: > 0 and <= HostingLimits.MaxComponentBytes })
@@ -37,7 +51,7 @@ public sealed class WasmRuntime : IDisposable
                 return HostingError.Invalid("The application must export handle.");
             }
 
-            var app = new CompiledApp(engine, compiled, handle);
+            var app = new CompiledApp(engine, linker, compiled, handle);
             compiled = null;
             return app;
         }
@@ -51,7 +65,11 @@ public sealed class WasmRuntime : IDisposable
         }
     }
 
-    public void Dispose() => engine.Dispose();
+    public void Dispose()
+    {
+        linker.Dispose();
+        engine.Dispose();
+    }
 }
 
 public sealed class CompiledApp : IDisposable
@@ -61,41 +79,30 @@ public sealed class CompiledApp : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private const ulong MaxRandomBytes = 4096;
+    private const int MaxRandomBytes = 4096;
+    private const int MaxInputBytes = 3 * HostingLimits.MaxStateBytes + 2 * HostingLimits.MaxRequestBytes;
+
+    [ThreadStatic]
+    private static Invocation? current;
 
     private readonly WasmEngine engine;
+    private readonly ComponentLinker linker;
     private readonly Component component;
     private readonly ComponentExport handle;
 
-    internal CompiledApp(WasmEngine engine, Component component, ComponentExport handle)
+    internal CompiledApp(WasmEngine engine, ComponentLinker linker, Component component, ComponentExport handle)
     {
         this.engine = engine;
+        this.linker = linker;
         this.component = component;
         this.handle = handle;
     }
 
-    public AppReplyResult Invoke(AppRequest request)
+    internal static ComponentLinker CreateLinker(WasmEngine engine)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        var linker = new ComponentLinker(engine);
         try
         {
-            if (Encoding.UTF8.GetByteCount(request.Body) > HostingLimits.MaxRequestBytes)
-            {
-                return HostingError.Invalid("The application request body is too large.");
-            }
-
-            var input = JsonSerializer.SerializeToElement(request, ComponentInput);
-            if (JsonMarshal.GetRawUtf8Value(input.GetProperty("fields")).Length > HostingLimits.MaxRequestBytes
-                || JsonMarshal.GetRawUtf8Value(input.GetProperty("state")).Length > HostingLimits.MaxStateBytes
-                || JsonMarshal.GetRawUtf8Value(input.GetProperty("shared")).Length > HostingLimits.MaxStateBytes
-                || JsonMarshal.GetRawUtf8Value(input.GetProperty("documents")).Length > HostingLimits.MaxStateBytes
-                || JsonMarshal.GetRawUtf8Value(input.GetProperty("results")).Length > HostingLimits.MaxStateBytes
-                || JsonMarshal.GetRawUtf8Value(input).Length > 3 * HostingLimits.MaxStateBytes + 2 * HostingLimits.MaxRequestBytes)
-            {
-                return HostingError.Invalid("The application request is too large.");
-            }
-
-            using var linker = new ComponentLinker(engine);
             using (var root = linker.Root())
             using (var environment = root.AddInstance("wasi:cli/environment@0.3.2"))
             {
@@ -118,7 +125,6 @@ public sealed class CompiledApp : IDisposable
                     }
                 });
             }
-            var randomLimitExceeded = false;
             using (var root = linker.Root())
             using (var random = root.AddInstance("wasi:random/random@0.3.2"))
             {
@@ -131,14 +137,17 @@ public sealed class CompiledApp : IDisposable
                         results[0] = ComponentValue.U64(BitConverter.ToUInt64(bytes));
                     }
                 });
-                random.DefineFunction("get-random-bytes", (arguments, results) =>
+                random.DefineFunction("get-random-bytes", static (arguments, results) =>
                 {
                     if (results.Length == 1)
                     {
+                        var invocation = current ?? throw new InvalidOperationException("Random bytes require an active invocation.");
                         var requested = arguments.Length == 1 ? arguments[0].AsU64() : 0;
-                        randomLimitExceeded |= requested > MaxRandomBytes;
-                        var length = randomLimitExceeded ? 0 : (int)requested;
-                        var bytes = RandomNumberGenerator.GetBytes(length);
+                        invocation.RandomLimitExceeded |= requested > MaxRandomBytes;
+                        var length = invocation.RandomLimitExceeded ? 0 : (int)requested;
+                        Span<byte> bytes = stackalloc byte[MaxRandomBytes];
+                        bytes = bytes[..length];
+                        RandomNumberGenerator.Fill(bytes);
                         var items = new ComponentValue[length];
                         for (var i = 0; i < length; i++)
                         {
@@ -149,6 +158,34 @@ public sealed class CompiledApp : IDisposable
                 });
             }
 
+            return linker;
+        }
+        catch
+        {
+            linker.Dispose();
+            throw;
+        }
+    }
+
+    public AppReplyResult Invoke(AppRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var previous = current;
+        var invocation = new Invocation();
+        try
+        {
+            if (Encoding.UTF8.GetByteCount(request.Body) > HostingLimits.MaxRequestBytes)
+            {
+                return HostingError.Invalid("The application request body is too large.");
+            }
+
+            var input = JsonSerializer.SerializeToUtf8Bytes(request, ComponentInput);
+            if (!WithinInputLimits(input))
+            {
+                return HostingError.Invalid("The application request is too large.");
+            }
+
+            current = invocation;
             using var store = new Store(engine) { Fuel = 100_000_000 };
             store.SetLimits(memorySize: 64 * 1024 * 1024, tableElements: 16_384, instances: 16, tables: 8, memories: 1);
             var function = linker.Instantiate(store, component).GetFunction(handle);
@@ -157,14 +194,14 @@ public sealed class CompiledApp : IDisposable
                 return HostingError.Invalid("The application must export handle(request: string) -> string.");
             }
 
-            var result = function.Call(ComponentValue.String(input.GetRawText()));
-            if (randomLimitExceeded || result is not { Kind: ComponentValueKind.String })
+            var result = function.Call(ComponentValue.String(Encoding.UTF8.GetString(input)));
+            if (invocation.RandomLimitExceeded || result is not { Kind: ComponentValueKind.String })
             {
                 return HostingError.Failed();
             }
 
             var output = result.AsString();
-            if (Encoding.UTF8.GetByteCount(output) > HostingLimits.MaxResponseBytes)
+            if (output.Length > HostingLimits.MaxResponseBytes || Encoding.UTF8.GetByteCount(output) > HostingLimits.MaxResponseBytes)
             {
                 return HostingError.Failed();
             }
@@ -178,11 +215,51 @@ public sealed class CompiledApp : IDisposable
         {
             return HostingError.Failed();
         }
+        finally
+        {
+            current = previous;
+        }
+    }
+
+    private static bool WithinInputLimits(ReadOnlySpan<byte> input)
+    {
+        if (input.Length > MaxInputBytes)
+        {
+            return false;
+        }
+
+        var reader = new Utf8JsonReader(input);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            return false;
+        }
+
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var limit = reader.ValueTextEquals("fields"u8) ? HostingLimits.MaxRequestBytes
+                : reader.ValueTextEquals("state"u8) || reader.ValueTextEquals("shared"u8)
+                    || reader.ValueTextEquals("documents"u8) || reader.ValueTextEquals("results"u8) ? HostingLimits.MaxStateBytes
+                : int.MaxValue;
+            reader.Read();
+            var start = reader.TokenStartIndex;
+            reader.Skip();
+            if (reader.BytesConsumed - start > limit)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public void Dispose()
     {
         handle.Dispose();
         component.Dispose();
+    }
+
+    private sealed class Invocation
+    {
+        public bool RandomLimitExceeded { get; set; }
     }
 }

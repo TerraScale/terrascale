@@ -29,7 +29,7 @@
 </div>
 
 <DocsHeadingAnchor Level="2" Id="run-locally" Text="Run the starter locally" />
-<p>Install the .NET 11 SDK and open Bash at the root of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a>. Use the repository's <code>./ts</code> script throughout this guide. The CLI is not yet published on NuGet. Local development needs no project or API key.</p>
+<p>Install the .NET 11 SDK and open Bash at the root of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a>. Use the repository's <code>./ts</code> script throughout this guide. The <a href="https://github.com/TerraScale/terrascale/releases/tag/csharp-v0.1.0-preview.1">first C# preview</a> predates the owner commands below. Build from the repository for the latest commands. Local development needs no project or API key.</p>
 <CodeSnippet Title="Scaffold and start local dev server" Language="Shell" Code="@AppsSnippets.Start" Id="apps-start" />
 <p>Open <code>http://127.0.0.1:5080</code> and vote in the starter poll. Keep the server running: it recompiles saved changes and keeps serving the last good version if a build fails. Local accounts, state and uploads stay in <code>../practice-club/.terrascale-data/</code>.</p>
 <div class="ts-callout ts-callout-info">
@@ -64,7 +64,7 @@
 <DocsHeadingAnchor Level="3" Id="ui-browser-assets" Text="Browser code and assets" />
 <p>To run browser code next to a page, such as a chart script, put the files in <code>dist/browser</code>. <code>ts build</code>, <code>ts dev</code> and <code>ts deploy</code> bundle them into the release:</p>
 <CodeSnippet Title="Browser assets in the app folder" Language="Text" Code="@AppsSnippets.BrowserAssets" Id="apps-browser-assets" ShowLanguage="false" />
-<p>The host serves each file at <code>/_assets/{version}/{path}</code>, pinned to the release that rendered the page and cached as immutable, so an open page keeps loading matching code after a new deploy. When <code>netwasm.browser.mjs</code> is present, successful pages load it as a module next to an empty <code>#ts-island</code> element that live updates leave alone. Set <code>data-unsaved</code> on that element while it holds unsaved work.</p>
+<p>The host serves each file at <code>/_assets/{version}/{path}</code>, pinned to the release that rendered the page and cached as immutable, so an open page keeps loading matching code after a new deploy. When <code>netwasm.browser.mjs</code> is present, successful pages load it as a module next to an empty <code>#ts-island</code> element that live updates leave alone. If the island tracks its own drafts, set <code>data-save-state="dirty"</code> until all edits are saved, then switch to <code>data-save-state="saved"</code>. A <code>data-unsaved</code> or <code>data-dirty</code> attribute always prevents an automatic refresh. Without an explicit save state, interacting with the island also prevents it.</p>
 <p>Only successful app pages that load the versioned entry allow <code>blob:</code> scripts for the NetWasm browser adapter. Account and payment pages keep their existing script policies.</p>
 <p>Only <code>.mjs</code>, <code>.js</code>, <code>.wasm</code>, <code>.css</code>, <code>.json</code>, <code>.tz-info</code> and <code>.type-symbols</code> files are bundled; hidden files, links and other types are skipped. Names use letters, digits, dots, hyphens and underscores, and names that suggest settings or secrets are rejected. Never put credentials in browser assets: anyone can download them.</p>
 
@@ -113,9 +113,12 @@
 <p>Return <code>Response.Find(collection, id)</code> or <code>Response.Query</code> once, then read <code>request.Documents.Rows</code> and <code>HasMore</code> on the next pass. For edits, use <code>Replace(collection, row.Id, row.UpdatedAt, json)</code> or <code>Delete(collection, row.Id, row.UpdatedAt)</code> on a successful POST response, keeping the version the user actually edited (a conflict returns 409). <code>Update(collection, row.Id, row.UpdatedAt, json)</code> merges only the fields you send. A successful POST can return up to 25 writes, committed together in one transaction, or change app state, but not both.</p>
 <p>To read more than one shape in a pass, build up to four <code>DocumentQuery.From(collection)</code> queries with <code>Equal</code>, <code>In</code>, <code>OrderByDescending</code>, <code>Take</code> and <code>After(next)</code>, return them in one <code>Response.Query</code>, and read each result from <code>request.Results</code> in the same order.</p>
 
+<p>For a separate database per signed-in person, enable personal databases with a default <code>main</code> database. Bind a schema template that creates the collections the app uses, then deploy with <code>--database @@personal</code>. The host resolves the database from the signed-in app account. Anonymous requests have <code>HasDatabase == false</code>, so serve a sign-in page at <code>/</code>. This grant covers one person. Shared organization membership needs its own authorization.</p>
+<p>Use <code>DocumentQuery.From("practice").Count()</code> to read <code>Documents.Count</code>. Use <code>Search(text)</code> for searchable fields. Grouped queries such as <code>DocumentQuery.From("practice").GroupBy("coach").CountAs("sessions")</code> return <code>Documents.Groups</code>. A query supports up to three grouping fields and eight metrics.</p>
+
 <DocsHeadingAnchor Level="3" Id="database-typed" Text="Typed documents (opt-in)" />
-<p>The guest uses JSON strings by default. To read and write C# records instead, add the portable <code>TerraScale.Sdk.Core</code> package to the app. It is not published yet, so pack it from the repository root:</p>
-<p>Generated codecs use <code>TerraScaleJsonTime</code> for <code>DateTime</code> and <code>DateTimeOffset</code> in WebAssembly. Use an explicit UTC offset in your documents. A timestamp without an offset is read with a zero offset in a hosted app.</p>
+<p>The guest uses JSON strings by default. To read and write C# records instead, add the portable <code>TerraScale.Sdk.Core</code> package to the app. For a package matching this checkout, pack it from the repository root.</p>
+<p>Generated codecs use <code>TerraScaleJsonTime</code> for <code>DateTime</code> and <code>DateTimeOffset</code> in WebAssembly. Use an explicit UTC offset in your documents. A timestamp without an offset is read as UTC in a hosted app.</p>
 <CodeSnippet Title="Pack and add TerraScale.Sdk.Core" Language="Shell" Code="@AppsSnippets.TypedProject" Id="apps-typed-project" />
 <p>Then opt in from <code>practice-club.csproj</code>. The property adds typed helpers to the build; apps without it compile exactly as before.</p>
 <CodeSnippet Title="practice-club.csproj" Language="XML" Code="@AppsSnippets.TypedProperty" Id="apps-typed-property" />
@@ -127,6 +130,7 @@
 <p>A hosted app can hand slow work, such as reminder emails, to a worker that uses the <DocsLink Href="/docs/sdk-dotnet#queues">.NET SDK queue client</DocsLink>. <code>Queues.Prepare</code> validates the message and builds a document in the bound database's <code>queue_messages</code> collection, the format workers lease from. With an idempotency key, check for the message first so a repeated POST does not queue it twice:</p>
 <CodeSnippet Title="Enqueue a reminder from App.cs" Language="C#" Code="@AppsSnippets.Queue" Id="apps-queue" />
 <p>Enqueue only on POST with a database bound with write access. <code>EnqueueOptions</code> sets <code>Tenant</code>, <code>Delay</code> and <code>MaxAttempts</code>, and the message is saved only when the response succeeds. Run <code>EnsureAsync</code> from the worker once so the collection has its scan index.</p>
+<p>To consume from a trusted POST handler, call <code>Queues.Lease</code>. For a <code>QueueRead</code> return <code>ToResponse()</code> so the host supplies the matching records. For <code>QueueLeased</code> add the change with <code>response.Commit(change)</code>. Only use a lease after that response succeeds. A later POST can call <code>Queues.Ack</code>, <code>Retry</code>, <code>ExtendLease</code> or <code>DeadLetter</code> with the lease reference and commit its change. Keep processing idempotent and coordinate leases in one region. The app needs a caller to trigger processing.</p>
 
 <DocsHeadingAnchor Level="2" Id="payments" Text="Accept a one-time payment" />
 <p>On a signed-in GET page, load an open order belonging to the current member and render <code>Checkout("Pay", reference, 2500, "brl")</code> for R$25.00. Persist a unique reference per order and use the saved price; the host checks the page again before opening checkout. <code>request.PaymentMode</code> is empty when payments are disabled, and the local CLI uses <code>local</code> to simulate payments.</p>
@@ -168,6 +172,9 @@
 </div>
 
 <DocsHeadingAnchor Level="3" Id="app-routes" Text="Domains, subdomains and paths" />
+<p>For owner commands set <code>TS_API_URL</code>, <code>TS_PROJECT_ID</code> and a short-lived owner session in <code>TS_OWNER_TOKEN</code> in the CLI environment. Keep that token out of build inputs, guest code and browser assets. Set <code>APP_HOST</code> to a domain you control. Quote wildcard names to prevent shell expansion.</p>
+<CodeSnippet Title="Request and verify a path on your domain" Language="Shell" Code="@AppsSnippets.ManageDomain" Id="apps-domain-cli" />
+<p>After adding the route, publish the returned TXT record and set <code>ROUTE_ID</code> to its route ID. Run verification after DNS propagates. Check ownership, HTTPS readiness and edge routing before sending traffic. Use <code>ts domain remove ID --yes</code> to remove one binding.</p>
 <p>An operator can serve one app at several addresses or run several trusted apps from one project on the same host. First verify ownership and provision DNS, HTTPS certificates and edge routing for each host pattern. Forward the original host and full path to TerraScale. Keep the platform and generated app domains separate.</p>
 <CodeSnippet Title="Example route file for two apps" Language="JSON" Code="@AppsSnippets.Routes" Id="apps-routes" />
 <p>Set <code>TS_APPS_DOMAIN</code> for generated addresses and <code>TS_APP_ROUTES_FILE</code> to the absolute path of this operator-managed JSON file on every serving instance. Substitute the actual project ID and deployed app names. Replace the file atomically. Each server checks for a new modification time every second. Invalid startup files prevent startup. An invalid replacement leaves the previous routes active. Use <code>[]</code> to remove all custom routes. Open streams check their routes before delivering updates and at each heartbeat.</p>
@@ -178,12 +185,21 @@
     <li>For dynamic tenant slugs, mount the app at the root and resolve the first path segment or the hostname in the app. Verify membership before loading data. All addresses of the same app share its storage. Apps at different paths share a browser origin, so put separately trusted apps on separate domains.</li>
 </ul>
 
+<DocsHeadingAnchor Level="3" Id="container-releases" Text="Container releases and usage" />
+<p>On servers with container management enabled, the project owner can request a new image for an operator-approved service. Set <code>WORKER_IMAGE</code> to the approved repository followed by <code>@@sha256:</code> and the 64-character digest. Read <code>VERSION</code> from the service list before each change.</p>
+<CodeSnippet Title="Request an image and check rollout progress" Language="Shell" Code="@AppsSnippets.ManageService" Id="apps-container-cli" />
+<p>A pending request needs the operator’s reconciler. Check that the active image matches before relying on it. <code>ts container rollback worker --expected-version NUMBER --to PREVIOUS</code> requests an older image. An app rollback leaves containers and persistent volumes alone.</p>
+<p>Usage requires imported orchestrator reports. Review missing intervals and resets before relying on the totals. Configured prices produce estimates only. A gateway that maintains a messaging connection keeps running and using memory between messages.</p>
+
 <DocsHeadingAnchor Level="3" Id="release-updates" Text="Open pages after a release" />
 <p>Each form on a page carries the release that rendered it. After a deploy or rollback, open pages show <strong>This app was updated</strong>:</p>
 <ul>
     <li><strong>Clean pages refresh.</strong> A page with no unsaved input, pending submission or unsaved browser island loads the latest version on its own.</li>
     <li><strong>Edits stay put.</strong> A page with typed but unsent changes keeps them on screen. Selecting <strong>Load latest version</strong> reloads the page and discards those edits, so copy what you need first.</li>
     <li><strong>Stale submissions are rejected.</strong> A form sent from the older release returns <code>409</code> and nothing is saved. The page keeps the draft and says the changes weren’t sent.</li>
+    <li><strong>Write conflicts.</strong> A concurrent edit or duplicate insert returns <code>409 app_data_conflict</code>. Read the current data before trying again. A stale release returns <code>409 app_conflict</code>.</li>
+    <li><strong>Browser islands.</strong> Set <code>data-save-state="dirty"</code> on <code>#ts-island</code> while work is pending. Switch to <code>saved</code> only after all changes are confirmed.</li>
+    <li><strong>Browser modules.</strong> Send the version from the island’s <code>data-version</code> in the <code>X-App-Version</code> header on requests to <code>/api/</code>. A stale request returns <code>409</code> with <code>X-App-Conflict: release</code> before the app runs. Keep any draft and ask the user to reload.</li>
     <li><strong>No replay.</strong> The browser never resends a rejected POST to the new release. Submit again after loading the latest version.</li>
 </ul>
 

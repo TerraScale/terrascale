@@ -68,7 +68,7 @@ public sealed record QueueRejected(string Field, string Message);
 
 public readonly union QueueMessageResult(QueueMessage, QueueRejected);
 
-public static class Queues
+public static partial class Queues
 {
     public const int Version = 1;
     public const string DefaultCollection = "queue_messages";
@@ -140,17 +140,15 @@ public static class Queues
         {
             return new QueueRejected("delay", "Use a delay of zero or more.");
         }
-        if (request.UnixTime <= 0 || request.UnixTime > MaxTimestampMs / 1000)
+        if (request.UnixTimeMs is <= 0 or > MaxTimestampMs)
         {
             return new QueueRejected("time", "The request has no valid timestamp.");
         }
-        var now = request.UnixTime * 1000;
-        var delay = options.Delay.TotalMilliseconds;
-        if (delay > MaxTimestampMs - now)
+        var now = request.UnixTimeMs;
+        if (After(now, options.Delay) is not { } visibleAt)
         {
             return new QueueRejected("delay", "Use a shorter delay.");
         }
-        var visibleAt = now + (long)delay;
         JsonElement payload;
         try
         {
@@ -205,11 +203,41 @@ public sealed partial class Response
 
     public Response Enqueue(QueueMessage message)
     {
-        _queued ??= [];
-        if (!_queued.Add((message.Collection, message.Id)))
-        {
-            throw new InvalidOperationException("Enqueue each message at most once per response.");
-        }
+        Claim(message.Collection, message.Id);
         return Insert(message.Collection, message.Id, message.Json);
+    }
+
+    public Response Commit(QueueChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        foreach (var write in change.Writes)
+        {
+            Claim(write.Collection, write.Id);
+        }
+        foreach (var write in change.Writes)
+        {
+            if (write.Json is null)
+            {
+                Delete(write.Collection, write.Id, write.Expected);
+            }
+            else if (write.Op == "replace")
+            {
+                Replace(write.Collection, write.Id, write.Expected, write.Json);
+            }
+            else
+            {
+                Update(write.Collection, write.Id, write.Expected, write.Json);
+            }
+        }
+        return this;
+    }
+
+    private void Claim(string collection, string id)
+    {
+        _queued ??= [];
+        if (!_queued.Add((collection, id)))
+        {
+            throw new InvalidOperationException("Change each queue message at most once per response.");
+        }
     }
 }

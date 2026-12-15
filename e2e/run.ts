@@ -5,6 +5,7 @@ import { apiSurfacePhase } from "./src/phases/api-surface.ts";
 import { appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
+import { containersPhase } from "./src/phases/containers.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { livePhase } from "./src/phases/live.ts";
@@ -30,6 +31,7 @@ const phases = {
   tiering_backups: tieringBackupsPhase,
   tenant_isolation: tenantIsolationPhase,
   apps: appsPhase,
+  containers: containersPhase,
   replication: replicationPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 

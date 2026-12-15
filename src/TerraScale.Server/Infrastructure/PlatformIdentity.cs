@@ -34,6 +34,8 @@ public static class PlatformIdentity
         HostingSchema.State,
         HostingSchema.Users,
         HostingSchema.Payments,
+        Features.Hosting.AppDomainStore.Routes,
+        Features.Hosting.AppDomainStore.Claims,
         "databases",
         "buckets",
         "objects",

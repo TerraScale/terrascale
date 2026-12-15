@@ -122,7 +122,10 @@ public sealed class AppChanges : IDisposable
     {
         if (!string.Equals(batch.DatabaseKey, _databaseKey, StringComparison.Ordinal))
         {
-            PublishDatabase(batch.DatabaseKey);
+            if (Volatile.Read(ref _count) > 0)
+            {
+                PublishDatabase(AppChangeSet.From(batch));
+            }
             return;
         }
 
@@ -159,7 +162,7 @@ public sealed class AppChanges : IDisposable
     {
         if (!string.Equals(restored.DatabaseKey, _databaseKey, StringComparison.Ordinal))
         {
-            PublishDatabase(restored.DatabaseKey);
+            PublishDatabase(AppChangeSet.All(restored.DatabaseKey));
             return;
         }
 
@@ -172,7 +175,7 @@ public sealed class AppChanges : IDisposable
         }
     }
 
-    private void PublishDatabase(string databaseKey)
+    private void PublishDatabase(AppChangeSet changes)
     {
         lock (_gate)
         {
@@ -180,9 +183,9 @@ public sealed class AppChanges : IDisposable
             {
                 foreach (var subscription in group)
                 {
-                    if (!subscription.ReleaseOnly && (subscription.DatabaseKey is null || subscription.DatabaseKey == databaseKey))
+                    if (!subscription.ReleaseOnly)
                     {
-                        subscription.Notify();
+                        subscription.Offer(changes);
                     }
                 }
             }
@@ -212,9 +215,15 @@ public sealed class AppSubscription : IDisposable
         SingleWriter = true,
         AllowSynchronousContinuations = false,
     });
+    private const int MaxMissed = 16;
+
+    private readonly Lock _reading = new();
+    private readonly List<AppChangeSet> _missed = [];
     private AppChanges? _owner;
     private string? _stateId;
-    private string? _databaseKey;
+    private AppReadSet? _reads;
+    private bool _refreshing;
+    private bool _overflowed;
     private volatile bool _releaseOnly;
 
     internal bool ReleaseOnly
@@ -223,10 +232,67 @@ public sealed class AppSubscription : IDisposable
         set => _releaseOnly = value;
     }
 
-    internal string? DatabaseKey
+    internal AppReadSet? Reads
     {
-        get => Volatile.Read(ref _databaseKey);
-        set => Volatile.Write(ref _databaseKey, value);
+        get
+        {
+            lock (_reading)
+            {
+                return _reads;
+            }
+        }
+    }
+
+    internal void BeginRefresh()
+    {
+        lock (_reading)
+        {
+            _refreshing = true;
+            _overflowed = false;
+            _missed.Clear();
+        }
+        _changes.Reader.TryRead(out _);
+    }
+
+    internal void EndRefresh(AppReadSet? reads)
+    {
+        bool notify;
+        lock (_reading)
+        {
+            _reads = reads;
+            _refreshing = false;
+            notify = _overflowed || _missed.Exists(changes => reads is null || reads.Affected(changes));
+            _overflowed = false;
+            _missed.Clear();
+        }
+        if (notify)
+        {
+            Notify();
+        }
+    }
+
+    internal void Offer(AppChangeSet changes)
+    {
+        lock (_reading)
+        {
+            if (_refreshing)
+            {
+                if (_missed.Count < MaxMissed)
+                {
+                    _missed.Add(changes);
+                }
+                else
+                {
+                    _overflowed = true;
+                }
+                return;
+            }
+            if (_reads is not null && !_reads.Affected(changes))
+            {
+                return;
+            }
+        }
+        Notify();
     }
 
     internal string? StateId

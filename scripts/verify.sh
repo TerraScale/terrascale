@@ -409,6 +409,9 @@ check_dotnet_cli_package() (
   "$pack_dir/bin/ts" new "$pack_dir/demo"
   test -s "$pack_dir/demo/TerraScale/application.wit"
   test -s "$pack_dir/demo/TerraScale/Storage.cs"
+  diff -r sdk/apps "$pack_dir/demo/TerraScale"
+  "$pack_dir/bin/ts" domain help | grep -F "ts domain verify" >/dev/null
+  "$pack_dir/bin/ts" container help | grep -F "ts container deploy" >/dev/null
   echo "ok"
 )
 

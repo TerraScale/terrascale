@@ -54,7 +54,7 @@ public sealed class AppStateStore(DocumentEngine engine, HostingDatabase databas
                 StateId(key, partition), cancellationToken) switch
             {
                 StoredDocument => new HostingSuccess(),
-                UniqueConstraintFailure => HostingError.Conflict(),
+                UniqueConstraintFailure => HostingError.DataConflict(),
                 ForeignKeyFailure => HostingError.Missing(),
                 CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
             };
@@ -70,7 +70,7 @@ public sealed class AppStateStore(DocumentEngine engine, HostingDatabase databas
             cancellationToken) switch
         {
             StoredDocument => new HostingSuccess(),
-            DocumentNotFound or PreconditionFailed or UniqueConstraintFailure => HostingError.Conflict(),
+            DocumentNotFound or PreconditionFailed or UniqueConstraintFailure => HostingError.DataConflict(),
             ForeignKeyFailure => HostingError.Missing(),
             CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
         };

@@ -155,7 +155,9 @@ export type KnownErrorCode =
   | 'settle_timeout'
   | 'invalid_bookmark'
   | 'project_mismatch'
-  | 'query_timeout';
+  | 'query_timeout'
+  | 'queue_invalid_options'
+  | 'queue_invalid_record';
 
 export type SdkErrorCode = KnownErrorCode | (string & {});
 

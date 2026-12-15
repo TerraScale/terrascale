@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
@@ -14,16 +15,21 @@ public sealed record AppCondition(string Field, string Op, JsonElement? Value = 
 public sealed record AppOrder(string Field, bool Descending = false);
 public sealed record AppQuery(string Collection, string? Field = null, string? Value = null,
     int Limit = 20, int Offset = 0, string? Id = null,
-    IReadOnlyList<AppCondition>? Where = null, IReadOnlyList<AppOrder>? Sort = null, string? Cursor = null);
+    IReadOnlyList<AppCondition>? Where = null, IReadOnlyList<AppOrder>? Sort = null, string? Cursor = null,
+    bool Count = false, string? Search = null, IReadOnlyList<string>? GroupBy = null, IReadOnlyList<AppMetric>? Metrics = null);
+public sealed record AppMetric(string As, string Function, string? Field = null);
 public sealed record AppWrite(string Op, string Collection, string Id, JsonElement? Data = null, string? Expected = null);
 public sealed record AppDocument(string Id, string UpdatedAt, IReadOnlyDictionary<string, JsonElement> Data);
-public sealed record AppDocuments(string Collection, IReadOnlyList<AppDocument> Rows, bool HasMore, string? Next = null);
+public sealed record AppDocuments(string Collection, IReadOnlyList<AppDocument> Rows, bool HasMore, string? Next = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Count = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? Groups = null);
 public sealed record AppRead(AppDocuments Documents, string DatabaseKey);
 public readonly union AppReadResult(AppRead, HostingError);
 public sealed record AppReads(IReadOnlyList<AppDocuments> Results, string DatabaseKey);
 public readonly union AppReadsResult(AppReads, HostingError);
 
-public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatabase hosting, AppQuota quota, ResolveAppDatabase? resolve = null)
+public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatabase hosting, AppQuota quota, ResolveAppDatabase? resolve = null,
+    CheckPersonalAppDatabase? checkPersonal = null, ResolvePersonalAppDatabase? resolvePersonal = null)
 {
     public const int MaxQueries = 4;
     public const int MaxConditions = 8;
@@ -57,6 +63,10 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
 
     public ValueTask<AppLocationResult> ResolveAsync(AppKey key, string name, CancellationToken ct)
     {
+        if (AppPersonalDatabase.IsSelector(name))
+        {
+            return CheckPersonalAsync(key, ct);
+        }
         if (!Identifiers.IsValidName(name))
         {
             return ValueTask.FromResult<AppLocationResult>(HostingError.Invalid("Use a valid project database name."));
@@ -70,14 +80,55 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
             : ValueTask.FromResult<AppLocationResult>(new AppDatabaseLocation(name, $"local_{key.Id}_{name}"));
     }
 
-    internal async ValueTask<AppReadResult> ReadAsync(AppKey key, AppDatabase? database, AppQuery query, CancellationToken ct) =>
-        await ReadManyAsync(key, database, [query], ct) switch
+    private async ValueTask<AppLocationResult> CheckPersonalAsync(AppKey key, CancellationToken ct)
+    {
+        if (checkPersonal is null)
+        {
+            return hosting.LinkProjects ? Unavailable : new AppDatabaseLocation(AppPersonalDatabase.Selector, "");
+        }
+        return await checkPersonal(key, ct) switch
+        {
+            HostingSuccess => new AppDatabaseLocation(AppPersonalDatabase.Selector, ""),
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<AppLocationResult> LocateAsync(AppKey key, AppDatabase database, string userId, bool write, CancellationToken ct)
+    {
+        if (AppPersonalDatabase.IsSelector(database.Name))
+        {
+            if (!AppPersonalDatabase.IsBinding(database))
+            {
+                return Unavailable;
+            }
+            if (!AppFiles.IsId(userId))
+            {
+                return AppPersonalDatabase.SignInRequired;
+            }
+            if (resolvePersonal is not null)
+            {
+                return await resolvePersonal(key, userId, write, ct);
+            }
+            return hosting.LinkProjects
+                ? Unavailable
+                : new AppDatabaseLocation(AppPersonalDatabase.Selector, AppPersonalDatabase.LocalKey(key, userId));
+        }
+        return await ResolveAsync(key, database.Name, ct) switch
+        {
+            AppDatabaseLocation location when location.Id == database.Id => location,
+            AppDatabaseLocation => Unavailable,
+            HostingError error => error,
+        };
+    }
+
+    internal async ValueTask<AppReadResult> ReadAsync(AppKey key, AppDatabase? database, string userId, AppQuery query, CancellationToken ct) =>
+        await ReadManyAsync(key, database, userId, [query], ct) switch
         {
             AppReads reads => new AppRead(reads.Results[0], reads.DatabaseKey),
             HostingError error => error,
         };
 
-    internal async ValueTask<AppReadsResult> ReadManyAsync(AppKey key, AppDatabase? database, IReadOnlyList<AppQuery> queries, CancellationToken ct)
+    internal async ValueTask<AppReadsResult> ReadManyAsync(AppKey key, AppDatabase? database, string userId, IReadOnlyList<AppQuery> queries, CancellationToken ct)
     {
         if (database is null)
         {
@@ -92,7 +143,7 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
         {
             if (queries[i] is not { } query || !IsValid(query))
             {
-                return InvalidQuery;
+                return queries[i] is { } computed && IsComputed(computed) ? InvalidComputed : InvalidQuery;
             }
             if (query.Id is null)
             {
@@ -103,10 +154,9 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
                 requests[i] = request;
             }
         }
-        return await ResolveAsync(key, database.Name, ct) switch
+        return await LocateAsync(key, database, userId, false, ct) switch
         {
-            AppDatabaseLocation location when location.Id == database.Id => await ReadPagesAsync(location.EngineKey, queries, requests, ct),
-            AppDatabaseLocation => Unavailable,
+            AppDatabaseLocation location => await ReadPagesAsync(location.EngineKey, queries, requests, ct),
             HostingError error => error,
         };
     }
@@ -118,7 +168,8 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
             || query.Field is not null && !Identifiers.IsValidFieldPath(query.Field)
             || query.Where is { Count: > MaxConditions } || query.Sort is { Count: > MaxSorts }
             || query.Cursor is not null && (query.Cursor.Length is 0 or > MaxCursorChars || query.Offset != 0
-                || query.Cursor.AsSpan().ContainsAnyExceptInRange((char)0x21, (char)0x7e)))
+                || query.Cursor.AsSpan().ContainsAnyExceptInRange((char)0x21, (char)0x7e))
+            || !IsValidComputed(query))
         {
             return false;
         }
@@ -204,7 +255,7 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
         for (var i = 0; i < queries.Count; i++)
         {
             var outcome = requests[i] is { } request
-                ? await QueryPageAsync(db, queries[i], request, ct)
+                ? IsComputed(queries[i]) ? await ComputeAsync(db, queries[i], request.Where, ct) : await QueryPageAsync(db, queries[i], request, ct)
                 : await FindAsync(db, queries[i], ct);
             if (outcome is not AppDocuments page)
             {
