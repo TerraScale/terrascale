@@ -122,7 +122,7 @@
                                     data-on:click="if ($_explorerView !== 'cards') $_explorerView = 'grid'">
                                 @UiIcons.Svg("Table", 14)
                                 <span>Documents</span>
-                                <CountBadge Count="@DocumentCount" Noun="@DocumentNoun" Id="explorer-docs-count" LiveText="@(Model.IsLive ? TotalExpression : null)" />
+                                <CountBadge Count="@DocumentCount" Noun="@DocumentNoun" Id="explorer-docs-count" LiveTotal="@(Model.IsLive ? $"${ExplorerRoutes.LiveTotalSignal}" : null)" />
                             </button>
                             <button type="button"
                                     role="tab"
