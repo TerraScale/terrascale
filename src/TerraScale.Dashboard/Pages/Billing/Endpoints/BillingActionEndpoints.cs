@@ -55,7 +55,7 @@ public sealed class BillingCheckoutActionEndpoint(DashboardTabScopes scopes, Bil
         return await ViewModel.CreateCheckoutAsync(
             scope.Client,
             scope.ProjectId,
-            new CreateCheckoutInput(form["planSlug"], BillingRequest.RequestBase(HttpContext)),
+            new CreateCheckoutInput(form["planSlug"], BillingRequest.RequestHost(HttpContext)),
             cancellationToken);
     }
 }
@@ -65,7 +65,7 @@ public sealed class BillingPortalActionEndpoint(DashboardTabScopes scopes, Billi
     protected override string ActionPath => "portal";
 
     protected override ValueTask<BillingCommandOutcome> ExecuteAsync(DashboardTabScope scope, CancellationToken cancellationToken) =>
-        ViewModel.CreatePortalSessionAsync(scope.Client, scope.ProjectId, BillingRequest.RequestBase(HttpContext), cancellationToken);
+        ViewModel.CreatePortalSessionAsync(scope.Client, scope.ProjectId, BillingRequest.RequestHost(HttpContext), cancellationToken);
 }
 
 public sealed class BillingBudgetActionEndpoint(DashboardTabScopes scopes, BillingViewModel viewModel) : BillingActionEndpoint(scopes, viewModel)

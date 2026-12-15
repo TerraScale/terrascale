@@ -4,6 +4,18 @@ namespace TerraScale.Dashboard.Pages.Billing.Models;
 
 public sealed record BillingProjectUsage(ProjectUsage Usage, bool Owned);
 
+public readonly record struct PortalAvailable;
+
+public readonly record struct PortalNoCustomer;
+
+public readonly record struct PortalUnavailable;
+
+public readonly record struct PortalSharedCustomer;
+
+public readonly record struct PortalUnknown;
+
+public readonly union BillingPortalState(PortalAvailable, PortalNoCustomer, PortalUnavailable, PortalSharedCustomer, PortalUnknown);
+
 public enum BillingPlanAction
 {
     None,
@@ -86,23 +98,48 @@ public sealed record BillingTabModel(
 
     public bool HasStripeCustomer => Subscription?.StripeCustomerId is { Length: > 0 };
 
-    public bool CanOpenPortal => PortalBlocked is null;
+    public bool CanOpenPortal => PortalState is PortalAvailable;
 
-    private bool SharedCustomer => Subscription?.CheckoutBlockedReason == "billing_customer_shared";
+    private bool SharedCustomer => Subscription?.CheckoutBlockedReason == BillingFailures.SharedCustomerCode;
 
-    public string? PortalBlocked =>
-        !StripeEnabled ? BillingRoutes.StripeMissing
-        : SharedCustomer ? "Contact support to resolve the shared Stripe customer before managing billing."
-        : !HasStripeCustomer ? "The Stripe billing portal opens after your first checkout."
-        : null;
+    public BillingPortalState PortalState =>
+        !StripeEnabled ? new PortalUnavailable()
+        : SubscriptionError is not null ? new PortalUnknown()
+        : SharedCustomer ? new PortalSharedCustomer()
+        : !HasStripeCustomer ? new PortalNoCustomer()
+        : new PortalAvailable();
 
-    public string CheckoutUrl => ConsoleActions.Url(BillingRoutes.Key, "checkout", ProjectId);
+    public string? PortalBlocked => PortalState switch
+    {
+        PortalUnavailable => BillingRoutes.StripeMissing,
+        PortalUnknown => "Your subscription details couldn’t be loaded. Retry to manage billing.",
+        PortalSharedCustomer => "Contact support to resolve the shared Stripe customer before managing billing.",
+        PortalNoCustomer => "Invoices and payment methods appear after your first checkout.",
+        PortalAvailable => null,
+    };
+
+    public string BillingAccountText => PortalState switch
+    {
+        PortalUnavailable => "Unavailable",
+        PortalUnknown => "Couldn’t load",
+        PortalSharedCustomer => "Needs support",
+        PortalNoCustomer => "Created at first checkout",
+        PortalAvailable => "Linked to Stripe",
+    };
+
+    public bool SharedProject => Project is { Owned: false };
+
+    public BillingPlan? UpgradePlan => RecommendedSlug is { } slug && PlanOf(slug) is { } plan && Card(plan).Action == BillingPlanAction.Checkout ? plan : null;
+
+    public string PageUrl => DashboardTabs.PageUrl(BillingRoutes.Key, ProjectId);
+
+    public string CheckoutUrl => BillingRoutes.CheckoutUrl(ProjectId);
 
     public string BudgetUrl => ConsoleActions.Url(BillingRoutes.Key, "request-budget", ProjectId);
 
     public string StorageBudgetUrl => ConsoleActions.Url(BillingRoutes.Key, "storage-budget", ProjectId);
 
-    public string PortalUrl => ConsoleActions.Url(BillingRoutes.Key, "portal", ProjectId);
+    public string PortalUrl => BillingRoutes.PortalUrl(ProjectId);
 
     public string AccountUrl => DashboardTabs.PageUrl(BillingRoutes.AccountKey, ProjectId);
 

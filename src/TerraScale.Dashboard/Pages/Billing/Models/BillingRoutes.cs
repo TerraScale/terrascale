@@ -12,7 +12,7 @@ public static class BillingRoutes
     public const string AccountKey = "account";
     public const string ActiveStatus = "active";
     public const string AlertsSelector = "#ts-alerts";
-    public const string StripeMissing = "Billing is currently unavailable.";
+    public const string StripeMissing = "Billing is unavailable right now. Your plan and limits are unchanged.";
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal)
     {
@@ -82,7 +82,19 @@ public static class BillingRoutes
     public static string? CheckoutOf(string? requested) =>
         requested is CheckoutSuccess or CheckoutCanceled ? requested : null;
 
-    public static Uri BillingPageUri(Uri? requestBase, Uri publicUri, string? projectId, string? checkout)
+    public static Uri ReturnBase(Uri publicUri, string? requestHost)
+    {
+        ArgumentNullException.ThrowIfNull(publicUri);
+        var host = requestHost is { Length: > 0 } requested
+            && !string.Equals(requested, publicUri.Host, StringComparison.OrdinalIgnoreCase)
+            && IsLoopbackHost(requested)
+            && IsLoopbackHost(publicUri.Host)
+                ? requested
+                : publicUri.Host;
+        return new UriBuilder(publicUri.Scheme, host, publicUri.IsDefaultPort ? -1 : publicUri.Port, "/").Uri;
+    }
+
+    public static Uri BillingPageUri(Uri publicUri, string? requestHost, string? projectId, string? checkout)
     {
         ArgumentNullException.ThrowIfNull(publicUri);
         var query = new List<string>(2);
@@ -97,8 +109,16 @@ public static class BillingRoutes
         }
 
         var path = query.Count > 0 ? $"/app/billing?{string.Join('&', query)}" : "/app/billing";
-        return new Uri(requestBase ?? publicUri, path);
+        return new Uri(ReturnBase(publicUri, requestHost), path);
     }
+
+    public static string CheckoutUrl(string? projectId) => ConsoleActions.Url(Key, "checkout", projectId);
+
+    public static string PortalUrl(string? projectId) => ConsoleActions.Url(Key, "portal", projectId);
+
+    private static bool IsLoopbackHost(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var address) && System.Net.IPAddress.IsLoopback(address));
 
     public static bool IsSafeRedirect(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri)
@@ -113,10 +133,4 @@ public static class BillingRoutes
 
     public static string StatusTone(string status) =>
         StatusTones.TryGetValue(status, out var tone) ? tone : DashboardTones.Muted;
-
-    public static bool IsNotConfigured(DashboardError error)
-    {
-        ArgumentNullException.ThrowIfNull(error);
-        return error.Code is ApiErrorCodes.BillingNotConfigured or ApiErrorCodes.PlanNotPurchasable or "no_billing_customer";
-    }
 }

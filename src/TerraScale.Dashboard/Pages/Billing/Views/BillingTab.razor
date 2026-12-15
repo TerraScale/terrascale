@@ -6,15 +6,9 @@
             <div class="ts-callout-body">
                 <strong class="ts-callout-title">@SuspendedTitle</strong>
                 <p class="ts-callout-text">@SuspendedMessage</p>
-                @if (Model.PortalBlocked is { } blocked)
-                {
-                    <p class="ts-hint">@blocked</p>
-                }
             </div>
             <div class="ts-callout-actions">
-                <form method="post" action="@Model.PortalUrl" data-indicator="@NoticeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                    <SubmitButton Busy="@NoticeBusy" Variant="primary" Size="sm" Disabled="@(!Model.CanOpenPortal)" Id="billing-suspended-portal">@Model.PortalAction</SubmitButton>
-                </form>
+                <BillingPortalControl Model="@Model" Key="notice" Label="@Model.PortalAction" Variant="primary" Id="billing-suspended-portal" />
             </div>
         </div>
     }
@@ -22,60 +16,7 @@
 
     <PanelTabs Group="billing" Tabs="@Tabs" AriaLabel="Billing sections">
     <TabPanel Group="billing" Key="overview" Selected="true">
-    <section class="ts-section-flat ts-billing-summary" id="billing-subscription">
-        <header class="ts-card-header">
-            <div class="ts-stack-xs">
-                <div class="ts-row">
-                    <h2 class="card-title" id="billing-subscribed-plan">@Model.SubscribedName</h2>
-                    <span id="billing-status"><StatusPill Label="@StatusText" Tone="@StatusTone" ShowDot="true" /></span>
-                </div>
-                <p class="card-sub">@Period · Applies to every project you own · @Model.LiveLabel</p>
-            </div>
-            @if (!Model.Suspended && !Model.IsPastDue)
-            {
-                <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                    <SubmitButton Busy="@PortalBusy" Variant="secondary" Size="sm" Disabled="@(!Model.CanOpenPortal)" Title="@Model.PortalBlocked" Id="billing-portal">Manage billing in Stripe</SubmitButton>
-                </form>
-            }
-        </header>
-        <KeyValueMetaRow Class="ts-billing-facts" AriaLabel="Subscription details">
-            <div class="ts-kv-item">
-                <dt class="ts-label">Monthly price</dt>
-                <dd class="mono tabular-nums">@Price(Model.SubscribedSlug)</dd>
-            </div>
-            <div class="ts-kv-item">
-                <dt class="ts-label">Limits in effect</dt>
-                <dd id="billing-effective-plan">@Model.EffectiveName</dd>
-            </div>
-            <div class="ts-kv-item">
-                <dt class="ts-label">Renewal &amp; cycle</dt>
-                <dd class="tabular-nums">@StatusDetail</dd>
-            </div>
-            <div class="ts-kv-item">
-                <dt class="ts-label">Payment status</dt>
-                <dd id="billing-stripe">@PaymentStatusText</dd>
-            </div>
-            @if (Model.Account?.EstimatedMonthlyCostCents is { } estimate)
-            {
-                <div class="ts-kv-item">
-                    <dt class="ts-label">Estimated this month</dt>
-                    <dd class="mono tabular-nums">@DashboardFormat.MonthlyPrice(estimate, "usd")</dd>
-                </div>
-            }
-        </KeyValueMetaRow>
-        <div class="ts-stack-xs">
-            @if (Model.Account?.EstimatedMonthlyCostCents is { } estimateNote)
-            {
-                <p class="ts-hint">Estimated cost so far <strong>@DashboardFormat.MonthlyPrice(estimateNote, "usd")</strong> including the monthly fee. Stripe adds usage to your next subscription invoice after the UTC month closes.</p>
-            }
-            @if (Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
-            {
-                <p class="ts-hint" id="billing-portal-hint">Billing portal: @portalHint</p>
-            }
-            <p class="ts-hint" id="billing-live-label">Shared projects run on their owner's plan limits. Invoices and receipts are available in the Stripe billing portal.</p>
-        </div>
-    </section>
-
+    <BillingOverview Model="@Model" />
     </TabPanel>
 
     <TabPanel Group="billing" Key="usage">
@@ -149,7 +90,7 @@
                     }
                     @if (!budget.Stopped)
                     {
-                        <form method="post" action="@Model.BudgetUrl" class="ts-row" data-indicator="@BudgetBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.BudgetUrl)">
+                        <form method="post" action="@Model.BudgetUrl" class="ts-row" data-indicator="@BudgetBusy" data-on:submit__prevent="@(budget.CapCents == 0 ? ConsoleActions.Submit(Model.BudgetUrl) : ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "Extra operations stop now and cannot be authorized again until next month. Charges already incurred stay billed.", "Stop extra operations for this month?", "Stop extra operations"))">
                             <input type="hidden" name="period" value="@account.Period" />
                             <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
                             <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
@@ -435,13 +376,9 @@
 
     private static string Dollars(int cents) => "$" + (cents / 100m).ToString("F2", CultureInfo.InvariantCulture);
 
-    private static readonly string PortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal");
-
-    private static readonly string NoticeBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal", "notice");
-
     private static string BusyFor(string action, string slug) => DashboardBusy.Signal(BillingRoutes.Key, action, slug);
 
-    private string Period => Model.Account?.Period ?? Model.Project?.Usage.Period ?? "This month";
+    private string Period => PeriodLabel(Model.Account?.Period ?? Model.Project?.Usage.Period) ?? "This month";
 
     private string SuspendedTitle => Model.PaymentPending
         ? "First payment incomplete"
@@ -454,31 +391,6 @@
         : Model.PaymentPending
         ? $"Owned projects use {Model.EffectiveName} limits until Stripe confirms your first payment."
         : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in Stripe.";
-
-    private string StatusText => Model.Suspended
-        ? BillingRoutes.StatusText(Model.Status)
-        : Model.HasLiveSubscription ? BillingRoutes.StatusText(Model.Status) : "No subscription";
-
-    private string StatusTone => Model.Suspended
-        ? DashboardTones.Danger
-        : Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status) : DashboardTones.Muted;
-
-    private string StatusDetail =>
-        Model.Subscription is not { } subscription || !Model.HasLiveSubscription ? "Free plan"
-        : Model.PaymentPending ? "Waiting for first payment"
-        : Model.Paused ? "Subscription paused"
-        : subscription.CurrentPeriodEnd is not { } end ? "No renewal scheduled"
-        : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
-        : Model.Suspended ? $"Period ends {DashboardFormat.Date(end)}"
-        : $"Renews {DashboardFormat.Date(end)}";
-
-    private string PaymentStatusText =>
-        !Model.StripeEnabled ? "Billing unavailable"
-        : Model.HasStripeCustomer ? "Stripe linked"
-        : "Not linked";
-
-    private string Price(string slug) =>
-        Model.PlanOf(slug) is { } plan ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency) : "Unavailable";
 
     private static string PriceFigure(long cents, string currency)
     {
@@ -531,34 +443,6 @@
         return string.Join(' ', parts);
     }
 
-    private static bool CanExtendOperations(AccountUsage account) =>
-        account is { EffectivePlanSlug: "pro", RequestBudget: { CapCents: 0, Stopped: false } } && OperationsBlocked(account);
-
-    private static bool CanExtendStorage(AccountUsage account) =>
-        account is { EffectivePlanSlug: "pro", StorageBudget: { } storage } && storage.ExtraGiB < storage.MaxExtraGiB
-        && AtOrOver(account.StorageBytes, StorageLimit(account));
-
-    private static long StorageLimit(AccountUsage account) =>
-        account.StorageBudget?.StorageLimitBytes ?? account.Limits.MaxStorageBytes;
-
-    private static bool IsOver(AccountUsage account) =>
-        AtOrOver(account.StorageBytes, StorageLimit(account))
-        || (account.Limits.MaxProjects > 0 && account.ProjectsCount > account.Limits.MaxProjects)
-        || OperationsBlocked(account);
-
-    private static bool OperationsMetered(AccountUsage account) =>
-        account.EffectivePlanSlug is "free" or "hobby" or "pro" && OperationLimit(account) > 0;
-
-    private static long OperationLimit(AccountUsage account) =>
-        account.RequestBudget is { CapCents: > 0, Stopped: false } budget ? budget.RequestLimit : account.Limits.MaxMonthlyRequests;
-
-    private static bool OperationsBlocked(AccountUsage account) =>
-        OperationsMetered(account) && account.MonthlyRequests >= OperationLimit(account);
-
-    private static bool HasNearLimit(AccountUsage account) =>
-        Near(account.StorageBytes, StorageLimit(account))
-        || (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)));
-
     private string SharedMessage(ProjectUsage usage) =>
         $"This project runs on its owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits. Changing your own plan does not affect it.";
 
@@ -589,8 +473,9 @@
             parts.Add($"{PercentText(usage.StorageBytes, account.StorageBytes)} of current account usage");
         }
 
-        parts.Add(usage.Limits.MaxStorageBytes > 0
-            ? $"Account storage cap {Bytes(usage.Limits.MaxStorageBytes)}"
+        var storageCap = project.Owned && Model.Account is { } owner ? StorageLimit(owner) : usage.Limits.MaxStorageBytes;
+        parts.Add(storageCap > 0
+            ? $"Account storage cap {Bytes(storageCap)}"
             : "Unlimited account storage");
         if (usage.ObjectBytes + usage.DatabaseBytes + usage.BackupBytes > 0 || usage.StorageBytes == 0)
         {
@@ -606,13 +491,6 @@
     private static string PercentOf(long used, long limit) =>
         limit <= 0 ? "No limit" : $"{PercentText(used, limit)} of limit";
 
-    private static string PercentText(long used, long total) =>
-        total > 0 ? DashboardFormat.Percent((double)used / total) : "0%";
-
-    private static bool AtOrOver(long used, long limit) => limit > 0 && used >= limit;
-
-    private static bool Near(long used, long limit) => limit > 0 && (double)used / limit >= 0.8d;
-
     private static string Count(long value) => DashboardFormat.Count(value);
 
     private static string Bytes(long value) => DashboardFormat.Bytes(value);
@@ -620,6 +498,4 @@
     private static string Compact(long value) => DashboardFormat.Compact(value);
 
     private static string Limit(long limit, Func<long, string> format) => limit > 0 ? format(limit) : "Unlimited";
-
-    private static double? Ratio(long used, long? limit) => limit is > 0 ? (double)used / limit.Value : null;
 }

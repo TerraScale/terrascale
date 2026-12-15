@@ -2,7 +2,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Billing.Models;
 
-public sealed record CreateCheckoutInput(string PlanSlug, Uri? RequestBase);
+public sealed record CreateCheckoutInput(string PlanSlug, string? RequestHost);
 
 public readonly record struct BillingRedirected(string Url);
 

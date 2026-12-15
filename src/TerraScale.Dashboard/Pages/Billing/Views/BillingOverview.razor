@@ -1,0 +1,234 @@
+<div class="ts-stack-lg stack-lg" id="billing-overview">
+<section class="ts-section-flat ts-billing-summary" id="billing-subscription">
+    <header class="ts-card-header">
+        <div class="ts-stack-xs">
+            <div class="ts-row">
+                <h2 class="card-title" id="billing-subscribed-plan">@Model.SubscribedName</h2>
+                <span id="billing-status"><StatusPill Label="@StatusText" Tone="@StatusTone" ShowDot="true" /></span>
+            </div>
+            <p class="card-sub">@PeriodText · Applies to every project you own · @Model.LiveLabel</p>
+        </div>
+        @if (!Model.Suspended && !Model.IsPastDue && Model.CanOpenPortal)
+        {
+            <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                <SubmitButton Busy="@PortalBusy" Variant="secondary" Size="sm" Id="billing-portal">Manage billing in Stripe</SubmitButton>
+            </form>
+        }
+    </header>
+    <KeyValueMetaRow Class="ts-billing-facts" AriaLabel="Subscription details">
+        <div class="ts-kv-item">
+            <dt class="ts-label">Monthly price</dt>
+            <dd class="mono tabular-nums" id="billing-price">@Price(Model.SubscribedSlug)</dd>
+        </div>
+        <div class="ts-kv-item">
+            <dt class="ts-label">Limits in effect</dt>
+            <dd id="billing-effective-plan">@Model.EffectiveName</dd>
+        </div>
+        <div class="ts-kv-item">
+            <dt class="ts-label">Renewal</dt>
+            <dd class="tabular-nums" id="billing-renewal">@StatusDetail</dd>
+        </div>
+        <div class="ts-kv-item">
+            <dt class="ts-label">Billing account</dt>
+            <dd id="billing-stripe">@Model.BillingAccountText</dd>
+        </div>
+        <div class="ts-kv-item">
+            <dt class="ts-label">Estimated this month</dt>
+            <dd class="@(Model.Account?.EstimatedMonthlyCostCents is not null ? "mono tabular-nums" : "tabular-nums")" id="billing-estimate">@EstimateText</dd>
+        </div>
+    </KeyValueMetaRow>
+    <p class="ts-hint" id="billing-estimate-note">@EstimateNote</p>
+</section>
+
+@if (Model.SharedProject && Model.Project is { } shared)
+{
+    <div class="ts-callout ts-callout-info" role="note" id="billing-overview-shared">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+        <div class="ts-callout-body">
+            <strong class="ts-callout-title">The selected project is shared with you</strong>
+            <p class="ts-callout-text">It runs on its owner's @Model.NameOf(shared.Usage.EffectivePlanSlug ?? shared.Usage.PlanSlug) plan, and its usage counts toward the owner's account. Only the owner can change that plan. The plan and usage below are yours and cover the projects you own.</p>
+        </div>
+        <div class="ts-callout-actions">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-project-usage" data-on:click="@PanelTabs.Open("billing", "project")">View project usage</a>
+        </div>
+    </div>
+}
+
+<section class="ts-stack stack" id="billing-overview-usage">
+    <SectionHeader Level="2" Title="Usage this month" Description="@(BillingUsage.ResetLabel(Model.Account?.Period) is { } reset ? $"Across every project you own. Monthly database operations reset on {reset}." : "Across every project you own.")">
+        <Actions>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="#billing-account-usage" data-on:click="@PanelTabs.Open("billing", "usage")">All usage and spending controls</a>
+        </Actions>
+    </SectionHeader>
+    @if (Model.Account is { } account)
+    {
+        <div class="grid-2 ts-usage-grid">
+            <UsageMeter Label="Database operations" Value="@DashboardFormat.Compact(account.MonthlyRequests)" Limit="@BillingUsage.OperationLimitText(account)" Ratio="@BillingUsage.OperationRatio(account)" Meta="@OperationsMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} database operations")" />
+            <UsageMeter Label="Storage" Value="@DashboardFormat.Bytes(account.StorageBytes)" Limit="@(BillingUsage.StorageLimit(account) > 0 ? DashboardFormat.Bytes(BillingUsage.StorageLimit(account)) : "Unlimited")" Ratio="@BillingUsage.Ratio(account.StorageBytes, BillingUsage.StorageLimit(account))" Meta="@StorageMeta(account)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
+        </div>
+    }
+    else
+    {
+        <ErrorBanner Error="@Model.AccountError" RetryUrl="@Model.PageUrl" Id="billing-overview-usage-error" />
+    }
+</section>
+
+<section class="ts-stack stack" id="billing-manage">
+    <SectionHeader Level="2" Title="Manage billing" Description="Stripe hosts your invoices, receipts, payment method and subscription. Changes there show up here once Stripe confirms them." />
+    <div class="ts-settings-list">
+        <SettingsSectionRow Id="billing-manage-invoices" Title="Invoices and payment method" Description="Download invoices and receipts, update your card or billing email, and pay an open invoice.">
+            <BillingPortalControl Model="@Model" Key="invoices" Label="View invoices and payment" Id="billing-portal-invoices" />
+        </SettingsSectionRow>
+        <SettingsSectionRow Id="billing-manage-plan" Title="Plan" Description="@PlanRowText">
+            @if (Model.HasLiveSubscription)
+            {
+                <BillingPortalControl Model="@Model" Key="plan" Label="Change or cancel in Stripe" Id="billing-portal-plan" />
+            }
+            else
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">Compare plans</a>
+            }
+        </SettingsSectionRow>
+        @if (Model.Account is { EffectivePlanSlug: "pro" } pro)
+        {
+            <SettingsSectionRow Id="billing-manage-spending" Title="Spending controls" Description="@SpendingText(pro)">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-request-budget" data-on:click="@PanelTabs.Open("billing", "usage")">Review spending controls</a>
+            </SettingsSectionRow>
+        }
+    </div>
+</section>
+
+@if (Model.UpgradePlan is { } next)
+{
+    var card = Model.Card(next);
+    <section class="ts-stack stack" id="billing-upgrade">
+        <SectionHeader Level="2" Eyebrow="Next plan" Title="@($"Upgrade to {next.Name}")" Description="@UpgradeText(next)" />
+        <div class="ts-settings-list">
+            <SettingsSectionRow Id="@($"billing-upgrade-{next.Slug}")" Title="@($"{next.Name} · {DashboardFormat.MonthlyPrice(next.MonthlyPriceCents, next.Currency)}")" Description="@(card.Hint ?? "Stripe Checkout opens in this tab. Nothing is charged until you confirm payment there.")">
+                <div class="ts-billing-control">
+                    @if (card.HintUrl is { } hintUrl)
+                    {
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@hintUrl">Open account settings</a>
+                    }
+                    <form method="post" action="@Model.CheckoutUrl" data-indicator="@UpgradeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
+                        <input type="hidden" name="planSlug" value="@next.Slug" />
+                        <SubmitButton Busy="@UpgradeBusy" Variant="primary" Size="sm" Disabled="@(card.Hint is not null)" Id="billing-upgrade-checkout">@card.Label</SubmitButton>
+                    </form>
+                </div>
+            </SettingsSectionRow>
+        </div>
+    </section>
+}
+
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public BillingTabModel Model { get; set; } = default!;
+
+    private static readonly string PortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal");
+
+    private static readonly string UpgradeBusy = DashboardBusy.Signal(BillingRoutes.Key, "checkout", "overview");
+
+    private string PeriodText => BillingUsage.PeriodLabel(Model.Account?.Period ?? Model.Project?.Usage.Period) ?? "This month";
+
+    private string StatusText => Model.SubscriptionError is not null ? "Status unavailable"
+        : Model.Suspended
+        ? BillingRoutes.StatusText(Model.Status)
+        : Model.HasLiveSubscription ? BillingRoutes.StatusText(Model.Status) : "No subscription";
+
+    private string StatusTone => Model.SubscriptionError is not null ? DashboardTones.Muted
+        : Model.Suspended
+        ? DashboardTones.Danger
+        : Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status) : DashboardTones.Muted;
+
+    private string StatusDetail =>
+        Model.SubscriptionError is not null ? "Unknown"
+        : Model.Subscription is not { } subscription || !Model.HasLiveSubscription ? "No renewal on Free"
+        : Model.PaymentPending ? "Waiting for first payment"
+        : Model.Paused ? "Subscription paused"
+        : subscription.CurrentPeriodEnd is not { } end ? "No renewal scheduled"
+        : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
+        : Model.Suspended || Model.IsPastDue ? $"Payment due · period ends {DashboardFormat.Date(end)}"
+        : $"Renews {DashboardFormat.Date(end)}";
+
+    private string EstimateText =>
+        Model.Account?.EstimatedMonthlyCostCents is { } estimate ? DashboardFormat.MonthlyPrice(estimate, "usd").Replace("/mo", string.Empty, StringComparison.Ordinal)
+        : Model.AccountError is not null || Model.SubscriptionError is not null ? "Unavailable"
+        : !Model.HasLiveSubscription ? "No charges"
+        : Model.PaymentPending ? "No charges yet"
+        : Price(Model.SubscribedSlug);
+
+    private string EstimateNote =>
+        Model.Account?.EstimatedMonthlyCostCents is not null
+            ? "Estimated so far this month, including the monthly fee and authorized usage. It is not an invoice. Stripe adds usage to your next subscription invoice after the UTC month closes."
+            : Model.AccountError is not null || Model.SubscriptionError is not null
+                ? "The estimate is unavailable until your usage and subscription load."
+                : !Model.HasLiveSubscription
+                    ? "You have no paid subscription, so nothing is billed. Usage above your plan limits is blocked, never billed."
+                    : Model.PaymentPending
+                        ? "Your first payment hasn't completed, so Free limits apply and nothing is billed until Stripe confirms it."
+                        : Model.Subscription is { CancelAtPeriodEnd: true }
+                            ? $"Your {Model.SubscribedName} subscription price for this period. It is set to cancel at period end, so Stripe issues no renewal invoice."
+                            : $"Your {Model.SubscribedName} subscription price. No metered usage is authorized this month, so nothing else is added. Stripe issues invoices at renewal.";
+
+    private string PlanRowText =>
+        Model.HasLiveSubscription
+            ? "Upgrades are invoiced now. Downgrades and cancellations apply at period end."
+            : $"You're on {Model.SubscribedName}. Compare plans and limits, then upgrade through Stripe Checkout.";
+
+    private string Price(string slug) =>
+        Model.PlanOf(slug) is { } plan ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency) : "Unavailable";
+
+    private string UpgradeText(BillingPlan plan)
+    {
+        var parts = new List<string>(4);
+        if (plan.Limits.MaxMonthlyRequests > 0)
+        {
+            parts.Add($"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} database operations a month");
+        }
+
+        if (plan.Limits.MaxStorageBytes > 0)
+        {
+            parts.Add($"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage");
+        }
+
+        if (plan.Limits.MaxProjects > 1)
+        {
+            parts.Add($"{DashboardFormat.Count(plan.Limits.MaxProjects - 1)} team projects");
+        }
+
+        if (plan.Limits.MaxRegionsPerDatabase is > 1 and var regions)
+        {
+            parts.Add($"up to {regions} regions per database");
+        }
+
+        var current = Model.PlanOf(Model.EffectiveSlug);
+        var compared = current is null ? string.Empty : $" Today you have {Model.EffectiveName} limits.";
+        return parts.Count > 0 ? $"Includes {string.Join(", ", parts)}.{compared}" : compared.Trim();
+    }
+
+    private static string OperationsMeta(AccountUsage account) =>
+        account.EffectivePlanSlug == "enterprise" ? "Metered from the first operation"
+        : account.RequestBudget is { CapCents: > 0, Stopped: false } ? "Includes your authorized extra operations"
+        : "CDN cache hits are free";
+
+    private static string StorageMeta(AccountUsage account) =>
+        account.StorageBudget is { ExtraGiB: > 0 } storage
+            ? $"Includes {DashboardFormat.Count(storage.ExtraGiB)} GiB of authorized extra storage"
+            : "Files, databases and backups";
+
+    private static string SpendingText(AccountUsage account)
+    {
+        var operations = account.RequestBudget switch
+        {
+            { Stopped: true } => "Extra operations are stopped for this month.",
+            { CapCents: > 0 } budget => $"Extra operations are authorized up to ${(budget.CapCents / 100m).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} this month.",
+            _ => "Extra operations are off. Pro stops at the included operations until you authorize a cap.",
+        };
+        var storage = account.StorageBudget is { ExtraGiB: > 0 } extra
+            ? $"Extra storage is authorized up to {DashboardFormat.Count(extra.ExtraGiB)} GiB."
+            : "Extra storage is off.";
+        return $"{operations} {storage}";
+    }
+}

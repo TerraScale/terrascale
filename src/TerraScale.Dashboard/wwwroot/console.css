@@ -909,6 +909,7 @@
   .ts-files-drop input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
   .ts-object-key { white-space: break-spaces; overflow-wrap: anywhere; }
   .ts-billing-summary { padding-bottom: 20px; border-bottom: 1px solid var(--ts-line); }
+  .ts-billing-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; max-width: 38ch; text-align: right; }
   .ts-usage-grid { gap: 0 32px; }
   .ts-billing-hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
   .ts-billing-facts {
@@ -1145,6 +1146,7 @@
     .ts-db-saved { flex: 1 1 100%; max-width: none; }
     .ts-db-filters-meta { flex-wrap: wrap; margin-left: 0; }
     .ts-db-type-meta { grid-template-columns: minmax(0, 1fr); }
+    .ts-billing-control { justify-content: flex-start; max-width: none; text-align: left; }
   }
 
   .keys-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -1257,6 +1259,9 @@
     #team-personal-notice .ts-callout-body { flex: 1 1 0; }
     #team-personal-notice .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }
     #team-personal-notice .ts-callout-actions .ts-btn { min-height: 44px; }
+    #billing-overview-shared { flex-wrap: wrap; }
+    #billing-overview-shared .ts-callout-body { flex: 1 1 0; }
+    #billing-overview-shared .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }
   }
 
   @media (pointer: coarse) {
