@@ -30,16 +30,12 @@ internal readonly partial struct QueueStore
             broker_state INTEGER NOT NULL DEFAULT 0, dispatch_gen INTEGER NOT NULL DEFAULT 1, broker_seq INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS _ts_jobs_due ON _ts_jobs(queue,dead,due);
-        CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);
-        CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_active ON _ts_jobs(queue,id) WHERE lease IS NOT NULL OR dead=1;
         CREATE INDEX IF NOT EXISTS _ts_jobs_lane ON _ts_jobs(queue,lane,seq) WHERE dead=0 AND lane IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS _ts_jobs_outbox ON _ts_jobs(queue,broker_state,due,seq) WHERE dead=0 AND broker_state=0;
-        CREATE INDEX IF NOT EXISTS _ts_jobs_outbox_all ON _ts_jobs(broker_state,due) WHERE dead=0 AND broker_state=0;
         CREATE TABLE IF NOT EXISTS _ts_job_keys (
             queue TEXT NOT NULL, token TEXT NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(queue,token)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS _ts_job_expiry ON _ts_job_keys(expires);
-        """;
+        """ + BrokerIndexesSql;
 
     private const string Head = """
         (j.lane IS NULL OR NOT EXISTS (
@@ -53,12 +49,14 @@ internal readonly partial struct QueueStore
         ALTER TABLE _ts_jobs ADD COLUMN broker_state INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE _ts_jobs ADD COLUMN dispatch_gen INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE _ts_jobs ADD COLUMN broker_seq INTEGER NOT NULL DEFAULT 0;
+        """ + BrokerIndexesSql;
+    private const string BrokerIndexCheckSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_jobs_lease_due' AND type='index'";
+    private const string BrokerIndexesSql = """
         CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);
+        CREATE INDEX IF NOT EXISTS _ts_jobs_lease_due ON _ts_jobs(queue,broker_state,due) WHERE dead=0 AND lease IS NOT NULL;
         CREATE INDEX IF NOT EXISTS _ts_jobs_outbox ON _ts_jobs(queue,broker_state,due,seq) WHERE dead=0 AND broker_state=0;
         CREATE INDEX IF NOT EXISTS _ts_jobs_outbox_all ON _ts_jobs(broker_state,due) WHERE dead=0 AND broker_state=0;
         """;
-    private const string JobIdIndexCheckSql = "SELECT 1 FROM sqlite_schema WHERE tbl_name='_ts_jobs' AND type='index' AND (name='_ts_jobs_id' OR name LIKE 'sqlite_autoindex__ts_jobs_%')";
-    private const string ReplicaIdIndexSql = "CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);";
     private const string LoadSql = "SELECT version,attempts,visibility,enqueued,acknowledged FROM _ts_queues WHERE name=?1";
     private const string UpsertQueueSql = "INSERT OR REPLACE INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged) VALUES(?1,?2,?3,?4,?5,?6)";
     private const string BumpQueueEnqueuedSql = "INSERT INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged) VALUES(?1,1,5,30,?2,0) ON CONFLICT(name) DO UPDATE SET version=version+1,enqueued=enqueued+excluded.enqueued RETURNING version,attempts,visibility,enqueued,acknowledged";
@@ -155,8 +153,7 @@ internal readonly partial struct QueueStore
         public bool BaseSchemaVerified;
         public WeakReference<SqliteTransaction>? CreatedInTx;
         public bool CreatedInRawTx;
-        public bool HasIdIndex;
-        public WeakReference<SqliteTransaction>? CreatedIdIndexInTx;
+        public bool BrokerColumnsVerified;
         public long NextPruneCheckMs;
     }
 
@@ -308,7 +305,6 @@ internal readonly partial struct QueueStore
         {
             _handleState.Verified = true;
             _handleState.BaseSchemaVerified = true;
-            _handleState.HasIdIndex = true;
             _handleState.CreatedInRawTx = false;
         }
     }
@@ -318,32 +314,29 @@ internal readonly partial struct QueueStore
         _handleState.CreatedInRawTx = false;
     }
 
-    internal void EnsureSchema()
+    internal bool EnsureSchema()
     {
-        if (_handleState.Verified) { return; }
-        if (_transaction is not null && _handleState.CreatedInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return; }
-        if (_transaction is null && _handleState.CreatedInRawTx) { return; }
-        if (CheckSchemaQuery(SchemaCheckSql))
+        if (_handleState.Verified) { return false; }
+        if (_transaction is not null && _handleState.CreatedInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return false; }
+        if (_transaction is null && _handleState.CreatedInRawTx) { return false; }
+        var sql = Schema;
+        if (HasSchemaReadOnly())
         {
-            _handleState.BaseSchemaVerified = true;
-            if (CheckSchemaQuery(BrokerColumnCheckSql))
+            var hasBroker = HasBrokerSchemaReadOnly();
+            if (hasBroker && CheckSchemaQuery(BrokerIndexCheckSql))
             {
                 _handleState.Verified = true;
-                _handleState.HasIdIndex = true;
                 _handleState.CreatedInTx = null;
                 _handleState.CreatedInRawTx = false;
-                return;
+                return false;
             }
-            var migRc = raw.sqlite3_exec(_db, BrokerMigrationSql);
-            if (migRc != raw.SQLITE_OK) { ThrowSqliteError(migRc); }
-            if (_transaction is not null) { _handleState.CreatedInTx = new WeakReference<SqliteTransaction>(_transaction); }
-            else { _handleState.CreatedInRawTx = true; }
-            return;
+            sql = hasBroker ? BrokerIndexesSql : BrokerMigrationSql;
         }
-        var rc = raw.sqlite3_exec(_db, Schema);
+        var rc = raw.sqlite3_exec(_db, sql);
         if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
         if (_transaction is not null) { _handleState.CreatedInTx = new WeakReference<SqliteTransaction>(_transaction); }
         else { _handleState.CreatedInRawTx = true; }
+        return true;
     }
 
     private bool HasSchemaReadOnly()
@@ -356,27 +349,10 @@ internal readonly partial struct QueueStore
 
     private bool HasBrokerSchemaReadOnly()
     {
-        if (_handleState.Verified) { return true; }
-        if (!HasSchemaReadOnly()) { return false; }
-        if (!CheckSchemaQuery(BrokerColumnCheckSql)) { return false; }
-        _handleState.Verified = true;
-        _handleState.HasIdIndex = true;
+        if (_handleState.Verified || _handleState.BrokerColumnsVerified) { return true; }
+        if (!HasSchemaReadOnly() || !CheckSchemaQuery(BrokerColumnCheckSql)) { return false; }
+        _handleState.BrokerColumnsVerified = true;
         return true;
-    }
-
-    private void EnsureReplicaIdIndex()
-    {
-        if (_handleState.HasIdIndex) { return; }
-        if (_transaction is not null && _handleState.CreatedIdIndexInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return; }
-        if (CheckSchemaQuery(JobIdIndexCheckSql))
-        {
-            _handleState.HasIdIndex = true;
-            _handleState.CreatedIdIndexInTx = null;
-            return;
-        }
-        var rc = raw.sqlite3_exec(_db, ReplicaIdIndexSql);
-        if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
-        if (_transaction is not null) { _handleState.CreatedIdIndexInTx = new WeakReference<SqliteTransaction>(_transaction); }
     }
 
     private bool CheckSchemaQuery(string sql)

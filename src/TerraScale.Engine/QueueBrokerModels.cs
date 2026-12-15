@@ -1,6 +1,6 @@
 namespace TerraScale.Engine;
 
-public sealed record QueueOutboxItem(string Id, long DispatchGen, long CreatedMs);
+public readonly record struct QueueOutboxItem(string Id, long DispatchGen, long JobSequence);
 
 public sealed record QueueOutboxBatch(
     bool QueueExists,
@@ -8,11 +8,11 @@ public sealed record QueueOutboxBatch(
     int MaxAttempts,
     int VisibilitySeconds,
     DateTimeOffset? NextDueAt,
-    bool HasReadyBrokerRows);
+    bool HasReadyJobs);
 
 public readonly union QueueOutboxOutcome(QueueOutboxBatch, QueueFailure, StorageFailure);
 
-public sealed record QueueOutboxAck(string Id, long DispatchGen, ulong BrokerSeq);
+public readonly record struct QueueOutboxAck(string Id, long DispatchGen, ulong BrokerSeq, long JobSequence);
 
 public sealed record QueueBrokerAcked(int Updated);
 

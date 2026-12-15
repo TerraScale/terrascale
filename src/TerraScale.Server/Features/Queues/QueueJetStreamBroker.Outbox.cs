@@ -126,7 +126,7 @@ public sealed partial class QueueJetStreamBroker
                 case QueueOutboxBatch batch:
                     channel.QueueExists = batch.QueueExists;
                     channel.LastVisibilitySeconds = batch.VisibilitySeconds;
-                    channel.LastHasReadyBrokerRows = batch.HasReadyBrokerRows;
+                    channel.LastHasReadyBrokerRows = batch.HasReadyJobs;
 
                     var nextDueMs = batch.NextDueAt?.ToUnixTimeMilliseconds() ?? 0L;
                     Volatile.Write(ref channel.NextScheduledDueMs, nextDueMs);
@@ -306,7 +306,7 @@ public sealed partial class QueueJetStreamBroker
         {
             throw new IOException("JetStream did not confirm the queue stream and sequence.");
         }
-        return new QueueOutboxAck(item.Id, item.DispatchGen, ack.Seq);
+        return new QueueOutboxAck(item.Id, item.DispatchGen, ack.Seq, item.JobSequence);
     }
 
     private async Task<QueueOutboxAck?> PublishSingleOutboxItemAsync(

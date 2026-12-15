@@ -58,7 +58,6 @@ internal readonly partial struct QueueStore
             return;
         }
 
-        EnsureReplicaIdIndex();
         ApplyMixedChanges(queueUtf8, delta.Timestamp, changes, hasAnyToken);
     }
 

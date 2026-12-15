@@ -18,7 +18,7 @@ internal readonly partial struct QueueStore
         """;
 
     private const string OutboxReadySelectSql = $"""
-        SELECT j.seq,j.id,j.created,j.dispatch_gen FROM _ts_jobs j
+        SELECT j.seq,j.id,j.dispatch_gen FROM _ts_jobs j
         WHERE j.queue=?1 AND j.dead=0 AND j.broker_state=0 AND j.due<=?2
           AND (j.lease IS NULL OR j.attempt<?3)
           AND {Head}
@@ -31,7 +31,7 @@ internal readonly partial struct QueueStore
 
     private const string MarkHandedOffSql = """
         UPDATE _ts_jobs SET broker_state=1,broker_seq=?4
-        WHERE queue=?1 AND id=?2 AND dispatch_gen=?3 AND dead=0 AND broker_state=0
+        WHERE seq=?5 AND queue=?1 AND id=?2 AND dispatch_gen=?3 AND dead=0 AND broker_state=0
         """;
 
     private const string ClaimLookupSql = """
@@ -99,7 +99,7 @@ internal readonly partial struct QueueStore
         if (limit is < 1 or > SendQueueCommand.MaxCommitMessages) { return Invalid("Invalid outbox batch limit."); }
         if (!HasSchemaReadOnly()) { return new QueueOutboxBatch(false, [], 5, 30, null, false); }
 
-        EnsureSchema();
+        mutated = EnsureSchema();
         Span<byte> queueBuf = stackalloc byte[96];
         var queueUtf8 = EncodeAscii(queue, queueBuf);
         var meta = LoadMeta(queueUtf8);
@@ -129,8 +129,8 @@ internal readonly partial struct QueueStore
                 if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc); }
                 items.Add(new QueueOutboxItem(
                     ColString(stmt, pStmt, 1),
-                    ColInt64(stmt, pStmt, 3),
-                    ColInt64(stmt, pStmt, 2)));
+                    ColInt64(stmt, pStmt, 2),
+                    ColInt64(stmt, pStmt, 0)));
             }
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -139,8 +139,8 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
 
         var nextDueAt = ReadNextDue(queueUtf8, futureOnly: true);
-        var hasReadyBroker = HasReadyBrokerRow(queueUtf8);
-        return new QueueOutboxBatch(true, items, meta.Attempts, meta.Visibility, nextDueAt, hasReadyBroker);
+        var hasReadyJobs = items.Count > 0 || HasReadyBrokerRow(queueUtf8);
+        return new QueueOutboxBatch(true, items, meta.Attempts, meta.Visibility, nextDueAt, hasReadyJobs);
     }
 
     internal QueueBrokerAckOutcome MarkOutboxHandedOff(string queue, IReadOnlyList<QueueOutboxAck> acks, out bool mutated)
@@ -171,6 +171,7 @@ internal readonly partial struct QueueStore
                 else { BindText(stmt, pStmt, 2, ack.Id); }
                 BindInt64(stmt, pStmt, 3, ack.DispatchGen);
                 BindInt64(stmt, pStmt, 4, unchecked((long)ack.BrokerSeq));
+                BindInt64(stmt, pStmt, 5, ack.JobSequence);
                 StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
                 updated += raw.sqlite3_changes(_db);
             }
