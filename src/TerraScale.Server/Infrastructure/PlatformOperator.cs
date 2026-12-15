@@ -52,6 +52,11 @@ internal static class PlatformOperator
             return await RefuseAsync("Expected a configured node with an existing system database.");
         }
 
+        if (command is ["dashboard-prepare" or "dashboard-check"] or ["dashboard-retire", _])
+        {
+            return await Features.DashboardPreferences.DashboardMigrationWorker.RequestAsync(data, command);
+        }
+
         var readOnly = command is ["inspect"] or ["layout"] or ["personal"];
         if (!readOnly && (command.Length != 3 || !ValidRun(command[1]) || !Directory.Exists(root)))
         {

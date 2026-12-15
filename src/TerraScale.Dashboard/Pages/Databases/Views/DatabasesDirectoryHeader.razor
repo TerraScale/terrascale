@@ -41,8 +41,8 @@
 
     private string Subtitle => (Model.IsPlatform, Model.View) switch
     {
-        (true, DatabasesViews.Tenants) => "Open a person’s database to see their pins, recent databases and saved filters.",
-        (true, _) => "Auth, Dashboard and System store accounts, console views and project settings.",
+        (true, DatabasesViews.Tenants) => "People have private preferences. Projects have shared views and a default view.",
+        (true, _) => "Auth stores identities. System stores project settings. Open People & projects for preferences and shared views.",
         (false, DatabasesViews.Tenants) => $"Databases that belong to {TypeList}, separated by environment and service.",
         (false, DatabasesViews.Schemas) => "Versioned collection schemas you can pin when creating databases and roll out across many at once.",
         _ => "Requests and errors over the last 24 hours, storage, status and placement for this project's standard databases.",

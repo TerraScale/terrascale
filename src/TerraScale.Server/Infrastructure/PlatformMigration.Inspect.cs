@@ -140,7 +140,7 @@ public sealed partial class PlatformMigrator
             return (InspectLayout.Split, Fail("store_layout", $"split ({source}) is recorded but {PlatformMigrationLayout.AuthDb} is missing; stores present: {stores}"));
         }
 
-        var dashboardNote = has.Contains(PlatformMigrationLayout.DashboardDb) ? string.Empty : $"; {PlatformMigrationLayout.DashboardDb} is not created yet";
+        var dashboardNote = has.Contains(PlatformMigrationLayout.DashboardDb) ? string.Empty : $"; {PlatformMigrationLayout.DashboardDb} is retired";
         return (InspectLayout.Split, Pass("store_layout", $"split ({source}); stores present: {stores}{dashboardNote}"));
     }
 
@@ -321,7 +321,7 @@ public sealed partial class PlatformMigrator
                 (-1, _, _) => Fail(checkName, detail),
                 (_, > 0, _) => Fail(checkName, $"{detail}; another record uses the reserved name"),
                 (1, _, true) => Fail(checkName, $"{detail}; the legacy layout serves no such database"),
-                (0, _, false) when !string.Equals(label, "system", StringComparison.Ordinal) => Pass(checkName, $"{detail}; created at the next split boot"),
+                (0, _, false) when string.Equals(label, "auth", StringComparison.Ordinal) => Pass(checkName, $"{detail}; created at the next split boot"),
                 _ => Pass(checkName, detail),
             });
         }

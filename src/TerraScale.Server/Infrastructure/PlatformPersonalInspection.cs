@@ -107,6 +107,8 @@ public sealed partial class PlatformMigrator
         const string check = "platform_directory";
         var shared = 0;
         var extra = 0;
+        var projects = 0;
+        var expectedHandles = InspectHandles.Length - (Live.DatabaseExists(SystemStore.DashboardDb) ? 0 : 1);
         var personal = 0;
         string? cursor = null;
         do
@@ -134,6 +136,10 @@ public sealed partial class PlatformMigrator
                 {
                     shared++;
                 }
+                else if (ReadString(row, "tenant_name") == "views" && ReadString(row, "tenant_service") == "dashboard")
+                {
+                    projects++;
+                }
                 else
                 {
                     extra++;
@@ -142,8 +148,8 @@ public sealed partial class PlatformMigrator
             cursor = page.NextCursor;
         }
         while (cursor is not null);
-        var detail = $"{Count(personal)} personal, {Count(shared)} shared, {Count(extra)} other, {Count(expected.Count)} missing";
-        return personal > 0 && expected.Count == 0 && shared == InspectHandles.Length ? Pass(check, detail) : Fail(check, detail);
+        var detail = $"{Count(personal)} personal, {Count(shared)} shared, {Count(projects)} project dashboards, {Count(extra)} other, {Count(expected.Count)} missing";
+        return personal > 0 && expected.Count == 0 && shared == expectedHandles ? Pass(check, detail) : Fail(check, detail);
     }
 
     private async ValueTask<MigrationCheck> ProbePersonalAsync(TieredStorageStore residency, string check, string key, CancellationToken ct)

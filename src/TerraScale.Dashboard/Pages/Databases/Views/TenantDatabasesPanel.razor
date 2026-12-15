@@ -36,7 +36,7 @@
         </div>
         <KeyValueMetaRow AriaLabel="Tenant details" Id="databases-tenant-meta">
             <div class="ts-kv-item">
-                <dt class="stat-label">@(Model.IsPlatform ? "User ID" : "External ID")</dt>
+                <dt class="stat-label">@(Model.IsPlatform ? Group.Tenant.Type == "project" ? "Project ID" : "User ID" : "External ID")</dt>
                 <dd class="mono">@Group.Tenant.ExternalId</dd>
             </div>
             <div class="ts-kv-item">

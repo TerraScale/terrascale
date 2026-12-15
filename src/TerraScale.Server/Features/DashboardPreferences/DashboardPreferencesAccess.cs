@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.DashboardPreferences;
 
-public sealed class DashboardPreferencesAccess(RequestAuth auth, ProjectTeamStore team, ServerConfig config)
+public sealed class DashboardPreferencesAccess(RequestAuth auth, ProjectTeamStore team, ServerConfig config, DashboardPreferencesStore store)
 {
     public async ValueTask<DashboardAccessOutcome> AuthorizeMemberAsync(HttpContext context, CancellationToken cancellationToken)
     {
@@ -29,6 +29,12 @@ public sealed class DashboardPreferencesAccess(RequestAuth auth, ProjectTeamStor
         if (!config.PlatformSplit)
         {
             return Unavailable();
+        }
+
+        if (store.Legacy)
+        {
+            context.Response.Headers.RetryAfter = "30";
+            return new AccessDenied(503, new ApiError("dashboard_migrating", "Saved views are being migrated. Retry shortly."));
         }
 
         var granted = await auth.AuthorizeUserRoleAsync(context, DashboardPreferencesHttp.Route(context, "projectId"), cancellationToken);

@@ -5,7 +5,7 @@
             <div class="ts-dir-match-head">
                 <h3 class="ts-dir-match-title" id="databases-match-tenants">
                     @UiIcons.Svg(Model.IsPlatform ? "UserRound" : "Users", 14)
-                    <span>@(Model.IsPlatform ? "People" : "Tenants")</span>
+                    <span>@(Model.IsPlatform ? "People and projects" : "Tenants")</span>
                     <span class="ts-tab-count">@Bounded(tenants.Tenants.Count, tenants.More)</span>
                 </h3>
                 @if (tenants.More)
@@ -49,7 +49,7 @@
             <div class="ts-dir-match-head">
                 <h3 class="ts-dir-match-title" id="databases-match-dbs">
                     @UiIcons.Svg("Database", 14)
-                    <span>@(Model.IsPlatform ? "Personal databases" : "Tenant databases")</span>
+                    <span>@(Model.IsPlatform ? "Preferences and shared views" : "Tenant databases")</span>
                     <span class="ts-tab-count">@Bounded(databases.Rows.Count, databases.NextCursor is not null)</span>
                 </h3>
                 @if (databases.NextCursor is not null)
@@ -83,7 +83,7 @@
             }
             else if (databases.Error is null)
             {
-                <p class="ts-dir-match-empty muted">@($"No {(Model.IsPlatform ? "personal" : "tenant")} database name starts with “{Model.Query.Search}”.")</p>
+                <p class="ts-dir-match-empty muted">@($"No {(Model.IsPlatform ? "console" : "tenant")} database name starts with “{Model.Query.Search}”.")</p>
             }
         </section>
     }

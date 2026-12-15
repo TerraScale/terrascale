@@ -12,9 +12,9 @@ public sealed partial record DatabasesModel
 
     public string StandardLabel => IsPlatform ? "Shared" : "Databases";
 
-    public string TenantsLabel => IsPlatform ? "Personal" : "Tenants";
+    public string TenantsLabel => IsPlatform ? "People & projects" : "Tenants";
 
-    public string TenantNoun => IsPlatform ? "person" : "tenant";
+    public string TenantNoun => IsPlatform ? "person or project" : "tenant";
 
     public IReadOnlyList<DirectoryTab> Tabs
     {
@@ -27,7 +27,7 @@ public sealed partial record DatabasesModel
             if (ShowTenants)
             {
                 tabs.Add(IsPlatform
-                    ? new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "UserRound", Capacity.Personal, PersonalTitle)
+                    ? new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", Capacity.TenantDatabases, PersonalTitle)
                     : new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", Capacity.TenantDatabases, Capacity.TenantDatabases is { } tenant ? Plural(tenant, "tenant database") : null));
             }
 
@@ -42,6 +42,8 @@ public sealed partial record DatabasesModel
 
     public string? PersonalTitle => (Capacity.People, Capacity.Personal) switch
     {
+        ({ } people, { } personal) when Capacity.TenantDatabases is { } total && total > personal =>
+            $"{Plural(personal, "personal database")} · {Plural(total - personal, "project database")}",
         ({ } people, { } personal) => $"{Plural(people, "person", "people")} · {Plural(personal, "personal database")}",
         ({ } people, null) => Plural(people, "person", "people"),
         _ => null,

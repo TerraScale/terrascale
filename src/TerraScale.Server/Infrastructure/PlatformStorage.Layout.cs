@@ -230,19 +230,16 @@ public static partial class PlatformStorage
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        foreach (var databaseKey in (string[])[AuthDbKey, DashboardDbKey])
+        var created = await engine.CreateEmptyDatabaseAsync(AuthDbKey, cancellationToken);
+        var creationFailure = created switch
         {
-            var created = await engine.CreateEmptyDatabaseAsync(databaseKey, cancellationToken);
-            var failure = created switch
-            {
-                DbCreatedEmpty => (SystemStorageError?)null,
-                DbAlreadyLocal => null,
-                StorageFailure s => new SystemStorageError(s.Detail),
-            };
-            if (failure is { } failed)
-            {
-                return failed;
-            }
+            DbCreatedEmpty => (SystemStorageError?)null,
+            DbAlreadyLocal => null,
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+        if (creationFailure is { } failed)
+        {
+            return failed;
         }
 
         foreach (var databaseKey in (string[])[AuthDbKey, SystemDb])

@@ -113,18 +113,6 @@ public sealed partial class PlatformMigrator
             return new MigrationFailed("cutover", $"{installFailure}; the system database is unchanged, run rollback to clean up.");
         }
 
-        var created = await Live.CreateEmptyDatabaseAsync(PlatformMigrationLayout.DashboardDb, cancellationToken);
-        var dashboardFailure = created switch
-        {
-            DbCreatedEmpty => null,
-            DbAlreadyLocal => null,
-            StorageFailure failure => failure.Detail,
-        };
-        if (dashboardFailure is not null)
-        {
-            return new MigrationFailed("cutover", dashboardFailure);
-        }
-
         var restored = await RestoreSnapshotAsync(Live, PlatformMigrationLayout.SystemDb, exports[2], currentEpoch + 1, cancellationToken);
         var (restoreEpoch, restoreFailure) = Split(restored);
         if (restoreFailure is not null)

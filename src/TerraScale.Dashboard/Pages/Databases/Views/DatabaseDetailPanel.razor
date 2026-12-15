@@ -69,7 +69,7 @@
     <div id="db-overview" role="tabpanel" aria-labelledby="tab-db-overview" tabindex="0" data-show="$_dbTab === 'overview'">
         @if (IsPreferences)
         {
-            <p class="ts-hint">Console preferences for <strong>@Opened.Tenant?.DisplayName</strong> include pinned databases, recent selections and personal filters. Shared views live in the dashboard database.</p>
+            <p class="ts-hint">Console preferences for <strong>@Opened.Tenant?.DisplayName</strong> include pinned databases, recent selections and personal filters. Each project stores shared views in its own database.</p>
         }
         <DatabaseOverviewPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" />
     </div>

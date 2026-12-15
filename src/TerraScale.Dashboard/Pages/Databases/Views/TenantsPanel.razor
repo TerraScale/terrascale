@@ -9,7 +9,7 @@
 else if (Model.IsPlatform && !Model.Tenancy.Enabled)
 {
     <EmptyState Title="Personal databases are off" Icon="UserRound" Id="databases-tenants-platform"
-                Message="Each console user gets a personal database for preferences once separate Auth and Dashboard storage is enabled." />
+                Message="Each console user gets a personal database for preferences when personal databases are enabled." />
 }
 else if (!Model.Tenancy.Enabled)
 {
@@ -33,7 +33,7 @@ else
             <div class="ts-dir-section-title">
                 <h3 class="sr-only" id="databases-tenants-title">@Title</h3>
                 <nav class="ts-segmented" aria-label="@($"Browse {Model.TenantsLabel.ToLowerInvariant()}")">
-                    @Scope(false, Model.IsPlatform ? "People" : "Tenants")
+                    @Scope(false, Model.IsPlatform ? "People and projects" : "Tenants")
                     @Scope(true, "All databases")
                 </nav>
             </div>
@@ -48,7 +48,7 @@ else
         }
         else
         {
-            @if (!Model.IsPlatform && Model.Tenancy.Types.Count > 1)
+            @if (Model.Tenancy.Types.Count > 1)
             {
                 <nav class="ts-dir-types" aria-label="Filter by tenant type">
                     @TypeChip(string.Empty, "All types")
@@ -90,13 +90,13 @@ else
     [Parameter, EditorRequired]
     public TenantListing Listing { get; set; }
 
-    private string Title => Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : Model.IsPlatform ? "People" : "Tenants";
+    private string Title => Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : Model.IsPlatform ? "People and projects" : "Tenants";
 
-    private string Noun => (Model.IsPlatform ? "People" : Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : "Tenants").ToLowerInvariant();
+    private string Noun => (Model.IsPlatform ? "People and projects" : Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : "Tenants").ToLowerInvariant();
 
-    private string SearchHint => Model.IsPlatform ? "Name, email or user ID…" : "Search by name, external ID or tenant ID…";
+    private string SearchHint => Model.IsPlatform ? "Name, email, user ID or project ID…" : "Search by name, external ID or tenant ID…";
 
-    private string EmptyTitle => Model.Query.Narrowed ? $"No matching {Noun}" : Model.IsPlatform ? "No people yet" : "No tenants yet";
+    private string EmptyTitle => Model.Query.Narrowed ? $"No matching {Noun}" : Model.IsPlatform ? "No people or projects yet" : "No tenants yet";
 
     private string EmptyMessage => (Model.Query.Search.Length > 0, Model.Query.Type.Length > 0) switch
     {

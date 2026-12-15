@@ -11,7 +11,7 @@ public static class PlatformReplication
     public const string LayoutMismatchCode = "platform_layout_mismatch";
 
     private static readonly string[] LegacyStores = [PlatformStorage.SystemDb];
-    private static readonly string[] SplitStores = [PlatformStorage.SystemDb, PlatformStorage.AuthDbKey, PlatformStorage.DashboardDbKey];
+    private static readonly string[] SplitStores = [PlatformStorage.SystemDb, PlatformStorage.AuthDbKey];
 
     public static string LocalLayout =>
         !PlatformStorage.IsResolved ? UnresolvedLayout : PlatformStorage.IsSplit ? SplitLayout : LegacyLayout;
@@ -22,8 +22,7 @@ public static class PlatformReplication
         databaseKey is { Length: > 0 } key && PlatformStorage.IsPlatformEngineKey(key);
 
     public static bool IsSplitOnlyStore(string databaseKey) =>
-        string.Equals(databaseKey, PlatformStorage.AuthDbKey, StringComparison.Ordinal)
-        || string.Equals(databaseKey, PlatformStorage.DashboardDbKey, StringComparison.Ordinal);
+        string.Equals(databaseKey, PlatformStorage.AuthDbKey, StringComparison.Ordinal);
 
     public static bool IsReplicatedStore(string databaseKey) =>
         string.Equals(databaseKey, PlatformStorage.SystemDb, StringComparison.Ordinal)
@@ -41,10 +40,10 @@ public static class PlatformReplication
     }
 
     public static bool AdmitsRequester(HttpContext context, string databaseKey) =>
-        !IsStore(databaseKey) || Matches(RequesterLayout(context));
+        !IsStore(databaseKey) || IsReplicatedStore(databaseKey) && Matches(RequesterLayout(context));
 
     public static bool AdmitsLayout(string? requesterLayout, string databaseKey) =>
-        !IsStore(databaseKey) || Matches(requesterLayout);
+        !IsStore(databaseKey) || IsReplicatedStore(databaseKey) && Matches(requesterLayout);
 
     public static string MismatchMessage(string databaseKey, string? remoteLayout) =>
         $"Platform store '{databaseKey}' is not exchanged with a node whose platform layout is '{Normalize(remoteLayout)}'; this node uses '{LocalLayout}'.";

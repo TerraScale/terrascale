@@ -713,7 +713,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     return res.text;
   };
 
-  await step("split platform: the verified owner sees auth, dashboard and system and new sessions work on either node", async () => {
+  await step("split platform: the verified owner sees auth and system and new sessions work on either node", async () => {
     const email = PLATFORM_OWNER_EMAIL;
     const seen = new Set(fs.readdirSync(sharedEnv.TS_SMTP_CAPTURE_DIR));
     expectStatus(await h2.post("/auth/login/code", { email }), 202, "request owner code on fra-1");
@@ -730,24 +730,31 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       const platform = obj(projects.find((p) => p["isPlatform"] === true), `platform project on ${name}`);
       equal([platform["id"], platform["name"], platform["ownerId"]], [platformId, "terrascale", ownerId], `one verified owner of terrascale on ${name}`);
       const directory = expectJson(await http.get(`/projects/${platformId}/database-directory`, opts), 200, `platform directory on ${name}`);
-      equal(names(directory, "directory", (item) => obj(item["database"], "database")["name"]), ["auth", "dashboard", "system"], `split databases on ${name}`);
+      equal(names(directory, "directory", (item) => obj(item["database"], "database")["name"]), ["auth", "system"], `split databases on ${name}`);
     }
     const ownerScope = `/projects/${platformId}`;
     const totals = expectJson(await h2.get(`${ownerScope}/dashboard/database-capacity`, { token: ownerToken }), 200, "platform capacity");
-    equal(totals["standard"], 3, "owner sees all shared databases");
-    ok(Number(totals["personal"]) > 0 && totals["used"] === 3 + Number(totals["personal"]), "unlimited capacity includes personal reservations");
+    equal(totals["standard"], 2, "owner sees all shared databases");
+    ok(Number(totals["personal"]) > 0 && totals["used"] === 2 + Number(totals["tenant"]), "unlimited capacity includes personal reservations");
     const found = expectJson(await h2.get(`${ownerScope}/tenants?search=${encodeURIComponent(ownerId)}`, { token: ownerToken }), 200, "owner account lookup");
     equal(arr(found["items"], "owner results").length, 1, "find personal database by user id");
     const personal = expectJson(await h2.get(`${ownerScope}/apps/console/users/${ownerId}/database?name=preferences&service=dashboard`, { token: ownerToken }), 200, "resolve console preferences");
     equal(obj(personal["tenant"], "preferences binding")["name"], "preferences", "personal database for the signed-in owner");
     const collections = async (db: string): Promise<string[]> =>
       names(expectJson(await h2.get(`/projects/${platformId}/databases/${db}/collections`, { token: ownerToken }), 200, `${db} collections`), db, (item) => item["name"]);
-    const [auth, system, dashboard] = await Promise.all(["auth", "system", "dashboard"].map(collections));
-    ok(auth?.includes("users") === true && system?.includes("users") === false && system.includes("projects") && dashboard?.includes("directory_views") === true, "users live in auth, projects in system and saved views in dashboard");
+    const [auth, system] = await Promise.all(["auth", "system"].map(collections));
+    expectStatus(await h2.get(`${ownerScope}/databases/dashboard/collections`, { token: ownerToken }), 404, "legacy Dashboard is absent");
+    ok(auth?.includes("users") === true && system?.includes("users") === false && system.includes("projects"), "users live in auth and projects in system");
     const html = await tab(h2, ownerToken, `projectId=${platformId}`, "owner databases tab on fra-1");
-    for (const db of ["auth", "dashboard", "system"]) {
+    for (const db of ["auth", "system"]) {
       ok(html.includes(`data-database="${db}"`), `fra-1 console lists ${db}`);
     }
+    const saved = expectJson(await h2.post(`${ownerScope}/dashboard/views`, { name: "Platform only", filter: { search: "auth" } }, { token: ownerToken }), 201, "save project view");
+    await eventually("views live in a project tenant", 10_000, async () => {
+      const tenants = expectJson(await h2.get(`${ownerScope}/tenants?type=project`, { token: ownerToken }), 200, "project tenants");
+      ok(names(tenants, "tenants", item => item["externalId"]).includes(platformId), "project Dashboard tenant");
+      ok(names(expectJson(await h1.get(`${ownerScope}/dashboard/views`, { token: ownerToken }), 200, "project views"), "views", item => item["id"]).includes(str(saved["id"], "saved view id")), "same view on gru-1");
+    }, 100);
     const fresh = remember(await h2.post("/auth/register", { email: `split-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Split" }));
     const freshToken = str(expectJson(fresh, 201, "register on fra-1")["token"], "fresh token");
     expectJson(await h1.get("/projects", { token: freshToken, headers: { [bookmarkHeader]: bookmark } }), 200, "fra-1 session on gru-1 with bookmark");
