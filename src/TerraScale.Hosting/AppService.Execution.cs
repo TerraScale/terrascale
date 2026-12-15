@@ -18,23 +18,40 @@ public sealed partial class AppService
             return InvalidName;
         }
 
+        var started = logs.Start();
         using var lease = request.Method == "POST" ? await gates.AcquireAsync(key.Id, ct) : null;
         return await catalog.GetAsync(key, ct) switch
         {
-            AppRecord record when expectedVersion is not null && expectedVersion != record.Version => HostingError.Conflict(),
-            AppRecord record => await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, ct) switch
+            AppRecord record => Logged(key, request, record.Version, started, await RunReleaseAsync(key, record, request, expectedVersion, ct)),
+            HostingError error => error,
+        };
+    }
+
+    private AppExecutionResult Logged(AppKey key, AppRequest request, string version, long started, AppExecutionResult result)
+    {
+        logs.Record(key, request, version, started, result);
+        return result;
+    }
+
+    private async ValueTask<AppExecutionResult> RunReleaseAsync(
+        AppKey key, AppRecord record, AppRequest request, string? expectedVersion, CancellationToken ct)
+    {
+        if (expectedVersion is not null && expectedVersion != record.Version)
+        {
+            return HostingError.Conflict();
+        }
+
+        return await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, ct) switch
+        {
+            ApplicationOutput output when request.Payment is not null
+                && output.Reply is not { Status: 200, Format: "text", Body: "accepted" } =>
+                new HostingError(409, "payment_pending", "The application must confirm this receipt."),
+            ApplicationOutput { Reply.Body: null } when request.IsAdmin =>
+                HostingError.Invalid("An invoked function must return text or JSON."),
+            ApplicationOutput output => AppValidation.Validate(output.Reply, request.Method) switch
             {
-                ApplicationOutput output when request.Payment is not null
-                    && output.Reply is not { Status: 200, Format: "text", Body: "accepted" } =>
-                    new HostingError(409, "payment_pending", "The application must confirm this receipt."),
-                ApplicationOutput { Reply.Body: null } when request.IsAdmin =>
-                    HostingError.Invalid("An invoked function must return text or JSON."),
-                ApplicationOutput output => AppValidation.Validate(output.Reply, request.Method) switch
-                {
-                    HostingSuccess => await CommitAsync(record, output, ct),
-                    HostingError => HostingError.Failed(),
-                },
-                HostingError error => error,
+                HostingSuccess => await CommitAsync(record, output, ct),
+                HostingError => HostingError.Failed(),
             },
             HostingError error => error,
         };

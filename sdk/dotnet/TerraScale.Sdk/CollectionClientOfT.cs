@@ -134,6 +134,17 @@ public sealed partial class CollectionClient<T>
             cancellationToken);
     }
 
+    public Task<VectorSearchOutcome> VectorSearchAsync(VectorSearchRequest request, CancellationToken cancellationToken = default) =>
+        Untyped.VectorSearchAsync(request, cancellationToken);
+
+    public Task<VectorSearchOutcome> VectorSearchAsync(
+        string field,
+        IReadOnlyList<float> vector,
+        FilterNode? where = null,
+        int limit = VectorSearchRequest.DefaultLimit,
+        CancellationToken cancellationToken = default) =>
+        Untyped.VectorSearchAsync(field, vector, where, limit, cancellationToken);
+
     public AggregateBuilder Aggregate() => Untyped.Aggregate();
 
     public Task<AggregateDocumentsOutcome> AggregateAsync(AggregateRequest request, CancellationToken cancellationToken = default) =>

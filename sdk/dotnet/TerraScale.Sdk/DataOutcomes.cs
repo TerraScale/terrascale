@@ -80,6 +80,11 @@ public readonly union AggregateDocumentsOutcome(AggregateResponse, ApiFailure) :
     static AggregateDocumentsOutcome ISdkOutcome<AggregateDocumentsOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union VectorSearchOutcome(VectorSearchResponse, ApiFailure) : ISdkOutcome<VectorSearchOutcome>
+{
+    static VectorSearchOutcome ISdkOutcome<VectorSearchOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union CommitTransactionOutcome(TransactionResponse, ApiFailure) : ISdkOutcome<CommitTransactionOutcome>
 {
     static CommitTransactionOutcome ISdkOutcome<CommitTransactionOutcome>.FromFailure(ApiFailure failure) => failure;

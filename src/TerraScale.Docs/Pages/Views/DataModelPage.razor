@@ -90,6 +90,14 @@
 <CodeSnippet Title="Preview a background rollout" Language="json" Code="@RolloutSelector" Id="data-model-rollout-selector" />
 <p>Read progress with <code>GET /projects/{projectId}/schema-rollout-jobs</code>. After reviewing the results, submit the same selector with <code>preview</code> set to <code>false</code>. Post to the job’s <code>/{id}/pause</code> or <code>/{id}/resume</code> route to control it, or <code>/{id}/retry</code> to revisit failures. Resolve blocked schema changes before publishing a corrected version.</p>
 
+<DocsHeadingAnchor Level="3" Id="schema-branches" Text="Try a schema change in a branch" />
+<p>A branch is a new ordinary database in the same project with the source’s collections, modes, fields, indexes, relationships and regions. It starts empty: documents, files, users and sessions are never copied. Changes you make in the branch never reach the source. Use a project key with the <code>admin</code> scope to create one. Each branch counts toward the project’s database limit.</p>
+<CodeSnippet Title="Create a branch and compare it" Language="Shell" Code="@DataModelSnippets.Branch" Id="data-model-branch" />
+<p><code>ts branch create</code> checks both names and reads the source schema before writing. It stops without changes when the branch name already exists, the source cannot be read or two collections reference each other through ref fields. After creating the branch, it compares the result with the source. If a step fails, the command lists the completed steps and keeps the branch so you can inspect it. Delete it under <strong>Databases</strong> when you no longer need it, then retry.</p>
+<p><code>ts branch diff</code> only reads the two schemas. <code>+</code> marks a collection, field, index or relationship that exists only in the branch, <code>-</code> one that exists only in the source and <code>~</code> a changed definition. Documents are not compared. Add <code>--json</code> for scripts.</p>
+<CodeSnippet Title="Diff after adding a field and an index in the branch" Language="Text" Code="@DataModelSnippets.BranchDiff" Id="data-model-branch-diff" />
+<p>When the change looks right, capture it with <code>ts schema generate --from tasks_preview --version 2</code>, publish it and roll it out to the source.</p>
+
 <p>Collection routes accept two prefixes depending on your credential.</p>
 <CodeSnippet Title="Collection route prefixes" Language="Text" Code="@DataModelSnippets.S02" Id="data-model-code-02" />
 

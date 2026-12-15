@@ -154,6 +154,28 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         return try await runQuery(request, options: options?.request)
     }
 
+    public func vectorSearch(
+        field: String,
+        vector: [Double],
+        options: VectorSearchOptions? = nil
+    ) async throws -> VectorSearchResponse {
+        let body = try encodeJSON(
+            try VectorSearchRequest(field: field, vector: vector, options: options),
+            label: "Vector search request"
+        )
+        return try await transport.sendJSON(
+            method: "POST",
+            path: try buildScopedPath(
+                projectId: projectId,
+                segments: ["databases", database, "collections", name, "vector-search"]
+            ),
+            bodyData: body,
+            idempotent: true,
+            options: options?.request,
+            as: VectorSearchResponse.self
+        )
+    }
+
     public func query() -> QueryBuilder<T> {
         let handle = self
         return QueryBuilder<T>(

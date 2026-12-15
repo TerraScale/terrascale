@@ -59,7 +59,7 @@ const MUT_BULK_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collecti
 const MUT_COL_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections(?:\/([^/?]+)(?:\/.*)?)?$/;
 const MUT_DB_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)(?:\/.*)?$/;
 const MUT_PROJECT_PATH = /^\/projects\/([^/?]+)$/;
-const READ_ONLY_POST_PATH = /^(?:\/projects\/[^/?]+)?\/databases\/[^/?]+\/collections\/[^/?]+\/(?:query|search|aggregate)$/;
+const READ_ONLY_POST_PATH = /^(?:\/projects\/[^/?]+)?\/databases\/[^/?]+\/collections\/[^/?]+\/(?:query|search|vector-search|aggregate)$/;
 const AUTH_REVOKE_PATH = /^(?:\/auth\/(?:logout|sessions(?:\/.*)?|password)|\/oauth\/revoke|(?:\/projects\/[^/?]+)?\/api-keys\/[^/?]+)$/;
 
 export function createMemoryReadCacheStorage(maxEntries = DEFAULT_READ_CACHE_MAX_ENTRIES): ReadCacheStorage {

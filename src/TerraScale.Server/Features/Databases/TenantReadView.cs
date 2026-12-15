@@ -45,6 +45,8 @@ public sealed record TemplateDatabaseRead(string Template, int Version, IReadOnl
     public CountDocumentsOutcome Count(string collection, QueryRequest query) => _reads.Count(collection, query.Where);
 
     public AggregateDocumentsOutcome Aggregate(string collection, AggregateRequest request) => _reads.Aggregate(collection, request);
+
+    public VectorSearchOutcome VectorSearch(string collection, VectorSearchRequest request) => _reads.VectorSearch(collection, request);
 }
 
 public readonly union TenantReadOutcome(LiveDatabaseRead, TemplateDatabaseRead, ApiServiceUnavailable);

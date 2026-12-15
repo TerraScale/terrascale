@@ -2,6 +2,8 @@
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#run-locally">Run locally</a>
     <a href="#deploy">Deploy</a>
+    <a href="/docs/operations#app-execution-logs">Review app runs</a>
+    <a href="#scheduled-jobs">Schedule a job</a>
     <a href="#rollback">Roll back</a>
 </nav>
 <p>Build a practice log in C# with one live page and one JSON endpoint. Everyone can see the club's goal. Each member can log sessions and upload private recordings. A project admin can change the goal without deploying another release.</p>
@@ -149,6 +151,25 @@
 <p>Open <strong>Apps</strong> in the project dashboard to see the app URL, active version and release history. After deploying a second distinct build, owners and admins can choose <strong>Roll back</strong> on a previous release. To reactivate the preceding release from the CLI, run these commands:</p>
 <CodeSnippet Title="Roll back to the previous release" Language="Shell" Code="@AppsSnippets.Rollback" Id="apps-rollback" />
 <p>Rollback switches the code and keeps current accounts, files and state. Use <code>--version SHA</code> to choose a retained release. Add <code>--expected-version SHA</code> to deploy, invoke or rollback to reject a concurrent version change, using the full 64-character lowercase SHA-256 digest from <code>status</code>.</p>
+
+<DocsHeadingAnchor Level="2" Id="scheduled-jobs" Text="Run delayed and recurring jobs from your backend" />
+<p>Hosted apps run when a request arrives. To call a function later or run it at regular intervals, build <code>@@terrascale/sdk/jobs</code> from source and run a worker in your own Node.js, Bun or Deno backend. TerraScale stores the jobs in a private collection. They run only while a worker you operate is polling.</p>
+<p>Supply your own <code>sendReminderOnce</code> and <code>buildWeeklyReport</code> functions in this example. Keep the API key on your server.</p>
+<CodeSnippet Title="Schedule, cancel and run jobs in a TypeScript backend" Language="TypeScript" Code="@AppsSnippets.Jobs" Id="apps-jobs" />
+<p>Create a dedicated database with exactly one region, for example <code>ts.databases.create('club_jobs', { regions: ['gru'] })</code>, and keep its project API key on the server. <code>setup()</code> creates the <code>jobs</code> collection and every worker refuses to run with <code>jobs_region_not_single</code> when the database is served from more than one region. Schedule with <code>schedule</code>, <code>after</code>, <code>at</code> or <code>every</code> (at least one second apart); pass <code>id</code> to make scheduling create-only, which returns <code>job_exists</code> for a repeat. Read progress with <code>get</code> or <code>list</code>, stop future runs with <code>cancel</code> and delete records with <code>remove</code>.</p>
+<p>Workers claim a due job with a conditional write on its <code>updatedAt</code>, so concurrent workers normally run each attempt once. The lease lasts <code>leaseMs</code> (5 seconds to 1 hour, default 60 seconds) and renews every third of the lease while the handler runs. If a worker stops or its lease expires, another worker reclaims the job as a new attempt. A failed handler retries up to <code>maxAttempts</code> (1 to 100, default 3) after <code>retryDelayMs</code>, with fixed or exponential backoff capped at one hour. Recurring jobs keep their cadence and skip slots that were missed while no worker was running. Test a pass with <code>worker.runOnce(now)</code>.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Jobs run at least once</strong>
+        <p>A handler can run again after a crash, a lost lease, a lost response or a server failover. Use <code>job.id</code> as an idempotency key for a one-time job. For a recurring job, combine it with <code>job.scheduledAt</code>, which stays the same across retries of one occurrence. Stop work when <code>job.signal</code> aborts. Workers detect cancellation at lease renewal. Keep worker clocks synchronized and the lease well above any clock difference.</p>
+    </div>
+</div>
+<div class="ts-callout ts-callout-info">
+    <div class="ts-stack-xs">
+        <strong>Usage and access</strong>
+        <p>Each poll is a billed query, and each claim, renewal and completion is a billed write. An idle worker polling every 5 seconds makes about 17,280 reads a day, so raise <code>pollMs</code> when latency allows. Anyone who can write to the jobs database can start any registered handler with any payload, so never give its key to browsers or untrusted services, validate payloads in handlers and keep secrets out of them.</p>
+    </div>
+</div>
 
 <DocsHeadingAnchor Level="2" Id="limits" Text="Runtime limits" />
 <p>Each call runs in a fresh WebAssembly instance with an empty environment and no direct network or filesystem access. Use app state for data that needs to survive a request.</p>

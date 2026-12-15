@@ -59,6 +59,7 @@ import type {
   StoredDocument,
 } from './types.js';
 import type { BulkWriteResponse, IndexInfo } from './types-data.js';
+import { runVectorSearch, type VectorSearchOptions, type VectorSearchResponse } from './vector-search.js';
 
 export type { AggregateInput, AggregateMetricInput } from './query.js';
 
@@ -753,6 +754,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       options,
     });
   }
+
+  vectorSearch(
+    field: TShape['field'],
+    vector: readonly number[],
+    options?: VectorSearchOptions<TShape['field'], TShape['relation']>,
+  ): Promise<SdkResult<VectorSearchResponse>> {
+    return runVectorSearch(this.#ctx.transport, appendStatic(this.#basePath, '/vector-search'), field, vector, options);
+  }
+
   #exportSpec(options: ExportOptions<TShape['field'], TShape['relation']> | undefined): SdkResult<CallSpec> {
     const format = options?.format ?? 'ndjson';
     const limit = options?.limit;

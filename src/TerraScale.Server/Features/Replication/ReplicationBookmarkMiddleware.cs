@@ -254,6 +254,7 @@ public sealed class ReplicationBookmarkMiddleware(
         var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
         return path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/vector-search", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/live", StringComparison.OrdinalIgnoreCase);
     }

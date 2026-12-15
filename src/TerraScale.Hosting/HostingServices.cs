@@ -23,6 +23,7 @@ public static class HostingServices
         services.AddSingleton<AppRuntime>();
         services.AddSingleton<AppChanges>();
         services.AddSingleton<AppQuota>();
+        services.AddSingleton<AppLogs>();
         services.AddSingleton<AppService>();
         services.TryAddSingleton(AppMerchantDirectory.Disabled);
         services.AddSingleton<PaymentStore>();

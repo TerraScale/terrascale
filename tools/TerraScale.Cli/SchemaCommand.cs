@@ -23,6 +23,8 @@ internal static class SchemaCommand
         ts schema preview [FILE] --database NAME ...    Show the changes for each database
         ts schema apply [FILE] --database NAME ... --yes
                                                         Apply additive changes to each database
+        ts schema types [FILE] [--out schema.ts] [--force]
+                                                        Write a typed TypeScript SDK module
 
         Keep FILE (default terrascale.schema.json) in version control. It uses the same JSON
         as the API: {"name", "version", "collections"}. Bump version before publishing a
@@ -54,6 +56,11 @@ internal static class SchemaCommand
         }
 
         var action = args[1];
+        if (action == "types")
+        {
+            return await SchemaTypes.RunAsync(args, ct);
+        }
+
         if (action is not ("generate" or "publish" or "list" or "preview" or "apply"))
         {
             return Program.Error("Unknown schema command. Run ts schema help.");
@@ -154,20 +161,10 @@ internal static class SchemaCommand
     private readonly record struct Captured(SchemaTemplateRequest? Template, string? Error);
 
     private static async Task<Captured> CaptureAsync(TerraScaleClient client, string projectId, string database, CancellationToken ct) =>
-        await client.Database(projectId, database).ListCollectionsAsync(ct) switch
+        await SchemaSnapshot.CaptureAsync(client.Database(projectId, database), ct) switch
         {
-            IReadOnlyList<CollectionDefinition> collections when collections.Count > 0 => new Captured(
-                new SchemaTemplateRequest(
-                    "app",
-                    1,
-                    [.. collections.OrderBy(static collection => collection.Name, StringComparer.Ordinal).Select(static collection => new CreateCollectionRequest(
-                        collection.Name,
-                        collection.Mode,
-                        collection.Fields.Count > 0 ? collection.Fields : null,
-                        collection.Indexes.Count > 0 ? collection.Indexes : null,
-                        collection.Relations.Count > 0 ? collection.Relations : null))]),
-                null),
-            IReadOnlyList<CollectionDefinition> => new Captured(null, $"Database '{database}' has no collections to capture."),
+            IReadOnlyList<CreateCollectionRequest> collections when collections.Count > 0 => new Captured(new SchemaTemplateRequest("app", 1, collections), null),
+            IReadOnlyList<CreateCollectionRequest> => new Captured(null, $"Database '{database}' has no collections to capture."),
             ApiFailure failure => new Captured(null, failure.Message),
         };
 

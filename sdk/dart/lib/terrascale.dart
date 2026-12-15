@@ -31,3 +31,4 @@ export 'src/models.dart'
 export 'src/query.dart' show IncludeSpec, ListDocumentsOptions, QueryBuilder, QueryRequest, QueryWatcher, maxGetQueryLength;
 export 'src/token.dart' show TokenProvider, TokenRequest;
 export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;
+export 'src/vector_search.dart' show VectorSearchHit, VectorSearchOptions, VectorSearchResponse, maxVectorSearchLimit;

@@ -241,6 +241,26 @@
     </div>
 </div>
 
+<DocsHeadingAnchor Level="2" Id="vector-search" Text="Vector search" />
+<p><code>POST .../vector-search</code> ranks documents by exact cosine similarity between a query vector and a numeric array stored in each document. Store embeddings as plain JSON arrays in a <code>Schemaless</code> document, an undeclared <code>Hybrid</code> field or a <code>Json</code> field. Every matching vector is compared, so results are exact rather than approximate.</p>
+<CodeSnippet Title="Request: nearest open tickets" Language="Shell" Code="@QueryingSnippets.S33" Id="querying-code-33" />
+<CodeSnippet Title="Response: VectorSearchResponse" Language="JSON" Code="@QueryingSnippets.S34" Id="querying-code-34" />
+<ApiParameterTable Caption="Vector search options" Headers="@OptionNotesHeaders">
+    <tr><td><code>field</code></td><td>Field path that holds the vector, such as <code>embedding</code> or <code>meta.embedding</code></td></tr>
+    <tr><td><code>vector</code></td><td>1 to 4,096 finite numbers with a non-zero magnitude</td></tr>
+    <tr><td><code>where</code></td><td>Shorthand or canonical filter applied before scoring</td></tr>
+    <tr><td><code>limit</code></td><td><code>1</code> to <code>100</code>, default <code>10</code></td></tr>
+</ApiParameterTable>
+<p>Each item has the document <code>id</code> and a <code>score</code> from <code>-1</code> to <code>1</code>. Items are ordered by score, highest first, then by ascending id. Fetch the documents you need by id or with an <code>In</code> filter on <code>id</code>.</p>
+<div class="ts-callout ts-callout-info">
+    <div class="ts-stack-xs">
+        <strong>Skipped documents and scan limits</strong>
+        <p>Documents are skipped when the field is missing, is not an array of numbers, has a different number of dimensions from <code>vector</code>, contains a value outside the finite number range or has a zero magnitude. One request scores at most 20,000 matching vectors and 64 MiB of vector data. A larger scan returns <code>422 vector_search_budget_exceeded</code> rather than partial results. Add a <code>where</code> filter to narrow the candidates. API keys need the <code>read</code> scope.</p>
+    </div>
+</div>
+<p>Every SDK sends the same request and returns the <code>id</code> and <code>score</code> of each hit:</p>
+<VectorSearchSdkTabs />
+
 <DocsHeadingAnchor Level="2" Id="bulk-writes" Text="Bulk writes" />
 <p>Each document inserted, updated or deleted uses one <DocsLink Href="/docs/auth-and-billing#plans">database operation</DocsLink>. For inserts, use the response’s <code>count</code>. For updates and deletes, use <code>affected</code>. A batch that rolls back or matches no documents uses zero operations. There is no extra operation for the request itself.</p>
 <p>If a bulk write or transaction exceeds the remaining operation allowance, the service returns <code>402 plan_limit_exceeded</code> without committing any part of the batch. Reduce the batch size or check your allowance in Billing.</p>

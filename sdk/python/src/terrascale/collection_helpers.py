@@ -201,6 +201,7 @@ class CollectionPaths:
         self.bulk_delete_path = append_static(self.base_path, "/bulk/delete")
         self.aggregate_path = append_static(self.base_path, "/aggregate")
         self.search_path = append_static(self.base_path, "/search")
+        self.vector_search_path = append_static(self.base_path, "/vector-search")
         self.count_path = append_static(self.base_path, "/count")
         self.fields_path = append_static(self.base_path, "/fields")
         self.relations_path = append_static(self.base_path, "/relations")

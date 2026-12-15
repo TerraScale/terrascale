@@ -334,4 +334,26 @@ internal static class QueryingSnippets
         {"id":"01JFA...","createdAt":"...","updatedAt":"...","data":{"title":"First","views":12}}
         {"id":"01JFB...","createdAt":"...","updatedAt":"...","data":{"title":"Second","views":7}}
         """;
+
+    public const string S33 = """
+        curl -s "$TS_URL/databases/main/collections/tickets/vector-search" \
+          -H "Authorization: Bearer $TS_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "field": "embedding",
+            "vector": [0.12, -0.48, 0.86],
+            "where": { "status": "open" },
+            "limit": 3
+          }'
+        """;
+
+    public const string S34 = """
+        {
+          "items": [
+            { "id": "ticket_812", "score": 0.9731 },
+            { "id": "ticket_144", "score": 0.9126 },
+            { "id": "ticket_530", "score": 0.9126 }
+          ]
+        }
+        """;
 }

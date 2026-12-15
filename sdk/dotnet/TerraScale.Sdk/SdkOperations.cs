@@ -16,7 +16,7 @@ internal static class SdkOperations
 
     private const string ExpectedUpdatedAt = "expectedUpdatedAt=";
 
-    private static readonly string[] ReadOnlyPosts = ["query", "search", "aggregate", "live"];
+    private static readonly string[] ReadOnlyPosts = ["query", "search", "vector-search", "aggregate", "live"];
 
     private static readonly string[] LongPosts = ["evict", "hydrate", "restore", "backups"];
 

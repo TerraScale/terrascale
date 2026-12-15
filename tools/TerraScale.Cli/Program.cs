@@ -24,6 +24,7 @@ internal static class Program
         ts delete APP --yes           Delete the app, releases, accounts and state
         ts migrate SOURCE PATH        Import Firebase JSON, Supabase CSV or Turso SQLite
         ts schema COMMAND             Generate, publish, preview and apply schema templates
+        ts branch COMMAND             Create a schema-only branch database and compare schemas
 
         Use --port PORT or --no-watch with dev. Set TS_API_URL, TS_PROJECT_ID and
         TS_API_KEY for remote commands. Use --name APP to override terrascale.json.
@@ -32,6 +33,7 @@ internal static class Program
         --database for each release. Remote commands support --json for scripts.
         Run ts migrate --help for database migration sources, options and examples.
         Run ts schema help for versioned schema templates and rollouts.
+        Run ts branch help for schema-only branch databases.
         """;
 
     public static async Task<int> Main(string[] args)
@@ -43,6 +45,10 @@ internal static class Program
         if (args.Length == 2 && args[0] == "help" && args[1] == "schema")
         {
             return await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None);
+        }
+        if (args.Length == 2 && args[0] == "help" && args[1] == "branch")
+        {
+            return await BranchCommand.RunAsync(["branch", "help"], CancellationToken.None);
         }
         if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
         {
@@ -80,6 +86,10 @@ internal static class Program
         if (command == "schema")
         {
             return await SchemaCommand.RunAsync(args, ct);
+        }
+        if (command == "branch")
+        {
+            return await BranchCommand.RunAsync(args, ct);
         }
         if (command == "new")
         {

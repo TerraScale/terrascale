@@ -191,6 +191,22 @@ class CollectionHandle<T> internal constructor(
         )
     }
 
+    suspend fun vectorSearch(
+        field: String,
+        vector: List<Double>,
+        options: VectorSearchOptions? = null,
+    ): VectorSearchResponse {
+        val body = buildVectorSearchBody(field, vector, options?.where, options?.limit)
+        return transport.sendJson(
+            method = "POST",
+            path = buildScopedPath(projectId, "databases", database, "collections", name, "vector-search"),
+            bodyText = body.toString(),
+            idempotent = true,
+            options = options?.request,
+            deserializer = VectorSearchResponse.serializer(),
+        )
+    }
+
     private fun encodeDocumentObject(value: T, label: String): String {
         val element = try {
             transport.json.encodeToJsonElement(serializer, value)

@@ -146,6 +146,23 @@ internal static class CanonicalQuery
         ArgumentOutOfRangeException.ThrowIfNegative(request.Offset, nameof(request));
     }
 
+    public static void ValidateVectorSearchRequest(VectorSearchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Field, nameof(request));
+        ArgumentNullException.ThrowIfNull(request.Vector, nameof(request));
+        ArgumentOutOfRangeException.ThrowIfZero(request.Vector.Count, nameof(request));
+        for (var i = 0; i < request.Vector.Count; i++)
+        {
+            if (!float.IsFinite(request.Vector[i]))
+            {
+                throw new ArgumentOutOfRangeException(nameof(request), "Vector components must be finite numbers.");
+            }
+        }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Limit, nameof(request));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(request.Limit, VectorSearchRequest.MaxLimit, nameof(request));
+    }
+
     private static void ValidateListOptions(ListDocumentsOptions options)
     {
         if (options.Limit is { } limit)

@@ -26,13 +26,13 @@ public static class DocsCatalog
             "data-model",
             "Data Model",
             "Database Engine",
-            "Choose ordinary or per-tenant databases, publish versioned schemas and connect collections with relationships inside each database.",
+            "Choose ordinary or per-tenant databases, publish versioned schemas, try changes in a schema branch from the CLI and connect collections with relationships.",
             typeof(DataModelPage)),
         new(
             "querying",
             "Querying",
             "Database Engine",
-            "Every read, aggregation and search compiles to parameterized SQL with shorthand filters, cursor pagination, includes and FTS5 search.",
+            "Every read, aggregation and search compiles to parameterized SQL with shorthand filters, cursor pagination, includes, FTS5 search and filtered vector search.",
             typeof(QueryingPage)),
         new(
             "free-reads",
@@ -50,25 +50,25 @@ public static class DocsCatalog
             "sdk-dotnet",
             ".NET SDK",
             "SDKs",
-            "Use the .NET 11 SDK to resolve personal databases, track schema rollouts and handle typed collections and live queries with exhaustive union outcomes.",
+            "Use the .NET 11 SDK to resolve personal databases, track schema rollouts and handle typed collections, vector search and live queries with exhaustive union outcomes.",
             typeof(SdkDotnetPage)),
         new(
             "sdk-typescript",
             "TypeScript SDK",
             "SDKs",
-            "Use @terrascale/sdk for TypeScript applications and resolve personal databases and run background schema rollouts from a trusted backend.",
+            "Use @terrascale/sdk with generated schema types, vector search and usePaginatedQuery, and resolve personal databases and run schema rollouts from a trusted backend.",
             typeof(SdkTypeScriptPage)),
         new(
             "sdk-go",
             "Go SDK",
             "SDKs",
-            "Use the standard-library Go client for personal databases, background schema rollouts, typed documents, streaming iterators and live queries.",
+            "Use the standard-library Go client for personal databases, background schema rollouts, typed documents, vector search, streaming iterators and live queries.",
             typeof(SdkGoPage)),
         new(
             "sdk-rust",
             "Rust SDK",
             "SDKs",
-            "Manage personal databases, background schema rollouts and documents with the async Rust SDK for Tokio, reqwest with rustls and SdkResult<T> error handling.",
+            "Manage personal databases, schema rollouts, documents and vector search with the async Rust SDK for Tokio, reqwest with rustls and SdkResult<T> error handling.",
             typeof(SdkRustPage)),
         new(
             "auth-and-billing",
@@ -80,7 +80,7 @@ public static class DocsCatalog
             "apps",
             "Apps",
             "Platform",
-            "Build a C# app with a live page, a JSON API and private files. Run it locally, deploy a WebAssembly component and roll back a release.",
+            "Build a C# app with a live page, a JSON API and private files. Run it locally, deploy it, check recent executions, roll back and run TypeScript scheduled jobs.",
             typeof(AppsPage)),
         new(
             "files",
@@ -98,7 +98,7 @@ public static class DocsCatalog
             "operations",
             "Operations",
             "Platform",
-            "Manage hot and cold storage tiering, snapshot backups, restores and per-project usage analytics.",
+            "Manage storage tiers, backups and restores, check project usage and inspect recent app executions.",
             typeof(OperationsPage)),
         new(
             "architecture",

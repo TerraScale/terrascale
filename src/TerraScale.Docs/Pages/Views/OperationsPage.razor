@@ -3,8 +3,9 @@
     <a href="#tiered-storage">Check storage</a>
     <a href="#backups-and-restore">Restore a backup</a>
     <a href="#analytics">Inspect usage</a>
+    <a href="#app-execution-logs">Review app runs</a>
 </nav>
-<p>Storage tiering, backups, restores and usage analytics are built into every TerraScale project. All routes below accept the owner's session or a project API key: reads require the <code>read</code> scope, while evict, hydrate and every backup route require <code>admin</code>.</p>
+<p>Storage tiering, backups, restores and usage analytics are built into every TerraScale project. Use the owner's session or a project API key. App logs, eviction, hydration and every backup route require the <code>admin</code> scope. Other reads require <code>read</code>.</p>
 
 <div class="ts-metric-bar" aria-label="Operations summary">
     <div class="ts-metric-item">
@@ -109,6 +110,22 @@
 <CodeSnippet Title="Request: 24-hour database analytics" Language="Shell" Code="@OperationsSnippets.S05" Id="operations-code-05" />
 <CodeSnippet Title="Response: ProjectAnalytics" Language="JSON" Code="@OperationsSnippets.S06" Id="operations-code-06" />
 
+<DocsHeadingAnchor Level="2" Id="app-execution-logs" Text="App execution logs" />
+<p>Check the most recent runs of a hosted app to see whether requests succeed, how long they take and which release handled them. Each record covers one page view, form action, invocation or payment confirmation, including failed runs. It contains the start time, duration in milliseconds, HTTP method, trigger (<code>web</code>, <code>invoke</code> or <code>payment</code>), status, release version and, for a failed run, a fixed error code such as <code>app_failed</code> or <code>app_conflict</code>.</p>
+<p>Records never contain request paths, query strings, request or response bodies, headers, error messages or the identity of app users.</p>
+<ApiParameterTable Caption="App execution log route" Headers="@AppLogRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/apps/{app}/logs</code></td><td><code>admin</code></td><td>Optional <code>limit</code> from 1 to 100, default 50</td><td><code>{ "items": AppLogEntry[], "retained": n }</code>, newest first</td></tr>
+</ApiParameterTable>
+<p>The route requires a project admin session or an API key with the <code>admin</code> scope; a <code>read</code> key returns <code>403 insufficient_scope</code>. An unknown app returns <code>404 app_not_found</code> and a <code>limit</code> outside the range returns <code>400 invalid_app</code>.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Logs are short-lived and kept per server</strong>
+        <p>Each server keeps up to 100 records per app in memory, with a shared cap across all apps, and drops the oldest first. The route returns only the runs handled by the server that answers it, so runs served in another region or by another node do not appear. Records are lost when the server restarts and removed when the app is deleted. Use them for quick troubleshooting, not as an audit trail or for billing.</p>
+    </div>
+</div>
+<CodeSnippet Title="Request: recent app runs" Language="Shell" Code="@OperationsSnippets.S07" Id="operations-code-07" />
+<CodeSnippet Title="Response: recent app runs" Language="JSON" Code="@OperationsSnippets.S08" Id="operations-code-08" />
+
 <DocsHeadingAnchor Level="2" Id="sdks" Text="SDKs" />
 <ApiParameterTable Caption="Operations SDK methods across languages" Headers="@SdkMatrixHeaders">
     <tr><td>Storage status</td><td><code>db.getStorage()</code></td><td><code>db.GetStorageAsync()</code></td><td><code>db.GetStorage(ctx)</code></td><td><code>db.get_storage(None)</code></td></tr>
@@ -128,5 +145,6 @@
     private static readonly string[] StorageRouteHeaders = ["Method", "Route", "Scope", "Effect"];
     private static readonly string[] BackupRouteHeaders = ["Method", "Route", "Body", "Response"];
     private static readonly string[] AnalyticsRouteHeaders = ["Method", "Route", "Query", "Response"];
+    private static readonly string[] AppLogRouteHeaders = ["Method", "Route", "Scope", "Query", "Response"];
     private static readonly string[] SdkMatrixHeaders = ["Task", "TypeScript", ".NET", "Go", "Rust"];
 }

@@ -1,4 +1,6 @@
-import { arr, equal, field, obj, ok, str, type JsonObject } from "../assert.ts";
+import { createClient } from "../../../sdk/ts/dist/index.js";
+import { createJobQueue } from "../../../sdk/ts/dist/jobs.js";
+import { arr, equal, field, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, type HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
@@ -145,6 +147,55 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(toItems(nullCheck, "canonical Eq null").length, 2, "canonical Eq null matches IS NULL");
   });
 
+  await step("exact cosine vector search ranks, filters, skips invalid vectors and enforces read scope", async () => {
+    expectJson(await post("/collections", { name: "vectors", mode: "Schemaless" }), 201, "POST vectors");
+    const documents = [
+      { id: "v1", kind: "a", emb: [1, 0, 0] },
+      { id: "v2", kind: "a", emb: [0.6, 0.8, 0] },
+      { id: "v3", kind: "b", emb: [3, 0, 0] },
+      { id: "v4", kind: "a", emb: [-1, 0, 0] },
+      { id: "v5", kind: "a", emb: [0, 0, 0] },
+      { id: "v6", kind: "a", emb: [1, 0] },
+      { id: "v7", kind: "a", emb: [1, "x", 0] },
+      { id: "v8", kind: "a", emb: "[1,0,0]" },
+      { id: "v9", kind: "a", emb: [[1], 0, 0] },
+      { id: "v10", kind: "a" },
+    ];
+    expectJson(await post("/collections/vectors/bulk/insert", { documents }), 201, "bulk insert vectors");
+    const ranked = (body: JsonObject, label: string): [string, number][] =>
+      arr(body["items"], `${label}.items`).map((item, i) => {
+        const hit = obj(item, `${label}.items[${i}]`);
+        return [str(hit["id"], `${label}.items[${i}].id`), Math.round(num(hit["score"], `${label}.items[${i}].score`) * 1e6) / 1e6];
+      });
+    const all = expectJson(await post("/collections/vectors/vector-search", { field: "emb", vector: [2, 0, 0] }), 200, "vector search");
+    equal(ranked(all, "vector search"), [["v1", 1], ["v3", 1], ["v2", 0.6], ["v4", -1]], "cosine order, id tie-break and skipped invalid vectors");
+    const filtered = expectJson(await post("/collections/vectors/vector-search", { field: "emb", vector: [1, 1, 0], where: { kind: "a" }, limit: 2 }), 200, "filtered vector search");
+    equal(ranked(filtered, "filtered vector search"), [["v2", 0.989949], ["v1", 0.707107]], "where filter and limit");
+    const invalid: [JsonObject, string][] = [
+      [{ field: "emb", vector: [] }, "empty vector"],
+      [{ field: "emb", vector: [0, 0, 0] }, "zero vector"],
+      [{ field: "emb", vector: Array.from({ length: 4097 }, () => 1) }, "4097 dimensions"],
+      [{ field: "emb", vector: [1, 0, 0], limit: 101 }, "limit 101"],
+      [{ field: "id", vector: [1, 0, 0] }, "system field"],
+      [{ field: "emb", vector: [1, 0, 0], where: { op: "Eq", field: "bad field!", value: 1 } }, "bad filter"],
+    ];
+    for (const [body, label] of invalid) {
+      equal(expectJson(await post("/collections/vectors/vector-search", body), 400, label)["code"], "validation_error", `${label} code`);
+    }
+    equal(expectJson(await post("/collections/posts/vector-search", { field: "title", vector: [1] }), 400, "Text field")["code"], "validation_error", "Text field code");
+    equal(expectJson(await post("/collections/missing/vector-search", { field: "emb", vector: [1] }), 404, "missing collection")["code"], "collection_not_found", "missing collection code");
+
+    const { a: project, b } = await ctx.ensureProjects();
+    const session = await ctx.ensureSession();
+    const readKey = str(expectJson(await http.post(`/projects/${project.id}/keys`, { name: "vector-read", scopes: ["read"] }, { token: session.token }), 201, "read key")["secret"], "read key secret");
+    const dbName = base.split("/").at(-1) ?? "";
+    const short = expectJson(await http.post(`/databases/${dbName}/collections/vectors/vector-search`, { field: "emb", vector: [0, 1, 0], limit: 1 }, { token: readKey }), 200, "read key short route");
+    equal(ranked(short, "short route"), [["v2", 0.8]], "read-scoped short route");
+    const foreign = await ctx.createApiKey(b.id);
+    const denied = await http.post(`${base}/collections/vectors/vector-search`, { field: "emb", vector: [1, 0, 0] }, { token: foreign.secret });
+    ok(denied.status === 403 || denied.status === 404, `foreign project key must not read vectors (got ${denied.status})`);
+  });
+
   await step("ACID transaction commits atomically and rolls back on FK failure", async () => {
     expectJson(
       await post("/transactions", {
@@ -236,5 +287,25 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     const badge = toItems(expectJson(await post("/collections/staff/query", { where: { op: "Eq", field: "badge", value: "B-1" } }), 200, "query badge"), "badge");
     equal(badge.map((d) => [d.id, d.data["badge"]]), [["s01", "B-1"]], "badge query returns the one holder");
     equal(expectJson(await get("/collections/staff/documents/s04"), 200, "GET s04")["data"], { name: "Staff 4", team: "green", badge: null }, "refused PATCH left s04 unchanged");
+  });
+
+  await step("racing job workers on two clients claim and run a due job exactly once", async () => {
+    const dbName = base.split("/").at(-1) ?? "";
+    const queueFor = () => createJobQueue<{ race: { n: number } }>(createClient({ url: http.baseUrl, apiKey: token }).db(dbName), { collection: "race_jobs" });
+    const [first, second] = [queueFor(), queueFor()];
+    const setup = await first.setup();
+    ok(setup.ok && setup.data.created, `jobs setup ${JSON.stringify(setup)}`);
+    const scheduled = await first.schedule("race", { n: 7 }, { id: "race-1" });
+    ok(scheduled.ok, `schedule ${JSON.stringify(scheduled)}`);
+    const runs: string[] = [];
+    const worker = (queue: typeof first, id: string) => queue.worker({ race: (payload) => void runs.push(`${id}:${payload.n}`) }, { workerId: id, concurrency: 1 });
+    const reports = await Promise.all([worker(first, "w1").runOnce(), worker(second, "w2").runOnce()]);
+    const claimed = reports.map((report) => (report.ok ? report.data.claimed : -1));
+    equal(claimed.reduce((a, b) => a + b, 0), 1, `exactly one claim across workers ${JSON.stringify(reports)}`);
+    equal(runs.length, 1, `handler ran once ${JSON.stringify(runs)}`);
+    equal(reports.flatMap((report) => (report.ok ? report.data.results.map((r) => r.outcome) : [])), ["succeeded"], "single succeeded outcome");
+    const stored = await second.get("race-1");
+    ok(stored.ok && stored.data !== null, `reload job ${JSON.stringify(stored)}`);
+    equal([stored.data?.status, stored.data?.runs, stored.data?.leaseUntil, stored.data?.workerId], ["succeeded", 1, null, runs[0]?.split(":")[0] ?? ""], "durable success seen by the second client");
   });
 }

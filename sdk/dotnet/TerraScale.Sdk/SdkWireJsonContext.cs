@@ -228,6 +228,8 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(AggregateMetric))]
 [JsonSerializable(typeof(AggregateRequest))]
 [JsonSerializable(typeof(SearchRequest))]
+[JsonSerializable(typeof(VectorSearchRequest))]
+[JsonSerializable(typeof(VectorSearchResponse))]
 [JsonSerializable(typeof(TransactionOperation))]
 [JsonSerializable(typeof(TransactionRequest))]
 [JsonSerializable(typeof(StoredDocument))]

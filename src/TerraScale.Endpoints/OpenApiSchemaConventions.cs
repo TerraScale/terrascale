@@ -28,6 +28,7 @@ internal static class OpenApiSchemaConventions
         ["QueryRequest"] = """{"where":{"status":"open","score":{"$gte":10}},"sort":["-createdAt"],"select":["title","status","score"],"limit":20}""",
         ["SearchRequest"] = """{"query":"openapi","where":{"status":"open"},"limit":10}""",
         ["AggregateRequest"] = """{"where":{"status":"open"},"groupBy":["status"],"metrics":[{"as":"count","function":"Count"},{"as":"avg_score","function":"Avg","field":"score"}]}""",
+        ["VectorSearchRequest"] = """{"field":"embedding","vector":[0.12,-0.48,0.86],"where":{"status":"open"},"limit":10}""",
         ["BulkInsertRequest"] = """{"documents":[{"title":"Ship OpenAPI","status":"open","score":12},{"title":"Polish Scalar","status":"open","score":8}]}""",
         ["BulkUpdateRequest"] = """{"where":{"status":"open","score":{"$lt":10}},"set":{"status":"done"}}""",
         ["BulkDeleteRequest"] = """{"where":{"status":"done"}}""",

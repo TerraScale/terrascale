@@ -28,13 +28,14 @@
 <ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
     <tr><td><code>@@terrascale/sdk</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
     <tr><td><code>@@terrascale/sdk/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
-    <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
+    <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>usePaginatedQuery</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Next.js Server and Client boundaries:</strong> <code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
 </div>
 <CodeSnippet Language="Shell" Title="Build and pack from sdk/ts" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
 <p>Install the resulting tarball in another project with <code>bun add ./terrascale-sdk-0.1.0.tgz</code>.</p>
+<p>To run scheduled jobs in a worker process you host, build <code>@@terrascale/sdk/jobs</code> from source and follow <DocsLink Href="/docs/apps#scheduled-jobs">Run delayed and recurring jobs</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
 <MethodSignatureCard Name="createClient(options)"
@@ -168,6 +169,9 @@
 </ApiParameterTable>
 <p>Every builder accepts <code>required</code>, <code>unique</code>, <code>searchable</code> and <code>defaultValue</code>. Modes are <code>'schemaless'</code>, <code>'schema'</code> and <code>'hybrid'</code>. Field names follow <code>^[a-z][a-z0-9_]{0,62}$</code>; <code>id</code>, <code>createdAt</code> and <code>updatedAt</code> are system fields.</p>
 <CodeSnippet Language="TypeScript" Title="Add a field to a live collection" Code="@SdkTypeScriptSnippets.S12" Id="sdk-typescript-code-12" />
+
+<DocsHeadingAnchor Level="3" Id="generate-schema-types" Text="Generate schema types" />
+<p>Run <code>ts schema types</code> to write these <code>defineCollection</code> definitions and their <code>Data</code>, <code>Insert</code>, <code>Update</code> and <code>Document</code> types from a schema template instead of by hand. See <DocsLink Href="/docs/quickstart#schema-types">Generate TypeScript types from a schema</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="schema-evolution" Text="Schema evolution" />
 <CodeSnippet Language="TypeScript" Title="Drop fields, relations and list indexes" Code="@SdkTypeScriptSnippets.S13" Id="sdk-typescript-code-13" />
@@ -317,6 +321,10 @@
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
 <CodeSnippet Language="TypeScript" Title="Typed aggregations and BM25 search" Code="@SdkTypeScriptSnippets.S26" Id="sdk-typescript-code-26" />
 <p>Rows are typed with <code>groupBy</code> fields and metric aliases. <code>search(query, options)</code> executes BM25-ranked FTS5 search via <code>POST .../search</code> (limit <span class="tabular-nums">1</span>–<span class="tabular-nums">200</span>, default <span class="tabular-nums">20</span>).</p>
+
+<DocsHeadingAnchor Level="3" Id="vector-search" Text="Vector search" />
+<p><code>vectorSearch(field, vector, options)</code> calls <code>POST .../vector-search</code> and ranks documents by the cosine similarity between <code>vector</code> and the number array stored in <code>field</code>. <code>where</code> takes the same filters as queries and <code>limit</code> accepts <span class="tabular-nums">1</span>–<span class="tabular-nums">100</span> (default <span class="tabular-nums">10</span>). It resolves to <code>SdkResult&lt;VectorSearchResponse&gt;</code>; each hit carries only <code>id</code> and <code>score</code>, highest score first, so load the documents by ID when you need their data. See <DocsLink Href="/docs/querying#vector-search">Vector search</DocsLink> for scan limits. It needs the source checkout until the next SDK release.</p>
+<CodeSnippet Language="TypeScript" Title="Find similar published posts" Code="@SdkTypeScriptSnippets.VectorSearch" Id="sdk-typescript-code-vector-search" />
 
 <DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
 <p><code>collection.export(options)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and resolves to <code>SdkResult&lt;string&gt;</code> in <code>'ndjson'</code> (default) or <code>'json'</code> format (limit <span class="tabular-nums">1</span>–<span class="tabular-nums">50,000</span>, default <span class="tabular-nums">10,000</span>). Pair with <code>bulkInsert()</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> docs, atomic) to migrate collections:</p>
@@ -474,6 +482,17 @@
     <tr><td>Pausing</td><td>Pass <code>null</code> or <code>undefined</code>, or <code>enabled: false</code>, to stop watching</td></tr>
     <tr><td>Options</td><td><code>initialData</code>, <code>keepPreviousData</code>, <code>enabled</code>, <code>select</code>, <code>equals</code> and <code>cache</code></td></tr>
     <tr><td>Rendering</td><td>Renders <code>initialData</code> on the server and the first client render, survives StrictMode double mounts and cleans up on unmount</td></tr>
+</ApiParameterTable>
+<DocsHeadingAnchor Level="3" Id="use-paginated-query" Text="usePaginatedQuery" />
+<p><code>usePaginatedQuery(builder, { initialNumItems })</code> watches the first rows of a query. Each <code>loadMore(count)</code> requests a larger live result. Inserts, removals and reordering update the entire visible list. Build the SDK from source until the next release.</p>
+<CodeSnippet Language="TSX" Title="Load more rows of a watched query" Code="@SdkTypeScriptSnippets.ReactPaginatedQuery" Id="sdk-typescript-code-react-paginated-query" />
+<ApiParameterTable Caption="usePaginatedQuery behaviour" Headers="@MemberPurposeHeaders">
+    <tr><td><code>status</code></td><td><code>LoadingFirstPage</code>, <code>LoadingMore</code> (previous rows stay on screen), <code>CanLoadMore</code> or <code>Exhausted</code></td></tr>
+    <tr><td><code>loadMore(count)</code></td><td>Stable function that returns <code>true</code> when it widens the window; it does nothing unless <code>status</code> is <code>CanLoadMore</code></td></tr>
+    <tr><td>Live cap</td><td>A watched window holds at most <span class="tabular-nums">500</span> rows (<code>LIVE_PAGINATION_MAX_ITEMS</code>). At the cap, <code>status</code> is <code>Exhausted</code> and <code>atLimit</code> is <code>true</code> while <code>total</code> counts every matching row. A <code>limit()</code> on the builder lowers the cap</td></tr>
+    <tr><td>Errors and connection</td><td><code>error</code> and <code>connection</code> are reported separately from <code>status</code>, so loaded rows stay visible while the stream reconnects</td></tr>
+    <tr><td>Resetting</td><td>Changing the filter, sort, database or signed-in session starts again from <code>initialNumItems</code> and never shows rows from the previous query</td></tr>
+    <tr><td>Result</td><td><code>results</code>, <code>status</code>, <code>isLoading</code>, <code>loadMore</code>, <code>total</code>, <code>numItems</code>, <code>maxItems</code>, <code>atLimit</code>, <code>error</code>, <code>connection</code>, <code>isLive</code>, <code>isStale</code>, <code>resync()</code>. Unchanged rows keep their object identity</td></tr>
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="live-documents-aggregates-and-search" Text="Live documents, aggregates and search" />

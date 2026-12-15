@@ -38,4 +38,19 @@ internal static class OperationsSnippets
           "storage": { "hotDbBytes": 1105920, "coldDbBytes": 211804, "blobBytes": 48213, "totalBytes": 1365937 }
         }
         """;
+
+    public const string S07 = """
+        curl -s "$TS_URL/projects/$TS_PROJECT/apps/brew/logs?limit=2" \
+          -H "Authorization: Bearer $TS_KEY"
+        """;
+
+    public const string S08 = """
+        {
+          "items": [
+            { "at": "2026-12-03T09:14:02.511+00:00", "durationMs": 38, "method": "POST", "trigger": "invoke", "status": 502, "version": "9f2c...e41a", "error": "app_failed" },
+            { "at": "2026-12-03T09:13:57.090+00:00", "durationMs": 12, "method": "GET", "trigger": "web", "status": 200, "version": "9f2c...e41a", "error": null }
+          ],
+          "retained": 37
+        }
+        """;
 }

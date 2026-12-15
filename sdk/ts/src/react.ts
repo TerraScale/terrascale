@@ -41,3 +41,10 @@ export {
   type UseQueryResult,
 } from './react-query.js';
 export { useWatch, type UseWatchOptions, type UseWatchSelectOptions, type WatchRow } from './react-watch.js';
+export {
+  LIVE_PAGINATION_MAX_ITEMS,
+  usePaginatedQuery,
+  type PaginationStatus,
+  type UsePaginatedQueryOptions,
+  type UsePaginatedQueryResult,
+} from './react-pagination.js';

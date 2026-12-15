@@ -13,6 +13,7 @@ public sealed partial class AppService(
     AppQuota quota,
     AppFiles files,
     AppMerchantDirectory merchants,
+    AppLogs logs,
     TimeProvider time,
     ILogger<AppService> logger) : IDisposable
 {
@@ -257,6 +258,7 @@ public sealed partial class AppService(
         {
             return failure;
         }
+        logs.Clear(record.Key);
         if (await files.PurgeAsync(record.Key, CancellationToken.None) is HostingError)
         {
             FileCleanupFailed(logger);
@@ -269,6 +271,25 @@ public sealed partial class AppService(
             }
         }
         return new HostingSuccess();
+    }
+
+    public async ValueTask<AppLogResult> LogsAsync(AppKey key, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!AppOrigins.IsValidName(key.Name))
+        {
+            return InvalidName;
+        }
+        if (limit is < 1 or > AppLogs.MaxPerApp)
+        {
+            return HostingError.Invalid($"Use a limit from 1 to {AppLogs.MaxPerApp}.");
+        }
+
+        return await catalog.GetAsync(key, cancellationToken) switch
+        {
+            AppRecord record => logs.Read(key, record.Releases, limit),
+            HostingError error => error,
+        };
     }
 
     private HostedAppResult Describe(AppRecordResult result) => result switch

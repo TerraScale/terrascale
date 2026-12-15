@@ -143,6 +143,7 @@ public sealed class RequestMetricsMiddleware(
         var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
         return path.EndsWith("/query", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/vector-search", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/aggregate", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith("/live", StringComparison.OrdinalIgnoreCase);
     }
@@ -500,7 +501,7 @@ public static class EndpointGroups
     private static string ClassifyCollection(ReadOnlySpan<char> action) =>
         Match(action, "documents", "bulk", Documents)
             ?? Match(action, "query", "count", Queries)
-            ?? Match(action, "search", "search", Search)
+            ?? Match(action, "search", "vector-search", Search)
             ?? Match(action, "aggregate", "aggregate", Aggregate)
             ?? Match(action, "events", "stream", Realtime)
             ?? Match(action, "live", "live", Realtime)

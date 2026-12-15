@@ -46,6 +46,11 @@
       "import": "./dist/react.js",
       "default": "./dist/react.js"
     },
+    "./jobs": {
+      "types": "./dist/jobs.d.ts",
+      "import": "./dist/jobs.js",
+      "default": "./dist/jobs.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

@@ -37,6 +37,7 @@ mod transport;
 mod transport_call;
 mod ulid;
 pub mod unset;
+pub mod vector_search;
 pub mod webhook_sig;
 pub mod webhooks;
 
@@ -76,6 +77,7 @@ pub use models::*;
 pub use models_account::*;
 pub use models_tenancy::*;
 pub use models_tenancy_jobs::*;
+pub use vector_search::{VectorSearchHit, VectorSearchOptions, VectorSearchRequest, VectorSearchResponse, VECTOR_SEARCH_MAX_LIMIT};
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};

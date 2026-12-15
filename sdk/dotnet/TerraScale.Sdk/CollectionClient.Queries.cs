@@ -67,6 +67,27 @@ public sealed partial class CollectionClient
             cancellationToken);
     }
 
+    public Task<VectorSearchOutcome> VectorSearchAsync(VectorSearchRequest request, CancellationToken cancellationToken = default)
+    {
+        CanonicalQuery.ValidateVectorSearchRequest(request);
+        return Transport.SendBodyAsync<VectorSearchRequest, VectorSearchResponse, VectorSearchOutcome>(
+            HttpMethod.Post,
+            $"{Path}/vector-search",
+            request,
+            SdkWireJsonContext.Default.VectorSearchRequest,
+            SdkWireJsonContext.Default.VectorSearchResponse,
+            static body => body,
+            cancellationToken);
+    }
+
+    public Task<VectorSearchOutcome> VectorSearchAsync(
+        string field,
+        IReadOnlyList<float> vector,
+        FilterNode? where = null,
+        int limit = VectorSearchRequest.DefaultLimit,
+        CancellationToken cancellationToken = default) =>
+        VectorSearchAsync(new VectorSearchRequest(field, vector, where, limit), cancellationToken);
+
     internal string DocumentPath(string id, GetDocumentOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);

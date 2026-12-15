@@ -182,6 +182,7 @@ public sealed class RequestQuotaGuard(
         return (route == "/databases" || route.StartsWith("/databases/", StringComparison.Ordinal))
             && !route.EndsWith("/query", StringComparison.Ordinal)
             && !route.EndsWith("/search", StringComparison.Ordinal)
+            && !route.EndsWith("/vector-search", StringComparison.Ordinal)
             && !route.EndsWith("/aggregate", StringComparison.Ordinal)
             && !route.EndsWith("/live", StringComparison.Ordinal)
             && !route.EndsWith("/evict", StringComparison.Ordinal)

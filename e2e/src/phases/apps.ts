@@ -34,7 +34,7 @@ export async function prepareStarter(): Promise<PromiseSettledResult<Buffer>> {
 }
 
 export async function appsPhase(ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
-  await step("deploy the starter, vote, give a registered app user one personal database and retain the app after a rejected release", async () => {
+  await step("deploy the starter, vote, give a registered app user one personal database and retain the app after a rejected release, then read admin-only execution logs", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
@@ -117,8 +117,28 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
       equal(rejected["code"], "invalid_app", "rejected release");
       equal(JSON.parse(await visit("GET", "/api/results")), { coffee: 1, tea: 0, total: 1 }, "retained poll results");
+      const invoked = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "" }, { token }), 200, "admin invoke");
+      equal([invoked["status"], invoked["version"]], [404, version], "invoke returns the app status and release");
+      const stale = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "", expectedVersion: "0".repeat(64) }, { token }), 409, "stale invoke");
+      equal(stale["code"], "app_conflict", "stale release");
+      const reader = expectJson(await http.post(`/projects/${a.id}/keys`, { name: "app-logs-reader", scopes: ["read"] }, { token }), 201, "create read key");
+      const readKey = str(reader["secret"], "read key secret");
+      equal(expectJson(await http.post(`${app}/invoke`, { path: "/api/results", body: "" }, { token: readKey }), 403, "read key invoke")["code"], "insufficient_scope", "invoke needs admin");
+      equal(expectJson(await http.get(`${app}/logs`, { token: readKey }), 403, "read key logs")["code"], "insufficient_scope", "logs need admin");
+      expectStatus(await http.delete(`/projects/${a.id}/keys/${str(obj(reader["key"], "read key")["id"], "read key id")}`, { token }), 200, "delete read key");
+      equal(expectJson(await http.get(`${app}/logs?limit=0`, { token }), 400, "logs limit")["code"], "invalid_app", "logs limit range");
+      const logs = expectJson(await http.get(`${app}/logs?limit=3`, { token }), 200, "app logs");
+      const entries = arr(logs["items"], "logs.items").map((item, i) => obj(item, `log ${i}`));
+      equal(entries.length, 3, "logs honor the limit");
+      ok(entries.every((entry) => typeof entry["at"] === "string" && typeof entry["durationMs"] === "number"), "log timing");
+      equal(entries.map(({ at: _, durationMs: __, ...entry }) => entry), [
+        { method: "POST", trigger: "invoke", status: 409, version, error: "app_conflict" },
+        { method: "POST", trigger: "invoke", status: 404, version, error: null },
+        { method: "GET", trigger: "web", status: 200, version, error: null },
+      ], "logs keep only run metadata, newest first, including failures");
     } finally {
       expectStatus(await http.delete(app, { token }), 200, "delete starter");
     }
+    expectStatus(await http.get(`${app}/logs`, { token }), 404, "logs end with the app");
   });
 }

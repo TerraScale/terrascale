@@ -56,6 +56,11 @@ from .transport import (
     RequestOptions,
     TransportConfig,
 )
+from .vector_search import (
+    VECTOR_SEARCH_MAX_LIMIT,
+    VectorSearchHit,
+    VectorSearchResponse,
+)
 
 __all__ = [
     "AFFINITY_HEADER",
@@ -71,6 +76,7 @@ __all__ = [
     "READ_TOKEN_HEADER",
     "REGIONS_HEADER",
     "REQUEST_ID_HEADER",
+    "VECTOR_SEARCH_MAX_LIMIT",
     "AggregateResponse",
     "AsyncCollectionHandle",
     "AsyncDatabaseClient",
@@ -107,6 +113,8 @@ __all__ = [
     "TransactionResponse",
     "TransactionResultItem",
     "TransportConfig",
+    "VectorSearchHit",
+    "VectorSearchResponse",
     "canonical_json",
     "is_canonical_filter",
     "is_newer_bookmark",

@@ -73,6 +73,11 @@ export {
   type WriteConditionOptions,
 } from './collection.js';
 export {
+  type VectorSearchHit,
+  type VectorSearchOptions,
+  type VectorSearchResponse,
+} from './vector-search.js';
+export {
   QueryBuilder,
   toAggregateRequest,
   toIncludeSpec,

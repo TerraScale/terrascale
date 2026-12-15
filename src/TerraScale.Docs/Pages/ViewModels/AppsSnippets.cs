@@ -89,4 +89,44 @@ internal static class AppsSnippets
         ./ts rollback practice-club
         ./ts status practice-club
         """;
+
+    public const string Jobs = """
+        import { createClient } from '@terrascale/sdk'
+        import { createJobQueue } from '@terrascale/sdk/jobs'
+
+        type Jobs = {
+          sendReminder: { memberId: string }
+          weeklyReport: null
+        }
+
+        const ts = createClient({ url: 'https://terrascale.tech', apiKey: process.env.TS_KEY ?? null })
+        const jobs = createJobQueue<Jobs>(ts.db('club_jobs'))
+
+        const ready = await jobs.setup()
+        if (!ready.ok) throw new Error(`${ready.error.code}: ${ready.error.message}`)
+
+        const reminder = await jobs.after(15 * 60_000, 'sendReminder', { memberId: 'm_42' }, { id: 'reminder-m_42', maxAttempts: 5, retryDelayMs: 30_000 })
+        const weekly = await jobs.every(7 * 24 * 3_600_000, 'weeklyReport', null, { id: 'weekly-report' })
+        for (const scheduled of [reminder, weekly]) {
+          if (!scheduled.ok && scheduled.error.code !== 'job_exists') throw new Error(scheduled.error.message)
+        }
+
+        const current = await jobs.get('reminder-m_42')
+        if (current.ok && current.data?.name === 'sendReminder' && current.data.payload.memberId === 'm_0') {
+          await jobs.cancel(current.data.id)
+        }
+
+        const worker = jobs.worker(
+          {
+            sendReminder: ({ memberId }, job) => sendReminderOnce(memberId, job.id, job.signal),
+            weeklyReport: (_payload, job) => buildWeeklyReport(job.scheduledAt, job.signal),
+          },
+          { leaseMs: 60_000, concurrency: 4, pollMs: 5_000 },
+        )
+
+        const stop = new AbortController()
+        process.once('SIGTERM', () => stop.abort())
+        const stopped = await worker.run(stop.signal)
+        if (!stopped.ok) throw new Error(`${stopped.error.code}: ${stopped.error.message}`)
+        """;
 }

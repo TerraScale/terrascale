@@ -5,6 +5,7 @@ import 'models.dart';
 import 'path.dart';
 import 'query.dart';
 import 'transport.dart';
+import 'vector_search.dart';
 
 const int maxGetManyIds = 500;
 
@@ -143,6 +144,17 @@ final class CollectionHandle<T> {
       includeTotal: options?.includeTotal,
     );
     return runQuery(request, options: options?.request);
+  }
+
+  Future<VectorSearchResponse> vectorSearch(String field, List<num> vector, {VectorSearchOptions? options}) async {
+    final json = await _transport.requestJsonObject(
+      method: 'POST',
+      path: buildScopedPath(projectId, <String>['databases', database, 'collections', name, 'vector-search']),
+      jsonBody: buildVectorSearchBody(field, vector, options),
+      idempotent: true,
+      options: options?.request,
+    );
+    return VectorSearchResponse.fromJson(json);
   }
 
   QueryBuilder<T> query() => QueryBuilder<T>(

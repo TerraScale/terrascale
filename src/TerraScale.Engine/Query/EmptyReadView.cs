@@ -76,6 +76,15 @@ public sealed partial class DocumentEngine
             return request.GroupBy is { Count: > 0 } ? new AggregateResponse([]) : EmptyAggregate(request);
         }
 
+        public VectorSearchOutcome VectorSearch(string name, VectorSearchRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            if (!_schemas.TryGetValue(name, out var schema)) { return new CollectionNotFound(name); }
+            return ValidateVectorSearch(schema, request, _schemas) is { } failure
+                ? failure
+                : new VectorSearchResult(new VectorSearchResponse([]), 0);
+        }
+
         private static AggregateResponse EmptyAggregate(AggregateRequest request)
         {
             var metrics = request.Metrics is { Count: > 0 } chosen ? chosen : [new AggregateMetric("count", AggregateFunction.Count)];

@@ -105,6 +105,21 @@ public sealed record SearchRequest(
     IReadOnlyList<string>? Select = null,
     bool IncludeTotal = true);
 
+public sealed record VectorSearchRequest(
+    string Field,
+    IReadOnlyList<float> Vector,
+    FilterNode? Where = null,
+    int Limit = VectorSearchRequest.DefaultLimit)
+{
+    public const int DefaultLimit = 10;
+
+    public const int MaxLimit = 100;
+}
+
+public sealed record VectorSearchHit(string Id, double Score);
+
+public sealed record VectorSearchResponse(IReadOnlyList<VectorSearchHit> Items);
+
 public sealed record ListDocumentsOptions
 {
     public int? Limit { get; init; }

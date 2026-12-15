@@ -1,6 +1,6 @@
 namespace TerraScale.Docs.Pages.ViewModels;
 
-internal static class DataModelSnippets
+internal static partial class DataModelSnippets
 {
     public const string PublishWorkspace = """
         ts schema generate --preset workspace

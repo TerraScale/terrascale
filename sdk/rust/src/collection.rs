@@ -19,6 +19,7 @@ use crate::realtime::{ChangeSubscription, SubscribeOptions};
 use crate::schema::{CollectionSchema, FieldSpec, RelationSpec};
 use crate::transport::{Call, RequestOptions, Transport};
 use crate::unset::{encode_object, encode_patch};
+use crate::vector_search::{VectorSearchOptions, VectorSearchRequest, VectorSearchResponse};
 
 pub const MAX_BULK_INSERT_DOCUMENTS: usize = 250;
 
@@ -291,6 +292,12 @@ impl<T> Collection<T> {
 
     pub async fn aggregate(&self, request: &AggregateRequest, options: Option<&RequestOptions>) -> SdkResult<AggregateResponse> {
         self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).idempotent(true).json(request)?).await
+    }
+
+    pub async fn vector_search(&self, field: &str, vector: &[f64], options: Option<&VectorSearchOptions>) -> SdkResult<VectorSearchResponse> {
+        let request = VectorSearchRequest::build(field, vector, options)?;
+        let call = Call::post(self.path(&["vector-search"])?, options.map(|o| &o.request)).idempotent(true).json(&request)?;
+        self.ctx.transport.json(call).await
     }
 }
 

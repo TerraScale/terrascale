@@ -43,6 +43,7 @@ from .models import (
 from .paths import append_segment
 from .query import AsyncQueryBuilder
 from .transport import AsyncTransport, RequestOptions
+from .vector_search import VectorSearchResponse, build_vector_search_request
 
 
 class AsyncCollectionHandle:
@@ -487,3 +488,22 @@ class AsyncCollectionHandle:
             options=options,
         )
         return AggregateResponse.from_dict(raw)
+
+    async def vector_search(
+        self,
+        field: str,
+        vector: Sequence[float],
+        *,
+        where: Mapping[str, Any] | None = None,
+        limit: int | None = None,
+        options: RequestOptions | None = None,
+    ) -> VectorSearchResponse:
+        body = build_vector_search_request(field, vector, where=where, limit=limit)
+        raw = await self._transport.json(
+            "POST",
+            self._paths.vector_search_path,
+            json_body=body,
+            idempotent=True,
+            options=options,
+        )
+        return VectorSearchResponse.from_dict(raw)
