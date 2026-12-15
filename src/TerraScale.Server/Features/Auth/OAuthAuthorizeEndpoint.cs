@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Auth.Endpoints;
 using System.Collections.Immutable;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Authentication;
@@ -143,7 +144,7 @@ public sealed class OAuthAuthorizeEndpoint(
         return verified switch
         {
             OAuthConsentPayload when !consentTokens.VerifyCsrf(submitted.RequestToken, sessionToken, submitted.CsrfToken) =>
-                RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "csrf_invalid", "The consent form CSRF token is missing or invalid."),
+                LocalError(StatusCodes.Status403Forbidden, "csrf_invalid", "The consent form CSRF token is missing or invalid."),
             OAuthConsentPayload when submitted.Decision is not (ApproveDecision or DenyDecision) =>
                 Invalid("invalid_request", "decision must be 'approve' or 'deny'."),
             OAuthConsentPayload payload => await ConsumeAsync(payload, submitted.Decision, cancellationToken),
@@ -237,7 +238,7 @@ public sealed class OAuthAuthorizeEndpoint(
             ],
             cancellationToken);
 
-    private static IResult ReusedConsent() =>
+    private IResult ReusedConsent() =>
         Invalid("invalid_request", "The consent request was already used on another server; every grant made with it was revoked. Start the sign-in again from the application.");
 
     private static IResult Reject(string error, string description) =>
@@ -249,12 +250,17 @@ public sealed class OAuthAuthorizeEndpoint(
             }),
             [OAuthServerSetup.Scheme]);
 
-    private static IResult Unauthorized(string message) =>
-        RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", message);
+    private IResult Unauthorized(string message) =>
+        LocalError(StatusCodes.Status401Unauthorized, "unauthorized", message);
 
-    private static IResult Invalid(string code, string message) =>
-        RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, code, message);
+    private IResult Invalid(string code, string message) =>
+        LocalError(StatusCodes.Status400BadRequest, code, message);
 
-    private static IResult StorageError() =>
-        RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "Authorization storage is unavailable.");
+    private IResult StorageError() =>
+        LocalError(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", "Authorization storage is unavailable.");
+
+    private IResult LocalError(int status, string code, string message) =>
+        HttpContext.Request.Headers.Accept.ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase)
+            ? OAuthConsentPageEndpoint.InvalidRequest(message, status)
+            : RequestAuth.ErrorResult(status, code, message);
 }

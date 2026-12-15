@@ -3,7 +3,7 @@
     <div class="wrap">
         <div class="grid head">
             <h2 id="r-title">Read your own writes across regions</h2>
-            <p>Each write returns a bookmark in the <code>X-TerraScale-Bookmark</code> header. Send it with the next read in any region, and that replica waits until it has your write. Drag the order to another region to read it back there.</p>
+            <p>Each write returns a bookmark in the <code>X-TerraScale-Bookmark</code> header. Send it with the next read in any region, and that replica waits until it has your write. Drag the order to another region to read it back there. <a class="link" href="/docs/architecture">Read replication architecture</a></p>
         </div>
         <div class="frame app-frame rw" data-rw>
             <div class="bar"><span class="mark"><i class="indicator"></i>Read after a write</span><code>orders / <span data-rw-order>ord_48221</span></code></div>

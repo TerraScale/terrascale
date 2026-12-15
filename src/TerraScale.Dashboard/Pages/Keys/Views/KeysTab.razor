@@ -78,6 +78,8 @@
             </Actions>
         </SectionHeader>
 
+        @if (Model.ApiKeysError is null)
+        {
         <MetricSummaryBar Id="keys-metrics" AriaLabel="API key summary">
             <div class="ts-metric-item" id="keys-stat-active">
                 <span class="stat-label">@UiIcons.Svg("KeyRound", 14) Active keys</span>
@@ -95,6 +97,7 @@
                 <span class="stat-sub">@($"{DashboardFormat.Count(Model.UsedApiKeysCount)} of {DashboardFormat.Count(Model.ApiKeys.Count)} keys used")</span>
             </div>
         </MetricSummaryBar>
+        }
 
         <section class="ts-stack keys-list" id="keys-api" aria-labelledby="keys-api-title">
             <h3 class="sr-only" id="keys-api-title">Project API keys</h3>
@@ -142,6 +145,7 @@
                         var isExpired = key.ExpiresAt is { } expCheck && expCheck <= now;
                         var isExpiringSoon = key.ExpiresAt is { } expSoon && expSoon > now && expSoon <= now.AddDays(14);
                         var tier = AccessTierLabel(key);
+                        var keyLabel = $"{key.Name} ({key.Prefix})";
                     }
                     <tr id="@($"api-key-{Model.ProjectId}-{key.Id}")" class="@(isExpired ? "keys-row is-expired" : "keys-row")" data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
                         <td class="keys-name"><strong title="@key.Name">@key.Name</strong></td>
@@ -188,18 +192,18 @@
                             <div class="ts-row-actions keys-actions">
                                 @if (isExpired)
                                 {
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-label="@($"Create a replacement for {key.Name}")">Replace</button>
+                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">Create new key</button>
                                 }
                                 else
                                 {
-                                    <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{key.Name}' and the current secret stops working immediately. Rotation keeps the same scopes and expiry.", "Rotate this API key?", "Rotate key", danger: false)">
+                                    <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{keyLabel}' and the current secret stops working immediately. Rotation keeps the same scopes and expiry.", "Rotate this API key?", "Rotate key", danger: false)">
                                         <input type="hidden" name="keyId" value="@key.Id" />
-                                        <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {key.Name}")">Rotate</SubmitButton>
+                                        <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {keyLabel}")">Rotate</SubmitButton>
                                     </form>
                                 }
-                                <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{key.Name}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
+                                <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{keyLabel}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
                                     <input type="hidden" name="keyId" value="@key.Id" />
-                                    <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
+                                    <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {keyLabel}")">Revoke</SubmitButton>
                                 </form>
                             </div>
                         </td>

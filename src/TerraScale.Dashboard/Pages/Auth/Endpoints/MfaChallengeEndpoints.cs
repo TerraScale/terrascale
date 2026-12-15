@@ -20,7 +20,7 @@ public sealed class MfaChallengePageEndpoint : EndpointWithoutRequest<IResult>
         var next = AuthRequest.NextFrom(HttpContext);
         return ValueTask.FromResult(AuthRequest.ReadMfa(HttpContext, next) is not { } challenge
             ? AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next))
-            : AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next)));
+            : AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next, AuthPageState.Read(HttpContext, DashboardUrls.LoginMfa)?.Error)));
     }
 }
 
@@ -38,7 +38,7 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var next = AuthRequest.NextFrom(HttpContext, form);
-        if (AuthRequest.ReadMfa(HttpContext, next) is not { } challenge)
+        if (AuthRequest.ReadMfa(HttpContext, DashboardUrls.AppHome) is not { } challenge)
         {
             return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next));
         }
@@ -53,7 +53,7 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
         {
             AuthSignedIn signedIn => Complete(signedIn),
             MfaChallengeExpired expired => Expired(expired, challenge.Next),
-            AuthFailed failed => AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next, failed.Error)),
+            AuthFailed failed => new AuthPageState(Error: failed.Error).Redirect(HttpContext, DashboardUrls.LoginMfa, DashboardUrls.AppHome),
         };
     }
 

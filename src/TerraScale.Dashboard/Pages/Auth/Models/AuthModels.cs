@@ -24,6 +24,7 @@ public sealed record ForgotPasswordPageModel(
 
 public sealed record ResetPasswordPageModel(
     string? Token,
+    string Next,
     bool Done = false,
     DashboardError? Error = null);
 
@@ -41,7 +42,8 @@ public sealed record LoginCodePageModel(
     string? Email = null,
     string? Sent = null,
     bool ShowCodeForm = false,
-    DashboardError? Error = null);
+    DashboardError? Error = null,
+    int AgeSeconds = 0);
 
 public sealed record MagicLinkPageModel(
     string Next,
@@ -61,7 +63,7 @@ public sealed record ConsentPageModel(DashboardUser User, OAuthConsentView View)
     };
 
     public string? RedirectHost =>
-        Uri.TryCreate(View.RedirectUri, UriKind.Absolute, out var uri) && uri.Authority.Length > 0 ? uri.Authority : null;
+        Uri.TryCreate(View.RedirectUri, UriKind.Absolute, out var uri) && uri.Authority.Length > 0 ? uri.GetLeftPart(UriPartial.Authority) : null;
 
     public static string DescribeScope(string scope)
     {

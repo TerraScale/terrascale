@@ -44,7 +44,7 @@
                      Signature="createClient(options: ClientOptions): TerraScaleClient"
                      Returns="TerraScaleClient"
                      Scope="API key or session"
-                     Description="Creates a client exposing auth, projects, databases, billing, analytics, oauthClients, discovery, plus db(), files() and webhooks() factories." />
+                     Description="Creates a client exposing auth, projects, databases, billing, analytics, oauthClients, discovery, plus db(), files(), webhooks() and tenancy() factories." />
 <CodeSnippet Language="TypeScript" Title="Connect with an API key" Code="@SdkTypeScriptSnippets.S02" Id="sdk-typescript-code-02" />
 <p>With an API key, <code>ts.db(name)</code> calls short <code>/databases/{name}/...</code> routes and infers the project (<code>db.projectInferred === true</code>). With a user session token, pass the project explicitly: <code>ts.db(projectId, 'main')</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <CodeSnippet Language="TypeScript" Title="Connect with a user session and project ID" Code="@SdkTypeScriptSnippets.S03" Id="sdk-typescript-code-03" />
@@ -63,6 +63,9 @@
     <tr><td><code>maxAttempts</code></td><td class="tabular-nums">3</td><td>Attempts per request for safe retries (<code>1</code> disables retries)</td></tr>
     <tr><td><code>bookmark</code></td><td><code>null</code></td><td>Initial causal bookmark (<a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr>
     <tr><td><code>forwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr>
+    <tr><td><code>readBatching</code></td><td><code>true</code></td><td>Batch concurrent compatible <code>get()</code> calls into one request; <code>false</code> issues separate reads (see <a href="#read-savings">Batching, caching and free reads</a>)</td></tr>
+    <tr><td><code>readCache</code></td><td><code>false</code></td><td>Local read cache; <code>true</code> uses memory storage, or pass options such as <code>{ storage: 'sessionStorage', ttlMs: 5000 }</code></td></tr>
+    <tr><td><code>diagnostics</code></td><td></td><td>Read diagnostics options, including <code>costPerMillionRequestsCents</code> for a monetary savings estimate</td></tr>
 </ApiParameterTable>
 <p>Timed-out calls fail with <code>kind: 'timeout'</code>. JSON calls bound the full body read; downloads and streams fail only when no bytes arrive for <code>progressTimeoutMs</code>. Pass <code>{ regions: ['gru'] }</code> to <code>ts.databases.create</code> or <code>ts.projects.createDatabase</code> to pin database regions:</p>
 <CodeSnippet Language="TypeScript" Title="Manage databases on short routes" Code="@SdkTypeScriptSnippets.S04" Id="sdk-typescript-code-04" />
@@ -85,7 +88,7 @@
 <CodeSnippet Language="TypeScript" Title="Exhaustive switch on error.category" Code="@SdkTypeScriptSnippets.S06" Id="sdk-typescript-code-06" />
 <p><code>SdkError</code> carries <code>kind</code> (<code>http</code>, <code>network</code>, <code>timeout</code>, <code>aborted</code>, <code>parse</code>, <code>invalid</code>), <code>category</code>, <code>status</code>, <code>code</code> (typed as <code>SdkErrorCode = KnownErrorCode | (string &amp; {})</code>), <code>message</code>, <code>requestId</code>, <code>retryAfterSeconds</code>, plus edge <code>region</code> and <code>failover</code>. <span class="tabular-nums">403</span> errors map to <code>forbidden</code>, <span class="tabular-nums">412</span> <code>precondition_failed</code> maps to <code>conflict</code>, and invalid path segments (<code>.</code>, <code>..</code>, <code>\</code>, control chars) fail locally with <code>kind: 'invalid'</code>.</p>
 <div class="ts-callout ts-callout-warn" role="note">
-    <div><strong>Retry safety and <code>outcomeUnknown</code>:</strong> Non-idempotent writes that hit <code>upstream_timeout</code> (<span class="tabular-nums">504</span>) or drop mid-flight are never auto-retried and set <code>outcomeUnknown: true</code>. Check <code>outcomeUnknown</code> and read back before repeating a write; terminal codes (<code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code>, <code>tiering_disabled</code>) are never retryable.</div>
+    <div><strong>Retry safety and <code>outcomeUnknown</code>:</strong> Non-idempotent writes that hit <code>upstream_timeout</code> (<span class="tabular-nums">504</span>) or drop mid-flight are never auto-retried and set <code>outcomeUnknown: true</code>. Check <code>outcomeUnknown</code> and read back before repeating a write; terminal codes (<code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code>, <code>tiering_disabled</code>, <code>query_timeout</code>) are never retryable.</div>
 </div>
 
 <DocsHeadingAnchor Level="3" Id="result-helpers" Text="Result helpers" />
@@ -333,9 +336,9 @@
 <CodeSnippet Language="TypeScript" Title="Export and re-import documents" Code="@SdkTypeScriptSnippets.Export" Id="sdk-typescript-code-export" />
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<MethodSignatureCard Name="db.transaction(ops)"
-                     Signature="db.transaction(operations: TransactionOperation[]): Promise<SdkResult<TransactionResult>>"
-                     Returns="Promise<SdkResult<TransactionResult>>"
+<MethodSignatureCard Name="db.transaction(build, options?)"
+                     Signature="db.transaction(build: (tx: TransactionBuilder) => void | Promise<void>, options?: RequestOptions): Promise<SdkResult<TransactionResponse>>"
+                     Returns="Promise<SdkResult<TransactionResponse>>"
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
@@ -436,7 +439,7 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="signals-and-react" Text="Signals and React" />
-<p><code>@@terrascale/sdk/signals</code> exports <code>toSignal(handle)</code>, <code>signal</code>, <code>batch</code>, <code>untrack</code> and <code>isSignal</code>:</p>
+<p><code>@@terrascale/sdk/signals</code> exports <code>toSignal(handle)</code>, <code>signal</code>, <code>computed</code>, <code>effect</code>, <code>batch</code>, <code>untrack</code> and <code>isSignal</code>:</p>
 <CodeSnippet Language="TypeScript" Title="Turn a live handle into a reactive signal" Code="@SdkTypeScriptSnippets.S31" Id="sdk-typescript-code-31" />
 <p>Low-level <code>useSyncExternalStore</code> hooks in <code>@@terrascale/sdk/react</code> bind existing handles and signals directly (with optional selectors and custom equality):</p>
 <CodeSnippet Language="TSX" Title="Bind a handle with useLive and useSignal" Code="@SdkTypeScriptSnippets.S32" Id="sdk-typescript-code-32" />
@@ -576,7 +579,7 @@
 
 <DocsHeadingAnchor Level="3" Id="verify-signatures" Text="Verify signatures" />
 <MethodSignatureCard Name="verifyWebhookSignature"
-                     Signature="verifyWebhookSignature(secret: string, header: string | null, payload: string | Uint8Array | ArrayBuffer, options?: VerifyWebhookOptions): Promise<SdkResult<VerifiedWebhookSignature>>"
+                     Signature="verifyWebhookSignature(secret: string, header: string | null | undefined, payload: string | Uint8Array | ArrayBuffer, options?: VerifyWebhookOptions): Promise<SdkResult<VerifiedWebhookSignature>>"
                      Returns="Promise<SdkResult<VerifiedWebhookSignature>>"
                      Description="WebCrypto HMAC-SHA256 verification running on Node.js 20+, Bun, Deno, Workers and browsers with multi-secret rotation support." />
 <CodeSnippet Language="TypeScript" Title="Verify webhook signatures with WebCrypto" Code="@SdkTypeScriptSnippets.S43" Id="sdk-typescript-code-43" />

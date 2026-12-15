@@ -63,7 +63,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const customerGate = `/projects/${a.id}/auth/features/create-projects`;
     const customer = { token: session.token };
     const read = { token: key.secret };
-    expectStatus(await http.send("PUT", customerGate, { ...customer, json: { enabled: true } }), 204, "customer default");
+    const attempts = await Promise.all([true, true].map(enabled => http.send("PUT", customerGate, { ...customer, json: { enabled, createOnly: true } })));
+    equal(attempts.map(response => response.status).sort(), [204, 409], "only one concurrent gate creation succeeds");
     expectStatus(await http.send("PUT", customerGate, { ...read, json: { enabled: false } }), 403, "keys cannot manage gates");
     expectStatus(await http.send("PUT", customerGate, { ...customer, json: { tenantId: "org:1", enabled: false } }), 204, "customer override");
     equal(expectJson(await http.get(`${customerGate}?tenantId=org%3A1`, read), 200, "customer evaluation")["enabled"], false, "disabled tenant");

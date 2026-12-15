@@ -66,9 +66,10 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Email required", "Enter the email address of the person to invite.");
         }
 
-        if (!TeamRoutes.OwnerAssignableRoles.Contains(input.Role, StringComparer.Ordinal))
+        var assignable = AssignableRoles(await CallerRoleAsync(sdk, projectId, cancellationToken));
+        if (!assignable.Contains(input.Role, StringComparer.Ordinal))
         {
-            return new ConsoleInvalid("Role required", "Choose admin, member or viewer.");
+            return new ConsoleInvalid("Role required", assignable.Contains(ProjectRoles.Admin, StringComparer.Ordinal) ? "Choose admin, member or viewer." : "Choose member or viewer.");
         }
 
         return await sdk.Projects.InviteMemberAsync(projectId, input.Email, input.Role, cancellationToken) switch
@@ -93,9 +94,10 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
-        if (input.UserId.Length == 0 || !TeamRoutes.OwnerAssignableRoles.Contains(input.Role, StringComparer.Ordinal))
+        var assignable = AssignableRoles(await CallerRoleAsync(sdk, projectId, cancellationToken));
+        if (input.UserId.Length == 0 || !assignable.Contains(input.Role, StringComparer.Ordinal))
         {
-            return new ConsoleInvalid("Role required", "Choose a member and a role of admin, member or viewer.");
+            return new ConsoleInvalid("Role required", assignable.Contains(ProjectRoles.Admin, StringComparer.Ordinal) ? "Choose a member and a role of admin, member or viewer." : "Choose a member and a role of member or viewer.");
         }
 
         return await sdk.Projects.UpdateMemberRoleAsync(projectId, input.UserId, input.Role, cancellationToken) switch
@@ -188,6 +190,17 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             ApiFailure failure => FailedAccept(DashboardErrorMapper.Map(failure)),
         };
     }
+
+    private static async ValueTask<string> CallerRoleAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken) =>
+        await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo project => project.Role is { Length: > 0 } role ? role : string.Empty,
+            ApiFailure => string.Empty,
+            null => string.Empty,
+        };
+
+    private static IReadOnlyList<string> AssignableRoles(string callerRole) =>
+        string.Equals(callerRole, ProjectRoles.Owner, StringComparison.Ordinal) ? TeamRoutes.OwnerAssignableRoles : TeamRoutes.AdminAssignableRoles;
 
     private static (IReadOnlyList<ProjectMemberInfo> Members, IReadOnlyList<ProjectInviteInfo> Invites, DashboardError? Error) MembersOf(ListMembersOutcome outcome) => outcome switch
     {

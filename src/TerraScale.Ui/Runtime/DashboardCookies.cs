@@ -11,6 +11,7 @@ public static class DashboardCookies
 
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
 
+    private const string ResetPrefix = "ts_reset_next_";
     private const string MagicLinkPrefix = "ts_magic_next_";
 
     private static readonly TimeSpan PreferenceLifetime = TimeSpan.FromDays(180);
@@ -33,17 +34,21 @@ public static class DashboardCookies
     public static void SetProject(HttpContext context, string projectId) =>
         context.Response.Cookies.Append(Project, projectId, Options(context, PreferenceLifetime, httpOnly: true));
 
-    public static void SetMagicLinkNext(HttpContext context, Guid flow, string next)
+    public static void SetEmailNext(HttpContext context, Guid flow, string next, bool reset)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var options = Options(context, TimeSpan.FromMinutes(10), httpOnly: true, DashboardUrls.LoginMagic);
-        foreach (var stale in context.Request.Cookies.Keys.Where(static name => name.StartsWith(MagicLinkPrefix, StringComparison.Ordinal)).SkipLast(1))
+        var prefix = reset ? ResetPrefix : MagicLinkPrefix;
+        var options = Options(context, TimeSpan.FromMinutes(reset ? 60 : 10), httpOnly: true, reset ? DashboardUrls.ResetPassword : DashboardUrls.LoginMagic);
+        foreach (var stale in context.Request.Cookies.Keys.Where(name => name.StartsWith(prefix, StringComparison.Ordinal)).SkipLast(1))
         {
             context.Response.Cookies.Delete(stale, options);
         }
 
-        context.Response.Cookies.Append($"{MagicLinkPrefix}{flow:N}", next, options);
+        context.Response.Cookies.Append($"{prefix}{flow:N}", next, options);
     }
+
+    public static string ResetNext(HttpContext context, Guid flow) =>
+        DashboardUrls.SafeNext(Read(context, $"{ResetPrefix}{flow:N}"));
 
     public static string MagicLinkNext(HttpContext context, Guid flow) =>
         DashboardUrls.SafeNext(Read(context, $"{MagicLinkPrefix}{flow:N}"));

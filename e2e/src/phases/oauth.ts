@@ -34,6 +34,10 @@ export function oauthLogin(h1: HttpClient, url: string, token: string, clientId:
     const request = new URL(consentPath, url).searchParams.get("request") ?? "";
     const csrf = /name="csrf_token" value="([^"]+)"/.exec(page.text)?.[1] ?? "";
     ok(request.length > 0 && csrf.length > 0, "consent page carries request and csrf token");
+    const switchPath = /name="next" value="([^"]+)"/.exec(page.text)?.[1]?.replaceAll("&amp;", "&") ?? "";
+    const restart = new URL(switchPath, url);
+    equal(restart.pathname, "/oauth/authorize", "switch account starts a new authorization");
+    query.forEach((value, key) => equal(restart.searchParams.get(key), value, "switch account preserves " + key));
     const decided = await h1.form("/oauth/authorize", { consent: request, csrf_token: csrf, decision: "approve" }, session);
     equal(decided.status, 302, "consent approve redirects with code");
     const callback = new URL(str(decided.headers.get("location"), "code location")).searchParams;

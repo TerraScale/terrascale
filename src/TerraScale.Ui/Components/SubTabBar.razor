@@ -1,8 +1,11 @@
-<nav class="@CssClass" id="@Id" aria-label="@AriaLabel">
+<nav role="@Role" class="@CssClass" id="@Id" aria-label="@AriaLabel">
     @ChildContent
 </nav>
 
 @code {
+    [Parameter]
+    public string? Role { get; set; }
+
     [Parameter]
     public string AriaLabel { get; set; } = "Section navigation";
 

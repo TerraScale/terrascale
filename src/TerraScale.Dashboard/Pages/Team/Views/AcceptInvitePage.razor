@@ -40,9 +40,9 @@
                 }
             </div>
             <div class="ts-stack-sm">
-                @if (Model.Preview is not null)
+                @if (Model.Preview is not null && Model.Error is not { StatusCode: StatusCodes.Status409Conflict or StatusCodes.Status402PaymentRequired })
                 {
-                    <form class="ts-stack-sm" method="post" action="@TeamRoutes.AcceptInviteRoute">
+                    <form class="ts-stack-sm" method="post" action="@TeamRoutes.AcceptInviteRoute" onsubmit="this.querySelector('button').disabled = true;">
                         <input type="hidden" name="@TeamRoutes.TokenField" value="@Model.Token" />
                         <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" style="min-height: 48px;">Accept invite</button>
                     </form>

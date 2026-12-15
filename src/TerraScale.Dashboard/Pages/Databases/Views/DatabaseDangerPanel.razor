@@ -11,7 +11,7 @@
         </SettingsSectionRow>
 
         <SettingsSectionRow Title="Delete database"
-                            Description="@($"Permanently delete '{Detail.Name}', all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region. Applications lose access immediately.")"
+                            Description="@($"Permanently delete '{Detail.Name}', {DeleteConsequence}. Applications lose access immediately.")"
                             Tone="@DashboardTones.Danger"
                             Id="database-danger-delete">
             <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-on:click="@OpenDeleteModal">
@@ -24,7 +24,7 @@
     <div data-on:click="@CloseModalHandler">
         <ConfirmModal Id="@DeleteModalId"
                       Title="@($"Delete database '{Detail.Name}'?")"
-                      Message="@($"Deleting '{Detail.Name}' permanently removes all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region. Applications will lose access immediately. This cannot be undone.")"
+                      Message="@($"Deleting '{Detail.Name}' permanently removes {DeleteConsequence}. Applications will lose access immediately. This cannot be undone.")"
                       ConfirmLabel="Delete database"
                       CancelLabel="Cancel"
                       Danger="true"
@@ -45,6 +45,10 @@
     public DatabaseDetail Detail { get; set; } = default!;
 
     private string DeleteModalId => $"ts-delete-db-{Detail.Name}";
+
+    private string DeleteConsequence => Detail.Cold || Detail.CollectionsError is not null || Detail.BackupsError is not null
+        ? "all collections, documents, and backups across every region"
+        : $"all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region";
 
     private string OpenDeleteModal =>
         $"const d = document.getElementById({DashboardJson.JsString(DeleteModalId)}); if (d) {{ const i = d.querySelector('[data-confirm-input]'); if (i) {{ i.value = ''; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }} d.showModal(); }}";

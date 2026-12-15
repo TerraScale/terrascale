@@ -52,7 +52,7 @@
             </div>
             <div class="ts-metric-item" id="analytics-error-rate">
                 <span class="stat-label ts-stat-label">Error rate</span>
-                <strong class="@($"stat-value ts-stat-value {ErrorValueClass}")">@AnalyticsRoutes.ErrorRate(Model.ErrorRate)</strong>
+                <strong class="@($"stat-value ts-stat-value {ErrorValueClass}")">@(Model.Requests > 0 ? AnalyticsRoutes.ErrorRate(Model.ErrorRate) : "—")</strong>
                 <span class="stat-sub ts-stat-sub tabular-nums">@ErrorSplitSubtitle</span>
             </div>
             <div class="ts-metric-item" id="analytics-p95">
@@ -120,11 +120,11 @@
                           ZeroSeriesMessage="No bandwidth recorded in this range" />
             </ts-chart-group>
         }
-        else if (Model.Analytics is null && Model.HasTraffic)
+        else if (Model.HasTraffic)
         {
             <EmptyState Id="analytics-series-unavailable"
                         Title="Time-series charts unavailable"
-                        Message="Summary totals loaded above, but bucketed charts could not be retrieved for this window."
+                        Message="Summary totals loaded above, but bucketed charts are unavailable for this window."
                         Icon="LineChart">
                 <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
             </EmptyState>
@@ -209,8 +209,8 @@
                                     <span class="muted mono tabular-nums">0</span>
                                 }
                             </td>
-                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@AnalyticsRoutes.ErrorRate(AnalyticsTabModel.EndpointErrorRate(endpoint))</td>
-                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@AnalyticsRoutes.Milliseconds(endpoint.P95Ms)</td>
+                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@(endpoint.Requests > 0 ? AnalyticsRoutes.ErrorRate(AnalyticsTabModel.EndpointErrorRate(endpoint)) : "—")</td>
+                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@(endpoint.Requests > 0 && endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</td>
                             <td class="ts-grid-cell-num muted mono tabular-nums ts-nowrap">@DashboardFormat.Bytes(endpoint.BytesOut)</td>
                         </tr>
                     </Row>
@@ -218,6 +218,16 @@
             </section>
         }
 
+        else if (Model.HasTraffic)
+        {
+            <EmptyState Id="analytics-endpoints-unavailable"
+                        Title="Endpoint groups unavailable"
+                        Message="Summary totals loaded above, but the per-endpoint breakdown is unavailable for this window."
+                        Icon="Table"
+                        Compact="true">
+                <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
+            </EmptyState>
+        }
         else
         {
             <EmptyState Id="analytics-endpoints-empty" Title="No endpoint traffic yet" Message="@($"Endpoint groups appear once requests arrive in the last {Model.Range}.")" Icon="Table" Compact="true" />
@@ -244,12 +254,24 @@
         }
         else
         {
-            <section class="ts-section-flat" id="analytics-storage">
-                <SectionHeader Title="Project storage" Description="@StorageDescription" Level="3" />
-                <BreakdownBarList Id="analytics-storage-breakdown"
-                                  Items="@Model.StorageBreakdown"
-                                  EmptyMessage="Storage breakdown appears once data is written to a database or bucket." />
-            </section>
+            <div class="grid-2">
+                <section class="ts-section-flat">
+                    <SectionHeader Title="Responses by status" Description="@($"2xx, 4xx, and 5xx split over the last {Model.Range}")" Level="3" />
+                    <BreakdownBarList Id="analytics-status-breakdown"
+                                      Items="@Model.StatusBreakdown"
+                                      EmptyMessage="@(Model.HasTraffic ? "Status breakdown unavailable for this window. Retry to load it." : "Status code breakdown appears once requests arrive.")" />
+                    @if (Model.HasTraffic)
+                    {
+                        <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
+                    }
+                </section>
+                <section class="ts-section-flat" id="analytics-storage">
+                    <SectionHeader Title="Project storage" Description="@StorageDescription" Level="3" />
+                    <BreakdownBarList Id="analytics-storage-breakdown"
+                                      Items="@Model.StorageBreakdown"
+                                      EmptyMessage="Storage breakdown appears once data is written to a database or bucket." />
+                </section>
+            </div>
         }
         </TabPanel>
         </PanelTabs>

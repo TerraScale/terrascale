@@ -148,12 +148,13 @@ public sealed record BillingTabModel(
         }
 
         var verifyEmail = StripeEnabled && (!EmailVerified || Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
-        var hint = verifyEmail ? "Verify your email address before upgrading so receipts and payment alerts reach you."
+        var hint = SubscriptionError is not null ? "Your subscription details could not be loaded. Refresh before changing plans."
+            : verifyEmail ? "Verify your email address before upgrading so receipts and payment alerts reach you."
             : !StripeEnabled || SharedCustomer ? PortalBlocked
             : Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists ? "Manage your existing subscription in the Stripe billing portal."
             : Subscription?.CheckoutBlocked == true ? "Billing checkout is currently unavailable for this account."
-            : plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? "Checkout is currently unavailable for this plan."
+            : plan.Slug == "scale" || plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? "Checkout is currently unavailable for this plan."
             : null;
-        return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, $"Upgrade to {plan.Name}", hint, verifyEmail ? AccountUrl : null);
+        return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, $"Upgrade to {plan.Name}", hint, verifyEmail && SubscriptionError is null ? AccountUrl : null);
     }
 }

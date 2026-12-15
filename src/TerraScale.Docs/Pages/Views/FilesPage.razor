@@ -14,7 +14,7 @@
         <strong>100 MiB</strong>
     </div>
     <div class="ts-metric-item">
-        <span class="muted">Multi-GB host</span>
+        <span class="muted">Direct file endpoint</span>
         <strong>files.terrascale.tech</strong>
     </div>
     <div class="ts-metric-item">
@@ -37,15 +37,15 @@
 </ApiParameterTable>
 <p>The tables and examples below use the short form.</p>
 
-<DocsHeadingAnchor Level="2" Id="direct-uploads-and-downloads" Text="Direct multi-GB uploads and downloads" />
+<DocsHeadingAnchor Level="2" Id="direct-uploads-and-downloads" Text="Direct uploads and downloads" />
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
-        <strong>100 MiB limit on terrascale.tech — use files.terrascale.tech for large objects</strong>
-        <p>On hosted TerraScale, <code>https://terrascale.tech</code> accepts request bodies up to 100 MiB. For multi-GB transfers, send the exact same <code>/buckets/...</code> or <code>/projects/{projectId}/buckets/...</code> routes and credentials to <code>https://files.terrascale.tech</code>.</p>
+        <strong>100 MiB object limit — files.terrascale.tech for direct transfers</strong>
+        <p>On hosted TerraScale, objects may be at most 100 MiB. File requests can also go directly to <code>https://files.terrascale.tech</code> with the exact same <code>/buckets/...</code> or <code>/projects/{projectId}/buckets/...</code> routes and credentials, bypassing the <code>terrascale.tech</code> Cloudflare proxy.</p>
     </div>
 </div>
 <div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
-    <svg viewBox="0 0 720 132" width="100%" role="img" aria-label="Routing diagram showing transfers up to 100 MiB on terrascale.tech and multi-GB transfers on files.terrascale.tech">
+    <svg viewBox="0 0 720 132" width="100%" role="img" aria-label="Routing diagram showing objects up to 100 MiB on terrascale.tech and direct transfers on files.terrascale.tech">
         <rect x="8" y="34" width="144" height="64" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-line-strong)" stroke-width="1.25" />
         <text x="22" y="60" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">SDK / HTTP client</text>
         <text x="22" y="80" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-mono)">/buckets/...</text>
@@ -57,11 +57,11 @@
 
         <rect x="236" y="10" width="236" height="48" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-line-strong)" stroke-width="1.25" />
         <text x="250" y="31" fill="var(--ts-ink)" font-size="13" font-weight="500" font-family="var(--ts-font-mono)">https://terrascale.tech</text>
-        <text x="250" y="48" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Up to 100 MiB per request</text>
+        <text x="250" y="48" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Objects up to 100 MiB</text>
 
         <rect x="236" y="74" width="236" height="48" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-accent)" stroke-width="1.25" />
         <text x="250" y="95" fill="var(--ts-accent)" font-size="13" font-weight="500" font-family="var(--ts-font-mono)">https://files.terrascale.tech</text>
-        <text x="250" y="112" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Direct multi-GB transfers</text>
+        <text x="250" y="112" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Direct file transfers</text>
 
         <path d="M 472 34 L 542 54" fill="none" stroke="var(--ts-line-strong)" stroke-width="1.5" />
         <path d="M 472 98 L 542 78" fill="none" stroke="var(--ts-accent)" stroke-width="1.5" />
@@ -101,20 +101,20 @@
 
 <DocsHeadingAnchor Level="3" Id="download" Text="Download" />
 <CodeSnippet Title="Download object to disk" Language="Shell" Code="@FilesSnippets.S05" Id="files-code-05" />
-<p>Every <code>GET</code> and <code>HEAD</code> carries these standard response headers:</p>
+<p>Successful <code>GET</code> and <code>HEAD</code> responses carry these standard headers:</p>
 <ApiParameterTable Caption="Object download response headers" Headers="@HeaderValueHeaders">
     <tr><td><code>ETag</code></td><td><code>"{sha256}"</code>, the object's SHA-256 in quotes</td></tr>
     <tr><td><code>Last-Modified</code></td><td>The object's <code>updatedAt</code></td></tr>
     <tr><td><code>X-TerraScale-Sha256</code></td><td>The object's SHA-256</td></tr>
     <tr><td><code>Accept-Ranges</code></td><td><code>bytes</code></td></tr>
     <tr><td><code>Content-Disposition</code></td><td><code>attachment; filename="ada.png"</code> by default</td></tr>
-    <tr><td><code>Content-Security-Policy</code></td><td><code>sandbox</code></td></tr>
+    <tr><td><code>Content-Security-Policy</code></td><td><code>sandbox</code> (<code>sandbox; frame-ancestors 'none'</code> for <code>text/html</code>)</td></tr>
     <tr><td><code>X-Content-Type-Options</code></td><td><code>nosniff</code></td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-ok">
     <div class="ts-stack-xs">
         <strong>Sandboxed downloads by default</strong>
-        <p>Downloads are served as attachments with <code>Content-Security-Policy: sandbox</code> and <code>X-Content-Type-Options: nosniff</code>, so an uploaded HTML or SVG file can never run script on your origin. The file name is the last key segment reduced to letters, digits, <code>.</code>, <code>-</code> and <code>_</code>.</p>
+        <p>Downloads are served as attachments with a <code>sandbox</code> <code>Content-Security-Policy</code> and <code>X-Content-Type-Options: nosniff</code>, so an uploaded HTML or SVG file can never run script on your origin. The file name is the last key segment reduced to letters, digits, <code>.</code>, <code>-</code> and <code>_</code>.</p>
     </div>
 </div>
 
@@ -142,7 +142,7 @@
 <DocsHeadingAnchor Level="2" Id="sha-256-verification" Text="SHA-256 verification" />
 <p>The server hashes the bytes while streaming them to disk and returns the digest as <code>sha256</code>. Writes go to a temporary file first and are moved into place only when complete, so readers never see a partial object. Compare the digest with your local hash to confirm an upload end to end:</p>
 <CodeSnippet Title="Verify local SHA-256 digest" Language="Shell" Code="@FilesSnippets.S10" Id="files-code-10" />
-<p>If deletion returns <code>502 object_storage_error</code>, check whether the file is still listed before trying again.</p>
+<p>If deletion returns <code>500 storage_error</code>, check whether the file is still listed before trying again.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiering-replication-and-events" Text="Tiering, replication and events" />
 <ul>
@@ -188,7 +188,7 @@
     <tr><td><code>413</code></td><td><code>object_too_large</code></td></tr>
     <tr><td><code>416</code></td><td>Range not satisfiable</td></tr>
     <tr><td><code>500</code></td><td><code>storage_error</code></td></tr>
-    <tr><td><code>502</code></td><td><code>object_storage_error</code></td></tr>
+    <tr><td><code>503</code></td><td><code>object_storage_unavailable</code>, <code>files_importing</code>, <code>files_catalog_syncing</code></td></tr>
 </ApiParameterTable>
 
 @code {

@@ -7,7 +7,7 @@
 <p>Passwords need at least 8 characters.</p>
 <CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S04" Id="quickstart-code-04" />
-<p>Registering also signs you in. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
+<p>Registering also signs you in. Verify your address using the email link before creating keys. First verification revokes keys created while unverified. Sign in again if your session ended. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
 <CodeSnippet Title="Terminal" Language="Shell" Code="@QuickstartSnippets.S05" Id="quickstart-code-05" />
 <p>Browsers receive the same token in the HTTP-only <code>ts_session</code> cookie, so the web console at <code>https://terrascale.tech/app</code> needs no extra setup.</p>
 <DocsHeadingAnchor Level="2" Id="create-a-project-and-a-key-over-http" Text="Create a project and a key" />
@@ -21,7 +21,7 @@
 <p>From here on, every request uses the key and the short routes.</p>
 <DocsHeadingAnchor Level="2" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
 <CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
-<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed fields and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every cluster region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data model</DocsLink>.</p>
+<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed fields and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (by default, Free and Hobby use the region handling creation, while Pro and Enterprise use all available regions); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data model</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="insert-documents" Text="Insert documents" />
 <p>One document:</p>
 <CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
@@ -37,7 +37,7 @@
 <p>Count matches without fetching them:</p>
 <CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S18" Id="quickstart-code-18" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S19" Id="quickstart-code-19" />
-<p>Fetch one document, with related documents embedded through <code>include</code> once you add <DocsLink Href="/docs/data-model#relations">relations</DocsLink>:</p>
+<p>Fetch one document (add <code>include=author</code> once you add <DocsLink Href="/docs/data-model#relations">relations</DocsLink> to embed related documents):</p>
 <CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S20" Id="quickstart-code-20" />
 <p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. Canonical <code>GET</code> reads (documents, lists, counts and search) participate in the hosted <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink> via <code>v0.</code> edge read tokens and bypass the cache automatically whenever <code>X-TerraScale-Bookmark</code> is sent. Each cache fill uses one database operation. Identical reads served from that cache are free. <DocsLink Href="/docs/auth-and-billing#free-reads">See how reads count</DocsLink>. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="query-with-a-json-body" Text="Query with a JSON body" />
@@ -47,6 +47,7 @@
 <DocsHeadingAnchor Level="2" Id="keep-a-query-live" Text="Keep a query live" />
 <p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
 <CodeSnippet Title="Second terminal" Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
+<p>The following event excerpts show the query results. Resume a live query with its digest and row hashes.</p>
 <CodeSnippet Title="Stream" Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
 <p>Now bump a post's views from the first terminal:</p>
 <CodeSnippet Title="First terminal" Language="Shell" Code="@QuickstartSnippets.S24" Id="quickstart-code-24" />

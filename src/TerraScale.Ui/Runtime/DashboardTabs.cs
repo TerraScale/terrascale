@@ -49,10 +49,10 @@ public static class DashboardTabs
     public const string ConsoleSignInKey = "signin";
     public const string DatabasesKey = "databases";
 
-    private static readonly FrozenDictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+    private static readonly FrozenDictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["analytics"] = MetricsKey,
-    }.ToFrozenDictionary(StringComparer.Ordinal);
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<string> Sections { get; } = [WorkspaceSection, DataSection, BuildSection, AccessSection, ObserveSection, AccountSection];
 
@@ -92,7 +92,7 @@ public static class DashboardTabs
         var canonical = Aliases.TryGetValue(key, out var alias) ? alias : key;
         foreach (var tab in All)
         {
-            if (string.Equals(tab.Key, canonical, StringComparison.Ordinal))
+            if (string.Equals(tab.Key, canonical, StringComparison.OrdinalIgnoreCase))
             {
                 return tab;
             }

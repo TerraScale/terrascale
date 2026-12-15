@@ -39,7 +39,7 @@
                      Signature="new TerraScaleClient(Uri baseUrl, string? token) / new TerraScaleClient(TerraScaleClientOptions options)"
                      Returns="TerraScaleClient"
                      Scope="API key or session"
-                     Description="Creates a pooled client exposing Apps, Auth, Projects, Databases, Billing, Analytics, OAuthClients, Discovery, plus Database(), Files() and Webhooks() factories." />
+                     Description="Creates a pooled client exposing Apps, Auth, Projects, Databases, Billing, Analytics, OAuthClients, Discovery, plus Database(), Tenancy(projectId), Files() and Webhooks() factories." />
 <CodeSnippet Language="C#" Title="Connect with an API key" Code="@SdkDotnetSnippets.S03" Id="sdk-dotnet-code-03" />
 <p>The token is a project API key (<code>ts_key_...</code>) or a session token (<code>ts_sess_...</code>), sent as <code>Authorization: Bearer</code>. For a local binary use <code>http://127.0.0.1:8080</code>.</p>
 <CodeSnippet Language="C#" Title="Configure client options" Code="@SdkDotnetSnippets.S04" Id="sdk-dotnet-code-04" />
@@ -47,13 +47,19 @@
     <tr><td><code>BaseUrl</code></td><td>required</td><td>Absolute base URL, such as <code>https://terrascale.tech</code></td></tr>
     <tr><td><code>FilesBaseUrl</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>BaseUrl</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps for multi-GB transfers)</td></tr>
     <tr><td><code>RegionUrls</code></td><td><code>null</code></td><td>Optional map of region ID to origin URI overriding <code>https://{region}.terrascale.tech</code> for <code>X-TerraScale-Regions</code> pinning</td></tr>
-    <tr><td><code>Token</code></td><td><code>null</code></td><td>API key or session token</td></tr>
+    <tr><td><code>Token</code></td><td><code>null</code></td><td>API key or session token; set either this or <code>ApiKey</code>, not two different values</td></tr>
+    <tr><td><code>ApiKey</code></td><td><code>null</code></td><td>Project API key used when <code>Token</code> is empty</td></tr>
+    <tr><td><code>TokenProvider</code></td><td><code>null</code></td><td><code>TerraScaleTokenProvider</code> consulted when no static token is set and renewed on <span class="tabular-nums">401</span>; provider failures return <code>token_unavailable</code></td></tr>
     <tr><td><code>HttpClient</code></td><td></td><td>Bring your own <code>HttpClient</code> (not disposed by the SDK)</td></tr>
     <tr><td><code>HttpMessageHandler</code></td><td></td><td>Custom handler, disposed when <code>DisposeHandler</code> is <code>true</code></td></tr>
+    <tr><td><code>DisposeHandler</code></td><td><code>false</code></td><td>Dispose a custom <code>HttpMessageHandler</code> with the client</td></tr>
     <tr><td><code>DefaultHeaders</code></td><td></td><td>Extra headers sent on every request</td></tr>
     <tr><td><code>Bookmark</code></td><td><code>null</code></td><td>Initial causal bookmark</td></tr>
-    <tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr>
-    <tr><td><code>Timeout</code></td><td class="tabular-nums">100 s</td><td>Request timeout covering the full JSON response body</td></tr>
+    <tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on requests, except global routes (<code>discovery</code>, <code>health</code>, <code>ready</code>, <code>regions</code>)</td></tr>
+    <tr><td><code>MaxAttempts</code></td><td class="tabular-nums">3</td><td>Maximum attempts for replayable requests</td></tr>
+    <tr><td><code>Timeout</code></td><td class="tabular-nums">30 s</td><td>Request timeout covering the full JSON response body</td></tr>
+    <tr><td><code>ConnectTimeout</code></td><td class="tabular-nums">10 s</td><td>TCP connect timeout for the pooled handler</td></tr>
+    <tr><td><code>NoProgressTimeout</code></td><td class="tabular-nums">60 s</td><td>Long-transfer deadline, restarted whenever bytes move</td></tr>
     <tr><td><code>TimeProvider</code></td><td><code>TimeProvider.System</code></td><td>Clock used by the SDK</td></tr>
     <tr><td><code>TypeInfoResolver</code></td><td><code>null</code></td><td>Custom <code>System.Text.Json</code> resolver consulted before generated codecs. See <a href="#bring-your-own-jsonserializercontext">Bring your own JsonSerializerContext</a></td></tr>
 </ApiParameterTable>
@@ -66,7 +72,7 @@
     <tr><td><code>WithToken(token)</code></td><td>New client with its own token sharing the connection pool. Dispose it when done; the pool stays open</td></tr>
     <tr><td><code>WithHeaders(headers)</code></td><td>New client with extra default headers sharing the same pool</td></tr>
     <tr><td><code>SetToken(token)</code>, <code>UpdateToken(token)</code></td><td>Change this client's token in place</td></tr>
-    <tr><td><code>Token</code></td><td>The current bearer token</td></tr>
+    <tr><td><code>Token</code></td><td>The static credential (<code>Token</code> or <code>ApiKey</code>); <code>null</code> when only a <code>TokenProvider</code> supplies tokens</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Shared web server clients:</strong> <code>RegisterAsync</code> and <code>LoginAsync</code> do not mutate the client token unless you pass <code>persistToken: true</code>. Keep the default on singleton clients and call <code>WithToken(token)</code> per user.</div>
@@ -79,7 +85,7 @@
                      Description="Every SDK method returns a typed readonly union with zero exceptions for expected API or transport failures." />
 <p>Most request outcomes have one success case and an <code>ApiFailure</code> case:</p>
 <CodeSnippet Language="C#" Title="Switch exhaustively on an outcome" Code="@SdkDotnetSnippets.S05" Id="sdk-dotnet-code-05" />
-<p>There is no <code>_ =&gt;</code> arm. Removing the <code>ApiFailure</code> arm fails compilation with <code>CS8509</code>. Two-case outcomes also provide <code>IsSuccess</code>, <code>Failure</code>, <code>TryGet(out value, out failure)</code> and <code>Match(onSuccess, onFailure)</code>:</p>
+<p>There is no <code>_ =&gt;</code> arm. Removing the <code>ApiFailure</code> arm fails compilation with <code>CS8509</code>. The document outcomes (insert, get, update, upsert, delete, query, search, aggregate, count, first, bulk and transaction commit, typed and untyped) also provide <code>IsSuccess</code>, <code>Failure</code>, <code>TryGet(out value, out failure)</code> and <code>Match(onSuccess, onFailure)</code>:</p>
 <CodeSnippet Language="C#" Title="Outcome extension helpers" Code="@SdkDotnetSnippets.OutcomeHelpers" Id="sdk-dotnet-code-outcome-helpers" />
 <p><code>ApiFailure</code> is itself a union of <span class="tabular-nums">13</span> cases you can switch on exhaustively:</p>
 <CodeSnippet Language="C#" Title="Describe all 13 ApiFailure cases" Code="@SdkDotnetSnippets.S06" Id="sdk-dotnet-code-06" />
@@ -101,22 +107,23 @@
     <tr><td><code>UnknownRegion</code></td><td class="tabular-nums">400</td><td><code>ValidationFailed</code>. Edge does not know the pinned region (not retryable)</td></tr>
     <tr><td><code>RegionUnavailable</code></td><td class="tabular-nums">503</td><td><code>ServiceUnavailable</code>. Edge could not reach a healthy region</td></tr>
     <tr><td><code>UpstreamUnavailable</code></td><td class="tabular-nums">502</td><td><code>ServerFailure</code>. Retried only for idempotent calls; on writes <code>OutcomeUnknown</code> is <code>true</code></td></tr>
-    <tr><td><code>UpstreamTimeout</code></td><td class="tabular-nums">504</td><td><code>ServerFailure</code> with <code>Retry-After: 2</code>. Never auto-retried on writes (<code>OutcomeUnknown</code> is <code>true</code>)</td></tr>
+    <tr><td><code>UpstreamTimeout</code></td><td class="tabular-nums">504</td><td><code>ServerFailure</code>; <code>RetryAfterSeconds</code> comes from <code>Retry-After</code> when present. Never auto-retried on writes (<code>OutcomeUnknown</code> is <code>true</code>)</td></tr>
 </ApiParameterTable>
 <p><code>ApiErrorCodes</code> exposes wire code constants across every product area:</p>
 <ApiParameterTable Caption="ApiErrorCodes constants by area" Headers="@AreaConstantsHeaders">
-    <tr><td>General</td><td><code>ValidationError</code>, <code>Unauthorized</code>, <code>Forbidden</code>, <code>NotFound</code>, <code>Conflict</code>, <code>RateLimited</code>, <code>PayloadTooLarge</code>, <code>PreconditionFailed</code>, <code>InvalidCursor</code>, <code>InvalidLimit</code>, <code>InvalidRange</code>, <code>InternalError</code>, <code>ServerError</code>, <code>ServiceUnavailable</code>, <code>ServerShuttingDown</code>, <code>FeatureUnavailable</code>, <code>UnsupportedMediaType</code></td></tr>
-    <tr><td>Auth and accounts</td><td><code>InvalidCredentials</code>, <code>EmailUnverified</code>, <code>OwnerSessionRequired</code>, <code>InsufficientScope</code>, <code>InsufficientRole</code>, <code>CsrfBlocked</code>, <code>AuthBusy</code>, <code>SessionNotFound</code>, <code>UserNotFound</code>, <code>CredentialsRevoked</code>, <code>InvalidReturnUrl</code>, <code>ProviderNotSupported</code>, <code>ProviderNotConfigured</code></td></tr>
+    <tr><td>General</td><td><code>ValidationError</code>, <code>Unauthorized</code>, <code>Forbidden</code>, <code>NotFound</code>, <code>Conflict</code>, <code>RateLimited</code>, <code>PayloadTooLarge</code>, <code>PreconditionFailed</code>, <code>InvalidCursor</code>, <code>InvalidLimit</code>, <code>InvalidRange</code>, <code>InternalError</code>, <code>ServerError</code>, <code>ServiceUnavailable</code>, <code>ServerShuttingDown</code>, <code>FeatureUnavailable</code>, <code>UnsupportedMediaType</code>, <code>QueryTimeout</code></td></tr>
+    <tr><td>Auth and accounts</td><td><code>InvalidCredentials</code>, <code>EmailUnverified</code>, <code>OwnerSessionRequired</code>, <code>InsufficientScope</code>, <code>InsufficientRole</code>, <code>CsrfBlocked</code>, <code>AuthBusy</code>, <code>SessionNotFound</code>, <code>UserNotFound</code>, <code>CredentialsRevoked</code>, <code>InvalidReturnUrl</code>, <code>ProviderNotSupported</code>, <code>ProviderNotConfigured</code>, <code>LastAuthMethod</code>, <code>SocialIdentityNotFound</code>, <code>PasswordRequired</code>, <code>InvalidPassword</code>, <code>MfaCodeRequired</code>, <code>ReauthenticationRequired</code>, <code>InvalidMfaCode</code>, <code>InvalidMfaChallenge</code>, <code>MfaNotPending</code></td></tr>
     <tr><td>Projects and keys</td><td><code>ProjectNotFound</code>, <code>ProjectDeleted</code>, <code>KeyNotFound</code>, <code>ApiKeyRevoked</code>, <code>MemberNotFound</code>, <code>OwnerImmutable</code>, <code>InviteNotFound</code>, <code>InviteEmailMismatch</code></td></tr>
     <tr><td>OAuth</td><td><code>OAuthClientNotFound</code>, <code>PublicClient</code>, <code>InvalidRequest</code>, <code>InvalidClient</code>, <code>InvalidGrant</code>, <code>InvalidScope</code>, <code>InvalidToken</code>, <code>UnsupportedGrantType</code>, <code>UnsupportedTokenType</code>, <code>TemporarilyUnavailable</code></td></tr>
     <tr><td>Billing</td><td><code>PlanLimitExceeded</code>, <code>PlanNotFound</code>, <code>PlanNotPurchasable</code>, <code>SubscriptionExists</code>, <code>BillingNotConfigured</code>, <code>NoBillingCustomer</code></td></tr>
-    <tr><td>Databases and documents</td><td><code>DatabaseNotFound</code>, <code>InvalidDatabase</code>, <code>DatabaseBusy</code>, <code>DatabaseDeleted</code>, <code>CollectionNotFound</code>, <code>CollectionExists</code>, <code>DocumentNotFound</code>, <code>IndexNotFound</code>, <code>UniqueViolation</code>, <code>ForeignKeyViolation</code>, <code>StorageError</code></td></tr>
+    <tr><td>Databases and documents</td><td><code>DatabaseNotFound</code>, <code>InvalidDatabase</code>, <code>DatabaseBusy</code>, <code>DatabaseDeleted</code>, <code>CollectionNotFound</code>, <code>CollectionExists</code>, <code>DocumentNotFound</code>, <code>IndexNotFound</code>, <code>UniqueViolation</code>, <code>ForeignKeyViolation</code>, <code>StorageError</code>, <code>ProjectMismatch</code>, <code>PersonalDatabasesDisabled</code>, <code>PersonalDatabaseBlocked</code>, <code>PersonalDatabasePending</code></td></tr>
     <tr><td>Backups and tiering</td><td><code>BackupNotFound</code>, <code>BackupConflict</code>, <code>BackupCorrupt</code>, <code>BackupTooLarge</code>, <code>EvictionConflict</code>, <code>DatabaseEmpty</code>, <code>TieringDisabled</code>, <code>StorageUnavailable</code>, <code>ColdStorageUnavailable</code>, <code>SnapshotCorrupt</code>, <code>SnapshotStale</code></td></tr>
-    <tr><td>Files</td><td><code>BucketNotFound</code>, <code>ObjectNotFound</code>, <code>ObjectTooLarge</code>, <code>InvalidKey</code>, <code>ObjectStorageError</code>, <code>ObjectStorageUnavailable</code></td></tr>
-    <tr><td>Webhooks</td><td><code>WebhookNotFound</code>, <code>WebhookLimitExceeded</code>, <code>WebhookPingRateLimited</code>, <code>DeliveryInProgress</code></td></tr>
-    <tr><td>Realtime</td><td><code>RealtimeCapacityExceeded</code>, <code>InvalidEvents</code>, <code>InvalidDocumentId</code>, <code>InvalidEventStream</code>, <code>EventTooLarge</code></td></tr>
+    <tr><td>Files</td><td><code>BucketNotFound</code>, <code>ObjectNotFound</code>, <code>ObjectTooLarge</code>, <code>InvalidKey</code>, <code>ObjectStorageError</code>, <code>ObjectStorageUnavailable</code>, <code>DigestMismatch</code></td></tr>
+    <tr><td>Webhooks</td><td><code>WebhookNotFound</code>, <code>WebhookLimitExceeded</code>, <code>WebhookPingRateLimited</code>, <code>DeliveryInProgress</code>, <code>SignatureMissing</code>, <code>SignatureMalformed</code>, <code>SignatureExpired</code>, <code>SignatureMismatch</code></td></tr>
+    <tr><td>Realtime</td><td><code>RealtimeCapacityExceeded</code>, <code>InvalidEvents</code>, <code>InvalidDocumentId</code>, <code>InvalidEventStream</code>, <code>EventTooLarge</code>, <code>InvalidQuery</code>, <code>InvalidSpec</code>, <code>LimitExceeded</code>, <code>StorageFailure</code></td></tr>
     <tr><td>Edge</td><td><code>UnknownRegion</code>, <code>RegionUnavailable</code>, <code>UpstreamUnavailable</code>, <code>UpstreamTimeout</code></td></tr>
-    <tr><td>SDK client</td><td><code>InvalidJson</code>, <code>EmptyResponse</code>, <code>InvalidDocument</code></td></tr>
+    <tr><td>Apps and queues</td><td><code>UnsupportedRuntime</code>, <code>SettleTimeout</code></td></tr>
+    <tr><td>SDK client</td><td><code>InvalidJson</code>, <code>EmptyResponse</code>, <code>InvalidDocument</code>, <code>TransportFailure</code>, <code>CallbackPanicked</code>, <code>TokenUnavailable</code>, <code>InvalidBookmark</code></td></tr>
 </ApiParameterTable>
 <p><code>TransportFailure</code> and <code>RequestTimedOut</code> default to <code>transport_failure</code> and <code>timeout</code>. A status without a body code falls back to the status code (<code>412</code> gives <code>precondition_failed</code>, <code>503</code> gives <code>service_unavailable</code>, unmapped <code>4xx</code> gives <code>http_{status}</code>). Paths are validated locally before dispatch: empty, <code>.</code>, <code>..</code>, <code>\</code> or NUL segments return <code>ValidationFailed</code> immediately.</p>
 
@@ -341,7 +348,7 @@
 
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
-<p><code>ListAsync(ListDocumentsOptions)</code> calls <code>GET .../documents</code>, <code>CountAsync(Filter?)</code> returns <code>CountDocumentsOutcome(long, ApiFailure)</code>, <code>GetAsync(id, GetDocumentOptions)</code> projects fields and includes, <code>FirstAsync()</code> returns <code>FirstTypedDocumentOutcome&lt;T&gt;</code>, and <code>Search(query)</code> returns a fluent <code>DocumentSearch&lt;T&gt;</code> builder:</p>
+<p><code>ListAsync(ListDocumentsOptions)</code> calls <code>GET .../documents</code> for canonical queries and falls back to <code>POST .../query</code> otherwise, <code>CountAsync(FilterNode?)</code> returns <code>CountDocumentsOutcome(long, ApiFailure)</code>, <code>GetAsync(id, GetDocumentOptions)</code> projects fields and includes, typed <code>FirstAsync()</code> returns <code>FirstTypedDocumentOutcome&lt;T&gt;</code> (untyped: <code>FirstDocumentOutcome</code>), and <code>Search(query)</code> returns a fluent <code>DocumentSearch&lt;T&gt;</code> builder (untyped: <code>DocumentSearch</code>):</p>
 <CodeSnippet Language="C#" Title="List, count, get, first and search" Code="@SdkDotnetSnippets.ListCountGet" Id="sdk-dotnet-code-list-count-get" />
 
 <DocsHeadingAnchor Level="3" Id="query-builder" Text="Query builder" />
@@ -351,7 +358,7 @@
 <p>The builder also offers <code>And</code>, <code>Or</code>, <code>WhereRelation</code>, <code>SortBy</code>, <code>Select</code>, <code>Offset</code> and <code>ToRequest()</code>. <code>QueryAsync(QueryRequest)</code> sends raw queries as documented in <DocsLink Href="/docs/querying">Querying</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="filter-shortcuts" Text="Filter shortcuts" />
-<p>Each comparison has a zero-allocation builder shortcut; successive calls combine with AND:</p>
+<p>Each comparison has a builder shortcut whose filter values are stored without boxing; successive calls combine with AND:</p>
 <CodeSnippet Language="C#" Title="Builder Where* shortcuts" Code="@SdkDotnetSnippets.S30" Id="sdk-dotnet-code-30" />
 <p><code>WhereEq</code>, <code>WhereNeq</code>, <code>WhereGt</code>, <code>WhereGte</code>, <code>WhereLt</code>, <code>WhereLte</code> and <code>WhereIn</code> store filter values without boxing or intermediate JSON allocations.</p>
 
@@ -382,12 +389,12 @@
 <p><code>ExportStreamAsync(CollectionExportOptions?)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns <code>ExportCollectionOutcome</code> (<code>DownloadedExport</code> or <code>ApiFailure</code>). Dispose the stream when done. <code>ReadDocumentsAsync()</code> streams <code>StoredDocument</code> items from NDJSON or JSON arrays using the source-generated wire context (AOT safe), while <code>ReadAllTextAsync()</code> and <code>Content</code> expose raw bytes.</p>
 <CodeSnippet Language="C#" Title="Stream collection export" Code="@SdkDotnetSnippets.Export" Id="sdk-dotnet-code-export" />
 <p><code>BulkInsertAsync</code> inserts <span class="tabular-nums">1</span> to <span class="tabular-nums">250</span> (<code>CollectionClient.MaxBulkInsertDocuments</code>) <code>JsonObject</code> or <code>JsonElement</code> documents atomically via <code>POST .../bulk/insert</code>. Calls outside that range return <code>ValidationFailed</code> locally without sending a request; chunk larger datasets explicitly.</p>
-<CodeSnippet Language="C#" Title="Chunked atomic bulk import" Code="@SdkDotnetSnippets.Import" Id="sdk-dotnet-code-import" />
+<CodeSnippet Language="C#" Title="Atomic bulk import" Code="@SdkDotnetSnippets.Import" Id="sdk-dotnet-code-import" />
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<MethodSignatureCard Name="db.BeginTransaction()"
-                     Signature="TransactionBuilder BeginTransaction()"
-                     Returns="TransactionOutcome"
+<MethodSignatureCard Name="db.Transaction()"
+                     Signature="TransactionBuilder Transaction()"
+                     Returns="TransactionBuilder (CommitAsync returns CommitTransactionOutcome)"
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
@@ -423,7 +430,7 @@
 <ul>
     <li>The first snapshot reports <code>Connecting</code> with no rows. Later snapshots follow every applied change and every status change, such as <code>Reconnecting</code> or <code>Error</code>. When changes arrive faster than you read, you receive the latest snapshot.</li>
     <li>Filters, sort order, <code>Include</code>, <code>Select</code> and <code>Limit</code> carry over unchanged. <code>Total</code> is filled only after <code>IncludeTotal()</code>. Typed results use the collection's codec, including a <code>JsonTypeInfo&lt;T&gt;</code> passed to <code>db.Collection</code>.</li>
-    <li>Live queries cannot page. <code>WatchAsync</code> and <code>live.Watch</code> throw <code>NotSupportedException</code> when the query sets <code>Offset</code> or <code>After</code>; read pages with <code>RunAsync</code> or <code>StreamPagesAsync</code> instead.</li>
+    <li>Live queries cannot page. <code>WatchAsync</code> and <code>live.Watch</code> throw <code>NotSupportedException</code> for a positive <code>Offset</code> or a non-empty <code>After</code> cursor; read pages with <code>RunAsync</code> or <code>StreamPagesAsync</code> instead.</li>
     <li><code>WatchAsync</code> opens its own live session and closes it when the loop ends, breaks or throws. Cancelling the token throws <code>OperationCanceledException</code>. After the session closes, the stream ends with a final <code>Closed</code> snapshot.</li>
 </ul>
 
@@ -469,7 +476,7 @@
 <p>See <DocsLink Href="/docs/operations#backups-and-restore">Operations</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<CodeSnippet Language="C#" Title="Evict to cold storage and hydrate" Code="@SdkDotnetSnippets.S44" Id="sdk-dotnet-code-44" />
+<CodeSnippet Language="C#" Title="Evict to cold storage" Code="@SdkDotnetSnippets.S44" Id="sdk-dotnet-code-44" />
 <p><code>Tier</code> is <code>StorageTiers.Hot</code> or <code>StorageTiers.Cold</code>. A read by ID can leave the database cold. <code>db.HydrateAsync()</code> warms one ahead of traffic and returns <code>Hydrated = false</code> when already hot. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Queues" />
@@ -482,19 +489,19 @@
     <tr><td><code>AckAsync(lease)</code></td><td>Marks the message done. <code>KeepCompletedKeys</code> keeps keyed messages so a repeat enqueue stays a duplicate.</td></tr>
     <tr><td><code>RetryAsync(lease, error, delay)</code></td><td>Schedules another attempt after a backoff between <code>RetryBaseDelay</code> and <code>RetryMaxDelay</code>, or dead-letters the message after <code>MaxAttempts</code> (<span class="tabular-nums">5</span> by default).</td></tr>
     <tr><td><code>DeadLetterAsync</code>, <code>ListDeadLettersAsync</code>, <code>RequeueAsync</code>, <code>DeleteDeadLetterAsync</code></td><td>Park, page through, replay or remove failed messages. A payload that no longer decodes is dead-lettered automatically.</td></tr>
-    <tr><td><code>CountAsync(state)</code>, <code>PurgeCompletedAsync(olderThan)</code></td><td>Count <code>Ready</code>, <code>Leased</code>, <code>Done</code> or <code>Dead</code> messages and bulk-delete old completed ones, which needs the <code>admin</code> scope on API keys.</td></tr>
+    <tr><td><code>CountAsync(state)</code>, <code>PurgeCompletedAsync(olderThan)</code></td><td>Count <code>Ready</code>, <code>Leased</code>, <code>Done</code> or <code>Dead</code> messages and bulk-delete old completed ones, which needs the <code>write</code> scope on API keys.</td></tr>
 </ApiParameterTable>
 <p>Use <code>queues.ForTenant(name)</code> or <code>db.Queues(tenant)</code> to keep each tenant's messages apart. A <DocsLink Href="/docs/apps#queues">hosted app</DocsLink> can enqueue into the same collection for these workers to process.</p>
 
 <DocsHeadingAnchor Level="2" Id="apps" Text="Deploy apps and invoke functions" />
 <p>Build the <DocsLink Href="/docs/apps#page-and-api">practice club</DocsLink> component locally with a project admin credential on a trusted machine. The SDK compresses the component for upload. Check <code>result.Status</code> before treating a guest invocation as successful:</p>
-<CodeSnippet Language="C#" Title="Deploy, invoke and roll back a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
+<CodeSnippet Language="C#" Title="Deploy and invoke a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
 <p><code>ListAsync</code> and <code>GetAsync</code> require read access; deploy, invoke, rollback and delete require admin access. Pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to guard against concurrent deployments. <code>DeleteAsync</code> removes the app and its local data without deleting bound project databases.</p>
 
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <CodeSnippet Language="C#" Title="Inspect account usage and plan limits" Code="@SdkDotnetSnippets.S45" Id="sdk-dotnet-code-45" />
 <p><code>GetAccountUsageAsync</code> (<code>GET /billing/usage</code>, session token only) sums every owned project against effective plan limits; over-quota requests fail with <code>PlanLimitExceeded</code> (<span class="tabular-nums">402</span> <code>plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
-<p>On Pro, use <code>SetRequestBudgetAsync</code> only with explicit owner approval. Pass the current period and rate from the usage quote and a one-month cap in cents; zero stops further spending.</p>
+<p>On Pro, use <code>SetRequestBudgetAsync</code> only with explicit owner approval. Pass the current period, the plan slug (<code>pro</code>) and the rate from the usage quote and a one-month cap in cents; zero stops further spending.</p>
 <p>Set <code>manageExistingSubscription</code> to <code>true</code> for an existing Stripe subscription or <code>false</code> for a new checkout and redirect the user to the returned URL:</p>
 <CodeSnippet Language="C#" Title="Create Stripe checkout or billing portal URL" Code="@SdkDotnetSnippets.BillingRedirect" Id="sdk-dotnet-code-billing-redirect" />
 <p>Blocked checkouts return <code>Forbidden</code> with <code>ApiErrorCodes.EmailUnverified</code> until verified, or <code>Conflict</code> with <code>ApiErrorCodes.SubscriptionExists</code> when a subscription already exists. Plans are <code>free</code> (<span class="tabular-nums">$0</span>), <code>hobby</code> (<span class="tabular-nums">$3</span>/mo), <code>pro</code> (<span class="tabular-nums">$29</span>/mo) and <code>enterprise</code> (<span class="tabular-nums">$999</span>/mo plus usage). Stripe automatically invoices authorized Pro database operations at $0.75/M above 100M. Enterprise meters database operations at $0.65/M from the first operation and storage at $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
@@ -528,14 +535,14 @@
     <tr><td><code>OAuthClients.RevokeTokenAsync(clientId, token, clientSecret, tokenTypeHint)</code></td><td><code>POST /oauth/revoke</code></td></tr>
     <tr><td><code>OAuthClients.GetUserInfoAsync(accessToken)</code></td><td><code>GET /oauth/userinfo</code> (uses client token when <code>accessToken</code> is <code>null</code>)</td></tr>
 </ApiParameterTable>
-<CodeSnippet Language="C#" Title="Exchange, refresh and revoke OAuth tokens" Code="@SdkDotnetSnippets.S50" Id="sdk-dotnet-code-50" />
+<CodeSnippet Language="C#" Title="Exchange and revoke OAuth tokens" Code="@SdkDotnetSnippets.S50" Id="sdk-dotnet-code-50" />
 <p>See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth / OIDC</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
 <p>Every database write returns <code>X-TerraScale-Bookmark</code>. The client tracks the newest bookmark in <code>client.LastBookmark</code> and forwards it automatically so subsequent reads wait for that write:</p>
 <CodeSnippet Language="C#" Title="Carry a bookmark across regions" Code="@SdkDotnetSnippets.S51" Id="sdk-dotnet-code-51" />
 <p>Edge writes also return <code>X-TerraScale-Affinity: {region}.{expiryUnixSeconds}</code>. The client tracks the latest expiry next to the bookmark and sends it unchanged across reads, writes, live sessions and change streams until expiry so subsequent requests hit the region holding your write. Explicit <code>X-TerraScale-Affinity</code> headers win over stored values, and <code>EdgeHeaders</code> exposes <code>Affinity</code>, <code>Region</code>, <code>Regions</code>, <code>Failover</code> and <code>ReadToken</code>.</p>
-<p>When a region-scoped database responds via proxy with <code>X-TerraScale-Regions</code>, the SDK caches the hint for <span class="tabular-nums">5</span> minutes and pins requests to <code>https://{region}.terrascale.tech</code> (or <code>RegionUrls[region]</code>), falling back to <code>BaseUrl</code> on transport, timeout or <code>5xx</code> failures. Eligible canonical <code>GET</code> reads without a bookmark automatically cache and send <code>X-TerraScale-Read-Token</code> for the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>. Clear bookmarks with <code>client.SetBookmark(null)</code> or parse them with <code>CausalBookmark.TryParse</code>.</p>
+<p>When a region-scoped database responds via proxy with <code>X-TerraScale-Regions</code>, the SDK caches the hint for <span class="tabular-nums">5</span> minutes and pins requests to <code>https://{region}.terrascale.tech</code> (or <code>RegionUrls[region]</code>), evicting the pin on transport, timeout or <code>5xx</code> failures and retrying against <code>BaseUrl</code> immediately only for replayable (idempotent) requests; later requests use <code>BaseUrl</code>. Eligible canonical <code>GET</code> reads without a bookmark automatically cache and send <code>X-TerraScale-Read-Token</code> for the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>. Clear bookmarks with <code>client.SetBookmark(null)</code> or parse them with <code>CausalBookmark.TryParse</code>.</p>
 
 <section class="docs-block" aria-label="Other SDKs and API reference">
     <div class="docs-sdk-strip">

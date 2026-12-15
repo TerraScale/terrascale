@@ -3,15 +3,34 @@
         <div class="ts-status-page-icon is-@NormalizedTone" aria-hidden="true">
             @UiIcons.Svg(ResolvedIcon, 26)
         </div>
-        @if (HeadingLevel == 2)
+        @if (!string.IsNullOrWhiteSpace(Title))
         {
-            <h2 class="ts-status-page-title">@Title</h2>
+            @if (NormalizedHeadingLevel == 2)
+            {
+                <h2 class="ts-status-page-title">@Title</h2>
+            }
+            else if (NormalizedHeadingLevel == 3)
+            {
+                <h3 class="ts-status-page-title">@Title</h3>
+            }
+            else if (NormalizedHeadingLevel == 4)
+            {
+                <h4 class="ts-status-page-title">@Title</h4>
+            }
+            else if (NormalizedHeadingLevel == 5)
+            {
+                <h5 class="ts-status-page-title">@Title</h5>
+            }
+            else if (NormalizedHeadingLevel == 6)
+            {
+                <h6 class="ts-status-page-title">@Title</h6>
+            }
+            else
+            {
+                <h1 class="ts-status-page-title">@Title</h1>
+            }
         }
-        else
-        {
-            <h1 class="ts-status-page-title">@Title</h1>
-        }
-        @if (Description is { Length: > 0 })
+        @if (!string.IsNullOrWhiteSpace(Description))
         {
             <p class="ts-status-page-desc">@Description</p>
         }
@@ -24,13 +43,13 @@
         @if (HasActions)
         {
             <div class="ts-status-page-actions">
-                @if (PrimaryHref is { Length: > 0 } && PrimaryLabel is { Length: > 0 })
+                @if (ResolvedPrimaryHref is not null && ResolvedPrimaryLabel is not null)
                 {
-                    <a class="ts-btn ts-btn-primary btn btn-primary" href="@PrimaryHref">@PrimaryLabel</a>
+                    <a class="ts-btn ts-btn-primary btn btn-primary" href="@ResolvedPrimaryHref">@ResolvedPrimaryLabel</a>
                 }
-                @if (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 })
+                @if (ResolvedSecondaryHref is not null && ResolvedSecondaryLabel is not null)
                 {
-                    <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SecondaryHref">@SecondaryLabel</a>
+                    <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@ResolvedSecondaryHref">@ResolvedSecondaryLabel</a>
                 }
             </div>
         }
@@ -71,33 +90,51 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private string NormalizedTone => Tone.ToLowerInvariant() switch
-    {
-        "ok" or "success" => "ok",
-        "warn" or "warning" => "warn",
-        "danger" or "error" => "danger",
-        _ => "info",
-    };
+    private string NormalizedTone =>
+        string.IsNullOrWhiteSpace(Tone)
+            ? "info"
+            : (Tone.Trim().ToLowerInvariant() switch
+            {
+                "ok" or "success" => "ok",
+                "warn" or "warning" => "warn",
+                "danger" or "error" => "danger",
+                _ => "info",
+            });
+
+    private int NormalizedHeadingLevel =>
+        HeadingLevel < 1 ? 1 : HeadingLevel > 6 ? 6 : HeadingLevel;
 
     private string AriaRole => NormalizedTone is "danger" or "warn" ? "alert" : "status";
 
     private string ResolvedIcon =>
-        Icon is { Length: > 0 }
-            ? Icon
-            : NormalizedTone switch
+        Icon is { } icon && !string.IsNullOrWhiteSpace(icon)
+            ? icon.Trim()
+            : (NormalizedTone switch
             {
                 "ok" => "CheckCircle",
                 "warn" => "AlertTriangle",
                 "danger" => "XCircle",
                 _ => "Info",
-            };
+            });
+
+    private string? ResolvedPrimaryHref =>
+        PrimaryHref is { } primaryHref && !string.IsNullOrWhiteSpace(primaryHref) ? primaryHref.Trim() : null;
+
+    private string? ResolvedPrimaryLabel =>
+        PrimaryLabel is { } primaryLabel && !string.IsNullOrWhiteSpace(primaryLabel) ? primaryLabel.Trim() : null;
+
+    private string? ResolvedSecondaryHref =>
+        SecondaryHref is { } secondaryHref && !string.IsNullOrWhiteSpace(secondaryHref) ? secondaryHref.Trim() : null;
+
+    private string? ResolvedSecondaryLabel =>
+        SecondaryLabel is { } secondaryLabel && !string.IsNullOrWhiteSpace(secondaryLabel) ? secondaryLabel.Trim() : null;
 
     private bool HasActions =>
-        (PrimaryHref is { Length: > 0 } && PrimaryLabel is { Length: > 0 })
-        || (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 });
+        (ResolvedPrimaryHref is not null && ResolvedPrimaryLabel is not null)
+        || (ResolvedSecondaryHref is not null && ResolvedSecondaryLabel is not null);
 
     private string RootClass =>
-        Class is { Length: > 0 }
-            ? $"ts-status-page is-{NormalizedTone} {Class}"
+        Class is { } customClass && !string.IsNullOrWhiteSpace(customClass)
+            ? $"ts-status-page is-{NormalizedTone} {customClass.Trim()}"
             : $"ts-status-page is-{NormalizedTone}";
 }

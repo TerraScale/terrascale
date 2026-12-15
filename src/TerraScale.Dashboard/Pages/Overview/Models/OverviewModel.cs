@@ -9,6 +9,7 @@ public static class OverviewRoutes
 
     public const string TrafficRange = "24h";
 
+
     public const int ActivityLimit = 6;
 
     public static string PageUrl(string tab, string projectId, string anchor = "") => DashboardTabs.PageUrl(tab, projectId) + anchor;
@@ -70,9 +71,12 @@ public sealed record OverviewModel(
 
     public string LatencyDisplay => Traffic is { Requests: > 0 } traffic ? AnalyticsRoutes.Milliseconds(traffic.P95Ms) : "—";
 
-    public string LatencyDetail => Traffic is { Requests: > 0 } traffic
-        ? $"p50 {AnalyticsRoutes.Milliseconds(traffic.P50Ms)} · p99 {AnalyticsRoutes.Milliseconds(traffic.P99Ms)}"
-        : "No requests yet";
+    public string LatencyDetail => Traffic switch
+    {
+        null => "Traffic unavailable",
+        { Requests: > 0 } traffic => $"p50 {AnalyticsRoutes.Milliseconds(traffic.P50Ms)} · p99 {AnalyticsRoutes.Milliseconds(traffic.P99Ms)}",
+        _ => "No requests yet",
+    };
 
     public long StoredBytes => Traffic is { } traffic ? traffic.HotDbBytes + traffic.ColdDbBytes + traffic.BlobBytes : 0L;
 

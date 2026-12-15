@@ -94,7 +94,7 @@ public static class OverviewViewModel
         var connected = keyUsed ?? (traffic is { Requests: > 0 });
         steps.Add(new(
             "overview-step-connect",
-            "Send your first request",
+            manage ? "Send your first request" : "Send a request in the last 24 hours",
             "Install an SDK and paste the prefilled snippet from Connect.",
             connected,
             DashboardTabs.ConnectAnchor,

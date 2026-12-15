@@ -1,14 +1,17 @@
 <DocumentShell Title="Authorization error · TerraScale" BodyClass="auth-page">
     <a class="skip-link" href="#auth-main">Skip to content</a>
     <main id="auth-main">
-        <StatusPage Title="Authorization request invalid" Description="@Message" Tone="@DashboardTones.Danger" PrimaryHref="@DashboardUrls.AppHome" PrimaryLabel="Back to console" SecondaryHref="@DashboardUrls.Login" SecondaryLabel="Sign in">
-            <p class="ts-hint field-hint">Return to the app and start sign-in again to get a fresh request. If it still fails, contact the app’s support team.</p>
+        <StatusPage Title="@(Unavailable ? "Authorization temporarily unavailable" : "Authorization request invalid")" Description="@Message" Tone="@DashboardTones.Danger" PrimaryHref="@DashboardUrls.AppHome" PrimaryLabel="Back to console" SecondaryHref="@DashboardUrls.Login" SecondaryLabel="Sign in">
+            <p class="ts-hint field-hint">@(Unavailable ? "Wait a moment and try again from the app." : "Return to the app and start sign-in again to get a fresh request.")</p>
         </StatusPage>
     </main>
     <AuthFooter />
 </DocumentShell>
 
 @code {
+    [Parameter]
+    public bool Unavailable { get; set; }
+
     [Parameter, EditorRequired]
     public string Message { get; set; } = string.Empty;
 }

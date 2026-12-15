@@ -145,11 +145,28 @@ public static class ExplorerSamples
 
         var type = field.Type;
         return type == FieldType.Text ? (field.Name.Contains("email", StringComparison.Ordinal) ? $"{Guid.NewGuid():N}"[..8] + "@example.com" : $"sample {field.Name}")
-            : type == FieldType.Whole ? (long)Math.Max(field.Min ?? 1d, 1d)
-            : type == FieldType.Real ? Math.Max(field.Min ?? 9.99d, 9.99d)
+            : type == FieldType.Whole ? WholeSample(field)
+            : type == FieldType.Real ? RealSample(field)
             : type == FieldType.Bool ? true
             : type == FieldType.DateTime ? DateTimeOffset.UnixEpoch.AddYears(56).ToString("O", CultureInfo.InvariantCulture)
             : type == FieldType.Json ? new JsonObject { ["key"] = "value" }
             : $"<{field.RefCollection ?? "target"} document id>";
+    }
+
+    private static long WholeSample(FieldDefinition field)
+    {
+        var value = Math.Max(field.Min ?? 1d, 1d);
+        if (field.Max is { } max && value > max)
+        {
+            value = max;
+        }
+
+        return (long)value;
+    }
+
+    private static double RealSample(FieldDefinition field)
+    {
+        var value = Math.Max(field.Min ?? 9.99d, 9.99d);
+        return field.Max is { } max && value > max ? max : value;
     }
 }

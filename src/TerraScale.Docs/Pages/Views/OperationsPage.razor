@@ -5,7 +5,7 @@
     <a href="#analytics">Inspect usage</a>
     <a href="#app-execution-logs">Review app runs</a>
 </nav>
-<p>Storage tiering, backups, restores and usage analytics are built into every TerraScale project. Use the owner's session or a project API key. App logs, eviction, hydration and every backup route require the <code>admin</code> scope. Other reads require <code>read</code>.</p>
+<p>Storage tiering, backups, restores and usage analytics are built into every TerraScale project. Use the owner's session or a project API key. App logs, eviction, hydration and every backup route require the <code>admin</code> scope. Other reads require <code>read</code>; tenant databases also require <code>admin</code>.</p>
 
 <div class="ts-metric-bar" aria-label="Operations summary">
     <div class="ts-metric-item">
@@ -133,7 +133,7 @@
     <tr><td>Hydrate</td><td><code>db.hydrate()</code></td><td><code>db.HydrateAsync()</code></td><td><code>db.Hydrate(ctx)</code></td><td><code>db.hydrate(None)</code></td></tr>
     <tr><td>Database details</td><td><code>db.get()</code></td><td><code>db.GetDetailsAsync()</code></td><td><code>db.Get(ctx)</code></td><td><code>db.get(None)</code></td></tr>
     <tr><td>Create backup</td><td><code>db.createBackup()</code></td><td><code>db.CreateBackupAsync()</code></td><td><code>db.CreateBackup()</code></td><td><code>db.create_backup()</code></td></tr>
-    <tr><td>List backups</td><td><code>db.listBackups()</code></td><td><code>db.ListBackupsAsync()</code></td><td><code>db.ListBackups()</code></td><td><code>db.list_backups()</code></td></tr>
+    <tr><td>List backups</td><td><code>db.listBackups()</code></td><td><code>db.GetBackupListAsync()</code></td><td><code>db.ListBackups()</code></td><td><code>db.backup_list(None)</code></td></tr>
     <tr><td>Download backup</td><td><code>db.downloadBackup()</code></td><td><code>db.DownloadBackupAsync()</code></td><td><code>db.DownloadBackup()</code></td><td><code>db.download_backup()</code></td></tr>
     <tr><td>Restore backup</td><td><code>db.restoreBackup()</code></td><td><code>db.RestoreBackupAsync()</code></td><td><code>db.RestoreBackup()</code></td><td><code>db.restore_backup()</code></td></tr>
     <tr><td>Delete backup</td><td><code>db.deleteBackup()</code></td><td><code>db.DeleteBackupAsync()</code></td><td><code>db.DeleteBackup()</code></td><td><code>db.delete_backup()</code></td></tr>

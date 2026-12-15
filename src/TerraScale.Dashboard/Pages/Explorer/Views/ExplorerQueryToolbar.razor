@@ -29,8 +29,9 @@
                        value="@Model.State.Sort"
                        placeholder="@ExplorerState.DefaultSort"
                        list="explorer-sorts"
+                       disabled="@Model.State.IsSearch"
                        aria-label="Sort order"
-                       title="Prefix a field path with - to sort descending." />
+                       title="Prefix a field path with - to sort descending. Sorting is unavailable during full-text search." />
                 <select class="ts-select select input-sm" name="limit" aria-label="Rows per page" data-on:change="el.form.requestSubmit()">
                     @foreach (var size in LimitOptions)
                     {
@@ -133,8 +134,8 @@
             <div class="ts-field field">
                 <span class="ts-label field-label">Sample templates</span>
                 <div class="row">
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplySortTemplate("-createdAt")">Newest first</button>
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplySortTemplate("-updatedAt")">Recently updated</button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" disabled="@Model.State.IsSearch" data-on:click="@ApplySortTemplate("-createdAt")">Newest first</button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" disabled="@Model.State.IsSearch" data-on:click="@ApplySortTemplate("-updatedAt")">Recently updated</button>
                     @foreach (var field in Definition.Fields.Take(2))
                     {
                         <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplyFieldTemplate(field.Name)">Filter @field.Name</button>

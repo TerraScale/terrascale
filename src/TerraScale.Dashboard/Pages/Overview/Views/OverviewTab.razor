@@ -1,5 +1,5 @@
 <div class="stack-lg" data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
-     data-signals="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
+     data-signals__ifmissing="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
     <SectionHeader Id="overview-header" Level="2" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
         <Actions>
             @if (Model.Project.IsPlatform)
@@ -33,7 +33,7 @@
         </div>
     </KeyValueMetaRow>
 
-    <SubTabBar AriaLabel="Overview sections" Id="overview-tabs">
+    <SubTabBar Role="tablist" AriaLabel="Overview sections" Id="overview-tabs">
         @foreach (var (key, label) in Tabs)
         {
             var selected = key == "summary";
@@ -115,7 +115,7 @@
                 <div class="ts-metric-item" id="overview-requests">
                     <span class="stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
                     <strong class="stat-value tabular-nums">@Model.RequestsDisplay</strong>
-                    <span class="stat-sub">@(Model.Requests > 0 ? "Across all databases" : "No requests yet")</span>
+                    <span class="stat-sub">@(Model.Traffic is null ? "Traffic unavailable" : Model.Requests > 0 ? "Across all databases" : "No requests yet")</span>
                 </div>
                 <div class="@($"ts-metric-item stat-{Model.ErrorTone}")" id="overview-errors">
                     <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Error rate</span></span>

@@ -50,6 +50,17 @@ public static class ExplorerRoutes
 
     public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
 
+    public static string GridRowSelector(string documentId) => $"#{GridRowId(documentId)}";
+
+    public static int GridColumnCount(CollectionDefinition? definition, IReadOnlyList<StoredDocument> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        return (definition?.Fields ?? []).Select(static field => field.Name)
+            .Concat(items.SelectMany(static doc => doc.Data.Keys))
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+    }
+
     public static string RowViewId(string documentId) => $"docview-{documentId}";
 
     public const string LiveField = "live";

@@ -50,7 +50,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (!IsEndpointUrl(input.Url))
         {
-            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
+            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute https endpoint URL without credentials or a fragment.");
         }
 
         if (input.Events.Count == 0)
@@ -105,7 +105,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
 
         if (input.Url.Length > 0 && !IsEndpointUrl(input.Url))
         {
-            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
+            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute https endpoint URL without credentials or a fragment.");
         }
 
         if (input.Events.Count == 0)
@@ -304,5 +304,9 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
     };
 
     private static bool IsEndpointUrl(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme is "http" or "https";
+        Uri.TryCreate(url, UriKind.Absolute, out var parsed)
+        && parsed.Scheme == Uri.UriSchemeHttps
+        && parsed.Host.Length > 0
+        && parsed.UserInfo.Length == 0
+        && parsed.Fragment.Length == 0;
 }

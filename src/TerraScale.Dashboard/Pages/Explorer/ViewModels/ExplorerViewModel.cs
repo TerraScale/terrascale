@@ -89,6 +89,11 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
             return new ExplorerOpened(resolved, collections, null, null, collectionsError, false, null);
         }
 
+        if (resolved.InputError is null && ExplorerQuery.ValidationProblem(resolved, definition) is { } validation)
+        {
+            resolved = resolved with { InputError = validation };
+        }
+
         if (resolved.InputProblem is { } problem)
         {
             return new ExplorerOpened(resolved, collections, definition, null, problem, false, null);

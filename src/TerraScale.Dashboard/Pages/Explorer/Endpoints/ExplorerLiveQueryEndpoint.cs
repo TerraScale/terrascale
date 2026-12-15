@@ -54,6 +54,11 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         ExplorerState state,
         CollectionDefinition? definition)
     {
+        if (ExplorerQuery.ValidationProblem(state, definition) is { } problem)
+        {
+            return WorkspaceResponses.Invalid(problem);
+        }
+
         var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>
         {

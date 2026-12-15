@@ -26,7 +26,7 @@
 
     <LegalSection Id="encryption" Number="2" Title="Encryption">
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap">
+            <div class="ts-table-wrap" tabindex="0">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Encryption controls across transport, secrets, and backups</caption>
                     <thead>
@@ -37,15 +37,15 @@
                     </thead>
                     <tbody>
                         <tr>
-                            <td><strong>In transit</strong></td>
+                            <th scope="row">In transit</th>
                             <td>HTTPS protects data in transit. The console restricts embedding in other sites.</td>
                         </tr>
                         <tr>
-                            <td><strong>At rest</strong></td>
+                            <th scope="row">At rest</th>
                             <td>Secrets such as OAuth client secrets, webhook signing secrets, and signing keys are encrypted at rest.</td>
                         </tr>
                         <tr>
-                            <td><strong>Backups</strong></td>
+                            <th scope="row">Backups</th>
                             <td>Database snapshots are encrypted at rest. Restores verify checksums before any data is replaced.</td>
                         </tr>
                     </tbody>
@@ -57,7 +57,7 @@
     <LegalSection Id="webhooks" Number="3" Title="Signed webhooks">
         <p>Every webhook delivery is signed with HMAC-SHA256 over a timestamp and the raw request body so receivers can reject forged or replayed requests. When you rotate a signing secret, deliveries are signed with both the new and the previous secret during a grace period so you can update receivers without dropping events.</p>
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap">
+            <div class="ts-table-wrap" tabindex="0">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Webhook verification headers</caption>
                     <thead>
@@ -68,15 +68,15 @@
                     </thead>
                     <tbody>
                         <tr>
-                            <td><code>X-TerraScale-Signature</code></td>
+                            <th scope="row"><code>X-TerraScale-Signature</code></th>
                             <td>HMAC-SHA256 signature computed over the delivery timestamp and raw request body</td>
                         </tr>
                         <tr>
-                            <td><code>X-TerraScale-Delivery</code></td>
+                            <th scope="row"><code>X-TerraScale-Delivery</code></th>
                             <td>Unique delivery identifier used to detect and reject replayed requests</td>
                         </tr>
                         <tr>
-                            <td><code>X-TerraScale-Event</code></td>
+                            <th scope="row"><code>X-TerraScale-Event</code></th>
                             <td>Event type identifier describing the webhook payload</td>
                         </tr>
                     </tbody>
@@ -105,7 +105,7 @@
 
     <LegalSection Id="disclosure" Number="6" Title="Responsible disclosure">
         <div class="ts-callout ts-callout-ok ts-legal-callout">
-            <p class="ts-legal-callout-title">Security intake and acknowledgement SLA</p>
+            <h3 class="ts-legal-callout-title">Security intake and acknowledgement SLA</h3>
             <p>If you believe you have found a security vulnerability in TerraScale, email <a href="@($"mailto:{LegalLayout.SecurityEmail}")">@LegalLayout.SecurityEmail</a> with a description, the affected endpoint or component, and steps to reproduce. We acknowledge reports within 3 business days and keep you updated until the issue is resolved.</p>
         </div>
         <ul>

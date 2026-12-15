@@ -74,7 +74,7 @@
 <div class="ts-callout ts-callout-warn">
     <div class="ts-stack-xs">
         <strong>Concurrent multi-region writes can overwrite without error</strong>
-        <p>If two regions update the same document concurrently, one change can overwrite the other without an error. Use a single write region — or <DocsLink Href="/docs/data-model#optimistic-concurrency">optimistic concurrency</DocsLink> with <code>If-Match</code> — for workflows that require strict ordering.</p>
+        <p>If two regions update the same document concurrently, one change can overwrite the other without an error. Use a single write region for workflows that require strict ordering; within that region, <DocsLink Href="/docs/data-model#optimistic-concurrency">optimistic concurrency</DocsLink> with <code>If-Match</code> also detects a changed document.</p>
     </div>
 </div>
 

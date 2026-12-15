@@ -32,7 +32,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         var tab = tabKey.Length == 0 ? DashboardTabs.Default : DashboardTabs.Find(tabKey);
         if (tab is null)
         {
-            return Results.Redirect(DashboardUrls.AppHome);
+            return Results.Redirect(DashboardUrls.AppHome + HttpContext.Request.QueryString.Value);
         }
 
         if (tabKey.Length > 0 && !string.Equals(tabKey, tab.Key, StringComparison.Ordinal))

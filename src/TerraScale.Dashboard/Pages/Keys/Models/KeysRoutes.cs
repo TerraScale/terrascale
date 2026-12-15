@@ -10,7 +10,7 @@ public static class KeysRoutes
     public const string ApiKeyFormId = "keys-api-form";
     public const string OAuthFormId = "keys-oauth-form";
     public const int MaxApiKeyNameLength = 80;
-    public const int MaxNameLength = 100;
+    public const int MaxNameLength = 80;
 
     public const string ScopeRequiredMessage = "Choose at least one permission before creating the key.";
 

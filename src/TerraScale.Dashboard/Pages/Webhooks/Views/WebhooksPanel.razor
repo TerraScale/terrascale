@@ -23,7 +23,7 @@
                             <input type="hidden" name="database" value="@scopedDatabase" />
                             <p class="ts-hint">@($"Receives events from {Model.DatabaseLabel} only.")</p>
                         }
-                        <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must be an absolute http or https URL reachable from TerraScale.">
+                        <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must be a public https URL reachable from TerraScale, without credentials or a fragment.">
                             <input id="webhooks-create-url" class="ts-input input mono" name="url" type="url" maxlength="2048" placeholder="https:&#47;&#47;hooks.yourdomain.com/terrascale" autocomplete="off" required />
                         </FormField>
                         <FormField Label="Description" For="webhooks-create-description" Hint="Optional label describing what this webhook powers.">
@@ -173,7 +173,7 @@
                                             <span>@webhook.Events.Count @(webhook.Events.Count == 1 ? "event" : "events")</span>
                                             @if (failureCount is { } failures)
                                             {
-                                                <span class="@(failures > 0 ? "text-danger" : "muted")">@failures failed</span>
+                                                <span class="@(failures > 0 ? "text-danger" : "muted")" title="Failed on this deliveries page">@failures failed on this page</span>
                                             }
                                         </div>
                                     </div>
@@ -217,7 +217,7 @@
                                                        SubmitExpression="@ConsoleActions.Submit(Model.UpdateUrl)">
                                             <input type="hidden" name="target" value="@current.Id" />
                                             <div class="ts-stack">
-                                                <FormField Label="Endpoint URL" For="webhooks-edit-url" Required="true" Hint="Full destination URL that receives signed webhook deliveries.">
+                                                <FormField Label="Endpoint URL" For="webhooks-edit-url" Required="true" Hint="Public https destination, without credentials or a fragment, that receives signed webhook deliveries.">
                                                     <input id="webhooks-edit-url" class="ts-input input mono" name="url" type="url" maxlength="2048" value="@current.Url" autocomplete="off" required />
                                                 </FormField>
                                                 <FormField Label="Description" For="webhooks-edit-description">

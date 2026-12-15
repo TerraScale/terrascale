@@ -56,7 +56,7 @@
 
 <DocsHeadingAnchor Level="2" Id="ui" Text="Build interactive pages" />
 <DocsHeadingAnchor Level="3" Id="ui-layout-and-live" Text="Layout and live updates" />
-<p>Use <code>Page</code> with <code>Grid</code>, <code>Card</code>, <code>Row</code> and <code>Stack</code>. For several screens, put <code>Sidebar("Club", Navigation("Practice", Link("Sessions", "/")))</code> first; it becomes a compact menu on small screens. The host renders typed nodes to HTML and uses Datastar to update live pages so a change in another tab refreshes your page. Call <code>WithoutLive()</code> on a page that should keep an unfinished edit on screen.</p>
+<p>Use <code>Page</code> with <code>Grid</code>, <code>Card</code>, <code>Row</code> and <code>Stack</code>. For several screens, put <code>Sidebar("Club", Navigation("Account", Account(request)), Navigation("Practice", Link("Sessions", "/")))</code> first, with account navigation followed by at least one menu; it becomes a compact menu on small screens. The host renders typed nodes to HTML and uses Datastar to update live pages so a change in another tab refreshes your page. Call <code>WithoutLive()</code> on a page that should keep an unfinished edit on screen.</p>
 
 <DocsHeadingAnchor Level="3" Id="ui-forms-and-exports" Text="Forms and text exports" />
 <p>Pair <code>Form</code> with <code>Input</code>, <code>Select</code> or <code>TextArea</code>. In the handler, check <code>request.Method</code>, <code>request.Action</code> and the user's permissions, then read <code>request.Field("name")</code>. Validate every value on the server, including hidden fields. Use <code>Response.Download("practice.csv", csv)</code> to return a text export.</p>
@@ -115,13 +115,13 @@
 
 <DocsHeadingAnchor Level="3" Id="database-typed" Text="Typed documents (opt-in)" />
 <p>The guest uses JSON strings by default. To read and write C# records instead, add the portable <code>TerraScale.Sdk.Core</code> package to the app. It is not published yet, so pack it from the repository root:</p>
-<p>Generated codecs use <code>TerraScaleJsonTime</code> for <code>DateTime</code> and <code>DateTimeOffset</code> in WebAssembly. Use an explicit UTC offset in your documents. A timestamp without an offset is read as UTC in a hosted app.</p>
+<p>Generated codecs use <code>TerraScaleJsonTime</code> for <code>DateTime</code> and <code>DateTimeOffset</code> in WebAssembly. Use an explicit UTC offset in your documents. A timestamp without an offset is read with a zero offset in a hosted app.</p>
 <CodeSnippet Title="Pack and add TerraScale.Sdk.Core" Language="Shell" Code="@AppsSnippets.TypedProject" Id="apps-typed-project" />
 <p>Then opt in from <code>practice-club.csproj</code>. The property adds typed helpers to the build; apps without it compile exactly as before.</p>
 <CodeSnippet Title="practice-club.csproj" Language="XML" Code="@AppsSnippets.TypedProperty" Id="apps-typed-property" />
 <p>Mark each document record with <code>[TerraScaleCollection]</code>; the bundled source generator writes its JSON codec at compile time, with no reflection in the guest. Add <code>using TerraScale.Sdk;</code> to <code>App.cs</code>, replace the earlier <code>/api/mine</code> branch with this one, and put the record at the end of the file. It stores the same fields:</p>
 <CodeSnippet Title="Typed project documents in App.cs" Language="C#" Code="@AppsSnippets.TypedDatabase" Id="apps-typed-database" />
-<p><code>request.Read&lt;T&gt;()</code> returns <code>Documents&lt;T&gt;</code> with typed <code>Rows</code>, plus <code>Undecodable</code> for stored rows that no longer match the record. <code>request.Find&lt;T&gt;(id)</code> returns a <code>DocumentLookup&lt;T&gt;</code> union of <code>Document&lt;T&gt;</code>, <code>NoDocumentFound</code> and <code>UndecodableDocument</code>. Pass the loaded <code>Document&lt;T&gt;</code> to <code>Replace</code>, <code>Update</code> or <code>Delete</code> so the write keeps the version the user edited.</p>
+<p><code>request.Read&lt;T&gt;()</code> returns <code>Documents&lt;T&gt;</code> with typed <code>Rows</code>, plus <code>Undecodable</code> for stored rows that no longer match the record, or null when that collection is not in the current results. <code>request.Find&lt;T&gt;(id)</code> returns a <code>DocumentLookup&lt;T&gt;</code> union of <code>Document&lt;T&gt;</code>, <code>NoDocumentFound</code> and <code>UndecodableDocument</code>. Pass the loaded <code>Document&lt;T&gt;</code> to <code>Replace</code>, <code>Update</code> or <code>Delete</code> so the write keeps the version the user edited.</p>
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Enqueue background work" />
 <p>A hosted app can hand slow work, such as reminder emails, to a worker that uses the <DocsLink Href="/docs/sdk-dotnet#queues">.NET SDK queue client</DocsLink>. <code>Queues.Prepare</code> validates the message and builds a document in the bound database's <code>queue_messages</code> collection, the format workers lease from. With an idempotency key, check for the message first so a repeated POST does not queue it twice:</p>
@@ -151,7 +151,7 @@
 <p>Before uploading, the CLI checks that the preview still matches your app. It stops with a message when sources changed since the last <code>ts dev</code> build, when a different <code>ts</code> version built it, or when <code>TerraScale/</code> no longer matches the app SDK bundled with <code>ts</code>. Run <code>ts sdk update</code> to refresh <code>TerraScale/</code>, let <code>ts dev</code> rebuild, or run <code>ts deploy</code> to build from source. <code>ts info</code> shows the CLI version, app SDK, preview and remote settings.</p>
 
 <DocsHeadingAnchor Level="3" Id="deploy-dashboard-and-cli" Text="Dashboard and CLI deploys" />
-<p>To deploy from the dashboard, run <code>ts build</code> in the app directory. In the project's <strong>Apps</strong> tab, select <strong>Deploy a new app</strong>, enter a name, choose the <code>.wasm</code> file from <code>bin</code>, and confirm deployment. To update an existing app, use <strong>Deploy a release</strong> under its name and review its current database permissions before confirming. Creating a new app with a name already in use leaves the existing app unchanged; the CLI offers the same safeguard with <code>ts deploy --create-only</code>.</p>
+<p>To deploy from the dashboard, run <code>ts build</code> in the app directory. In the project's <strong>Apps</strong> tab, select <strong>Create app</strong>, enter a name, choose the <code>.wasm</code> file from <code>bin</code>, and deploy. To update an existing app, use <strong>Deploy release</strong> under its name and review its current database permissions before confirming. Creating a new app with a name already in use leaves the existing app unchanged; the CLI offers the same safeguard with <code>ts deploy --create-only</code>.</p>
 <p>To deploy from the CLI, stop the preview with Ctrl+C and create an <DocsLink Href="/docs/quickstart#1-create-a-project-and-an-api-key">API key</DocsLink> with <code>read</code> for status and <code>admin</code> for deploy, invoke and rollback. Enter the server's API base URL over HTTPS (or HTTP on loopback) and the project ID.</p>
 <div class="ts-callout ts-callout-warn">
     <div class="ts-stack-xs">
@@ -224,7 +224,7 @@
     <tr><td>Request</td><td>64 KiB each for the body and serialized fields, 512 KiB total serialized input including state and query results</td></tr>
     <tr><td>Reply</td><td>512 KiB serialized guest reply including any changed state</td></tr>
     <tr><td>App state</td><td>128 KiB of JSON and 256 entries in the root and in each separate state partition. Each collection in that state uses one entry per collection partition.</td></tr>
-    <tr><td>Project documents</td><td>Up to 50 rows or 128 KiB per read and 4 queries per pass, 64 KiB per document write, 25 writes per response</td></tr>
+    <tr><td>Project documents</td><td>Up to 50 rows or 128 KiB per read and 4 queries per pass, 64 KiB of document writes per response, 25 writes per response</td></tr>
     <tr><td>Browser assets</td><td>512 files in <code>dist/browser</code>, up to 8 folder levels, bundled within the 4 MiB component limit</td></tr>
     <tr><td>Page</td><td>1,024 UI nodes across at most 16 levels</td></tr>
     <tr><td>Hosted app traffic</td><td>Per client address on one server, 600 requests per minute per app and 3,000 across apps. Account forms have a separate shared limit. Respect <code>Retry-After</code> on HTTP 429.</td></tr>

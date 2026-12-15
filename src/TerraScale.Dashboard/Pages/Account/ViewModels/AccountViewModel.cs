@@ -11,7 +11,8 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         DashboardTabScope scope,
         DashboardError? actionError,
         AccountStepUpRefused? stepUpRefused,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool emailChangePending = false)
     {
         ArgumentNullException.ThrowIfNull(scope);
         var listedTask = scope.Client.Auth.ListSessionsAsync(cancellationToken);
@@ -49,7 +50,8 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             AccountStepUpViewModel.Model(AccountRoutes.DeleteSection, stepUp, social, scope.ProjectId, stepUpRefused),
             AccountStepUpViewModel.Model(AccountRoutes.ExportSection, stepUp, social, scope.ProjectId, stepUpRefused),
             actionError,
-            timeProvider.GetUtcNow());
+            timeProvider.GetUtcNow(),
+            emailChangePending);
         return new AccountPageModel(tab, sessionsError);
     }
 

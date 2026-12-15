@@ -48,21 +48,6 @@ internal static class ExplorerRenderer
             cancellationToken);
     }
 
-    public static ValueTask PatchRowAsync(DatastarWriter writer, string projectId, ExplorerState state, StoredDocument document, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        ArgumentNullException.ThrowIfNull(document);
-        return writer.PatchComponentAsync<LiveRowView>(
-            DashboardResponses.Parameters(
-                (nameof(LiveRowView.Document), document),
-                (nameof(LiveRowView.ProjectId), projectId),
-                (nameof(LiveRowView.State), state),
-                (nameof(LiveRowView.Flash), "a")),
-            $"#{ExplorerRoutes.RowId(document.Id)}[data-target='{state.TargetKey(projectId)}'] > #{ExplorerRoutes.RowViewId(document.Id)}",
-            DatastarPatchMode.Replace,
-            cancellationToken);
-    }
-
     public static ValueTask PatchInsertBodyAsync(DatastarWriter writer, string projectId, ExplorerState state, CollectionDefinition definition, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);

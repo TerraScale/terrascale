@@ -121,7 +121,7 @@
 <p>Leave <code>Scopes</code> empty for full access or pass <code>ApiKeyScopeRead</code>, <code>ApiKeyScopeWrite</code> and <code>ApiKeyScopeAdmin</code>. <code>RotateKey</code> keeps the key ID, name, scopes and expiry while issuing a new secret. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="pagination" Text="Pagination" />
-<p>Every list method has a <code>...Page</code> twin accepting <code>*PageOptions{Limit, Cursor}</code> and returning <code>*Page[T]{Items, NextCursor}</code>. <code>terrascale.StreamCursorPages(ctx, cursor, fetch)</code> walks any of them as an <code>iter.Seq2</code>:</p>
+<p>The list methods below have <code>...Page</code> twins accepting <code>*PageOptions{Limit, Cursor}</code> — or, for objects and webhook deliveries, <code>*ListObjectsOptions</code> / <code>*ListDeliveriesOptions</code> — and returning <code>*Page[T]{Items, NextCursor}</code>. <code>terrascale.StreamCursorPages(ctx, cursor, fetch)</code> walks any of them as an <code>iter.Seq2</code>:</p>
 <CodeSnippet Language="Go" Title="Walk paginated list endpoints" Code="@SdkGoSnippets.Pagination" Id="sdk-go-code-pagination" />
 <ApiParameterTable Caption="Paginated list methods" Headers="@PagesMethodHeaders">
     <tr><td>Projects</td><td><code>client.Projects().ListPage(ctx, opts)</code></td></tr>
@@ -295,8 +295,8 @@
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
 <MethodSignatureCard Name="db.Transaction(ctx, fn)"
-                     Signature="func (d *Database) Transaction(ctx context.Context, fn func(*TransactionBuilder) error) (*TransactionResult, error)"
-                     Returns="(*TransactionResult, error)"
+                     Signature="func (d *Database) Transaction(ctx context.Context, fn func(*TransactionBuilder) error) (*TransactionResponse, error)"
+                     Returns="(*TransactionResponse, error)"
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
@@ -326,7 +326,7 @@
 <CodeSnippet Language="Go" Title="Share one LiveSession across handles" Code="@SdkGoSnippets.LiveSession" Id="sdk-go-code-live-session" />
 <ApiParameterTable Caption="LiveSession and LiveQuery members" Headers="@MemberPurposeHeaders">
     <tr><td><code>session.Query</code>, <code>Doc</code>, <code>Aggregate</code>, <code>Search</code></td><td>Open a <code>*LiveQuery</code> handle on the shared stream</td></tr>
-    <tr><td><code>handle.Get()</code></td><td>Immutable <code>*LiveSnapshot{Items, Total, AggregateRows, Status, Err, At}</code></td></tr>
+    <tr><td><code>handle.Get()</code></td><td>Immutable <code>*LiveSnapshot{Items, Total, AggregateRows, Status, Err, At, Pending}</code></td></tr>
     <tr><td><code>handle.Changes()</code></td><td>Coalescing <code>&lt;-chan struct{}</code> plus stop function</td></tr>
     <tr><td><code>handle.Subscribe(fn)</code></td><td>Calls <code>fn</code> after each debounced change and returns unsubscribe</td></tr>
     <tr><td><code>terrascale.LiveItems[T](handle)</code></td><td>Decodes rows into <code>[]StoredDocument[T]</code></td></tr>
@@ -362,7 +362,7 @@
 <p>For raw change events instead of maintained result sets, subscribe at collection, database or project scope:</p>
 <CodeSnippet Language="Go" Title="Subscribe to a collection change stream" Code="@SdkGoSnippets.Subscribe" Id="sdk-go-code-subscribe" />
 <CodeSnippet Language="Go" Title="Subscribe at database and project scope" Code="@SdkGoSnippets.SubscribeLevels" Id="sdk-go-code-subscribe-levels" />
-<p><code>sub.Events()</code> returns <code>iter.Seq2[ChangeEvent[T], error]</code>, resuming with <code>Last-Event-ID</code> and backoff capped at <span class="tabular-nums">30</span>s (<code>IdleTimeout</code> defaults to <span class="tabular-nums">60</span>s). On overflow it yields <code>EventOverflow</code> with <code>OverflowReason</code> and resyncs unless <code>Resync</code> is <code>false</code>. Events exceeding <code>SubscribeOptions.MaxEventBytes</code> (default <span class="tabular-nums">8</span> MiB, min <code>MinEventBytes</code>) arrive with <code>Document == nil</code> and <code>DocumentOmitted == "event_too_large"</code>. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>
+<p><code>sub.Events()</code> returns <code>iter.Seq2[CollectionChangeEvent[T], error]</code>, resuming with <code>Last-Event-ID</code> and backoff capped at <span class="tabular-nums">30</span>s (<code>IdleTimeout</code> defaults to <span class="tabular-nums">60</span>s). On overflow it yields <code>EventOverflow</code> with <code>OverflowReason</code> and resyncs unless <code>Resync</code> is <code>false</code>. Events exceeding <code>SubscribeOptions.MaxEventBytes</code> (default <span class="tabular-nums">8</span> MiB, min <code>MinEventBytes</code>) arrive with <code>Document == nil</code> and <code>DocumentOmitted == "event_too_large"</code>. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="files" Text="Files" />
 <CodeSnippet Language="Go" Title="Upload, download and conditionally delete objects" Code="@SdkGoSnippets.Files" Id="sdk-go-code-files" />

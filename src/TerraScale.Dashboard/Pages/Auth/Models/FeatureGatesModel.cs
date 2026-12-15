@@ -6,8 +6,10 @@ public sealed record FeatureGatesModel(
     string ProjectId,
     string SelectedKey,
     IReadOnlyList<FeatureGate> Gates,
-    DashboardError? Error = null)
+    DashboardError? Error = null,
+    bool IsPlatform = false)
 {
+    public const string SignupsKey = "signups";
     public const string Tab = "auth";
     public const string Action = "features/change";
     public const string CreateForm = "feature-create";

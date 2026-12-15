@@ -85,15 +85,20 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
             await ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, pendingOnly: false, ct);
             await writer.ExecuteScriptAsync(DatastarLiveListScript.Settle(ExplorerRoutes.RowId(saved.Editor.Document.Id)), autoRemove: true, ct);
         }),
-        ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, (writer, ct) => streamOwnsRows
-            ? ValueTask.CompletedTask
-            : writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId) + $"[data-target='{state.TargetKey(projectId)}']", ct)),
+        ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, async (writer, ct) =>
+        {
+            if (!streamOwnsRows)
+            {
+                await writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId) + $"[data-target='{state.TargetKey(projectId)}']", ct);
+                await writer.RemoveElementsAsync(ExplorerRoutes.GridRowSelector(removed.DocumentId), ct);
+            }
+        }),
         ExplorerVersionConflict conflict => Warned(conflict.Error, (writer, ct) => conflict.Editor is { } editor
             ? ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, pendingOnly: false, ct)
             : ValueTask.CompletedTask),
         ExplorerDeleteConflict conflict => Warned(conflict.Error, (writer, ct) => streamOwnsRows
             ? ValueTask.CompletedTask
-            : ExplorerRenderer.PatchRowAsync(writer, projectId, state, conflict.Latest, ct)),
+            : render(writer, conflict.Error, ct)),
         ExplorerValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
         ExplorerApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
     };

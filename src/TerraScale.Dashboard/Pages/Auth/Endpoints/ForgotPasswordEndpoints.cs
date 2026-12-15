@@ -15,8 +15,12 @@ public sealed class ForgotPasswordPageEndpoint : EndpointWithoutRequest<IResult>
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(AuthRequest.NextFrom(HttpContext), DashboardUrls.Query(HttpContext, "email"))));
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var result = AuthPageState.Read(HttpContext, DashboardUrls.ForgotPassword);
+        return ValueTask.FromResult(AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(
+            AuthRequest.NextFrom(HttpContext), result?.Email, result?.Sent)));
+    }
 }
 
 public sealed class ForgotPasswordSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
@@ -38,10 +42,17 @@ public sealed class ForgotPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endp
         {
             return AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email));
         }
-        var outcome = await AuthViewModel.ForgotPasswordAsync(sdk.Anonymous(HttpContext), email, cancellationToken);
+        var flow = next == DashboardUrls.AppHome ? Guid.Empty : Guid.NewGuid();
+        var client = flow == Guid.Empty ? sdk.Anonymous(HttpContext) : sdk.ForEmailFlow(HttpContext, flow);
+        var outcome = await AuthViewModel.ForgotPasswordAsync(client, email, cancellationToken);
+        if (outcome is ForgotPasswordSent && flow != Guid.Empty)
+        {
+            DashboardCookies.SetEmailNext(HttpContext, flow, next, reset: true);
+        }
+
         return outcome switch
         {
-            ForgotPasswordSent sent => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email, sent.Message)),
+            ForgotPasswordSent sent => new AuthPageState(email, sent.Message).Redirect(HttpContext, DashboardUrls.ForgotPassword, next),
             AuthFailed failed => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email, Error: failed.Error)),
         };
     }

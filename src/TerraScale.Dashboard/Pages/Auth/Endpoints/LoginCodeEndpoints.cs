@@ -5,7 +5,7 @@ using TerraScale.Endpoints;
 
 namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
-public sealed class LoginCodePageEndpoint(DashboardSession session) : EndpointWithoutRequest<IResult>
+public sealed class LoginCodePageEndpoint(DashboardSession session, PlatformLoginPage platform) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -23,12 +23,22 @@ public sealed class LoginCodePageEndpoint(DashboardSession session) : EndpointWi
             return Results.Redirect(next);
         }
 
+        if (!(await platform.GetAsync(cancellationToken)).Methods.EmailCode)
+        {
+            return Results.Redirect(DashboardUrls.WithNext(DashboardUrls.Login, next));
+        }
+
+        if (AuthPageState.Read(HttpContext, DashboardUrls.LoginCode) is { } outcome)
+        {
+            return AuthRenderer.LoginCode(new LoginCodePageModel(next, outcome.Email, outcome.Sent, outcome.ShowCode, outcome.Error, outcome.AgeSeconds));
+        }
+
         var email = DashboardUrls.Query(HttpContext, "email").Trim();
         return AuthRenderer.LoginCode(new LoginCodePageModel(next, email.Length > 0 ? email : null));
     }
 }
 
-public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
+public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk, DashboardSession session) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -42,6 +52,11 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var next = AuthRequest.NextFrom(HttpContext, form);
+        if (await session.ResolveAsync(HttpContext, cancellationToken) is DashboardUser)
+        {
+            return AuthRenderer.SeeOther(next);
+        }
+
         var step = form["step"].Trim();
         var email = form["email"].Trim();
         if (step == "prepare")
@@ -57,17 +72,29 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
             {
                 AuthSignedIn signedIn => Complete(signedIn),
                 AuthMfaRequired challenge => RequireMfa(challenge),
-                AuthFailed failed => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, ShowCodeForm: true, Error: failed.Error)),
+                AuthFailed failed => Outcome(new LoginCodePageModel(next, email, ShowCodeForm: true, Error: failed.Error)),
             };
+        }
+
+        if (!string.Equals(step, "request", StringComparison.Ordinal)
+            && !string.Equals(step, "resend", StringComparison.Ordinal))
+        {
+            return AuthRenderer.LoginCode(new LoginCodePageModel(next, email));
         }
 
         var resend = string.Equals(step, "resend", StringComparison.Ordinal) && email.Length > 0;
         var requested = await AuthViewModel.RequestLoginCodeAsync(sdk.Anonymous(HttpContext), email, cancellationToken);
         return requested switch
         {
-            PasswordlessRequestSent sent => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, sent.Message, ShowCodeForm: true)),
-            AuthFailed failed => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, ShowCodeForm: resend, Error: failed.Error)),
+            PasswordlessRequestSent sent => Outcome(new LoginCodePageModel(next, email, sent.Message, ShowCodeForm: true)),
+            AuthFailed failed => Outcome(new LoginCodePageModel(next, email, ShowCodeForm: resend, Error: failed.Error)),
         };
+    }
+
+    private IResult Outcome(LoginCodePageModel model)
+    {
+        return new AuthPageState(model.Email, model.Sent, model.Error, model.ShowCodeForm)
+            .Redirect(HttpContext, DashboardUrls.LoginCode, model.Next);
     }
 
     private IResult RequireMfa(AuthMfaRequired challenge)

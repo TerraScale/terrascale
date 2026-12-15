@@ -68,6 +68,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         && string.Equals(requested.Database, final.Database, StringComparison.Ordinal)
         && string.Equals(requested.Search, final.Search, StringComparison.Ordinal)
         && string.Equals(requested.Cursor, final.Cursor, StringComparison.Ordinal)
+        && string.Equals(requested.Collection, final.Collection, StringComparison.Ordinal)
+        && string.Equals(requested.Range, final.Range, StringComparison.Ordinal)
         && requested.Overview == final.Overview;
 
     private async ValueTask<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)

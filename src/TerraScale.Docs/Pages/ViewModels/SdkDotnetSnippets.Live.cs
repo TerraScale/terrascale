@@ -34,7 +34,7 @@ internal static partial class SdkDotnetSnippets
         var listed = await posts.ListAsync(new ListDocumentsOptions
         {
             Where = Filter.And(Filter.Eq("published", true), Filter.Gte("views", 10)),
-            Sort = ["-views", "title"],
+            Sort = [new SortSpec("views", SortDirection.Desc), new SortSpec("title")],
             Select = ["title", "views"],
             Limit = 20,
         });

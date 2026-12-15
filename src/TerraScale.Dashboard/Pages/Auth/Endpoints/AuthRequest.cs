@@ -13,7 +13,7 @@ internal static class AuthRequest
     {
         ArgumentNullException.ThrowIfNull(context);
         if (form is null && context.Request.Path.Equals(DashboardUrls.LoginMagic, StringComparison.OrdinalIgnoreCase)
-            && context.Request.Query.ContainsKey("token"))
+            && !string.IsNullOrWhiteSpace(DashboardUrls.Query(context, "token")))
         {
             return DashboardUrls.AppHome;
         }
@@ -26,11 +26,8 @@ internal static class AuthRequest
     {
         var destination = SafeDestination(next);
         DashboardCookies.SetMfaChallenge(context, challengeToken);
-        if (destination != DashboardUrls.AppHome)
-        {
-            var encoded = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(destination));
-            context.Response.Cookies.Append(MfaDestinationCookie, $"{ChallengeId(challengeToken)}.{encoded}", DashboardCookies.MfaOptions(context));
-        }
+        var encoded = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(destination));
+        context.Response.Cookies.Append(MfaDestinationCookie, $"{ChallengeId(challengeToken)}.{encoded}", DashboardCookies.MfaOptions(context));
 
         return DashboardUrls.LoginMfa;
     }
@@ -67,6 +64,40 @@ internal static class AuthRequest
 
     private static string ChallengeId(string token) => Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    private static string SafeDestination(string raw) =>
-        raw.Any(static c => c > '~') ? DashboardUrls.AppHome : DashboardUrls.SafeNext(raw);
+    private static string SafeDestination(string raw)
+    {
+        if (raw.Any(static c => c > '~'))
+        {
+            return DashboardUrls.AppHome;
+        }
+
+        var destination = DashboardUrls.SafeNext(raw);
+        return IsAuthPath(destination) ? DashboardUrls.AppHome : destination;
+    }
+
+    private static bool IsAuthPath(string destination)
+    {
+        var end = destination.AsSpan().IndexOfAny('?', '#');
+        var path = end >= 0 ? destination[..end] : destination;
+        string[] authPaths =
+        [
+            DashboardUrls.Login,
+            DashboardUrls.Register,
+            DashboardUrls.Logout,
+            DashboardUrls.ForgotPassword,
+            DashboardUrls.ResetPassword,
+            DashboardUrls.VerifyEmail,
+            "/auth",
+        ];
+        foreach (var authPath in authPaths)
+        {
+            if (path.Equals(authPath, StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith($"{authPath}/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

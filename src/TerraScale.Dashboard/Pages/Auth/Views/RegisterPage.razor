@@ -13,7 +13,7 @@
                 Name="@(Model.Name ?? string.Empty)"
                 HasAlert="@(Model.Error is not null)">
     <Alerts>
-        <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+        <ErrorBanner Error="@Model.Error" FocusOnError="true" RetryUrl="@SignInUrl" RetryLabel="Sign in" />
     </Alerts>
 </HostedAuthPage>
 
@@ -22,6 +22,10 @@
     public RegisterPageModel Model { get; set; } = default!;
 
     private PlatformLogin Platform { get; set; } = PlatformLogin.Default;
+
+    private string? SignInUrl => Model.Error is { StatusCode: StatusCodes.Status409Conflict }
+        ? DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)
+        : null;
 
     private HostedAuthRoutes Routes => new(DashboardUrls.Register, DashboardUrls.WithNext(DashboardUrls.Login, Model.Next), "/")
     {

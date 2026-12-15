@@ -129,7 +129,7 @@
 </ApiParameterTable>
 <p>Apply a delta in this exact order:</p>
 <ol>
-    <li>If <code>reset</code> is <code>true</code>, replace the rows with <code>put</code> (in order) and <code>agg</code>, then stop.</li>
+    <li>If <code>reset</code> is <code>true</code>, replace the rows with <code>put</code> (in order) and <code>agg</code>, replace <code>total</code> when present, store <code>d</code>, then stop.</li>
     <li>Remove every id in <code>rm</code>.</li>
     <li>Add or replace every row in <code>put</code>.</li>
     <li>For each <code>chg</code> entry, apply its ops to the row and store <code>h</code> as its new hash.</li>
@@ -152,17 +152,17 @@
     <tr><td><StatusPill Label="closed" Tone="danger" /></td><td><code>{ "reason": "database_deleted" }</code>, <code>"project_deleted"</code> or <code>"quota_exceeded"</code></td><td>The database or project is gone, or the monthly database operations allowance is used up. The stream ends</td></tr>
     <tr><td><StatusPill Label="shutdown" Tone="info" /></td><td><code>{ "reason": "server_shutting_down" }</code> with <code>retry: 5000</code></td><td>The stream is closing. Reconnect with <a href="#resume">resume</a></td></tr>
 </ApiParameterTable>
-<p>Per-query <code>error</code> codes are <code>invalid_spec</code>, <code>invalid_query</code>, <code>collection_not_found</code>, <code>limit_exceeded</code> and <code>storage_failure</code> (the only retryable one). A <code>: heartbeat</code> comment arrives every 20 seconds.</p>
+<p>Per-query <code>error</code> codes are <code>invalid_spec</code>, <code>invalid_query</code>, <code>collection_not_found</code>, <code>limit_exceeded</code>, <code>storage_failure</code> and, when <code>maxEventBytes</code> is set, <code>event_too_large</code>. <code>limit_exceeded</code>, <code>storage_failure</code> and <code>event_too_large</code> can be retryable, so read the <code>retryable</code> flag instead of assuming from the code. A <code>: heartbeat</code> comment arrives every 20 seconds.</p>
 
 <DocsHeadingAnchor Level="3" Id="resume" Text="Resume" />
 <p>To reconnect without downloading unchanged results, send the last digest per alias, and for row queries the row hashes you hold:</p>
 <CodeSnippet Title="Resume request with digest and row hashes" Language="JSON" Code="@RealtimeSnippets.S04" Id="realtime-code-04" />
 <ApiParameterTable Caption="Resume response behaviour" Headers="@ResumeHeaders">
-    <tr><td>Result digest equals <code>d</code></td><td>Nothing: the alias is omitted from the first frame</td></tr>
+    <tr><td>Result digest equals <code>d</code> and any sent row hashes match</td><td>Nothing: the alias is omitted from the first frame</td></tr>
     <tr><td>Changed, <code>rows</code> sent</td><td>A delta: <code>rm</code> for ids you hold that left, <code>put</code> only for new or changed rows, and <code>mv</code> with every row's position</td></tr>
     <tr><td>Changed, no <code>rows</code> (or aggregate)</td><td><code>reset: true</code> with the complete result</td></tr>
 </ApiParameterTable>
-<p>Every <code>resume</code> key must match an alias in <code>queries</code> (<code>400 validation_error</code> otherwise), and <code>rows</code> lists at most 500 entries. All four SDKs resume automatically.</p>
+<p>Every <code>resume</code> key must match an alias in <code>queries</code> (<code>400 validation_error</code> otherwise), and <code>rows</code> lists at most 500 entries. The TypeScript, .NET, Go and Rust SDKs resume automatically.</p>
 
 <DocsHeadingAnchor Level="3" Id="consistency-and-change-tracking" Text="Consistency and change tracking" />
 <div class="docs-note">
@@ -215,10 +215,10 @@
 <DocsHeadingAnchor Level="3" Id="sdks" Text="SDKs" />
 <p>Current source builds keep live rows and totals at their last confirmed values while a write is in flight. Track progress on the write itself. A conflict leaves the visible data intact. Older 0.1.0 clients can preview local changes. See <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
 <ul>
-    <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#live-queries"><code>db.live()</code> and <code>collection.live()</code></DocsLink> return reactive handles. Use them with <code>@@terrascale/sdk/signals</code> and <code>@@terrascale/sdk/react</code>.</li>
+    <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#live-queries"><code>db.live()</code> returns a <code>LiveSession</code> and <code>collection.live()</code> returns a reactive <code>LiveQueryHandle</code></DocsLink>. Use the handles with <code>@@terrascale/sdk/signals</code> and <code>@@terrascale/sdk/react</code>.</li>
     <li>.NET: <DocsLink Href="/docs/sdk-dotnet#live-queries"><code>db.Live()</code></DocsLink> returns a <code>LiveClient</code> whose <code>LiveQuery&lt;T&gt;</code> exposes <code>Current</code>, <code>Changed</code> and an exhaustive <code>LiveChange&lt;T&gt;</code> stream.</li>
-    <li>Go: <DocsLink Href="/docs/sdk-go#live-queries"><code>db.Live(opts)</code> and <code>collection.Live(ctx, query, opts)</code></DocsLink> return <code>*LiveQuery</code> handles with immutable snapshots, writes via <code>session.Mutate()</code> and pooling with <code>NewLiveQueryCache</code>.</li>
-    <li>Rust: <DocsLink Href="/docs/sdk-rust#live-queries"><code>db.live(opts)</code></DocsLink> returns typed <code>LiveQuery&lt;T&gt;</code> handles backed by <code>tokio::sync::watch</code>, writes via <code>session.mutate()</code> and pooling with <code>LiveQueryCache</code>.</li>
+    <li>Go: <DocsLink Href="/docs/sdk-go#live-queries"><code>db.Live(opts)</code> returns a <code>*LiveSession</code> and <code>collection.Live(ctx, query, opts)</code> returns a <code>*LiveQuery</code> handle</DocsLink> with immutable snapshots, writes via <code>session.Mutate()</code> and pooling with <code>NewLiveQueryCache</code>.</li>
+    <li>Rust: <DocsLink Href="/docs/sdk-rust#live-queries"><code>db.live(opts)</code> returns a <code>LiveSession</code></DocsLink> whose query methods return typed <code>LiveQuery&lt;T&gt;</code> handles backed by <code>tokio::sync::watch</code>, with writes via <code>session.mutate()</code> and pooling with <code>LiveQueryCache</code>.</li>
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="datastar" Text="Datastar" />
@@ -236,7 +236,7 @@
     <tr><td><code>Total</code>, status</td><td><code>patch-signals</code> with <code>_</code>-prefixed signals</td></tr>
 </ApiParameterTable>
 <CodeSnippet Title="ASP.NET Core endpoint streaming Live diffs as Datastar patches" Language="C#" Code="@RealtimeSnippets.S06" Id="realtime-code-06" />
-<p>The example needs only the .NET SDK and ASP.NET Core: it writes the Datastar <code>datastar-patch-elements</code> and <code>datastar-patch-signals</code> events directly, and <code>RowHtml</code> stands in for your app's row renderer. Map it with <code>app.MapGet("/tickets/live", (HttpContext http, CancellationToken ct) =&gt; OpenTickets.StreamAsync(http.Response, db, ct))</code>. Each event carries the snapshot watermark as its SSE <code>id</code>. If a delta names an anchor row the page does not have, re-render the whole list instead of patching. On the page, one attribute opens the stream and the <code>_</code> signal shows the count:</p>
+<p>The example needs only the .NET SDK and ASP.NET Core: it writes the Datastar <code>datastar-patch-elements</code> and <code>datastar-patch-signals</code> events directly, and <code>RowHtml</code> stands in for your app's row renderer. Map it with <code>app.MapGet("/tickets/live", (HttpContext http, CancellationToken ct) =&gt; OpenTickets.StreamAsync(http.Response, db, ct))</code>. If a delta names an anchor row the page does not have, re-render the whole list instead of patching. On the page, one attribute opens the stream and the <code>_</code> signal shows the count:</p>
 <CodeSnippet Title="HTML page subscribing to server-rendered Datastar patches" Language="HTML" Code="@RealtimeSnippets.S07" Id="realtime-code-07" />
 
 <DocsHeadingAnchor Level="3" Id="signals-straight-from-the-api" Text="Signals straight from the API" />
@@ -268,7 +268,7 @@
 <ApiParameterTable Caption="Raw change stream endpoints" Headers="@StreamRouteHeaders">
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/databases/{database}/collections/{collection}/events</code></td><td>Changes to one collection</td><td><code>Last-Event-ID</code> or <code>afterSeq</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/databases/{database}/events</code></td><td>Changes to every collection in one database</td><td><code>Last-Event-ID</code> or <code>afterSeq</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/events</code></td><td>Changes to every database in the project</td><td>Live only</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/events</code></td><td>Changes to every ordinary database in the project (tenant databases excluded)</td><td>Live only</td></tr>
 </ApiParameterTable>
 <p>Each route also exists under <code>/projects/{projectId}</code>, such as <code>GET /projects/{projectId}/events</code>, for user sessions. Every stream requires the <code>read</code> scope, and each payload carries <code>database</code> and <code>collection</code> so a database or project stream can route events without opening one connection per collection.</p>
 <CodeSnippet Title="Raw change stream HTTP request" Language="Text" Code="@RealtimeSnippets.S11" Id="realtime-code-11" />
@@ -296,7 +296,7 @@
 <p>Use the event type to identify the change. Save the entire ID and send it back in <code>Last-Event-ID</code> to resume. The stream sends heartbeats while idle; respect the reconnect delay supplied with the first event.</p>
 
 <DocsHeadingAnchor Level="3" Id="stream-endings" Text="Stream endings" />
-<p>The server ends a change stream with exactly one terminal event, then closes it. Every terminal payload carries <code>reason</code> and <code>lastEventId</code>.</p>
+<p>The server ends a change stream with exactly one terminal event, then closes it. Every terminal payload carries <code>reason</code> and, when any event was sent, <code>lastEventId</code>.</p>
 <ApiParameterTable Caption="Terminal change stream events" Headers="@EndingHeaders">
     <tr><td><StatusPill Label="overflow" Tone="warn" /></td><td><code>buffer_full</code></td><td>Too many events queued for this client. Reconnect with <code>Last-Event-ID</code></td></tr>
     <tr><td><StatusPill Label="overflow" Tone="warn" /></td><td><code>catchup_limit</code></td><td>More than the subscription limit (default 1,000) events to replay. Reconnect with <code>lastEventId</code> to continue, or re-query</td></tr>
@@ -315,7 +315,7 @@
 <ApiParameterTable Caption="Change stream error responses" Headers="@ErrorCauseHeaders">
     <tr><td><code>400</code></td><td><code>invalid_cursor</code></td><td><code>Last-Event-ID</code> or <code>afterSeq</code> is malformed</td></tr>
     <tr><td><code>400</code></td><td><code>invalid_events</code>, <code>invalid_document_id</code></td><td>Bad <code>events</code> or <code>documentId</code> filter</td></tr>
-    <tr><td><code>401</code>, <code>403</code>, <code>404</code></td><td><code>unauthorized</code>, <code>forbidden</code>, <code>insufficient_scope</code>, <code>api_key_required</code>, <code>collection_not_found</code></td><td>Same rules as every other route</td></tr>
+    <tr><td><code>401</code>, <code>403</code>, <code>404</code></td><td><code>unauthorized</code>, <code>forbidden</code>, <code>insufficient_scope</code>, <code>api_key_required</code>, <code>database_not_found</code>, <code>collection_not_found</code></td><td>Same rules as every other route</td></tr>
     <tr><td><code>503</code></td><td><code>realtime_capacity_exceeded</code></td><td>The subscription limit has been reached. Close unused streams before reconnecting</td></tr>
     <tr><td><code>503</code></td><td><code>feature_unavailable</code></td><td>Realtime is not enabled</td></tr>
 </ApiParameterTable>
@@ -327,14 +327,14 @@
     <li>Back off exponentially between reconnects, capped at 30 seconds, and retry transient failures on the first connect too.</li>
     <li>Run an idle watchdog (default 60 seconds, configurable). Heartbeats arrive every 15 seconds, so a silent stream means a dead or half-open TCP connection and triggers a reconnect.</li>
     <li>Ignore SSE frames without a <code>data:</code> line, as the EventSource spec requires.</li>
-    <li>Stop on <code>overflow</code>, <code>revoked</code> and <code>closed</code>; reconnect on <code>shutdown</code>.</li>
+    <li>Stop on <code>revoked</code> and <code>closed</code>; reconnect on <code>shutdown</code>. On <code>overflow</code> they resync by default instead of stopping, reopening from the current position and yielding a resync event, unless resync is turned off.</li>
 </ul>
 <p>Subscribe from code:</p>
 <ul>
     <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#realtime"><code>collection.subscribe()</code>, <code>db.subscribe()</code> and <code>ts.projects.subscribe(projectId)</code></DocsLink> return async iterables.</li>
     <li>.NET: <DocsLink Href="/docs/sdk-dotnet#realtime"><code>collection.SubscribeAsync()</code></DocsLink> returns an outcome holding a <code>CollectionSubscription&lt;T&gt;</code>; <DocsLink Href="/docs/sdk-dotnet#database-and-project-streams"><code>db.SubscribeAsync()</code> and <code>client.Projects.SubscribeAsync(projectId)</code></DocsLink> return a <code>SubscribeChangesOutcome</code> holding a <code>ChangeSubscription</code>. Both expose <code>ReadAllAsync()</code> and an <code>End</code> union explaining why the stream stopped.</li>
-    <li>Go: <DocsLink Href="/docs/sdk-go#realtime"><code>collection.Subscribe()</code>, <code>db.Subscribe()</code> and <code>client.Subscribe()</code></DocsLink> return a subscription whose <code>Events()</code> yields an <code>iter.Seq2[ChangeEvent[T], error]</code> with automatic reconnect and resync.</li>
-    <li>Rust: <DocsLink Href="/docs/sdk-rust#realtime"><code>collection.subscribe()</code>, <code>db.subscribe()</code> and <code>client.subscribe()</code></DocsLink> return <code>SdkResult&lt;ChangeSubscription&lt;T&gt;&gt;</code> readable via <code>next().await</code> or <code>into_stream()</code>.</li>
+    <li>Go: <DocsLink Href="/docs/sdk-go#realtime"><code>collection.Subscribe(ctx, opts)</code>, <code>db.Subscribe(ctx, opts)</code> and <code>client.Projects().Subscribe(ctx, projectId, opts)</code></DocsLink> return a subscription whose <code>Events()</code> yields an <code>iter.Seq2[CollectionChangeEvent[T], error]</code> with automatic reconnect and resync.</li>
+    <li>Rust: <DocsLink Href="/docs/sdk-rust#realtime"><code>collection.subscribe()</code>, <code>db.subscribe()</code> and <code>client.projects().subscribe(...)</code></DocsLink> return <code>SdkResult&lt;ChangeSubscription&lt;T&gt;&gt;</code> readable via <code>next().await</code> or <code>into_stream()</code>.</li>
 </ul>
 
 @code {

@@ -37,7 +37,8 @@ public sealed partial class AppNavigationEndpoint(
 
         if (target.Tab is not { } tab)
         {
-            return DatastarResults.Redirect(DashboardUrls.AppHome);
+            var queryStart = target.Path.IndexOf('?', StringComparison.Ordinal);
+            return DatastarResults.Redirect(DashboardUrls.AppHome + (queryStart >= 0 ? target.Path[queryStart..] : string.Empty));
         }
 
         var start = clock.GetTimestamp();

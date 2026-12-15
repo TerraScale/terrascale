@@ -170,6 +170,11 @@ public static class ExplorerWrites
         ExplorerExportRequest request,
         CancellationToken cancellationToken)
     {
+        if (ExplorerQuery.ValidationProblem(state, definition) is { } problem)
+        {
+            return new ExplorerExportInvalid(problem);
+        }
+
         var options = ExplorerQuery.Export(ExplorerQuery.Spec(state, definition), request.Format, request.Limit);
         return await collection.ExportStreamAsync(options, cancellationToken) switch
         {

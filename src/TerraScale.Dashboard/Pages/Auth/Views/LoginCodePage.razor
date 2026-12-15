@@ -6,7 +6,7 @@
     <ChildContent>
         @if (Model.ShowCodeForm)
         {
-            var waitSeconds = ResendWaitSeconds();
+            var waitSeconds = Math.Max(0, ResendWaitSeconds() - Model.AgeSeconds);
             if (Model.Sent is { Length: > 0 } sent && Model.Error is null)
             {
                 <ErrorBanner Id="login-code-sent" Tone="@DashboardTones.Ok" Title="Code sent" Message="@sent" />
@@ -26,14 +26,15 @@
                 <input type="hidden" name="step" value="resend" />
                 <input type="hidden" name="next" value="@Model.Next" />
                 <input type="hidden" name="email" value="@Model.Email" />
-                <button id="resend-code" type="submit" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" data-wait="@waitSeconds" data-email="@Model.Email">@(waitSeconds > 0 ? $"Resend in {waitSeconds}s" : "Resend code")</button>
+                <button id="resend-code" type="submit" disabled="@(waitSeconds > 0)" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" data-wait="@waitSeconds" data-email="@Model.Email">@(waitSeconds > 0 ? $"Resend in {waitSeconds}s" : "Resend code")</button>
             </form>
+            <noscript>Refresh this page after the countdown to enable resending.</noscript>
             <script>
                 (function () {
                     const button = document.getElementById('resend-code');
                     if (!button) return;
                     const wait = Number(button.dataset.wait);
-                    const key = 'ts_login_code_resend_at:' + (button.dataset.email || '');
+                    const key = 'ts_login_code_resend_at:' + (button.dataset.email || '').trim().toLowerCase();
                     let deadline = Date.now() + wait * 1000;
                     try {
                         if (wait > 0) sessionStorage.setItem(key, String(deadline));

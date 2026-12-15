@@ -19,7 +19,7 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         var (plans, plansError) = PlansOf(await plansTask);
         var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
         var (account, accountError) = AccountOf(await accountTask);
-        var (project, projectError) = await ProjectOfAsync(billing, scope.ProjectId, account, cancellationToken);
+        var (project, projectError) = await ProjectOfAsync(billing, scope.ProjectId, account, accountError, cancellationToken);
         return new BillingTabModel(
             scope.ProjectId,
             plans,
@@ -118,11 +118,17 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         BillingClient billing,
         string? projectId,
         AccountUsage? account,
+        DashboardError? accountError,
         CancellationToken cancellationToken)
     {
-        if (projectId is not { Length: > 0 } || account is null)
+        if (projectId is not { Length: > 0 })
         {
             return (null, null);
+        }
+
+        if (account is null)
+        {
+            return (null, accountError);
         }
 
         if (account.Items.FirstOrDefault(item => string.Equals(item.ProjectId, projectId, StringComparison.Ordinal)) is { } owned)

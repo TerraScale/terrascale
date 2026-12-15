@@ -370,10 +370,28 @@ public sealed class WebhookService(
         var listed = await store.ListWebhookDeliveriesAsync(record.Id, limit, before, cancellationToken);
         return listed switch
         {
-            IReadOnlyList<WebhookDeliveryRecord> deliveries => new WebhookDeliveryListResponse([.. deliveries.Select(static delivery => delivery.ToInfo())])
-            {
-                NextCursor = deliveries.Count >= limit && deliveries.Count > 0 ? deliveries[^1].Id : null,
-            },
+            IReadOnlyList<WebhookDeliveryRecord> deliveries => await PageWithCursorAsync(record, deliveries, limit, cancellationToken),
+            WebhookStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<WebhookDeliveryListOutcome> PageWithCursorAsync(
+        WebhookRecord record,
+        IReadOnlyList<WebhookDeliveryRecord> deliveries,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var items = deliveries.Select(static delivery => delivery.ToInfo()).ToArray();
+        if (deliveries.Count == 0 || deliveries.Count < limit)
+        {
+            return new WebhookDeliveryListResponse(items);
+        }
+
+        var older = await store.ListWebhookDeliveriesAsync(record.Id, 1, deliveries[^1].Id, cancellationToken);
+        return older switch
+        {
+            IReadOnlyList<WebhookDeliveryRecord> { Count: > 0 } => new WebhookDeliveryListResponse(items) { NextCursor = deliveries[^1].Id },
+            IReadOnlyList<WebhookDeliveryRecord> => new WebhookDeliveryListResponse(items),
             WebhookStorageFailure failure => failure,
         };
     }

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.WebUtilities;
 using TerraScale.Ui.Runtime;
 using TerraScale.Server.Infrastructure;
 
@@ -39,7 +40,18 @@ public sealed class ServerOAuthConsentBridge(AuthStore authStore, OAuthConsentTo
                 payload.RedirectUri,
                 OAuthScopes.Parse(payload.Scope),
                 requestToken,
-                consentTokens.CsrfToken(requestToken, sessionToken)),
+                consentTokens.CsrfToken(requestToken, sessionToken),
+                QueryHelpers.AddQueryString("/oauth/authorize", new Dictionary<string, string?>
+                {
+                    ["client_id"] = payload.ClientId,
+                    ["redirect_uri"] = payload.RedirectUri,
+                    ["response_type"] = "code",
+                    ["scope"] = payload.Scope,
+                    ["state"] = payload.State,
+                    ["nonce"] = payload.Nonce,
+                    ["code_challenge"] = payload.CodeChallenge,
+                    ["code_challenge_method"] = payload.CodeChallengeMethod,
+                })),
             OAuthClientNotFound => new OAuthConsentRejected("The application requesting access no longer exists."),
             SystemStorageError => new OAuthConsentRejected("The authorization request could not be loaded. Try again in a moment."),
         };

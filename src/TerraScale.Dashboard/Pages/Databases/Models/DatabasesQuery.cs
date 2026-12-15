@@ -169,6 +169,7 @@ public sealed record DatabasesQuery(
         (DatabasesRoutes.StateField, AcrossTenants ? Filters.State : null),
         (DatabasesRoutes.SearchField, Search),
         (DatabasesRoutes.CursorField, Cursor),
+        (DatabasesRoutes.RangeField, Range == DatabasesRoutes.DefaultRange ? null : Range),
         (DatabasesRoutes.BackField, withBack ? Back : null),
     ];
 
@@ -197,12 +198,13 @@ public sealed record DatabasesQuery(
             (DatabasesRoutes.ViewField, ExplicitView || View != DatabasesViews.Standard ? View : string.Empty),
             (DatabasesRoutes.TenantField, Tenant),
             (DatabasesRoutes.DatabaseField, Database),
+            (DatabasesRoutes.CollectionField, Database.Length == 0 ? string.Empty : Collection),
             (DatabasesRoutes.SearchField, Search),
             (DatabasesRoutes.CursorField, Cursor),
+            (DatabasesRoutes.RangeField, Range == DatabasesRoutes.DefaultRange ? string.Empty : Range),
         }.Select(static pair => $"[{DashboardJson.JsString(pair.Key)}, {DashboardJson.JsString(pair.Value)}]"));
-        var dropCollection = Database.Length == 0 ? $"p.delete({DashboardJson.JsString(DatabasesRoutes.CollectionField)}); " : string.Empty;
         return $"if (location.pathname === {DashboardJson.JsString($"/app/{DatabasesRoutes.Key}")}) {{ const u = new URL(location.href); const p = u.searchParams; "
-            + $"[{pairs}].forEach(([k, v]) => v ? p.set(k, v) : p.delete(k)); {dropCollection}"
+            + $"[{pairs}].forEach(([k, v]) => v ? p.set(k, v) : p.delete(k)); "
             + "const q = p.toString(); history.replaceState(history.state, '', u.pathname + (q ? '?' + q : '') + u.hash); }";
     }
 

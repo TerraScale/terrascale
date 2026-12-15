@@ -80,7 +80,7 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
             mutated.Message,
             mutated.CloseMfaSetup
                 ? (writer, error, ct) => RenderAndCloseMfaSetupAsync(writer, scope, error, ct)
-                : AccountRenderer.For(viewModel, scope),
+                : (writer, error, ct) => AccountRenderer.RenderAsync(viewModel, writer, scope, error, null, ct, mutated.OpenEmailChangeConfirm),
             mutated.ResetFormId);
 
     private async ValueTask RenderAndCloseMfaSetupAsync(

@@ -20,6 +20,7 @@
                                TriggerIcon="Plus"
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.ActionUrl("create")"
+                               BusySignal="@Model.CreateBusy"
                                SubmitLabel="Create project"
                                SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("create"))">
                     <FormField Label="Project name"
@@ -74,7 +75,7 @@
         </div>
     </MetricSummaryBar>
 
-    @if (Model.Projects.Count == 0 && Model.Error is null)
+    @if (Model.Projects.Count == 0)
     {
         <FirstProjectCard />
     }
@@ -148,7 +149,8 @@
                 @foreach (var project in Model.Projects)
                 {
                     var isActive = Model.IsActive(project);
-                    var needsDatabase = ProjectsModel.CanCreateDatabase(project) && Model.Metrics.TryGetValue(project.Id, out var metrics) && metrics.DatabaseCount == 0;
+                    var hasMetrics = Model.Metrics.TryGetValue(project.Id, out var metrics);
+                    var needsDatabase = hasMetrics && ProjectsModel.CanCreateDatabase(project) && metrics is { DatabaseCount: 0 };
                     <div id="@($"projects-row-{project.Id}")"
                          data-project-id="@project.Id"
                          data-filter-text="@Model.FilterTextOf(project)"
@@ -201,7 +203,7 @@
                                             @UiIcons.Svg("Database", 14)
                                             <span>@(needsDatabase ? "Create database" : "Open databases")</span>
                                         </a>
-                                        @if (!needsDatabase)
+                                        @if (metrics is { DatabaseCount: > 0 })
                                         {
                                             <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("explorer", project.Id)" data-on:click="@DashboardNav.Page">
                                                 @UiIcons.Svg("Search", 14) Documents
@@ -311,6 +313,7 @@
                            Title="@($"Rename {owned.Name}")"
                            Description="Updating the project name keeps its project ID, databases, API keys, and endpoints unchanged."
                            Action="@Model.ActionUrl("rename")"
+                           BusySignal="@Model.RenameBusy"
                            SubmitLabel="Save name"
                            SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
                 <input type="hidden" name="target" value="@owned.Id" />

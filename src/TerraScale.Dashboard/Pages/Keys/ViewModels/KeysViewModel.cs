@@ -24,7 +24,8 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
-        if (input.Name.Length is 0 or > KeysRoutes.MaxApiKeyNameLength || input.Name.Any(char.IsControl))
+        var name = input.Name.Trim();
+        if (name.Length is 0 or > KeysRoutes.MaxApiKeyNameLength || name.Any(char.IsControl))
         {
             return new ConsoleInvalid("Invalid key name", $"Use 1 to {KeysRoutes.MaxApiKeyNameLength} printable characters for the API key name.");
         }
@@ -47,7 +48,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
 
         return await sdk.Projects.CreateApiKeyAsync(
             projectId,
-            input.Name,
+            name,
             scopesRequested,
             expiresAt,
             cancellationToken) switch
@@ -117,7 +118,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
         var redirectUris = KeysRoutes.ParseRedirectUris(input.RedirectUrisRaw);
-        if (input.Name.Length is 0 or > KeysRoutes.MaxNameLength)
+        if (input.Name.Trim().Length is 0 or > KeysRoutes.MaxNameLength)
         {
             return new ConsoleInvalid("Name required", $"Give the application a name of 1 to {KeysRoutes.MaxNameLength} characters.");
         }
@@ -127,12 +128,17 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Redirect URI required", "Add at least one redirect URI.");
         }
 
+        if (input.Scopes.Count == 0)
+        {
+            return new ConsoleInvalid("Scope required", "Select at least one permission for the application.");
+        }
+
         var isPublic = !string.Equals(input.ClientType, "confidential", StringComparison.Ordinal);
         return await sdk.OAuthClients.CreateOAuthClientAsync(
             projectId,
-            input.Name,
+            input.Name.Trim(),
             redirectUris,
-            input.Scopes.Count > 0 ? string.Join(' ', input.Scopes) : null,
+            string.Join(' ', input.Scopes),
             isPublic,
             cancellationToken) switch
         {
@@ -155,7 +161,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Client required", "Choose the OAuth application to edit.");
         }
 
-        if (input.Name.Length is 0 or > KeysRoutes.MaxNameLength)
+        if (input.Name.Trim().Length is 0 or > KeysRoutes.MaxNameLength)
         {
             return new ConsoleInvalid("Name required", $"Give the application a name of 1 to {KeysRoutes.MaxNameLength} characters.");
         }
@@ -165,7 +171,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Redirect URI required", "Add at least one redirect URI.");
         }
 
-        var request = new UpdateOAuthClientRequest(input.Name, redirectUris);
+        var request = new UpdateOAuthClientRequest(input.Name.Trim(), redirectUris);
         return await sdk.OAuthClients.UpdateAsync(projectId, input.ClientId, request, cancellationToken) switch
         {
             OAuthClientInfo updated => new ConsoleApplied(

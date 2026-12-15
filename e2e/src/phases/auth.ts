@@ -138,9 +138,14 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       body: `email=${encodeURIComponent(`nobody-${randomUUID().slice(0, 8)}@example.com`)}`,
       contentType: "application/x-www-form-urlencoded",
       headers: { origin: http.baseUrl },
+      redirect: "manual",
     });
-    expectStatus(formPost, 200, "browser POST /forgot-password");
-    ok(formPost.text.includes(ForgotAccepted), "forgot-password page confirms the request");
+    expectStatus(formPost, 303, "browser POST /forgot-password");
+    const location = formPost.headers.get("location") ?? "";
+    ok(location.startsWith("/forgot-password?result="), "forgot-password redirects without email");
+    const cookie = formPost.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const sentPage = await http.get(location, { headers: { cookie } });
+    ok(sentPage.text.includes(ForgotAccepted), "forgot-password page confirms the request");
     const paths = obj(expectJson(await http.get("/openapi/terrascale.json"), 200, "GET openapi")["paths"], "openapi paths");
     for (const route of ["/forgot-password", "/reset-password", "/verify-email"]) {
       const page = await http.get(route);

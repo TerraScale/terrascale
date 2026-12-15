@@ -512,6 +512,7 @@ public static class ServicesExtension
             services.AddTerraScaleDocs();
             services.AddTerraScaleLanding();
             services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();
+            services.AddSingleton<IAuthPageProtector, AuthPageProtector>();
             services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
             return services;
         }

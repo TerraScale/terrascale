@@ -52,7 +52,7 @@ internal static class AuthRenderer
         RazorResults.Page<ConsentPage>(DashboardResponses.Parameters((nameof(ConsentPage.Model), model)));
 
     public static RazorComponentResult<ConsentErrorPage> ConsentError(string message, int statusCode) =>
-        RazorResults.Page<ConsentErrorPage>(DashboardResponses.Parameters((nameof(ConsentErrorPage.Message), message)), statusCode);
+        RazorResults.Page<ConsentErrorPage>(DashboardResponses.Parameters((nameof(ConsentErrorPage.Message), message), (nameof(ConsentErrorPage.Unavailable), statusCode >= 500)), statusCode);
 
     public static IResult SeeOther(string location) => new SeeOtherResult(location);
 

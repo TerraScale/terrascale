@@ -5,7 +5,7 @@ using TerraScale.Endpoints;
 
 namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
-public sealed class MagicLinkPageEndpoint(DashboardSession session) : EndpointWithoutRequest<IResult>
+public sealed class MagicLinkPageEndpoint(DashboardSession session, PlatformLoginPage platform) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -24,6 +24,16 @@ public sealed class MagicLinkPageEndpoint(DashboardSession session) : EndpointWi
         if (await session.ResolveAsync(HttpContext, cancellationToken) is DashboardUser)
         {
             return Results.Redirect(next);
+        }
+
+        if (!(await platform.GetAsync(cancellationToken)).Methods.MagicLink)
+        {
+            return Results.Redirect(DashboardUrls.WithNext(DashboardUrls.Login, next));
+        }
+
+        if (token.Length == 0 && AuthPageState.Read(HttpContext, DashboardUrls.LoginMagic) is { } outcome)
+        {
+            return AuthRenderer.MagicLink(new MagicLinkPageModel(next, outcome.Email, Sent: outcome.Sent));
         }
 
         var email = DashboardUrls.Query(HttpContext, "email").Trim();
@@ -61,22 +71,22 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
             {
                 AuthSignedIn signedIn => Complete(signedIn),
                 AuthMfaRequired challenge => RequireMfa(challenge),
-                AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Error: failed.Error)),
+                AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Token: failed.Error.StatusCode is 429 or >= 500 ? token : null, Error: failed.Error)),
             };
         }
 
         var email = form["email"].Trim();
         var flow = next == DashboardUrls.AppHome ? Guid.Empty : Guid.NewGuid();
-        var client = flow == Guid.Empty ? sdk.Anonymous(HttpContext) : sdk.ForMagicLink(HttpContext, flow);
+        var client = flow == Guid.Empty ? sdk.Anonymous(HttpContext) : sdk.ForEmailFlow(HttpContext, flow);
         var requested = await AuthViewModel.RequestMagicLinkAsync(client, email, cancellationToken);
         if (requested is PasswordlessRequestSent && flow != Guid.Empty)
         {
-            DashboardCookies.SetMagicLinkNext(HttpContext, flow, next);
+            DashboardCookies.SetEmailNext(HttpContext, flow, next, reset: false);
         }
 
         return requested switch
         {
-            PasswordlessRequestSent sent => AuthRenderer.MagicLink(new MagicLinkPageModel(next, email, Sent: sent.Message)),
+            PasswordlessRequestSent sent => new AuthPageState(email, sent.Message).Redirect(HttpContext, DashboardUrls.LoginMagic, next),
             AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, email, Error: failed.Error)),
         };
     }

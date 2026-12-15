@@ -54,7 +54,7 @@ internal static class AuthTabViewModel
             AuthSections.Overview => await OverviewAsync(sdk, model, cancellationToken),
             AuthSections.LoginPage => WithApps(model, await AppsAsync(sdk, projectId, cancellationToken)),
             AuthSections.OAuth => model with { OAuth = await OAuthAsync(sdk, projectId, cancellationToken) },
-            AuthSections.Features => model with { Gates = await FeatureGatesViewModel.LoadAsync(sdk, projectId, view[FeatureGatesModel.Selection], cancellationToken) },
+            AuthSections.Features => model with { Gates = await FeatureGatesViewModel.LoadAsync(sdk, projectId, view[FeatureGatesModel.Selection], model.IsPlatform, cancellationToken) },
             AuthSections.Audit => await AuditAsync(sdk, model, AuditPageSize, cancellationToken),
             _ => model,
         };

@@ -78,7 +78,7 @@
 <p><span class="tabular-nums">403</span> failures such as <code>insufficient_scope</code> and <code>owner_session_required</code> map to <code>ErrorCategory::Forbidden</code>; <span class="tabular-nums">412</span> <code>precondition_failed</code> maps to <code>Conflict</code>. Path segments are validated locally before dispatch so empty, <code>.</code>, <code>..</code>, <code>\</code> or control characters fail immediately with <code>ErrorKind::Invalid</code>.</p>
 
 <DocsHeadingAnchor Level="3" Id="retries" Text="Retries" />
-<p><code>error.is_retryable()</code> accounts for rate limits and transient failures on idempotent requests while excluding terminal codes (<code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code>, <code>tiering_disabled</code>, <code>UNKNOWN_REGION</code>). A small helper honours <code>retry_after_seconds</code>:</p>
+<p><code>error.is_retryable()</code> accounts for rate limits and transient failures on idempotent requests while excluding terminal codes (<code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code>, <code>tiering_disabled</code>, <code>query_timeout</code>). A small helper honours <code>retry_after_seconds</code>:</p>
 <CodeSnippet Language="Rust" Title="Async retry helper" Code="@SdkRustSnippets.Retry" Id="sdk-rust-code-retry" />
 <CodeSnippet Language="Rust" Title="Retry an idempotent operation" Code="@SdkRustSnippets.RetryUse" Id="sdk-rust-code-retry-use" />
 
@@ -128,14 +128,14 @@
 <CodeSnippet Language="Rust" Title="Invite members, update roles and read audit logs" Code="@SdkRustSnippets.Team" Id="sdk-rust-code-team" />
 <ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
     <tr><td><code>projects().list_members(project_id, None)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
-    <tr><td><code>projects().invite_member(project_id, req, None)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>projects().invite_member(project_id, email, role, None)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
     <tr><td><code>projects().preview_invite(token, None)</code></td><td><code>POST /projects/invites/preview</code></td></tr>
     <tr><td><code>projects().accept_invite(token, None)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
     <tr><td><code>projects().update_member_role(project_id, user_id, role, None)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
     <tr><td><code>projects().preview_remove_member(project_id, user_id, None)</code></td><td><code>GET /projects/{projectId}/members/{userId}/removal-preview</code></td></tr>
     <tr><td><code>projects().remove_member(project_id, user_id, opts)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
     <tr><td><code>projects().revoke_invite(project_id, invite_id, None)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
-    <tr><td><code>projects().list_audit_logs(project_id, opts, None)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
+    <tr><td><code>projects().list_audit_logs(project_id, opts)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
 </ApiParameterTable>
 <p>Preview the invitation to show the project, role and expiry before acceptance. A removal preview lists credentials in <code>revoked</code> and <code>kept</code> without changing membership. <code>remove_member</code> revokes the member’s API keys and pending invites and deletes their webhooks and OAuth clients by default. Roles below the route requirement fail with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
 
@@ -285,11 +285,11 @@
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
 <MethodSignatureCard Name="db.begin_transaction()"
                      Signature="pub fn begin_transaction(&self) -> TransactionBuilder"
-                     Returns="SdkResult<TransactionResult>"
+                     Returns="SdkResult<TransactionResponse>"
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
-                     Description="Builds creates, updates (with unset) and deletes and commits them inside a single atomic transaction." />
+                     Description="Builds creates, updates (with unset), upserts and deletes and commits them inside a single atomic transaction." />
 <p>This example assumes that <code>authors</code>, <code>posts</code> and <code>settings</code> exist, that <code>welcome</code> and <code>old-post</code> are posts, and that author <code>ada</code> is new.</p>
 <CodeSnippet Language="Rust" Title="Atomic multi-document transaction" Code="@SdkRustSnippets.Transactions" Id="sdk-rust-code-transactions" />
 <p>Encoding errors are reported locally by <code>commit</code> before sending. All operations commit atomically or roll back with the failing error such as <code>foreign_key_violation</code>. <code>db.run_transaction</code> sends a prebuilt <code>TransactionRequest</code>.</p>
@@ -387,7 +387,7 @@
 
 <DocsHeadingAnchor Level="3" Id="verify-signatures" Text="Verify signatures" />
 <MethodSignatureCard Name="verify_webhook_signature"
-                     Signature="pub fn verify_webhook_signature(secret: &str, header: &str, payload: &[u8], options: VerifyWebhookOptions) -> SdkResult<VerifiedWebhookSignature>"
+                     Signature="pub fn verify_webhook_signature(secret: &str, signature_header: Option<&str>, payload: &[u8], options: VerifyWebhookOptions) -> SdkResult<VerifiedWebhookSignature>"
                      Returns="SdkResult<VerifiedWebhookSignature>"
                      Description="Synchronous constant-time HMAC-SHA256 verification over raw body bytes with a 300-second default window." />
 <CodeSnippet Language="Rust" Title="Verify webhook signature" Code="@SdkRustSnippets.VerifyWebhook" Id="sdk-rust-code-verify-webhook" />

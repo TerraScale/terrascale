@@ -4,7 +4,7 @@
 {
     <tr>
         <th scope="col" aria-sort="@AriaSort("id")">
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@SortClick("id")">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" disabled="@State.IsSearch" data-on:click="@SortClick("id")">
                 <span>ID</span>
                 @if (SortIcon("id") is { } idIcon)
                 {
@@ -15,7 +15,7 @@
         @foreach (var column in Columns)
         {
             <th scope="col" class="mono" aria-sort="@AriaSort(column)">
-                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono" data-on:click="@SortClick(column)">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono" disabled="@State.IsSearch" data-on:click="@SortClick(column)">
                     <span>@column</span>
                     @if (SortIcon(column) is { } colIcon)
                     {
@@ -25,7 +25,7 @@
             </th>
         }
         <th scope="col" aria-sort="@AriaSort("updatedAt")">
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@SortClick("updatedAt")">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" disabled="@State.IsSearch" data-on:click="@SortClick("updatedAt")">
                 <span>Updated</span>
                 @if (SortIcon("updatedAt") is { } updatedIcon)
                 {
@@ -165,13 +165,13 @@ else
         + "if (!open()) { const observer = new MutationObserver(() => { if (!list.getClientRects().length || open()) observer.disconnect(); }); "
         + "observer.observe(list, {childList: true}); setTimeout(() => observer.disconnect(), 3000); } })";
 
-    private string? AriaSort(string field) =>
-        string.Equals(State.Sort, field, StringComparison.Ordinal) ? "ascending"
+    private string? AriaSort(string field) => State.IsSearch ? null
+        : string.Equals(State.Sort, field, StringComparison.Ordinal) ? "ascending"
         : string.Equals(State.Sort, $"-{field}", StringComparison.Ordinal) ? "descending"
         : null;
 
-    private string? SortIcon(string field) =>
-        string.Equals(State.Sort, field, StringComparison.Ordinal) ? "ArrowUp"
+    private string? SortIcon(string field) => State.IsSearch ? null
+        : string.Equals(State.Sort, field, StringComparison.Ordinal) ? "ArrowUp"
         : string.Equals(State.Sort, $"-{field}", StringComparison.Ordinal) ? "ArrowDown"
         : null;
 

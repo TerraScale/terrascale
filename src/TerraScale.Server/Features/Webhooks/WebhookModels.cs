@@ -35,8 +35,6 @@ public static class WebhookEventTypes
 
     public const string CollectionDeleted = "collection.deleted";
 
-    public const string ProjectDeleted = "project.deleted";
-
     public const string BillingUpdated = "billing.updated";
 
     public const string Ping = "webhook.ping";
@@ -59,8 +57,6 @@ public static class WebhookEventTypes
         BillingUpdated,
     ];
 
-    public static IReadOnlyList<string> Accepted { get; } = [.. Subscribable, ProjectDeleted];
-
     public static IReadOnlyList<string> Collection { get; } = [CollectionCreated, CollectionDeleted];
 
     public static IReadOnlyList<string> Document { get; } = [DocumentCreated, DocumentUpdated, DocumentDeleted];
@@ -81,7 +77,7 @@ public static class WebhookEventTypes
 
     public static bool IsDatabaseScoped(string eventType) => DatabaseScoped.Contains(eventType, StringComparer.Ordinal);
 
-    public static bool IsSubscribable(string eventType) => Accepted.Contains(eventType, StringComparer.Ordinal);
+    public static bool IsSubscribable(string eventType) => Subscribable.Contains(eventType, StringComparer.Ordinal);
 }
 
 public static class WebhookDeliveryStatus

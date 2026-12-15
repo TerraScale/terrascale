@@ -45,9 +45,11 @@ public static class FilesRoutes
     public static string CursorOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        var cursor = view[CursorField];
-        return cursor.Length > MaxCursorLength || cursor.Any(char.IsControl) ? string.Empty : cursor;
+        return SanitizeCursor(view[CursorField]);
     }
+
+    internal static string SanitizeCursor(string cursor) =>
+        cursor.Length > MaxCursorLength || cursor.Any(char.IsControl) ? string.Empty : cursor;
 
     public static string PageUrl(string projectId, string bucket, string prefix, string? cursor) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (BucketField, bucket), (PrefixField, prefix), (CursorField, cursor));

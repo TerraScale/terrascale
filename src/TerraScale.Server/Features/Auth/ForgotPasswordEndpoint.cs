@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Ui.Runtime;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -45,7 +46,12 @@ public sealed partial class ForgotPasswordEndpoint(
         switch (lookup)
         {
             case UserInfo user:
-                Report(await emails.SendPasswordResetAsync(user, cancellationToken));
+                Guid? flow = HttpContext.RequestServices.GetService<DashboardOptions>() is { } dashboard
+                    && dashboard.IsConsoleInternal(HttpContext)
+                    && Guid.TryParseExact(HttpContext.Request.Headers[DashboardSdkFactory.EmailFlowHeader].ToString(), "N", out var id)
+                        ? id
+                        : null;
+                Report(await emails.SendPasswordResetAsync(user, flow, cancellationToken));
                 break;
             case UserNotFound:
                 break;

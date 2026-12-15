@@ -14,7 +14,7 @@ public sealed record RequestEmailChangeInput(string NewEmail, StepUpInput StepUp
 
 public sealed record RenamePasskeyInput(string PasskeyId, string Name);
 
-public readonly record struct AccountMutated(string Title, string Message, string? ResetFormId = null, bool CloseMfaSetup = false);
+public readonly record struct AccountMutated(string Title, string Message, string? ResetFormId = null, bool CloseMfaSetup = false, bool OpenEmailChangeConfirm = false);
 
 public readonly record struct AccountIdentityUpdated(UserInfo Info, string Title, string Message, string? ResetFormId = null);
 

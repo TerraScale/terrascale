@@ -268,10 +268,11 @@ public sealed partial class DatabasesViewModel
     };
 
     private static async Task<DatabaseLookup> LookupAsync(TerraScaleClient sdk, string projectId, string database, CancellationToken cancellationToken) =>
-        await sdk.Tenancy(projectId).ListDatabaseDirectoryAsync(new DatabaseDirectoryQuery(Search: database, Limit: 1), cancellationToken) switch
+        await sdk.Tenancy(projectId).ResolveDatabasesAsync([database], cancellationToken) switch
         {
-            DatabaseDirectoryPage { Items: [{ Database: var info }, ..] } when string.Equals(info.Name, database, StringComparison.Ordinal) => new DatabaseLookupFound(info),
-            DatabaseDirectoryPage => new DatabaseLookupMissing(),
+            DatabaseDirectoryPage page => page.Items.Select(static entry => entry.Database).FirstOrDefault(info => string.Equals(info.Name, database, StringComparison.Ordinal)) is { } info
+                ? new DatabaseLookupFound(info)
+                : new DatabaseLookupMissing(),
             ApiFailure { StatusCode: StatusCodes.Status404NotFound } => new DatabaseLookupMissing(),
             ApiFailure failure => failure,
         };

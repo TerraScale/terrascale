@@ -41,7 +41,7 @@
                     <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
                         @UiIcons.Svg("RefreshCw", 15) Refresh
                     </button>
-                    @if (Model.CanManage)
+                    @if (Model.CanManage && Model.Apps.Count < AppsTabModel.MaxAppsPerProject)
                     {
                         <SlideOverForm Id="@AppsTabModel.CreateDrawerId"
                                        Encoding="multipart/form-data"

@@ -220,7 +220,11 @@ public sealed partial record DatabasesModel(
         };
     }
 
-    public string ActionUrl(string action) => DashboardTabs.ActionUrl(DatabasesRoutes.Key, action, ProjectId);
+    public string ActionUrl(string action) => ConsoleActions.Url(
+        DatabasesRoutes.Key,
+        action,
+        ProjectId,
+        (DatabasesRoutes.RangeField, Query.Range == DatabasesRoutes.DefaultRange ? null : Query.Range));
 
     public string StateActionUrl(string action) => ConsoleActions.Url(
         DatabasesRoutes.Key,
