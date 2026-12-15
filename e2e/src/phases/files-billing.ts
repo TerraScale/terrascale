@@ -14,19 +14,19 @@ const registerFresh = async (http: HttpClient, prefix: string): Promise<{ readon
   return { id: str(user.id, `${prefix}.user.id`), token: str(body["token"], `${prefix}.token`), email };
 };
 
-const stripeEvent = (type: string, object: JsonObject, createdOffset = 0): string =>
+const stripeEvent = (type: string, object: JsonObject, createdOffset = 0, createdBase = Math.floor(Date.now() / 1000)): string =>
   JSON.stringify({
     id: `evt_${randomUUID().replaceAll("-", "")}`,
     object: "event",
     api_version: "2025-03-31.basil",
-    created: Math.floor(Date.now() / 1000) + createdOffset,
+    created: createdBase + createdOffset,
     livemode: false,
     pending_webhooks: 1,
     type,
     data: { object },
   });
 
-const subscriptionEvent = (type: string, userId: string, customer: string, subscription: string, status: string, createdOffset = 0, priceId: string = serverLimits.stripeProPriceId): string => {
+const subscriptionEvent = (type: string, userId: string, customer: string, subscription: string, status: string, createdOffset = 0, priceId: string = serverLimits.stripeProPriceId, createdBase = Math.floor(Date.now() / 1000)): string => {
   const now = Math.floor(Date.now() / 1000);
   return stripeEvent(type, {
     id: subscription,
@@ -36,7 +36,7 @@ const subscriptionEvent = (type: string, userId: string, customer: string, subsc
     cancel_at_period_end: false,
     metadata: { userId },
     items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400, price: { id: priceId, object: "price" } }] },
-  }, createdOffset);
+  }, createdOffset, createdBase);
 };
 
 const subscriptionCreated = (userId: string, customer: string, subscription: string): string =>
@@ -179,8 +179,9 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal(expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 402, "second project")["code"], "plan_limit_exceeded", "402 code");
     const customer = `cus_${randomUUID().replaceAll("-", "")}`;
     const sub = subscriptionId();
+    const createdAt = Math.floor(Date.now() / 1000);
     const paidOwner = await registerFresh(http, "metered");
-    await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId), "activate Hobby");
+    await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId, createdAt), "activate Hobby");
     equal(expectJson(await http.get("/billing/subscription", { token: paidOwner.token }), 200, "Hobby")["planSlug"], "hobby", "Hobby price mapping");
     equal(plans.map(item => obj(item, "plan")["perMillionRequestsCents"] ?? null), [null, null, 75, 65], "operation pricing");
     equal(plans.map(item => [obj(item, "plan")["perExtraGiBMonthCents"] ?? null, obj(item, "plan")["maxAuthorizedStorageBytes"] ?? null]),
@@ -200,7 +201,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
       const email = `hobby-${randomUUID()}@example.com`;
       expectJson(await http.post(`/projects/${team}/members/invite`, { email, role: "viewer" }, session), 201, `Hobby collaborator ${index}`);
     }
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1), "upgrade Hobby to Pro");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1, serverLimits.stripeProPriceId, createdAt), "upgrade Hobby to Pro");
     const pro = expectJson(await http.get("/billing/usage", session), 200, "Pro quote");
     const quote = obj(pro["requestBudget"], "Pro budget");
     equal([quote["rateCentsPerMillion"], quote["capCents"], quote["requestLimit"]], [75, 0, 100_000_000], "Pro defaults to no extra spending");
@@ -219,16 +220,16 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal(expectJson(await http.post("/billing/storage-budget", { ...storageConsent, extraGiB: 0 }, session), 200, "storage stop")["storageLimitBytes"], 50 * 1_073_741_824, "stopping restores the included limit");
     equal(expectJson(await http.post("/billing/request-budget", { ...consent, capCents: 0 }, session), 200, "stop")["stopped"], true, "one-time cap stopped");
     expectJson(await http.post("/billing/storage-budget", storageConsent, session), 200, "storage opt in before a plan change");
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 2, serverLimits.stripeEnterprisePriceId), "activate Enterprise");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 2, serverLimits.stripeEnterprisePriceId, createdAt), "activate Enterprise");
     const usage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Enterprise usage");
     equal(usage["storageBudget"] ?? null, null, "Enterprise has no Pro storage authorization");
     equal([usage["effectivePlanSlug"], usage["estimatedMonthlyCostCents"]], ["enterprise", 99900], "Enterprise base before usage");
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 3), "return to Pro");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 3, serverLimits.stripeProPriceId, createdAt), "return to Pro");
     equal(obj(expectJson(await http.get("/billing/usage", session), 200, "Pro again")["storageBudget"], "storage after plan change")["extraGiB"], 0, "a plan change ends extra storage until the owner opts in again");
     expectJson(await http.post("/billing/storage-budget", storageConsent, session), 200, "storage opt in after returning to Pro");
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 6), "Pro renewal");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 6, serverLimits.stripeProPriceId, createdAt), "Pro renewal");
     equal(obj(expectJson(await http.get("/billing/usage", session), 200, "Pro renewed")["storageBudget"], "storage after renewal")["extraGiB"], 10, "staying on Pro keeps extra storage");
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 5, serverLimits.stripeEnterprisePriceId), "late Enterprise delivery");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 5, serverLimits.stripeEnterprisePriceId, createdAt), "late Enterprise delivery");
     const late = expectJson(await http.get("/billing/usage", session), 200, "Pro after a late plan change");
     equal([late["effectivePlanSlug"], obj(late["storageBudget"], "storage after late plan change")["extraGiB"]], ["pro", 0], "a plan change delivered out of order still ends extra storage");
     const forged = checkoutPayload(user.id, "paid");
@@ -359,10 +360,11 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const leaver = await registerFresh(http, "leaver");
     const leaverCustomer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
     const leaving = subscriptionId();
-    await postStripe(http, subscriptionEvent("customer.subscription.created", leaver.id, leaverCustomer, leaving, "active"), "leaver subscription.created");
+    const leaverAt = Math.floor(Date.now() / 1000);
+    await postStripe(http, subscriptionEvent("customer.subscription.created", leaver.id, leaverCustomer, leaving, "active", 0, serverLimits.stripeProPriceId, leaverAt), "leaver subscription.created");
     equal(await plan(leaver.token, "leaver paid"), ["pro", "active"], "leaver starts on pro");
-    await postStripe(http, subscriptionEvent("customer.subscription.deleted", leaver.id, leaverCustomer, leaving, "canceled", 2), "leaver subscription.deleted first");
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", leaver.id, leaverCustomer, leaving, "active", 1), "leaver stale subscription.updated after");
+    await postStripe(http, subscriptionEvent("customer.subscription.deleted", leaver.id, leaverCustomer, leaving, "canceled", 2, serverLimits.stripeProPriceId, leaverAt), "leaver subscription.deleted first");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", leaver.id, leaverCustomer, leaving, "active", 1, serverLimits.stripeProPriceId, leaverAt), "leaver stale subscription.updated after");
     equal(await plan(leaver.token, "leaver cancelled"), ["free", "active"], "an out-of-order older event never reopens a cancelled subscription");
   });
 }
