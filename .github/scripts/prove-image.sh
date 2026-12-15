@@ -14,10 +14,10 @@ volume_created=0
 cleanup() {
   local id
   for id in "${containers[@]}"; do
-    docker rm -f "$id" >/dev/null 2>&1 || true
+    podman rm -f "$id" >/dev/null 2>&1 || true
   done
   if ((volume_created)); then
-    docker volume rm -f "$volume" >/dev/null 2>&1 || true
+    podman volume rm -f "$volume" >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
 }
@@ -26,7 +26,7 @@ trap cleanup EXIT
 fail() {
   echo "prove-image: $*" >&2
   if [[ -n "$current" ]]; then
-    docker logs --tail 40 "$current" >&2 2>&1 || true
+    podman logs --tail 40 "$current" >&2 2>&1 || true
   fi
   exit 1
 }
@@ -55,14 +55,14 @@ field() {
 
 start() {
   local name="$prefix-$1"
-  current=$(docker run -d --name "$name" -p "$publish" -v "$volume:/data" -e TS_MASTER_KEY -e TS_LOCAL_DEV=true "$image")
+  current=$(podman run -d --pull=never --name "$name" -p "$publish" -v "$volume:/data" -e TS_MASTER_KEY -e TS_LOCAL_DEV=true "$image")
   containers+=("$current")
   local mapping
-  mapping=$(docker port "$current" 8080/tcp)
+  mapping=$(podman port "$current" 8080/tcp)
   mapping=${mapping%%$'\n'*}
   base="http://127.0.0.1:${mapping##*:}"
   for _ in $(seq 1 60); do
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$current")" != true ]]; then
+    if [[ "$(podman inspect -f '{{.State.Running}}' "$current")" != true ]]; then
       fail "$name exited before /ready"
     fi
     if curl -fsS --max-time 2 -o "$work/ready" "$base/ready" 2>/dev/null && jq -e '.status == "ready"' "$work/ready" >/dev/null 2>&1; then
@@ -75,23 +75,27 @@ start() {
 }
 
 stop() {
-  docker stop -t 30 "$current" >/dev/null
+  podman stop -t 30 "$current" >/dev/null
   local code
-  code=$(docker inspect -f '{{.State.ExitCode}}' "$current")
+  code=$(podman inspect -f '{{.State.ExitCode}}' "$current")
   echo "SIGTERM -> exit $code"
   [[ "$code" == 0 ]] || fail "container exited with $code after SIGTERM"
 }
 
 TS_MASTER_KEY=$(openssl rand -hex 32)
 export TS_MASTER_KEY
-docker volume create "$volume" >/dev/null
+case "$image" in
+  127.0.0.1:*|localhost:*|\[::1\]:*) podman pull --tls-verify=false "$image" >/dev/null ;;
+  *) podman image exists "$image" || podman pull "$image" >/dev/null ;;
+esac
+podman volume create "$volume" >/dev/null
 volume_created=1
 
 marker=$(openssl rand -hex 16)
 email="proof-$(openssl rand -hex 6)@example.com"
 
 start first
-user=$(docker inspect -f '{{.Config.User}}' "$current")
+user=$(podman inspect -f '{{.Config.User}}' "$current")
 [[ "$user" == "1654:1654" ]] || fail "image must run as 1654:1654, runs as '$user'"
 request POST /auth/register 201 "" "$(jq -cn --arg e "$email" '{email: $e, password: "correct-horse-battery-staple", name: "proof"}')"
 field .token
