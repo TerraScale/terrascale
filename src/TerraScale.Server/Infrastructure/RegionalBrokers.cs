@@ -41,7 +41,15 @@ internal static class RegionalBrokers
             }
             if (first is null) { throw new InvalidOperationException(invalid); }
             other.Insert(0, first);
-            return options with { Url = string.Join(',', other), NoRandomize = true };
+            return options with
+            {
+                Url = string.Join(',', other),
+                NoRandomize = true,
+                ReconnectWaitMin = TimeSpan.FromMilliseconds(80),
+                ReconnectJitter = TimeSpan.FromMilliseconds(80),
+                ReconnectWaitMax = TimeSpan.FromSeconds(2),
+                PingInterval = TimeSpan.FromSeconds(5),
+            };
         }
         catch (JsonException)
         {

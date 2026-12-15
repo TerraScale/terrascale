@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NATS.Client.Core;
+using NATS.Client.JetStream;
 using NATS.Client.KeyValueStore;
 using NATS.Net;
 using TerraScale.Engine.Query;
@@ -40,8 +41,19 @@ public sealed partial class QueueAuthority(
             return !discovery.IsConfigured && localAllowed ? config.Node : null;
         }
 
-        if (nats.ConnectionState == NatsConnectionState.Reconnecting) { return null; }
         cancellationToken.ThrowIfCancellationRequested();
+        if (nats.ConnectionState == NatsConnectionState.Reconnecting)
+        {
+            try
+            {
+                await nats.ConnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(1), time, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                && ex is NatsException or TimeoutException or IOException or OperationCanceledException)
+            {
+                return null;
+            }
+        }
         var server = nats.ServerInfo;
         if (server is null || nats.ConnectionState != NatsConnectionState.Open)
         {
@@ -60,10 +72,23 @@ public sealed partial class QueueAuthority(
 
     private async ValueTask<string?> LookupAsync(INatsConnection connection, DatabaseInfo database, bool localAllowed)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3), time);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(Replicas == 3 ? 6 : 3), time);
         try
         {
-            return await ResolveAsync(connection, database, localAllowed, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+            var backoff = 50;
+            while (true)
+            {
+                try
+                {
+                    return await ResolveAsync(connection, database, localAllowed, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (Replicas == 3 && !deadline.IsCancellationRequested && IsTransientLookupError(ex))
+                {
+                    if (ex is NatsJSApiException { Error.Code: 404 }) { Volatile.Write(ref _owners, null); }
+                    await Task.Delay(TimeSpan.FromMilliseconds(backoff + Random.Shared.Next(backoff / 2)), time, deadline.Token).ConfigureAwait(false);
+                    backoff = Math.Min(backoff * 2, 400);
+                }
+            }
         }
         catch (Exception ex) when (ex is NatsException or TimeoutException or IOException or OperationCanceledException)
         {
@@ -72,6 +97,13 @@ public sealed partial class QueueAuthority(
             return null;
         }
     }
+
+    private static bool IsTransientLookupError(Exception error) => error switch
+    {
+        NatsJSApiException api => api.Error.Code is 404 or 408 or 429 or >= 500,
+        NatsException or TimeoutException or IOException or OperationCanceledException => true,
+        _ => false,
+    };
 
     private async Task<string?> ResolveAsync(INatsConnection connection, DatabaseInfo database, bool localAllowed, CancellationToken cancellationToken)
     {
@@ -89,6 +121,7 @@ public sealed partial class QueueAuthority(
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{database.ProjectId}:{database.Id}")));
         var existing = await store.TryGetEntryAsync<string>(key, cancellationToken: cancellationToken);
         if (existing.Success) { return existing.Value.Value; }
+        if (existing.Error is not (NatsKVKeyNotFoundException or NatsKVKeyDeletedException)) { throw existing.Error; }
 
         var candidate = localAllowed ? config.Node : discovery.GetPeers()
             .FirstOrDefault(p => DatabaseRegions.AllowsRegion(database.Regions, p.Region))?.Node;
@@ -96,7 +129,8 @@ public sealed partial class QueueAuthority(
         var created = await store.TryCreateAsync(key, candidate, cancellationToken: cancellationToken);
         if (created.Success) { return candidate; }
         var raced = await store.TryGetEntryAsync<string>(key, cancellationToken: cancellationToken);
-        return raced.Success ? raced.Value.Value : null;
+        if (raced.Success) { return raced.Value.Value; }
+        throw created.Error;
     }
 
     internal async ValueTask<IResult?> ForwardAsync(HttpContext context, DatabaseInfo database, TransactionRequest? transaction, CancellationToken cancellationToken)
