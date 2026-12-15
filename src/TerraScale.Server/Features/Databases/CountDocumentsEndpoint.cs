@@ -52,7 +52,7 @@ public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult FormatSuccess(string[]? tags, long count)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: 1));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: 1);
         if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);

@@ -57,12 +57,8 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             if (condition.ExpectedUpdatedAt is null && !PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
             {
                 var fast = await engine.UpdateDocumentUtf8WithBookmarkAsync(db.EngineKey, collection, id, body.Memory, partial: true, cancellationToken);
-                if (fast.HasBookmark && fast.Outcome is StoredDocument && ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
-                {
-                    HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = fast.Bookmark.Format();
-                }
-
-                return MapWriteOutcome(db, collection, fast.Outcome);
+                var bookmark = fast.FormattedBookmark ?? (fast.HasBookmark ? fast.Bookmark.Format() : null);
+                return MapWriteOutcome(db, collection, fast.Outcome, bookmark);
             }
 
             JsonDocument parsed;
@@ -110,9 +106,9 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return MapWriteOutcome(db, collection, res);
     }
 
-    private IResult MapWriteOutcome(AuthorizedDatabase db, string collection, WriteDocumentOutcome res) => res switch
+    private IResult MapWriteOutcome(AuthorizedDatabase db, string collection, WriteDocumentOutcome res, string? formattedBookmark = null) => res switch
     {
-        StoredDocument doc => Updated(db, collection, doc),
+        StoredDocument doc => Updated(db, collection, doc, formattedBookmark),
         CollectionNotFound nf => RequestAuth.MapEngineError(nf),
         DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
         EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -121,9 +117,18 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         StorageFailure s => RequestAuth.MapEngineError(s),
     };
 
-    private IResult Updated(AuthorizedDatabase db, string collection, StoredDocument doc)
+    private IResult Updated(AuthorizedDatabase db, string collection, StoredDocument doc, string? formattedBookmark = null)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
+        if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+        {
+            var bookmark = formattedBookmark ?? engine.TryGetFormattedLocalBookmark(db.EngineKey);
+            if (bookmark is not null)
+            {
+                HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
+            }
+        }
+
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsWritten: 1);
         purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
         return DirectJson.Document(doc);
     }

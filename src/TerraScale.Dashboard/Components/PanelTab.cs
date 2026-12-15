@@ -1,3 +1,5 @@
+using TerraScale.Ui.Runtime;
+
 namespace TerraScale.Dashboard.Components;
 
-public sealed record PanelTab(string Key, string Label, string? Count = null, string? Tone = null, string? ToneLabel = null, string? Icon = null);
+public sealed record PanelTab(string Key, string Label, CollectionCount? Count = null, CountNoun? Noun = null, string? Tone = null, string? ToneLabel = null, string? Icon = null);

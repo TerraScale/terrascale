@@ -1,4 +1,5 @@
-<div class="ts-page-readable stack-lg" data-tab="account" id="account-tab">
+<ConsolePage data-tab="account" id="account-tab">
+    <PageHeader Eyebrow="Account" Title="Account" Description="Profile, sign-in security, active sessions, data export and account deletion." Id="account-header" />
     <ErrorBanner Error="@Tab.Error" Id="account-error" />
     <EmailVerificationBanner Model="@Tab.Verification" />
 
@@ -298,7 +299,7 @@
     </div>
     </TabPanel>
     </PanelTabs>
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
@@ -310,7 +311,7 @@
     [
         new("profile", "Profile & email", Icon: "UserRound"),
         new("security", "Security", Icon: "ShieldCheck", Tone: Tab.Mfa.Status is { Enabled: false } ? DashboardTones.Warn : null, ToneLabel: "Two-factor is off"),
-        new("sessions", "Sessions", SessionCount, Icon: "Monitor"),
+        new("sessions", "Sessions", CollectionCounts.Known(Tab.Sessions.Count, Model.SessionsError is null), new CountNoun("session", "sessions"), Icon: "Monitor"),
         new("data", "Data & deletion", Icon: "Download"),
     ];
 

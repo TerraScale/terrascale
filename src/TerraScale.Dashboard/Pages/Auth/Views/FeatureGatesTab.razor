@@ -1,4 +1,21 @@
-<div class="ts-page-readable stack-lg feature-gates" data-tab="auth" data-project="@Model.ProjectId">
+<div class="stack-lg feature-gates" data-project="@Model.ProjectId">
+    <PageHeader Eyebrow="Auth" Title="Feature gates" Count="@GatesCount" Noun="@GateNoun" Description="Set a default for all tenants, then select a gate to add tenant overrides. Your backend checks the key before allowing access." Id="auth-header">
+        <Actions>
+            @if (Model.Error is null && Model.SelectedKey.Length > 0)
+            {
+                <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                    @UiIcons.Svg("ArrowLeft", 14)
+                    <span>All feature gates</span>
+                </a>
+            }
+            else if (Model.Error is null)
+            {
+                <StatusPill Label="@($"{DashboardFormat.Count(Model.EnabledCount)} of {DashboardFormat.Count(Model.Gates.Count)} enabled")"
+                            Tone="@(Model.EnabledCount > 0 ? DashboardTones.Ok : DashboardTones.Muted)"
+                            ShowDot="false" />
+            }
+        </Actions>
+    </PageHeader>
     @if (Model.Error is { NeedsAdminRole: true })
     {
         <AdminRoleNotice Id="features-admin-only" What="Feature gates and tenant overrides" />
@@ -9,24 +26,6 @@
     }
     else
     {
-        <SectionHeader Title="Feature gates" Description="Set a default for all tenants, then select a gate to add tenant overrides. Your backend checks the key before allowing access.">
-            <Actions>
-                @if (Model.SelectedKey.Length > 0)
-                {
-                    <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
-                        @UiIcons.Svg("ArrowLeft", 14)
-                        <span>All feature gates</span>
-                    </a>
-                }
-                else if (Model.Gates.Count > 0)
-                {
-                    <StatusPill Label="@($"{DashboardFormat.Count(Model.EnabledCount)} / {DashboardFormat.Count(Model.Gates.Count)} enabled")"
-                                Tone="@(Model.EnabledCount > 0 ? DashboardTones.Ok : DashboardTones.Muted)"
-                                ShowDot="false" />
-                }
-            </Actions>
-        </SectionHeader>
-
         @if (Model.SelectedKey.Length > 0)
         {
             @if (Model.Selected is { } gate)
@@ -77,7 +76,7 @@
                     </div>
                     @if (Model.Gates.Count > 0)
                     {
-                        <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" />
+                        <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" Total="@Model.Gates.Count" Noun="@GateNoun" />
                     }
                 </header>
                 <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Flush="true" Caption="Configured feature gates" EmptyTitle="No feature gates configured" EmptyMessage="Create a disabled gate above to try a feature with selected tenants first." EmptyIcon="ShieldCheck">
@@ -124,6 +123,15 @@
 @code {
     [Parameter, EditorRequired]
     public FeatureGatesModel Model { get; set; } = default!;
+
+    private static readonly CountNoun GateNoun = new("gate", "gates");
+
+    private CollectionCount? GatesCount => Model.Error switch
+    {
+        null => CollectionCounts.Of(Model.Gates.Count),
+        { NeedsAdminRole: true } => null,
+        _ => CollectionCounts.Unknown,
+    };
 
     private string ConfiguredSummary =>
         Model.Gates.Count == 0

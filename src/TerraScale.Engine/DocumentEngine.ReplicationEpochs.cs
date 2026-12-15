@@ -8,7 +8,11 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public readonly record struct WriteDocumentWithBookmark(WriteDocumentOutcome Outcome, CausalBookmark Bookmark, bool HasBookmark);
+public readonly record struct WriteDocumentWithBookmark(
+    WriteDocumentOutcome Outcome,
+    CausalBookmark Bookmark,
+    bool HasBookmark,
+    string? FormattedBookmark = null);
 
 internal class PendingGroupWrite
 {
@@ -26,6 +30,7 @@ internal class PendingGroupWrite
     public string? CommittedOriginNode;
     public long CommittedSeq;
     public long CommittedHlc;
+    public string? CommittedFormattedBookmark;
 
     public PendingGroupWrite(string collectionName, string? id, JsonElement payload, int schemaVersion, CompiledCollection compiled, PreparedDocument prepared, CancellationToken cancellationToken)
     { IsUpdate = false; CollectionName = collectionName; Id = id; Payload = payload; SchemaVersion = schemaVersion; Compiled = compiled; Prepared = prepared; HasPrepared = true; CancellationToken = cancellationToken; }
@@ -37,7 +42,13 @@ internal class PendingGroupWrite
     public void CancelToSlowPath() { if (Interlocked.CompareExchange(ref _state, 2, 0) == 0) { Completion.TrySetResult(null); } }
     public void AbortClaimedToSlowPath() => Completion.TrySetResult(null);
     public void CompleteCanceled() => Completion.TrySetCanceled(CancellationToken);
-    public void StampBookmark(string originNode, long seq, long hlc) { CommittedOriginNode = originNode; CommittedSeq = seq; CommittedHlc = hlc; }
+    public void StampBookmark(string originNode, long seq, long hlc, string formattedBookmark)
+    {
+        CommittedOriginNode = originNode;
+        CommittedSeq = seq;
+        CommittedHlc = hlc;
+        CommittedFormattedBookmark = formattedBookmark;
+    }
     public void Complete(WriteDocumentOutcome outcome) => Completion.TrySetResult(outcome);
 }
 
@@ -303,6 +314,9 @@ public sealed partial class DocumentEngine
         return rows;
     }
 
+    public string? TryGetFormattedLocalBookmark(string databaseKey) =>
+        _hot.Peek(databaseKey) is { } slot ? slot.TryGetLatestFormattedLocalBookmark(nodeId) : null;
+
     public ValueTask<WriteDocumentOutcome> InsertDocumentUtf8Async(
         string databaseKey, string collectionName, ReadOnlyMemory<byte> payloadUtf8, string? explicitId = null, CancellationToken cancellationToken = default)
     {
@@ -399,9 +413,14 @@ public sealed partial class DocumentEngine
                                         {
                                             var leaderOutcome = InsertPreparedAndCommitOrCoalesceRaw(
                                                 writer.Handle, writer.State, slot, databaseKey, fastCompiled, prepared,
-                                                epoch, opLogEnabled, scratch, ref deferredCommits, out var retryLeaderSlow, out var fatalRollback, cancellationToken);
+                                                epoch, opLogEnabled, scratch, ref deferredCommits, out var retryLeaderSlow, out var fatalRollback, out var leaderSeq, out var leaderHlc, out var leaderFormattedBookmark, cancellationToken);
                                             if (CompleteLeaderOrRetry(writer.Handle, writer.State, slot, databaseKey, opLogEnabled, retryLeaderSlow, fatalRollback, ref faulted, scratch, ref deferredCommits))
-                                            { task = ValueTask.FromResult(new WriteDocumentWithBookmark(leaderOutcome, default, false)); return true; }
+                                            {
+                                                task = ValueTask.FromResult(leaderSeq > 0
+                                                    ? new WriteDocumentWithBookmark(leaderOutcome, new CausalBookmark(nodeId, leaderSeq, leaderHlc), true, leaderFormattedBookmark)
+                                                    : new WriteDocumentWithBookmark(leaderOutcome, default, false));
+                                                return true;
+                                            }
                                         }
                                         catch { faulted = true; slot.ExitGroupLeader(); throw; }
                                     }
@@ -477,8 +496,13 @@ public sealed partial class DocumentEngine
                         if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
                             && (!fastCompiled.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                             && TryCompileFastDirectPatchUtf8(fastCompiled, payloadUtf8, out var fastPatch)
-                            && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome))
-                        { task = ValueTask.FromResult(new WriteDocumentWithBookmark(leaderOutcome, default, false)); return true; }
+                            && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out var leaderSeq, out var leaderHlc, out var leaderFormattedBookmark))
+                        {
+                            task = ValueTask.FromResult(leaderSeq > 0
+                                ? new WriteDocumentWithBookmark(leaderOutcome, new CausalBookmark(nodeId, leaderSeq, leaderHlc), true, leaderFormattedBookmark)
+                                : new WriteDocumentWithBookmark(leaderOutcome, default, false));
+                            return true;
+                        }
                     }
                 }
                 finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
@@ -579,7 +603,7 @@ public sealed partial class DocumentEngine
                     if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
                         && (!fastCompiled.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                         && TryCompileFastDirectPatch(fastCompiled, payload, out var fastPatch)
-                        && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome))
+                        && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out _, out _, out _))
                     { outcome = leaderOutcome; succeeded = true; return true; }
                 }
             }
@@ -594,7 +618,7 @@ public sealed partial class DocumentEngine
         if (pending.CommittedSeq > 0 && pending.CommittedOriginNode is { } origin)
         {
             GroupCommitBookmarkObserver?.Invoke(databaseKey, origin, pending.CommittedSeq, pending.CommittedHlc);
-            return new WriteDocumentWithBookmark(outcome, new CausalBookmark(origin, pending.CommittedSeq, pending.CommittedHlc), true);
+            return new WriteDocumentWithBookmark(outcome, new CausalBookmark(origin, pending.CommittedSeq, pending.CommittedHlc), true, pending.CommittedFormattedBookmark);
         }
         return new WriteDocumentWithBookmark(outcome, default, false);
     }

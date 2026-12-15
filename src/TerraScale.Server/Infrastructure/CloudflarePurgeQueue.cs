@@ -18,8 +18,20 @@ public sealed partial class CloudflarePurgeQueue(
     public static readonly TimeSpan FlushInterval = TimeSpan.FromMilliseconds(250);
 
     private const int MaxPendingTags = 100_000;
+    private const int MaxPendingCollections = 10_000;
+    private const int MaxDocumentIdsPerCollection = 8;
+    private const int MaxRateLimitBackoffSeconds = 30;
+    private const int MaxRetryAfterSeconds = 300;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly record struct CollectionPurgeKey(string ProjectId, string Database, string Collection);
+
+    private sealed class CollectionPurgeState
+    {
+        public bool AllDocuments;
+        public HashSet<string>? DocumentIds;
+    }
 
     private readonly record struct Purged;
 
@@ -27,10 +39,15 @@ public sealed partial class CloudflarePurgeQueue(
 
     private readonly record struct RetryPurge(TimeSpan? RetryAfter = null);
 
-    private readonly union PurgeOutcome(Purged, PurgeRejected, RetryPurge);
+    private readonly record struct RateLimited(TimeSpan? RetryAfter = null);
+
+    private readonly union PurgeOutcome(Purged, PurgeRejected, RetryPurge, RateLimited);
 
     private readonly Lock _gate = new();
     private HashSet<string> _pending = new(StringComparer.Ordinal);
+    private Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
+    private long _rateLimitedUntilUtcTicks;
+    private int _rateLimitStreak;
 
     public void Enqueue(string tag)
     {
@@ -74,6 +91,25 @@ public sealed partial class CloudflarePurgeQueue(
         }
     }
 
+    public void EnqueueCreatedDocument(string projectId, string database, string collection)
+    {
+        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
+        {
+            return;
+        }
+
+        var key = new CollectionPurgeKey(projectId, database, collection);
+        lock (_gate)
+        {
+            if (_collections.ContainsKey(key) || _collections.Count >= MaxPendingCollections)
+            {
+                return;
+            }
+
+            _collections[key] = new CollectionPurgeState();
+        }
+    }
+
     public void EnqueueDocument(string projectId, string database, string collection, string? documentId = null)
     {
         if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
@@ -81,14 +117,52 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        var collectionTag = ReadCacheHeaders.CollectionTag(projectId, database, collection);
-        if (documentId is { Length: > 0 })
+        if (documentId is not { Length: > 0 })
         {
-            Enqueue(collectionTag, ReadCacheHeaders.DocumentTag(projectId, database, collection, documentId));
+            EnqueueCollection(projectId, database, collection);
             return;
         }
 
-        EnqueueCollection(projectId, database, collection);
+        var key = new CollectionPurgeKey(projectId, database, collection);
+        lock (_gate)
+        {
+            if (_collections.TryGetValue(key, out var state))
+            {
+                if (state.AllDocuments)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                if (_collections.Count >= MaxPendingCollections)
+                {
+                    return;
+                }
+
+                state = new CollectionPurgeState();
+                _collections[key] = state;
+            }
+
+            var ids = state.DocumentIds;
+            if (ids is null)
+            {
+                ids = new HashSet<string>(StringComparer.Ordinal);
+                state.DocumentIds = ids;
+            }
+            else if (ids.Contains(documentId))
+            {
+                return;
+            }
+            else if (ids.Count >= MaxDocumentIdsPerCollection)
+            {
+                state.AllDocuments = true;
+                state.DocumentIds = null;
+                return;
+            }
+
+            ids.Add(documentId);
+        }
     }
 
     public void EnqueueCollection(string projectId, string database, string collection)
@@ -98,8 +172,28 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        Enqueue(ReadCacheHeaders.CollectionTag(projectId, database, collection),
-            ReadCacheHeaders.AllDocumentsTag(projectId, database, collection));
+        var key = new CollectionPurgeKey(projectId, database, collection);
+        lock (_gate)
+        {
+            if (_collections.TryGetValue(key, out var state))
+            {
+                if (state.AllDocuments)
+                {
+                    return;
+                }
+
+                state.AllDocuments = true;
+                state.DocumentIds = null;
+                return;
+            }
+
+            if (_collections.Count >= MaxPendingCollections)
+            {
+                return;
+            }
+
+            _collections[key] = new CollectionPurgeState { AllDocuments = true };
+        }
     }
 
     public void EnqueueDatabase(string projectId, string database)
@@ -119,6 +213,11 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
+        if (timeProvider.GetUtcNow().UtcTicks < Volatile.Read(ref _rateLimitedUntilUtcTicks))
+        {
+            return;
+        }
+
         var tags = DrainPending();
         if (tags.Length == 0)
         {
@@ -132,7 +231,11 @@ public sealed partial class CloudflarePurgeQueue(
             Array.Copy(tags, offset, chunk, 0, count);
             try
             {
-                await SendChunkAsync(chunk, cancellationToken);
+                if (await SendChunkAsync(chunk, cancellationToken))
+                {
+                    Enqueue(tags.AsSpan(offset));
+                    return;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -184,50 +287,111 @@ public sealed partial class CloudflarePurgeQueue(
 
     private string[] DrainPending()
     {
-        HashSet<string> drained;
+        HashSet<string>? drainedTags = null;
+        Dictionary<CollectionPurgeKey, CollectionPurgeState>? drainedCollections = null;
         lock (_gate)
         {
-            if (_pending.Count == 0)
+            if (_pending.Count == 0 && _collections.Count == 0)
             {
                 return [];
             }
 
-            drained = _pending;
-            _pending = new HashSet<string>(StringComparer.Ordinal);
+            if (_pending.Count > 0)
+            {
+                drainedTags = _pending;
+                _pending = new HashSet<string>(StringComparer.Ordinal);
+            }
+
+            if (_collections.Count > 0)
+            {
+                drainedCollections = _collections;
+                _collections = [];
+            }
         }
 
-        var result = new string[drained.Count];
-        drained.CopyTo(result);
+        if (drainedCollections is not null)
+        {
+            drainedTags ??= new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (key, state) in drainedCollections)
+            {
+                drainedTags.Add(ReadCacheHeaders.CollectionTag(key.ProjectId, key.Database, key.Collection));
+                if (state.AllDocuments)
+                {
+                    drainedTags.Add(ReadCacheHeaders.AllDocumentsTag(key.ProjectId, key.Database, key.Collection));
+                }
+                else if (state.DocumentIds is { Count: > 0 } ids)
+                {
+                    foreach (var id in ids)
+                    {
+                        drainedTags.Add(ReadCacheHeaders.DocumentTag(key.ProjectId, key.Database, key.Collection, id));
+                    }
+                }
+            }
+        }
+
+        if (drainedTags is not { Count: > 0 })
+        {
+            return [];
+        }
+
+        var result = new string[drainedTags.Count];
+        drainedTags.CopyTo(result);
         return result;
     }
 
-    private async ValueTask SendChunkAsync(string[] tags, CancellationToken cancellationToken)
+    private async ValueTask<bool> SendChunkAsync(string[] tags, CancellationToken cancellationToken)
     {
         var started = timeProvider.GetTimestamp();
         var remaining = RequestTimeout;
         for (var attempt = 0; remaining > TimeSpan.Zero; attempt++)
         {
-            var retry = await TrySendChunkAsync(tags, remaining, cancellationToken) switch
+            var outcome = await TrySendChunkAsync(tags, remaining, cancellationToken);
+            if (outcome is Purged)
             {
-                Purged => null,
-                PurgeRejected => null,
-                RetryPurge transient => (RetryPurge?)transient,
-            };
-            if (retry is null || attempt >= 2)
-            {
-                return;
+                Volatile.Write(ref _rateLimitStreak, 0);
+                return false;
             }
 
+            if (outcome is RateLimited limited)
+            {
+                ApplyRateLimitCooldown(limited.RetryAfter);
+                return true;
+            }
+
+            if (outcome is PurgeRejected || attempt >= 2)
+            {
+                return false;
+            }
+
+            var retry = outcome is RetryPurge transient ? transient : default;
             var backoff = attempt == 0 ? FlushInterval : TimeSpan.FromSeconds(1);
-            var delay = retry.Value.RetryAfter is { } hint && hint > backoff ? hint : backoff;
+            var delay = retry.RetryAfter is { } hint && hint > backoff ? hint : backoff;
             if (delay > RequestTimeout - timeProvider.GetElapsedTime(started))
             {
-                return;
+                return false;
             }
 
             await Task.Delay(delay, timeProvider, cancellationToken);
             remaining = RequestTimeout - timeProvider.GetElapsedTime(started);
         }
+
+        return false;
+    }
+
+    private void ApplyRateLimitCooldown(TimeSpan? retryAfter)
+    {
+        var streak = Interlocked.Increment(ref _rateLimitStreak);
+        var shift = Math.Min(streak, 5);
+        var backoffSeconds = Math.Min(MaxRateLimitBackoffSeconds, 1 << shift);
+        var delay = TimeSpan.FromSeconds(backoffSeconds);
+        if (retryAfter is { } hint && hint > delay)
+        {
+            var maxHint = TimeSpan.FromSeconds(MaxRetryAfterSeconds);
+            delay = hint > maxHint ? maxHint : hint;
+        }
+
+        var untilTicks = (timeProvider.GetUtcNow() + delay).UtcTicks;
+        Volatile.Write(ref _rateLimitedUntilUtcTicks, untilTicks);
     }
 
     private async ValueTask<PurgeOutcome> TrySendChunkAsync(string[] tags, TimeSpan remaining, CancellationToken cancellationToken)
@@ -258,7 +422,13 @@ public sealed partial class CloudflarePurgeQueue(
             }
 
             LogPurgeStatusFailed(logger, (int)response.StatusCode, tags.Length);
-            if (response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                var hint = response.Headers.RetryAfter;
+                return new RateLimited(hint?.Delta ?? (hint?.Date - timeProvider.GetUtcNow()));
+            }
+
+            if (response.StatusCode == HttpStatusCode.RequestTimeout
                 || (int)response.StatusCode >= StatusCodes.Status500InternalServerError)
             {
                 var hint = response.Headers.RetryAfter;

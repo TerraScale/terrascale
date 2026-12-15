@@ -1,6 +1,6 @@
-<div class="stack-lg" data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
+<ConsolePage data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
      data-signals__ifmissing="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
-    <SectionHeader Id="overview-header" Level="2" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
+    <PageHeader Id="overview-header" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
         <Actions>
             @if (Model.Project.IsPlatform)
             {
@@ -16,7 +16,7 @@
             }
             <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Browse documents</a>
         </Actions>
-    </SectionHeader>
+    </PageHeader>
 
     <KeyValueMetaRow Id="overview-identity" AriaLabel="Project identity">
         <div class="ts-kv-item">
@@ -209,7 +209,7 @@
             <OverviewConnectPanel Project="@Model.Project" />
         }
     </div>
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]

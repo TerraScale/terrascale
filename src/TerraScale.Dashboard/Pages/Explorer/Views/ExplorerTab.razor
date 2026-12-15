@@ -1,15 +1,14 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 @using TerraScale.Dashboard.Pages.Databases.Views
 
-<div class="ts-page-fluid ts-wrap-fluid stack"
-     data-tab="explorer"
+<ConsolePage data-tab="explorer"
      id="explorer-tab"
      data-signals:_explorer-view__ifmissing="@InitialViewSignal"
      data-signals:_explorer-filters-open__ifmissing="@(HasActiveFilter ? "true" : "false")">
-    <ErrorBanner Error="@Model.Error" Id="explorer-error" />
-
     @if (!Model.HasDatabase)
     {
+        <PageHeader Eyebrow="Data" Title="Documents" Description="Browse, filter and edit the documents in a database collection." Id="explorer-header" />
+        <ErrorBanner Error="@Model.Error" Id="explorer-error" />
         @if (Model.IsMissingDatabase)
         {
             <EmptyState Title="Database not found" Message="Open the database again from Databases. Tenant databases open from the tenant directory." Icon="Database">
@@ -32,6 +31,7 @@
     }
     else
     {
+    <ErrorBanner Error="@Model.Error" Id="explorer-error" />
     <DatabaseFrame ProjectId="@Model.ProjectId"
                    Database="@Model.State.Database"
                    Info="@Model.Info"
@@ -122,7 +122,7 @@
                                     data-on:click="if ($_explorerView !== 'cards') $_explorerView = 'grid'">
                                 @UiIcons.Svg("Table", 14)
                                 <span>Documents</span>
-                                <span class="muted mono" data-text="@(Model.IsLive ? TotalExpression : null)">@(Model.Page is { } page ? DashboardFormat.Count(page.Total) : "—")</span>
+                                <CountBadge Count="@DocumentCount" Noun="@DocumentNoun" Id="explorer-docs-count" LiveText="@(Model.IsLive ? TotalExpression : null)" />
                             </button>
                             <button type="button"
                                     role="tab"
@@ -151,7 +151,6 @@
                                     data-on:click="$_explorerView = 'schema'">
                                 @UiIcons.Svg("Layers", 14)
                                 <span>Schema</span>
-                                <span class="muted mono">@definition.Fields.Count</span>
                             </button>
                             <button type="button"
                                     role="tab"
@@ -323,7 +322,7 @@
         </ChildContent>
     </DatabaseFrame>
     }
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
@@ -361,13 +360,17 @@
         + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
         + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
 
-    private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US')";
+    private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} < 0 ? '—' : (+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US'))";
+
+    private static readonly CountNoun DocumentNoun = new("document", "documents");
+
+    private CollectionCount DocumentCount => Model.Page is { } page ? CollectionCounts.Of(page.Total) : CollectionCounts.Unknown;
 
     private bool CanCreateCollection => !Model.Cold && (Model.Definition is not null || Model.Error is null);
 
     private string HydrateBusy => ExplorerRoutes.Busy(Model.ProjectId, "hydrate", Model.State.Database);
 
-    private string LiveSignals => $"{{{ExplorerRoutes.LiveTotalSignal}: {(Model.Page?.Total ?? 0).ToString(CultureInfo.InvariantCulture)}}}";
+    private string LiveSignals => $"{{{ExplorerRoutes.LiveTotalSignal}: {(Model.Page?.Total ?? -1).ToString(CultureInfo.InvariantCulture)}}}";
 
     private const string LiveFetch =
         "if (evt.detail.el === el) { "

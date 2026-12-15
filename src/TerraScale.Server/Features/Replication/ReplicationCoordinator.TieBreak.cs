@@ -8,6 +8,7 @@ public sealed partial class ReplicationCoordinator
 {
     private readonly Lock _tieGate = new();
     private readonly Dictionary<string, PendingTieWinner> _pendingTieWinners = new(StringComparer.Ordinal);
+    private int _pendingTieCount;
 
     public void BeginTieAdoption(string databaseKey, PendingTieWinner winner)
     {
@@ -17,7 +18,21 @@ public sealed partial class ReplicationCoordinator
             if (!_pendingTieWinners.TryGetValue(databaseKey, out var existing) || Outranks(winner, existing))
             {
                 _pendingTieWinners[databaseKey] = winner;
+                Volatile.Write(ref _pendingTieCount, _pendingTieWinners.Count);
             }
+        }
+    }
+
+    internal bool HasAnyPendingTie(string databaseKey)
+    {
+        if (Volatile.Read(ref _pendingTieCount) == 0)
+        {
+            return false;
+        }
+
+        lock (_tieGate)
+        {
+            return _pendingTieWinners.ContainsKey(databaseKey);
         }
     }
 
@@ -41,6 +56,7 @@ public sealed partial class ReplicationCoordinator
             if (pending.Epoch < localApplied)
             {
                 _pendingTieWinners.Remove(databaseKey);
+                Volatile.Write(ref _pendingTieCount, _pendingTieWinners.Count);
                 return false;
             }
 
@@ -57,6 +73,7 @@ public sealed partial class ReplicationCoordinator
                     || (restoreEpoch == pending.Epoch && string.Equals(sourceNode, pending.RestoredByNode, StringComparison.Ordinal))))
             {
                 _pendingTieWinners.Remove(databaseKey);
+                Volatile.Write(ref _pendingTieCount, _pendingTieWinners.Count);
             }
         }
     }
@@ -65,7 +82,10 @@ public sealed partial class ReplicationCoordinator
     {
         lock (_tieGate)
         {
-            _pendingTieWinners.Remove(databaseKey);
+            if (_pendingTieWinners.Remove(databaseKey))
+            {
+                Volatile.Write(ref _pendingTieCount, _pendingTieWinners.Count);
+            }
         }
     }
 

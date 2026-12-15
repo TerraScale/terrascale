@@ -187,6 +187,6 @@ public static class TemplateReadResults
     private static void Prepare(HttpContext context)
     {
         ReadCacheHeaders.ApplyNoStore(context.Response);
-        context.Features.Set(new Analytics.DocumentWork());
+        ParsedDatabaseRouteFeature.RecordDocumentWork(context);
     }
 }

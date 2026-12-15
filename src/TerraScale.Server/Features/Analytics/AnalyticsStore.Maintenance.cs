@@ -1,6 +1,5 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
-using SQLitePCL;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -149,100 +148,6 @@ public sealed partial class AnalyticsStore
             bytes_in = bytes_in + excluded.bytes_in,
             bytes_out = bytes_out + excluded.bytes_out;
         """;
-
-    private readonly Lock _usageLock = new();
-    private readonly Dictionary<(string Project, string Period), UsageBatch> _usageBatches = [];
-
-    private sealed class UsageBatch(OriginUsage usage)
-    {
-        public OriginUsage Total = usage;
-        public readonly TaskCompletionSource<bool> Saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    private ValueTask<bool> QueueUsageAsync(string project, string period, OriginUsage usage)
-    {
-        if (_gate.Wait(0))
-        {
-            return ValueTask.FromResult(WriteUsageAndRelease(project, period, usage));
-        }
-
-        var key = (project, period);
-        UsageBatch batch;
-        lock (_usageLock)
-        {
-            if (_usageBatches.TryGetValue(key, out var pending))
-            {
-                pending.Total = pending.Total.Add(usage);
-                return new ValueTask<bool>(pending.Saved.Task);
-            }
-
-            batch = new UsageBatch(usage);
-            _usageBatches.Add(key, batch);
-        }
-
-        return SaveBatchAsync(key, batch);
-    }
-
-    private async ValueTask<bool> SaveBatchAsync((string Project, string Period) key, UsageBatch batch)
-    {
-        try
-        {
-            await _gate.WaitAsync();
-            lock (_usageLock) { _usageBatches.Remove(key); }
-            var saved = WriteUsageAndRelease(key.Project, key.Period, batch.Total);
-            batch.Saved.SetResult(saved);
-            return saved;
-        }
-        catch (Exception ex)
-        {
-            lock (_usageLock)
-            {
-                if (_usageBatches.GetValueOrDefault(key) == batch) { _usageBatches.Remove(key); }
-            }
-            batch.Saved.SetException(ex);
-            throw;
-        }
-    }
-
-    private bool TryQueueUsage(string project, string period, OriginUsage usage)
-    {
-        _gate.Wait();
-        return WriteUsageAndRelease(project, period, usage);
-    }
-
-    private bool WriteUsageAndRelease(string project, string period, OriginUsage usage)
-    {
-        try
-        {
-            if (_connection?.Handle is not { } db)
-            {
-                return false;
-            }
-
-            var write = _queueWrite ??= Prepare(db, QueueSql);
-            Check(raw.sqlite3_bind_text(write, 1, project), db);
-            Check(raw.sqlite3_bind_text(write, 2, period), db);
-            Check(raw.sqlite3_bind_int64(write, 3, usage.Requests), db);
-            Check(raw.sqlite3_bind_int64(write, 4, usage.RowsRead), db);
-            Check(raw.sqlite3_bind_int64(write, 5, usage.RowsWritten), db);
-            Check(raw.sqlite3_bind_int64(write, 6, usage.Frames), db);
-            Check(raw.sqlite3_bind_int64(write, 7, usage.BytesIn), db);
-            Check(raw.sqlite3_bind_int64(write, 8, usage.BytesOut), db);
-            var rc = raw.sqlite3_step(write);
-            raw.sqlite3_reset(write);
-            return rc == raw.SQLITE_DONE;
-        }
-        catch (SqliteException)
-        {
-            _queueWrite?.Dispose();
-            _queueWrite = null;
-            return false;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
 
     private static async Task QueueBillingAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<BillableDelta> billable, CancellationToken cancellationToken)
     {

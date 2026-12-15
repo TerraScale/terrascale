@@ -18,6 +18,11 @@ public sealed class ShutdownDrainMiddleware(RequestDelegate next, IHostApplicati
             return Task.CompletedTask;
         }
 
+        if (!_state.Stopping)
+        {
+            return next(context);
+        }
+
         var task = next(context);
         return task.IsCompleted ? task : AwaitWithDrainAsync(context, task);
     }
@@ -48,6 +53,7 @@ public sealed class ShutdownDrainMiddleware(RequestDelegate next, IHostApplicati
     {
         if (state is DrainState drain)
         {
+            drain.MarkStopping();
             var deadline = new CancellationTokenSource(DrainTimeout, drain.TimeProvider);
             _ = deadline.Token.Register(Cancel, drain);
         }
@@ -63,6 +69,7 @@ public sealed class ShutdownDrainMiddleware(RequestDelegate next, IHostApplicati
 
     private sealed class DrainState
     {
+        private volatile bool _stopping;
         private volatile bool _drained;
 
         public DrainState(TimeProvider timeProvider)
@@ -79,10 +86,15 @@ public sealed class ShutdownDrainMiddleware(RequestDelegate next, IHostApplicati
 
         public CancellationTokenSource[] Shards { get; }
 
+        public bool Stopping => _stopping;
+
         public bool Drained => _drained;
+
+        public void MarkStopping() => _stopping = true;
 
         public void CancelAll()
         {
+            _stopping = true;
             _drained = true;
             for (var i = 0; i < Shards.Length; i++)
             {

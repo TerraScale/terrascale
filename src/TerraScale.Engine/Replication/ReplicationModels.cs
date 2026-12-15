@@ -247,6 +247,8 @@ public sealed record ApplyRemoteBatchResult(
     public int ParkedCount { get; init; }
 
     public string? StallReason { get; init; }
+
+    public long CommittedPeerCursor { get; init; }
 }
 
 public sealed record ApplyRemoteBatchPartial(ApplyRemoteBatchResult Applied, StorageFailure Failure);

@@ -8,11 +8,31 @@
                TierLabel="@(Detail.Storage is { } tierStatus ? StorageText.Tier(tierStatus.Tier) : null)"
                TierTone="@(Detail.Storage is { } toneStatus ? StorageText.TierTone(toneStatus.Tier) : DashboardTones.Muted)"
                Regions="@ActiveRegions"
-               Counts="@Counts"
-               TabTones="@TabTones"
                Info="@Opened.Info"
                TenantDisplayName="@Opened.Tenant?.DisplayName"
                Crumbs="@Model.Crumbs(Opened.Info.Tenant?.TenantId)">
+    <TabBadges Context="tabKey">
+        @if (!Model.IsPlatformDatabase(Detail.Name))
+        {
+            if (tabKey == DatabasesRoutes.QueuesTab)
+            {
+                var queues = Detail.Queues;
+                <CountBadge Count="@CollectionCounts.Known(queues.Queues.Count, !queues.Skipped && queues.Error is null)"
+                            Noun="@(new CountNoun("queue", "queues"))"
+                            Class="@(queues.Dead > 0 ? "is-danger" : null)" />
+                @if (queues.Dead > 0)
+                {
+                    <span class="sr-only">Dead letters need attention</span>
+                }
+            }
+            else if (tabKey == DatabasesRoutes.RealtimeTab)
+            {
+                var channels = Detail.Channels;
+                <CountBadge Count="@CollectionCounts.Known(channels.Channels.Count, !channels.Skipped && channels.Error is null)"
+                            Noun="@(new CountNoun("local channel", "local channels"))" />
+            }
+        }
+    </TabBadges>
     <Actions>
         @if (Model.Preferences.Available)
         {
@@ -205,21 +225,6 @@
                 .ToArray();
         }
     }
-
-    private IReadOnlyDictionary<string, int> Counts => new Dictionary<string, int>(StringComparer.Ordinal)
-    {
-        ["regions"] = ActiveRegions.Count,
-        ["backups"] = Detail.Backups.Count,
-        [DatabasesRoutes.QueuesTab] = Detail.Queues.Queues.Count,
-        [DatabasesRoutes.RealtimeTab] = Detail.Channels.Channels.Count,
-    };
-
-    private IReadOnlyDictionary<string, string>? TabTones => Detail.Queues.Dead > 0
-        ? new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [DatabasesRoutes.QueuesTab] = DashboardTones.Danger,
-        }
-        : null;
 
     private string SelectCollectionSchema(string collectionName) =>
         $"if ({DashboardNav.PlainClick}) {{ $_dbTab = 'schema'; }} {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";

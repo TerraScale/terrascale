@@ -7,7 +7,7 @@ namespace TerraScale.Dashboard.Pages.Auth.ViewModels;
 
 internal static class AuthTabViewModel
 {
-    private const int AuditPageSize = 100;
+    internal const int AuditPageSize = 100;
     private const int OverviewAuditCount = 5;
 
     private const string AuditActionPrefixQuery = "auth_page.,oauth_client.,feature.";

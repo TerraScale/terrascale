@@ -50,36 +50,30 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
 
         var outcome = await sdk.Billing.CreateCheckoutAsync(
             input.PlanSlug,
-            BillingRoutes.BillingPageUri(input.RequestBase, options.PublicUri, projectId, BillingRoutes.CheckoutSuccess),
-            BillingRoutes.BillingPageUri(input.RequestBase, options.PublicUri, projectId, BillingRoutes.CheckoutCanceled),
+            BillingRoutes.BillingPageUri(options.PublicUri, input.RequestHost, projectId, BillingRoutes.CheckoutSuccess),
+            BillingRoutes.BillingPageUri(options.PublicUri, input.RequestHost, projectId, BillingRoutes.CheckoutCanceled),
             cancellationToken);
         return outcome switch
         {
             CheckoutSession session => RedirectOrBlock(session.Url, "Stripe checkout"),
-            ApiFailure failure => MapFailure(
-                failure,
-                "Checkout unavailable",
-                "Checkout is currently unavailable."),
+            ApiFailure failure => BillingFailures.Checkout(DashboardErrorMapper.Map(failure)),
         };
     }
 
     public async ValueTask<BillingCommandOutcome> CreatePortalSessionAsync(
         TerraScaleClient sdk,
         string? projectId,
-        Uri? requestBase,
+        string? requestHost,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var outcome = await sdk.Billing.CreatePortalSessionAsync(
-            BillingRoutes.BillingPageUri(requestBase, options.PublicUri, projectId, null),
+            BillingRoutes.BillingPageUri(options.PublicUri, requestHost, projectId, null),
             cancellationToken);
         return outcome switch
         {
             BillingPortalSession portal => RedirectOrBlock(portal.Url, "Stripe billing portal"),
-            ApiFailure failure => MapFailure(
-                failure,
-                "Billing portal unavailable",
-                "The Stripe billing portal is not available yet."),
+            ApiFailure failure => BillingFailures.Portal(DashboardErrorMapper.Map(failure)),
         };
     }
 
@@ -87,14 +81,6 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         url is { Length: > 0 } safeUrl && BillingRoutes.IsSafeRedirect(safeUrl)
             ? new BillingRedirected(safeUrl)
             : new BillingRedirectBlocked(destination);
-
-    private static BillingCommandOutcome MapFailure(ApiFailure failure, string unavailableTitle, string unavailablePrefix)
-    {
-        var error = DashboardErrorMapper.Map(failure);
-        return BillingRoutes.IsNotConfigured(error)
-            ? new BillingUnavailable(unavailableTitle, $"{unavailablePrefix} {error.Message}")
-            : new BillingApiFailed(error);
-    }
 
     private static (IReadOnlyList<BillingPlan> Items, DashboardError? Error) PlansOf(ListBillingPlansOutcome outcome) => outcome switch
     {

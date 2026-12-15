@@ -10,14 +10,9 @@ internal static class BillingRequest
         return BillingRoutes.CheckoutOf(DashboardUrls.Query(context, BillingRoutes.CheckoutQuery));
     }
 
-    public static Uri? RequestBase(HttpContext context)
+    public static string? RequestHost(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var request = context.Request;
-        return request.Host.HasValue
-            && request.Scheme is "http" or "https"
-            && Uri.TryCreate($"{request.Scheme}://{request.Host.Value}/", UriKind.Absolute, out var root)
-            ? root
-            : null;
+        return context.Request.Host.HasValue ? context.Request.Host.Host : null;
     }
 }

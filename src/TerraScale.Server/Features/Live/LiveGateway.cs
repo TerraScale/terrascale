@@ -161,7 +161,7 @@ public sealed class LiveGateway(
         {
             if (metered)
             {
-                context.Items.Remove(RequestAuth.AnalyticsProjectItem);
+                RequestAuth.ClearAuthorizedProject(context);
                 context.Features.Set<OperationAllowance>(null);
             }
 
@@ -175,7 +175,7 @@ public sealed class LiveGateway(
         var access = await dbAccess.AuthorizeAsync(context, cancellationToken);
         if (meter.Enabled)
         {
-            context.Items.Remove(RequestAuth.AnalyticsProjectItem);
+            RequestAuth.ClearAuthorizedProject(context);
         }
 
         return access switch

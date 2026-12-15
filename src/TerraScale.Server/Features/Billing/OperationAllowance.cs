@@ -193,7 +193,7 @@ internal sealed class BatchReservation(HttpContext context) : IDisposable
     internal void Commit(int count)
     {
         _reserved -= count;
-        context.Features.Set(new DocumentWork(RowsWritten: count));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(context, rowsWritten: count);
     }
 
     public void Dispose()

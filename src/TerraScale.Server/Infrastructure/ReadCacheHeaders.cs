@@ -50,12 +50,22 @@ public static class ReadCacheHeaders
         ArgumentOutOfRangeException.ThrowIfNegative(swrSeconds);
         ArgumentException.ThrowIfNullOrEmpty(etag);
 
-        response.Headers.CacheControl = CacheControlPublicRevalidate;
-        response.Headers[CloudflareCdnCacheControlHeader] =
-            $"max-age={ttlSeconds.ToString(CultureInfo.InvariantCulture)}, stale-while-revalidate={swrSeconds.ToString(CultureInfo.InvariantCulture)}";
-        response.Headers.ETag = FormatEtag(etag);
+        ApplyPreformattedCacheableRead(
+            response,
+            FormatCdnCacheControl(ttlSeconds, swrSeconds),
+            FormatEtag(etag),
+            JoinTags(tags));
+    }
 
-        var joinedTags = JoinTags(tags);
+    internal static void ApplyPreformattedCacheableRead(
+        HttpResponse response,
+        string cdnCacheControl,
+        string formattedEtag,
+        string joinedTags)
+    {
+        response.Headers.CacheControl = CacheControlPublicRevalidate;
+        response.Headers[CloudflareCdnCacheControlHeader] = cdnCacheControl;
+        response.Headers.ETag = formattedEtag;
         if (joinedTags.Length > 0)
         {
             response.Headers[CacheTagHeader] = joinedTags;
@@ -65,6 +75,23 @@ public static class ReadCacheHeaders
             response.Headers.Remove(CacheTagHeader);
         }
     }
+
+    internal static string FormatCdnCacheControl(int ttlSeconds, int swrSeconds)
+    {
+        var cached = Volatile.Read(ref s_cachedCdnControl);
+        if (cached is not null && cached.TtlSeconds == ttlSeconds && cached.SwrSeconds == swrSeconds)
+        {
+            return cached.Value;
+        }
+
+        var formatted = $"max-age={ttlSeconds.ToString(CultureInfo.InvariantCulture)}, stale-while-revalidate={swrSeconds.ToString(CultureInfo.InvariantCulture)}";
+        Volatile.Write(ref s_cachedCdnControl, new CachedCdnControl(ttlSeconds, swrSeconds, formatted));
+        return formatted;
+    }
+
+    private sealed record CachedCdnControl(int TtlSeconds, int SwrSeconds, string Value);
+
+    private static CachedCdnControl? s_cachedCdnControl;
 
     public static void ApplyNoStore(HttpResponse response)
     {
@@ -167,7 +194,7 @@ public static class ReadCacheHeaders
         return $"{builder.ToString(0, prefixLength)}~{Convert.ToHexStringLower(digest[..EtagDigestBytes])}";
     }
 
-    private static string FormatEtag(string etag)
+    internal static string FormatEtag(string etag)
     {
         var span = etag.AsSpan().Trim();
         if (span.Length >= 4
@@ -175,7 +202,7 @@ public static class ReadCacheHeaders
             && span[^1] == '"'
             && span[3..^1].IndexOfAny(DisallowedEtagChars) < 0)
         {
-            return span.ToString();
+            return span.Length == etag.Length ? etag : span.ToString();
         }
 
         if (span.Length >= 2
@@ -183,7 +210,7 @@ public static class ReadCacheHeaders
             && span[^1] == '"'
             && span[1..^1].IndexOfAny(DisallowedEtagChars) < 0)
         {
-            return span.ToString();
+            return span.Length == etag.Length ? etag : span.ToString();
         }
 
         if (span.IndexOfAny(DisallowedEtagChars) >= 0)
@@ -207,7 +234,7 @@ public static class ReadCacheHeaders
             : [];
     }
 
-    private static string JoinTags(ReadOnlySpan<string> tags)
+    internal static string JoinTags(ReadOnlySpan<string> tags)
     {
         if (tags.IsEmpty)
         {

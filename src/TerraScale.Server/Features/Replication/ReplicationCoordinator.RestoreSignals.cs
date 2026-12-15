@@ -10,6 +10,7 @@ public sealed partial class ReplicationCoordinator
     private readonly Dictionary<string, long> _staleEpochDropLogged = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AwaitingAdoption> _awaitingAdoption = new(StringComparer.Ordinal);
     private readonly Lock _awaitingGate = new();
+    private int _awaitingAdoptionCount;
     private long _droppedStaleEpochOps;
     private long _restoreDiscardedWrites;
 
@@ -80,6 +81,21 @@ public sealed partial class ReplicationCoordinator
             {
                 _awaitingAdoption[databaseKey] = existing with { Holder = holder };
             }
+
+            Volatile.Write(ref _awaitingAdoptionCount, _awaitingAdoption.Count);
+        }
+    }
+
+    internal bool HasAwaitingAdoption(string databaseKey)
+    {
+        if (Volatile.Read(ref _awaitingAdoptionCount) == 0)
+        {
+            return false;
+        }
+
+        lock (_awaitingGate)
+        {
+            return _awaitingAdoption.ContainsKey(databaseKey);
         }
     }
 
@@ -90,6 +106,7 @@ public sealed partial class ReplicationCoordinator
             if (_awaitingAdoption.TryGetValue(databaseKey, out var existing) && restoreEpoch >= existing.Authoritative)
             {
                 _awaitingAdoption.Remove(databaseKey);
+                Volatile.Write(ref _awaitingAdoptionCount, _awaitingAdoption.Count);
             }
         }
     }
@@ -98,7 +115,10 @@ public sealed partial class ReplicationCoordinator
     {
         lock (_awaitingGate)
         {
-            _awaitingAdoption.Remove(databaseKey);
+            if (_awaitingAdoption.Remove(databaseKey))
+            {
+                Volatile.Write(ref _awaitingAdoptionCount, _awaitingAdoption.Count);
+            }
         }
     }
 
@@ -189,7 +209,10 @@ public sealed partial class ReplicationCoordinator
         {
             lock (_awaitingGate)
             {
-                _awaitingAdoption.Remove(current.DatabaseKey);
+                if (_awaitingAdoption.Remove(current.DatabaseKey))
+                {
+                    Volatile.Write(ref _awaitingAdoptionCount, _awaitingAdoption.Count);
+                }
             }
 
             return;
@@ -210,6 +233,7 @@ public sealed partial class ReplicationCoordinator
 
             due = _timeProvider.GetElapsedTime(entry.WarnedAt, now) >= AwaitingAdoptionWarnInterval;
             _awaitingAdoption[current.DatabaseKey] = due ? entry with { WarnedAt = now } : entry;
+            Volatile.Write(ref _awaitingAdoptionCount, _awaitingAdoption.Count);
         }
 
         if (due)

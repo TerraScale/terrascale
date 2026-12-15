@@ -1,0 +1,51 @@
+@if (Model.PortalState is PortalAvailable)
+{
+    <form method="post" action="@Model.PortalUrl" data-indicator="@Busy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+        <SubmitButton Busy="@Busy" Variant="@Variant" Size="sm" Id="@Id">@Label</SubmitButton>
+    </form>
+}
+else if (Model.PortalState is PortalNoCustomer)
+{
+    <div class="ts-billing-control">
+        <span class="ts-hint">@Model.PortalBlocked</span>
+    </div>
+}
+else if (Model.PortalState is PortalUnknown)
+{
+    <div class="ts-billing-control">
+        <span class="ts-hint">@Model.PortalBlocked</span>
+        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl">Retry</a>
+    </div>
+}
+else if (Model.PortalState is PortalSharedCustomer)
+{
+    <div class="ts-billing-control">
+        <span class="ts-hint">@Model.PortalBlocked</span>
+        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact support</a>
+    </div>
+}
+else
+{
+    <div class="ts-billing-control">
+        <span class="ts-hint">@Model.PortalBlocked</span>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public BillingTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Key { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Variant { get; set; } = "secondary";
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string Busy => DashboardBusy.Signal(BillingRoutes.Key, "portal", Key);
+}

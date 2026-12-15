@@ -2,7 +2,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
 
-public readonly record struct DirectoryTab(string View, string Label, string Icon, long? Count, string? CountTitle);
+public readonly record struct DirectoryTab(string View, string Label, string Icon, CollectionCount? Count, CountNoun Noun, string? CountTitle);
 
 public sealed record DirectoryCrumbs(string ListLabel, string ListHref, string TenantsLabel, string TenantsHref, string? TenantHref);
 
@@ -16,24 +16,32 @@ public sealed partial record DatabasesModel
 
     public string TenantNoun => IsPlatform ? "person or project" : "tenant";
 
+    private static readonly CountNoun StandardNoun = new("standard database", "standard databases");
+
+    private static readonly CountNoun SharedNoun = new("shared database", "shared databases");
+
+    private static readonly CountNoun TenantDatabaseNoun = new("tenant database", "tenant databases");
+
+    private static readonly CountNoun SchemaVersionNoun = new("schema version", "schema versions");
+
     public IReadOnlyList<DirectoryTab> Tabs
     {
         get
         {
             var tabs = new List<DirectoryTab>(3)
             {
-                new(DatabasesViews.Standard, StandardLabel, "Database", Capacity.Standard, Capacity.Standard is { } standard ? Plural(standard, IsPlatform ? "shared database" : "standard database") : null),
+                new(DatabasesViews.Standard, StandardLabel, "Database", CollectionCounts.Of(Capacity.Standard), IsPlatform ? SharedNoun : StandardNoun, Capacity.Standard is { } standard ? Plural(standard, IsPlatform ? "shared database" : "standard database") : null),
             };
             if (ShowTenants)
             {
                 tabs.Add(IsPlatform
-                    ? new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", Capacity.TenantDatabases, PersonalTitle)
-                    : new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", Capacity.TenantDatabases, Capacity.TenantDatabases is { } tenant ? Plural(tenant, "tenant database") : null));
+                    ? new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", CollectionCounts.Of(Capacity.TenantDatabases), TenantDatabaseNoun, PersonalTitle)
+                    : new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", CollectionCounts.Of(Capacity.TenantDatabases), TenantDatabaseNoun, Capacity.TenantDatabases is { } tenant ? Plural(tenant, "tenant database") : null));
             }
 
             if (!IsPlatform && (Tenancy.Readable || View == DatabasesViews.Schemas))
             {
-                tabs.Add(new DirectoryTab(DatabasesViews.Schemas, "Schema versions", "Layers", null, null));
+                tabs.Add(new DirectoryTab(DatabasesViews.Schemas, "Schema versions", "Layers", null, SchemaVersionNoun, null));
             }
 
             return tabs;

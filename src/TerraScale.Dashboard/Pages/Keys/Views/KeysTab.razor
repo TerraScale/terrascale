@@ -1,10 +1,10 @@
 @using TerraScale.Dashboard.Pages.Auth.Models
 @inject DashboardOptions Options
 @inject TimeProvider Clock
-<div class="ts-page-standard ts-stack-lg" data-tab="keys" data-project="@Model.ProjectId">
+<ConsolePage data-tab="keys" data-project="@Model.ProjectId">
     @if (Model.ProjectId == Options.PlatformProjectId)
     {
-        <SectionHeader Title="API keys" Eyebrow="Platform project" Description="Keys for this project would hand out access to TerraScale's own system data, so it can't issue them." Id="keys-header" />
+        <PageHeader Eyebrow="Access" Title="API keys" Description="Keys for this project would hand out access to TerraScale's own system data, so it can't issue them." Id="keys-header" />
         <section class="ts-card keys-platform" id="keys-platform" aria-labelledby="keys-platform-title">
             <span class="keys-platform-icon" aria-hidden="true">@UiIcons.Svg("LockKeyhole", 20)</span>
             <div class="keys-platform-body">
@@ -23,6 +23,7 @@
     }
     else if (Model.NeedsAdminRole)
     {
+        <PageHeader Eyebrow="Access" Title="API keys" Description="@KeysDescription" Id="keys-header" />
         <AdminRoleNotice Id="keys-admin-only" What="API keys" />
         <QuickConnectPanel ProjectId="@Model.ProjectId" />
     }
@@ -34,7 +35,7 @@
         var expiringSoonCount = Model.ExpiringSoonApiKeysCount(now);
         var lastUsedAt = Model.LastUsedApiKeyAt;
 
-        <SectionHeader Title="API keys" Eyebrow="Project access" Description="Scoped keys for SDKs, the REST API and MCP clients. Secrets are shown once, when a key is created or rotated." Id="keys-header">
+        <PageHeader Eyebrow="Access" Title="API keys" Count="@CollectionCounts.Known(Model.ApiKeys.Count, Model.ApiKeysError is null || Model.ApiKeys.Count > 0)" Noun="@KeyNoun" Description="@KeysDescription" Id="keys-header">
             <Actions>
                 <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@AuthSections.Page(Model.ProjectId, AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth apps @UiIcons.Svg("ArrowUpRight", 14)</a>
                 <SlideOverForm Id="@KeysRoutes.ApiKeyFormId"
@@ -76,7 +77,7 @@
                     </div>
                 </SlideOverForm>
             </Actions>
-        </SectionHeader>
+        </PageHeader>
 
         @if (Model.ApiKeysError is null)
         {
@@ -108,8 +109,7 @@
             @if (Model.ApiKeys.Count > 0)
             {
                 <div class="keys-toolbar">
-                    <TableFilter Signal="@KeysFilter" TableId="keys-api-table" Placeholder="Filter by name, prefix or scope" Label="Filter API keys" />
-                    <span class="muted tabular-nums keys-count">@($"{DashboardFormat.Count(Model.ApiKeys.Count)} {(Model.ApiKeys.Count == 1 ? "key" : "keys")}")</span>
+                    <TableFilter Signal="@KeysFilter" TableId="keys-api-table" Placeholder="Filter by name, prefix or scope" Label="Filter API keys" Id="keys-filter" Total="@Model.ApiKeys.Count" Noun="@KeyNoun" />
                 </div>
             }
             @if (Model.ApiKeysError is null || Model.ApiKeys.Count > 0)
@@ -222,10 +222,14 @@
             </section>
         </div>
     }
-</div>
+</ConsolePage>
 
 @code {
     private const string KeysFilter = "_keysFilter";
+
+    private const string KeysDescription = "Scoped keys for SDKs, the REST API and MCP clients. Secrets are shown once, when a key is created or rotated.";
+
+    private static readonly CountNoun KeyNoun = new("key", "keys");
 
     private const string ApplyPreset =
         "const picker = el.closest('[data-scope-picker]'); const scopes = el.dataset.scopes.split(' '); "

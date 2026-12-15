@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -72,7 +73,13 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult Deleted(AuthorizedDatabase db, string collection, string id)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
+        if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey)
+            && engine.TryGetFormattedLocalBookmark(db.EngineKey) is { } bookmark)
+        {
+            HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
+        }
+
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsWritten: 1);
         purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, id);
         return DirectJson.Deleted(id);
     }

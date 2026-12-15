@@ -49,14 +49,24 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         using (body)
         {
             var res = await engine.InsertDocumentUtf8WithBookmarkAsync(db.EngineKey, collection, body.Memory, cancellationToken: cancellationToken);
-            if (res.HasBookmark && res.Outcome is StoredDocument && ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+            if (res.Outcome is StoredDocument doc)
             {
-                HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = res.Bookmark.Format();
+                if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+                {
+                    var bookmark = res.FormattedBookmark
+                        ?? (res.HasBookmark ? res.Bookmark.Format() : engine.TryGetFormattedLocalBookmark(db.EngineKey));
+                    if (bookmark is not null)
+                    {
+                        HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
+                    }
+                }
+
+                return Created(db, collection, doc);
             }
 
             return res.Outcome switch
             {
-                StoredDocument doc => Created(db, collection, doc),
+                StoredDocument => throw new InvalidOperationException(),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -69,8 +79,8 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult Created(AuthorizedDatabase db, string collection, StoredDocument doc)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
-        purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsWritten: 1);
+        purgeQueue.EnqueueCreatedDocument(db.Project.Id, db.Database.Name, collection);
         return DirectJson.Document(doc, StatusCodes.Status201Created);
     }
 }

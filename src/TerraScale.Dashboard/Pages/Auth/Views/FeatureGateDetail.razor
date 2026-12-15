@@ -72,7 +72,7 @@
         </div>
         @if (Gate.Overrides.Count > 0)
         {
-            <TableFilter Signal="@Model.Filter" TableId="feature-overrides" Placeholder="Filter by tenant ID…" Label="Filter overrides by tenant ID" />
+            <TableFilter Signal="@Model.Filter" TableId="feature-overrides" Placeholder="Filter by tenant ID…" Label="Filter overrides by tenant ID" Id="feature-overrides-filter" Total="@Gate.Overrides.Count" Noun="@OverrideNoun" />
         }
     </header>
     <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="feature-overrides" Flush="true" Caption="Tenant overrides" EmptyTitle="No tenant overrides" EmptyMessage="@($"All tenants inherit the default. {Gate.Key} is {(Gate.Enabled ? "enabled" : "disabled")} for everyone.")" EmptyIcon="Sliders">
@@ -119,6 +119,8 @@
 </section>
 
 @code {
+    private static readonly CountNoun OverrideNoun = new("override", "overrides");
+
     [Parameter, EditorRequired]
     public FeatureGatesModel Model { get; set; } = default!;
 

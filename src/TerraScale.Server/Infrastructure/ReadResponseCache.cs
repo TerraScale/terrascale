@@ -63,6 +63,46 @@ public readonly struct ReadCacheKey(
     public static bool operator !=(ReadCacheKey left, ReadCacheKey right) => !left.Equals(right);
 }
 
+internal readonly struct RawReadCacheKey(
+    ReadCacheKind kind,
+    string databaseKey,
+    string collection,
+    AuthTokenDigest bodyHash) : IEquatable<RawReadCacheKey>
+{
+    public ReadCacheKind Kind { get; } = kind;
+
+    public string DatabaseKey { get; } = databaseKey;
+
+    public string Collection { get; } = collection;
+
+    public AuthTokenDigest BodyHash { get; } = bodyHash;
+
+    internal int EstimatedBytes =>
+        ((DatabaseKey?.Length ?? 0) + (Collection?.Length ?? 0)) * 2 + 64;
+
+    public bool Equals(RawReadCacheKey other) =>
+        Kind == other.Kind
+        && BodyHash == other.BodyHash
+        && string.Equals(DatabaseKey, other.DatabaseKey, StringComparison.Ordinal)
+        && string.Equals(Collection, other.Collection, StringComparison.Ordinal);
+
+    public override bool Equals(object? obj) => obj is RawReadCacheKey other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Kind);
+        hash.Add(DatabaseKey, StringComparer.Ordinal);
+        hash.Add(Collection, StringComparer.Ordinal);
+        hash.Add(BodyHash);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(RawReadCacheKey left, RawReadCacheKey right) => left.Equals(right);
+
+    public static bool operator !=(RawReadCacheKey left, RawReadCacheKey right) => !left.Equals(right);
+}
+
 public sealed class ReadCacheEntry(
     byte[] payload,
     int itemCount,
@@ -71,10 +111,13 @@ public sealed class ReadCacheEntry(
     string contentType = ReadResponseCache.DefaultContentType,
     string? etag = null,
     string? bookmark = null,
-    string[]? cacheTags = null)
+    string[]? cacheTags = null,
+    byte[]? rawRequestUtf8 = null) : IResult
 {
-    private string? _etag = etag;
+    private string? _etag = etag is null ? null : ReadCacheHeaders.FormatEtag(etag);
     private string[]? _cacheTags = cacheTags;
+    private string? _joinedCacheTags = cacheTags is null ? null : ReadCacheHeaders.JoinTags(cacheTags);
+    private ReadResponseCache.CacheableCachedReadResult? _cacheableResult;
 
     internal int Accessed;
 
@@ -94,6 +137,8 @@ public sealed class ReadCacheEntry(
 
     public string[]? CacheTags => Volatile.Read(ref _cacheTags);
 
+    internal byte[]? RawRequestUtf8 { get; } = rawRequestUtf8;
+
     internal int EstimatedBytes { get; } = estimatedBytes;
 
     public string GetOrComputeETag()
@@ -110,7 +155,34 @@ public sealed class ReadCacheEntry(
     public void SetCacheTags(string[] tags)
     {
         ArgumentNullException.ThrowIfNull(tags);
+        var joined = ReadCacheHeaders.JoinTags(tags);
+        Volatile.Write(ref _joinedCacheTags, joined);
         Volatile.Write(ref _cacheTags, tags);
+    }
+
+    internal IResult GetOrCreateCacheableResult(ServerConfig config, string[] tags)
+    {
+        var ttl = config.ReadCdnTtlSeconds;
+        var swr = config.ReadCdnSwrSeconds;
+        if (Volatile.Read(ref _cacheableResult) is { } existing && existing.Matches(ttl, swr, tags))
+        {
+            return existing;
+        }
+
+        var etag = GetOrComputeETag();
+        var cdnControl = ReadCacheHeaders.FormatCdnCacheControl(ttl, swr);
+        var joinedTags = ReferenceEquals(tags, Volatile.Read(ref _cacheTags)) && Volatile.Read(ref _joinedCacheTags) is { } cachedJoined
+            ? cachedJoined
+            : ReadCacheHeaders.JoinTags(tags);
+        var created = new ReadResponseCache.CacheableCachedReadResult(this, ttl, swr, tags, cdnControl, etag, joinedTags);
+        Volatile.Write(ref _cacheableResult, created);
+        return created;
+    }
+
+    Task IResult.ExecuteAsync(HttpContext httpContext)
+    {
+        ArgumentNullException.ThrowIfNull(httpContext);
+        return ReadResponseCache.WritePayloadAsync(httpContext, this);
     }
 }
 
@@ -132,9 +204,33 @@ public sealed class ReadResponseCache
     [ThreadStatic]
     private static Utf8JsonWriter? s_keyWriter;
 
+    private readonly struct ClockItem
+    {
+        public bool IsRaw { get; }
+
+        public ReadCacheKey Key { get; }
+
+        public RawReadCacheKey RawKey { get; }
+
+        public ClockItem(in ReadCacheKey key)
+        {
+            IsRaw = false;
+            Key = key;
+            RawKey = default;
+        }
+
+        public ClockItem(in RawReadCacheKey rawKey)
+        {
+            IsRaw = true;
+            Key = default;
+            RawKey = rawKey;
+        }
+    }
+
     private readonly long _maxBytes;
     private readonly ConcurrentDictionary<ReadCacheKey, ReadCacheEntry> _entries = new();
-    private readonly Queue<ReadCacheKey> _clock = new();
+    private readonly ConcurrentDictionary<RawReadCacheKey, ReadCacheEntry> _rawEntries = new();
+    private readonly Queue<ClockItem> _clock = new();
     private readonly Lock _writeGate = new();
     private long _currentBytes;
 
@@ -154,7 +250,7 @@ public sealed class ReadResponseCache
 
     public long CurrentBytes => Volatile.Read(ref _currentBytes);
 
-    public int Count => _entries.Count;
+    public int Count => _entries.Count + _rawEntries.Count;
 
     public static long ReadMaxBytes() =>
         long.TryParse(Environment.GetEnvironmentVariable(MaxBytesVariable)?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bytes)
@@ -241,13 +337,120 @@ public sealed class ReadResponseCache
 
                 if (_entries.TryAdd(key, created))
                 {
-                    _clock.Enqueue(key);
+                    _clock.Enqueue(new ClockItem(in key));
                     Interlocked.Add(ref _currentBytes, created.EstimatedBytes);
                     break;
                 }
             }
 
-            EvictIfNeeded(in key);
+            EvictIfNeeded(new ClockItem(in key));
+        }
+
+        return created;
+    }
+
+    public bool TryGetRaw(
+        ReadCacheKind kind,
+        string databaseKey,
+        string collection,
+        ReadOnlySpan<byte> rawRequestUtf8,
+        long currentWriteEpoch,
+        [NotNullWhen(true)] out ReadCacheEntry? entry)
+    {
+        if (!IsEnabled || rawRequestUtf8.Length > MaxQueryKeyLength)
+        {
+            entry = null;
+            return false;
+        }
+
+        var key = new RawReadCacheKey(kind, databaseKey, collection, AuthTokenDigest.ComputeBytes(rawRequestUtf8));
+        if (!_rawEntries.TryGetValue(key, out var found))
+        {
+            entry = null;
+            return false;
+        }
+
+        if (found.WriteEpoch != currentWriteEpoch)
+        {
+            if (_rawEntries.TryRemove(KeyValuePair.Create(key, found)))
+            {
+                Interlocked.Add(ref _currentBytes, -found.EstimatedBytes);
+            }
+
+            entry = null;
+            return false;
+        }
+
+        if (found.RawRequestUtf8 is not { } expected || !rawRequestUtf8.SequenceEqual(expected))
+        {
+            entry = null;
+            return false;
+        }
+
+        if (Volatile.Read(ref found.Accessed) == 0)
+        {
+            Volatile.Write(ref found.Accessed, 1);
+        }
+
+        entry = found;
+        return true;
+    }
+
+    public ReadCacheEntry? SetRaw(
+        ReadCacheKind kind,
+        string databaseKey,
+        string collection,
+        ReadOnlySpan<byte> rawRequestUtf8,
+        ReadOnlySpan<byte> payload,
+        int itemCount,
+        long writeEpoch,
+        string contentType = DefaultContentType)
+    {
+        if (!IsEnabled || payload.IsEmpty || payload.Length > MaxEntryBytes || rawRequestUtf8.Length > MaxQueryKeyLength)
+        {
+            return null;
+        }
+
+        var key = new RawReadCacheKey(kind, databaseKey, collection, AuthTokenDigest.ComputeBytes(rawRequestUtf8));
+        var estimatedBytes = payload.Length + rawRequestUtf8.Length + key.EstimatedBytes + EntryOverheadBytes;
+        if (estimatedBytes > _maxBytes)
+        {
+            return null;
+        }
+
+        var payloadCopy = payload.ToArray();
+        var requestCopy = rawRequestUtf8.ToArray();
+        var created = new ReadCacheEntry(payloadCopy, itemCount, writeEpoch, estimatedBytes, contentType, rawRequestUtf8: requestCopy);
+
+        lock (_writeGate)
+        {
+            while (true)
+            {
+                if (_rawEntries.TryGetValue(key, out var existing))
+                {
+                    if (existing.WriteEpoch > writeEpoch)
+                    {
+                        return null;
+                    }
+
+                    if (_rawEntries.TryUpdate(key, created, existing))
+                    {
+                        Interlocked.Add(ref _currentBytes, created.EstimatedBytes - existing.EstimatedBytes);
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (_rawEntries.TryAdd(key, created))
+                {
+                    _clock.Enqueue(new ClockItem(in key));
+                    Interlocked.Add(ref _currentBytes, created.EstimatedBytes);
+                    break;
+                }
+            }
+
+            EvictIfNeeded(new ClockItem(in key));
         }
 
         return created;
@@ -319,7 +522,7 @@ public sealed class ReadResponseCache
     public static IResult RawResult(ReadCacheEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        return new CachedReadResult(entry);
+        return entry;
     }
 
     public static IResult CacheableResult(ReadCacheEntry entry, ServerConfig config, string[] tags)
@@ -327,10 +530,10 @@ public sealed class ReadResponseCache
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(tags);
-        return new CacheableCachedReadResult(entry, config, tags);
+        return entry.GetOrCreateCacheableResult(config, tags);
     }
 
-    private void EvictIfNeeded(in ReadCacheKey protectedKey)
+    private void EvictIfNeeded(in ClockItem protectedItem)
     {
         var budget = _maxBytes;
         if (Volatile.Read(ref _currentBytes) <= budget)
@@ -344,16 +547,49 @@ public sealed class ReadResponseCache
         while (Volatile.Read(ref _currentBytes) > budget && _clock.Count > 0 && scans < maxScans)
         {
             scans++;
-            var candidateKey = _clock.Dequeue();
-            if (!_entries.TryGetValue(candidateKey, out var candidate))
+            var candidateItem = _clock.Dequeue();
+            if (candidateItem.IsRaw)
+            {
+                if (!_rawEntries.TryGetValue(candidateItem.RawKey, out var rawCandidate))
+                {
+                    continue;
+                }
+
+                if (protectedItem.IsRaw && candidateItem.RawKey.Equals(protectedItem.RawKey))
+                {
+                    _clock.Enqueue(candidateItem);
+                    if (Count <= 1)
+                    {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (Volatile.Read(ref rawCandidate.Accessed) != 0)
+                {
+                    Volatile.Write(ref rawCandidate.Accessed, 0);
+                    _clock.Enqueue(candidateItem);
+                    continue;
+                }
+
+                if (_rawEntries.TryRemove(KeyValuePair.Create(candidateItem.RawKey, rawCandidate)))
+                {
+                    Interlocked.Add(ref _currentBytes, -rawCandidate.EstimatedBytes);
+                }
+
+                continue;
+            }
+
+            if (!_entries.TryGetValue(candidateItem.Key, out var candidate))
             {
                 continue;
             }
 
-            if (candidateKey.Equals(protectedKey))
+            if (!protectedItem.IsRaw && candidateItem.Key.Equals(protectedItem.Key))
             {
-                _clock.Enqueue(candidateKey);
-                if (_entries.Count <= 1)
+                _clock.Enqueue(candidateItem);
+                if (Count <= 1)
                 {
                     break;
                 }
@@ -364,11 +600,11 @@ public sealed class ReadResponseCache
             if (Volatile.Read(ref candidate.Accessed) != 0)
             {
                 Volatile.Write(ref candidate.Accessed, 0);
-                _clock.Enqueue(candidateKey);
+                _clock.Enqueue(candidateItem);
                 continue;
             }
 
-            if (_entries.TryRemove(KeyValuePair.Create(candidateKey, candidate)))
+            if (_entries.TryRemove(KeyValuePair.Create(candidateItem.Key, candidate)))
             {
                 Interlocked.Add(ref _currentBytes, -candidate.EstimatedBytes);
             }
@@ -377,7 +613,7 @@ public sealed class ReadResponseCache
 
     private void CompactDeadClockEntries()
     {
-        if (_clock.Count <= (_entries.Count * 2) + 1024)
+        if (_clock.Count <= (Count * 2) + 1024)
         {
             return;
         }
@@ -385,10 +621,13 @@ public sealed class ReadResponseCache
         var budget = Math.Min(64, _clock.Count);
         for (var i = 0; i < budget; i++)
         {
-            var candidateKey = _clock.Dequeue();
-            if (_entries.ContainsKey(candidateKey))
+            var candidateItem = _clock.Dequeue();
+            var alive = candidateItem.IsRaw
+                ? _rawEntries.ContainsKey(candidateItem.RawKey)
+                : _entries.ContainsKey(candidateItem.Key);
+            if (alive)
             {
-                _clock.Enqueue(candidateKey);
+                _clock.Enqueue(candidateItem);
             }
         }
     }
@@ -434,7 +673,7 @@ public sealed class ReadResponseCache
         s_keyWriter = writer;
     }
 
-    private static Task WritePayloadAsync(HttpContext httpContext, ReadCacheEntry entry)
+    internal static Task WritePayloadAsync(HttpContext httpContext, ReadCacheEntry entry)
     {
         var payload = entry.Payload;
         var response = httpContext.Response;
@@ -466,24 +705,24 @@ public sealed class ReadResponseCache
 
     private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
 
-    private sealed class CachedReadResult(ReadCacheEntry entry) : IResult
+    internal sealed class CacheableCachedReadResult(
+        ReadCacheEntry entry,
+        int ttlSeconds,
+        int swrSeconds,
+        string[] tags,
+        string cdnCacheControl,
+        string formattedEtag,
+        string joinedTags) : IResult
     {
-        public Task ExecuteAsync(HttpContext httpContext)
-        {
-            ArgumentNullException.ThrowIfNull(httpContext);
-            return WritePayloadAsync(httpContext, entry);
-        }
-    }
+        public bool Matches(int ttl, int swr, string[] requestedTags) =>
+            ttlSeconds == ttl && swrSeconds == swr && ReferenceEquals(tags, requestedTags);
 
-    private sealed class CacheableCachedReadResult(ReadCacheEntry entry, ServerConfig config, string[] tags) : IResult
-    {
         public Task ExecuteAsync(HttpContext httpContext)
         {
             ArgumentNullException.ThrowIfNull(httpContext);
-            var etag = entry.GetOrComputeETag();
             var response = httpContext.Response;
-            ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
-            if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
+            ReadCacheHeaders.ApplyPreformattedCacheableRead(response, cdnCacheControl, formattedEtag, joinedTags);
+            if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, formattedEtag))
             {
                 response.StatusCode = StatusCodes.Status304NotModified;
                 return Task.CompletedTask;

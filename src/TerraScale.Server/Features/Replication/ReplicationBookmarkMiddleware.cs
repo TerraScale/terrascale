@@ -102,6 +102,7 @@ public sealed class ReplicationBookmarkMiddleware(
             return InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, bookmark, hasBookmarkHeader, waitForBookmark: true);
         }
 
+        var isReadOnly = IsReadOnlyRequest(context.Request, parsedRoute);
         if (targetDatabase is { } gated)
         {
             switch (coordinator.CheckReadGate(gated))
@@ -109,7 +110,10 @@ public sealed class ReplicationBookmarkMiddleware(
                 case GateOpen:
                     break;
                 case GateStale:
-                    MarkBehind(context);
+                    if (isReadOnly)
+                    {
+                        MarkBehind(context);
+                    }
                     break;
                 case GateCatchingUp:
                 case GateUnavailable:
@@ -117,7 +121,7 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        if (IsReadOnlyRequest(context.Request, parsedRoute))
+        if (isReadOnly || IsSelfStampedDocumentWriteRoute(context.Request, parsedRoute))
         {
             return next(context);
         }
@@ -157,12 +161,14 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        if (targetDatabase is { } gated && await RefusedByReadGateAsync(context, gated, shortDatabase, context.RequestAborted))
+        var parsedRoute = ParsedDatabaseRouteFeature.GetOrParse(context);
+        var isReadOnly = IsReadOnlyRequest(context.Request, parsedRoute);
+        if (targetDatabase is { } gated && await RefusedByReadGateAsync(context, gated, shortDatabase, isReadOnly, context.RequestAborted))
         {
             return;
         }
 
-        if (IsReadOnlyRequest(context.Request))
+        if (isReadOnly || IsSelfStampedDocumentWriteRoute(context.Request, parsedRoute))
         {
             await next(context);
             return;
@@ -206,35 +212,62 @@ public sealed class ReplicationBookmarkMiddleware(
         shortDatabase is not null
         || (CarriesCredentials(context.Request) && await IsAuthorizedForAsync(context, context.Request.Path, cancellationToken));
 
-    private ValueTask<bool> RefusedByReadGateAsync(HttpContext context, string databaseKey, string? shortDatabase, CancellationToken cancellationToken) =>
+    private ValueTask<bool> RefusedByReadGateAsync(HttpContext context, string databaseKey, string? shortDatabase, bool isReadOnly, CancellationToken cancellationToken) =>
         coordinator.CheckReadGate(databaseKey) switch
         {
             GateOpen => ValueTask.FromResult(false),
-            GateCatchingUp => CatchUpIfAuthorizedAsync(context, databaseKey, shortDatabase, cancellationToken),
-            GateStale => ValueTask.FromResult(MarkBehind(context)),
-            GateUnavailable => RefuseIfAuthorizedAsync(context, new GateUnavailable(databaseKey), shortDatabase, cancellationToken),
+            GateCatchingUp => CatchUpIfAuthorizedAsync(context, databaseKey, shortDatabase, isReadOnly, cancellationToken),
+            GateStale => ValueTask.FromResult(MarkBehindIfRead(context, isReadOnly)),
+            GateUnavailable => RefuseIfAuthorizedAsync(context, new GateUnavailable(databaseKey), shortDatabase, isReadOnly, cancellationToken),
         };
 
-    private async ValueTask<bool> CatchUpIfAuthorizedAsync(HttpContext context, string databaseKey, string? shortDatabase, CancellationToken cancellationToken) =>
+    private async ValueTask<bool> CatchUpIfAuthorizedAsync(HttpContext context, string databaseKey, string? shortDatabase, bool isReadOnly, CancellationToken cancellationToken) =>
         await MayTriggerFirstAccessAsync(context, shortDatabase, cancellationToken)
-        && await ApplyGateAsync(context, await coordinator.PassReadGateAsync(databaseKey, cancellationToken));
+        && await ApplyGateAsync(context, await coordinator.PassReadGateAsync(databaseKey, cancellationToken), isReadOnly);
 
-    private async ValueTask<bool> RefuseIfAuthorizedAsync(HttpContext context, ReadGateOutcome gate, string? shortDatabase, CancellationToken cancellationToken) =>
-        await MayTriggerFirstAccessAsync(context, shortDatabase, cancellationToken) && await ApplyGateAsync(context, gate);
+    private async ValueTask<bool> RefuseIfAuthorizedAsync(HttpContext context, ReadGateOutcome gate, string? shortDatabase, bool isReadOnly, CancellationToken cancellationToken) =>
+        await MayTriggerFirstAccessAsync(context, shortDatabase, cancellationToken) && await ApplyGateAsync(context, gate, isReadOnly);
 
-    private static ValueTask<bool> ApplyGateAsync(HttpContext context, ReadGateOutcome gate) =>
+    private static ValueTask<bool> ApplyGateAsync(HttpContext context, ReadGateOutcome gate, bool isReadOnly) =>
         gate switch
         {
             GateOpen => ValueTask.FromResult(false),
-            GateStale => ValueTask.FromResult(MarkBehind(context)),
+            GateStale => ValueTask.FromResult(MarkBehindIfRead(context, isReadOnly)),
             GateCatchingUp => RefuseAsync(context, CatchingUpCode, "This node is still catching up on this database from its peers; retry shortly."),
             GateUnavailable => RefuseAsync(context, UnavailableCode, "This node holds no copy of this database yet and has not heard from every peer whether one exists; retry shortly."),
         };
+
+    private static bool MarkBehindIfRead(HttpContext context, bool isReadOnly)
+    {
+        if (isReadOnly)
+        {
+            MarkBehind(context);
+        }
+
+        return false;
+    }
 
     private static bool MarkBehind(HttpContext context)
     {
         context.Response.Headers[ReplicationStatusHeader] = "behind";
         return false;
+    }
+
+    private static bool IsSelfStampedDocumentWriteRoute(HttpRequest request, ParsedDatabaseRouteFeature? route)
+    {
+        if (route is null)
+        {
+            return false;
+        }
+
+        var method = request.Method;
+        if (HttpMethods.IsPost(method))
+        {
+            return route.IsDocumentCollectionRoute;
+        }
+
+        return route.IsDocumentItemRoute
+            && (HttpMethods.IsPatch(method) || HttpMethods.IsPut(method) || HttpMethods.IsDelete(method));
     }
 
     private static async ValueTask<bool> RefuseAsync(HttpContext context, string code, string message)
@@ -381,10 +414,8 @@ public sealed class ReplicationBookmarkMiddleware(
 
     private static string? StampedShortTarget(HttpContext context, string? shortDatabase) =>
         shortDatabase is not null
-        && context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var project)
-        && project is string projectId
-        && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
-        && stamped is string database
+        && RequestAuth.GetAuthorizedProject(context) is { } projectId
+        && RequestAuth.GetAuthorizedDatabase(context) is { } database
         && string.Equals(database, shortDatabase, StringComparison.Ordinal)
             ? SystemStore.ResolveEngineKey(projectId, database)
             : null;

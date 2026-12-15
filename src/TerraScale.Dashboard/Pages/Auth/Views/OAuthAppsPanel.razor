@@ -6,11 +6,11 @@ else
 {
         <section class="ts-card ts-card-flush" id="auth-oauth">
             <div class="ts-card-header">
-                <SectionHeader Level="3" Title="OAuth applications" Description="Register applications that use Sign in with TerraScale. Clients work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
+                <SectionHeader Level="3" Title="OAuth applications" Count="@AppCount" Noun="@AppNoun" Description="Register applications that use Sign in with TerraScale. Clients work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
                 <div class="ts-row">
                     @if (Model.OAuthClients.Count > 0)
                     {
-                        <TableFilter Signal="@OAuthFilter" TableId="auth-oauth-table" Placeholder="Filter applications…" Label="Filter OAuth applications" />
+                        <TableFilter Signal="@OAuthFilter" TableId="auth-oauth-table" Placeholder="Filter applications…" Label="Filter OAuth applications" Id="auth-oauth-filter" Total="@Model.OAuthClients.Count" Noun="@AppNoun" />
                     }
                     <SlideOverForm Id="@FormId"
                                    Title="Register OAuth application"
@@ -152,10 +152,13 @@ else
 @code {
     public const string FormId = KeysRoutes.OAuthFormId;
     private const string OAuthFilter = "_authOAuthFilter";
+    private static readonly CountNoun AppNoun = new("application", "applications");
     private static readonly string OAuthFilterShow = DashboardFilter.Show(OAuthFilter);
 
     [Parameter, EditorRequired]
     public KeysTabModel Model { get; set; } = default!;
+
+    private CollectionCount AppCount => CollectionCounts.Known(Model.OAuthClients.Count, Model.OAuthError is null || Model.OAuthClients.Count > 0);
 
     private string CreateUrl => AuthSections.ActionUrl("oauth/create", Model.ProjectId, AuthSections.OAuth);
 

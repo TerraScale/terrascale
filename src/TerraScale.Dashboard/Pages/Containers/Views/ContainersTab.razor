@@ -9,19 +9,21 @@
     var rootSignals = DashboardResponses.Signals(signalMap);
 }
 
-<div class="ts-page-standard stack-lg"
-     data-tab="@ContainersTabModel.Tab"
+<ConsolePage data-tab="@ContainersTabModel.Tab"
      data-project="@Model.ProjectId"
      data-signals="@rootSignals">
-    <SectionHeader Eyebrow="Hosting"
-                   Title="Containers"
-                   Description="Request pinned container releases for operator-approved services, follow each rollout and review measured usage.">
+    <PageHeader Eyebrow="Build"
+                Title="Containers"
+                Count="@ServicesCount"
+                Noun="@ServiceNoun"
+                Description="Request pinned container releases for operator-approved services, follow each rollout and review measured usage."
+                Id="containers-header">
         <Actions>
             <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
                 @UiIcons.Svg("RefreshCw", 15) Refresh
             </button>
         </Actions>
-    </SectionHeader>
+    </PageHeader>
 
     @if (Model.Access == ContainersAccess.OwnerOnly)
     {
@@ -425,9 +427,15 @@
             }
         </section>
     }
-</div>
+</ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
     public ContainersTabModel Model { get; set; } = default!;
+
+    private static readonly CountNoun ServiceNoun = new("approved service", "approved services");
+
+    private CollectionCount? ServicesCount => Model.Access == ContainersAccess.OwnerOnly || Model.Access == ContainersAccess.Disabled
+        ? null
+        : Model.Error is null ? CollectionCounts.Of(Model.Services.Count) : CollectionCounts.Unknown;
 }

@@ -14,6 +14,10 @@
         {
             <div class="ts-table-filter-controls">@ChildContent</div>
         }
+        @if (Total is { } total && Noun is { } noun)
+        {
+            <span class="ts-table-filter-count muted tabular-nums" id="@(Id is { Length: > 0 } ? $"{Id}-count" : null)" role="status" data-text="@LiveCount(total, noun)"></span>
+        }
     </div>
     <span class="table-filter-empty muted" style="display: none" role="status" data-show="@DashboardFilter.NoMatches(Signal, TableId)" data-text="@($"'No rows match ' + JSON.stringify(${Signal}.trim())")">No rows match the filter</span>
 </div>
@@ -37,7 +41,16 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
+    [Parameter]
+    public int? Total { get; set; }
+
+    [Parameter]
+    public CountNoun? Noun { get; set; }
+
     private string InitialSignals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [Signal] = string.Empty });
+
+    private string LiveCount(int total, CountNoun noun) =>
+        $"${Signal}.trim() ? {DashboardFilter.MatchCount(Signal, TableId)} + {DashboardJson.JsString($" of {DashboardFormat.Count(total)} {noun.Plural}")} : ''";
 
     private string ClearOnEscape => $"evt.key === 'Escape' && (${Signal} = '')";
 
