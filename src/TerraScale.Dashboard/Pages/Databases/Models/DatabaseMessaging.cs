@@ -192,7 +192,7 @@ public sealed record QueueOverview(
     {
         if (TotalTracked > 0)
         {
-            heading = "Backlog by queue";
+            heading = "Messages by queue";
             return [.. Queues
                 .Select(static queue => (Queue: queue, Count: QueueBacklog(queue) + queue.Dead))
                 .Where(static item => item.Count > 0)
@@ -204,9 +204,7 @@ public sealed record QueueOverview(
                     item.Queue.Name,
                     DashboardFormat.Count(item.Count),
                     Share(item.Count, TotalTracked),
-                    item.Queue.Dead > 0
-                        ? $"{DashboardFormat.Count(item.Queue.Dead)} dead · {DashboardFormat.Count(QueueBacklog(item.Queue))} pending"
-                        : $"{DashboardFormat.Count(item.Queue.Ready)} ready · {DashboardFormat.Count(item.Queue.InFlight)} in flight",
+                    QueueStateSummary(item.Queue),
                     item.Queue.Dead > 0 ? DashboardTones.Danger : DashboardTones.Accent))];
         }
 
@@ -226,8 +224,18 @@ public sealed record QueueOverview(
                     "teal"))];
         }
 
-        heading = "Backlog by queue";
+        heading = "Messages by queue";
         return [];
+    }
+
+    private static string QueueStateSummary(QueueStats queue)
+    {
+        List<string> states = [];
+        if (queue.Ready > 0) { states.Add($"{DashboardFormat.Count(queue.Ready)} ready"); }
+        if (queue.Delayed > 0) { states.Add($"{DashboardFormat.Count(queue.Delayed)} delayed"); }
+        if (queue.InFlight > 0) { states.Add($"{DashboardFormat.Count(queue.InFlight)} in flight"); }
+        if (queue.Dead > 0) { states.Add($"{DashboardFormat.Count(queue.Dead)} dead"); }
+        return string.Join(" · ", states);
     }
 
     private static double Share(long part, long total) => total > 0 ? Math.Clamp((double)part / total * 100d, 0d, 100d) : 0d;
@@ -357,7 +365,7 @@ public sealed record BroadcastInput(string Database, string Channel, string Even
 public static class MessagingText
 {
     public const int MaxNameLength = 96;
-    public const int MaxDeduplicationLength = 128;
+    public const int MaxQueueKeyLength = 128;
     public const int MaxDelaySeconds = 86_400;
     public const int DefaultMaxAttempts = 5;
     public const int DefaultVisibilitySeconds = 30;

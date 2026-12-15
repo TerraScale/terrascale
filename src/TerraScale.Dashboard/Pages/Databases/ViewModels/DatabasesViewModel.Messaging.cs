@@ -109,15 +109,15 @@ public sealed partial class DatabasesViewModel
         }
 
         var group = input.Group.Trim();
-        if (group.Length > MessagingText.MaxNameLength)
+        if (group.Length > MessagingText.MaxQueueKeyLength)
         {
-            return new DatabaseValidationFailed("Keep the FIFO group under 96 characters.");
+            return new DatabaseValidationFailed($"Use at most {MessagingText.MaxQueueKeyLength} characters for the FIFO group.");
         }
 
         var dedup = input.DeduplicationId.Trim();
-        if (dedup.Length > MessagingText.MaxDeduplicationLength)
+        if (dedup.Length > MessagingText.MaxQueueKeyLength)
         {
-            return new DatabaseValidationFailed("Keep the deduplication ID under 128 characters.");
+            return new DatabaseValidationFailed($"Use at most {MessagingText.MaxQueueKeyLength} characters for the deduplication ID.");
         }
 
         if (!TryParseJsonPayload(input.Body, out var body, out var error))

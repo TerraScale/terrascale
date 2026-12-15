@@ -519,7 +519,8 @@
   .ts-messaging-analytics-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   :is(#database-queue-metrics, #database-realtime-metrics) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   :is(#database-queue-metrics, #database-realtime-metrics) .ts-stat-sub { white-space: normal; overflow-wrap: anywhere; }
-  .ts-messaging-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ts-s-3); padding: 0 18px 14px; border-bottom: 1px solid var(--ts-line); }
+  .ts-messaging-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ts-s-3); padding: 12px 18px; border-bottom: 1px solid var(--ts-line); }
+  .ts-db-messaging .ts-breakdown-name { overflow-wrap: anywhere; }
   .ts-messaging-filter-bar .ts-table-filter { flex: 1 1 260px; min-width: 0; }
   .ts-filter-pills { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .ts-filter-pill {
@@ -1194,6 +1195,8 @@
     :is(#database-queue-metrics, #database-realtime-metrics) .ts-metric-item:nth-child(even) { border-right: 0; }
     :is(#database-queue-metrics, #database-realtime-metrics) .ts-metric-item:last-child { grid-column: 1 / -1; border-top: 1px solid var(--ts-line); }
     .ts-db-dash, .ts-db-kpis, .ts-messaging-analytics-grid, .ts-messaging-analytics-2 { grid-template-columns: minmax(0, 1fr); }
+    #database-queues-dead-alert { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+    #database-queues-dead-alert > .ts-btn { grid-column: 2; justify-self: start; }
     .ts-db-span-2 { grid-column: auto; }
     .ts-db-col-optional { display: none; }
     .ts-db-capacity-row, .ts-db-form-pair { grid-template-columns: minmax(0, 1fr); }

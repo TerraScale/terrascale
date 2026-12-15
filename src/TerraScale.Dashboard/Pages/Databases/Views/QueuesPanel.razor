@@ -70,11 +70,11 @@ else
                             <input class="ts-input input tabular-nums" id="@($"{SendSlideOverId}-delay")" name="delaySeconds" type="number" min="0" max="86400" step="1" placeholder="0" />
                         </FormField>
                         <FormField Label="FIFO group" For="@($"{SendSlideOverId}-group")" Hint="Optional. Only one message per group is leased at a time.">
-                            <input class="ts-input input mono" id="@($"{SendSlideOverId}-group")" name="group" maxlength="96" placeholder="user:ada" autocomplete="off" spellcheck="false" />
+                            <input class="ts-input input mono" id="@($"{SendSlideOverId}-group")" name="group" maxlength="@MessagingText.MaxQueueKeyLength" placeholder="user:ada" autocomplete="off" spellcheck="false" />
                         </FormField>
                     </div>
                     <FormField Label="Deduplication ID" For="@($"{SendSlideOverId}-dedup")" Hint="Optional idempotency key up to 128 characters.">
-                        <input class="ts-input input mono" id="@($"{SendSlideOverId}-dedup")" name="deduplicationId" maxlength="128" placeholder="welcome:ada" autocomplete="off" spellcheck="false" />
+                        <input class="ts-input input mono" id="@($"{SendSlideOverId}-dedup")" name="deduplicationId" maxlength="@MessagingText.MaxQueueKeyLength" placeholder="welcome:ada" autocomplete="off" spellcheck="false" />
                     </FormField>
                 </SlideOverForm>
                 <SlideOverForm Id="@ConfigureSlideOverId"
@@ -102,8 +102,8 @@ else
             <div class="ts-callout ts-callout-danger" role="status" id="database-queues-dead-alert">
                 <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
                 <div class="ts-callout-body">
-                    <strong class="ts-callout-title">@($"{Plural(Overview.Dead, "dead-letter message", "dead-letter messages")} across {Plural(Overview.QueuesWithDead, "queue", "queues")}")</strong>
-                    <p class="ts-callout-text">These messages ran out of delivery attempts. Inspect their payloads below and replay them once consumers are ready.</p>
+                    <strong class="ts-callout-title">@Plural(Overview.Dead, "message ran out of delivery attempts", "messages ran out of delivery attempts")</strong>
+                    <p class="ts-callout-text">Check the payloads and replay them when your workers are ready.</p>
                 </div>
                 <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#database-dead-letters" data-on:click__prevent="@JumpToDeadLetters(null)">Inspect dead letters</a>
             </div>
@@ -121,7 +121,7 @@ else
 
         <MetricSummaryBar Id="database-queue-metrics" AriaLabel="@($"Queue totals for {Detail.Name}")">
             <div class="ts-metric-item" id="queue-metric-ready">
-                <span class="stat-label ts-stat-label">Backlog</span>
+                <span class="stat-label ts-stat-label">Pending messages</span>
                 <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Overview.Backlog)</strong>
                 <span class="stat-sub ts-stat-sub tabular-nums">@($"{DashboardFormat.Count(Overview.Ready)} ready · {DashboardFormat.Count(Overview.Delayed)} delayed · {DashboardFormat.Count(Overview.InFlight)} in flight")</span>
             </div>
@@ -152,10 +152,10 @@ else
             <div class="ts-messaging-analytics-grid" id="database-queues-analytics">
                 <section class="ts-db-tile" aria-labelledby="queues-backlog-breakdown-title">
                     <header class="ts-db-tile-head">
-                        <h4 class="ts-db-tile-title" id="queues-backlog-breakdown-title">Backlog breakdown</h4>
+                    <h4 class="ts-db-tile-title" id="queues-backlog-breakdown-title">Messages by status</h4>
                         <span class="muted mono tabular-nums">@($"{DashboardFormat.Count(Overview.TotalTracked)} total")</span>
                     </header>
-                    <BreakdownBarList Id="queues-backlog-bars" Items="@backlogBreakdown" EmptyMessage="Backlog is clear — no ready, delayed, in-flight or dead messages." />
+                <BreakdownBarList Id="queues-backlog-bars" Items="@backlogBreakdown" EmptyMessage="No pending messages or dead letters." />
                 </section>
 
                 <section class="ts-db-tile" aria-labelledby="queues-share-breakdown-title">
