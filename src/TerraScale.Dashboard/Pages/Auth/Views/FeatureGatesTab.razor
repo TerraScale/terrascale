@@ -1,11 +1,18 @@
 <div class="stack-lg feature-gates" data-project="@Model.ProjectId">
-    <PageHeader Eyebrow="Auth" Title="Feature gates" Count="@GatesCount" Noun="@GateNoun" Description="Set a default for all tenants, then select a gate to add tenant overrides. Your backend checks the key before allowing access." Id="auth-header">
+    <PageHeader Eyebrow="Auth" Title="Feature gates" Count="@GatesCount" Noun="@GateNoun" Description="@HeaderDescription" Id="auth-header">
         <Actions>
             @if (Model.Error is null && Model.SelectedKey.Length > 0)
             {
                 <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
                     @UiIcons.Svg("ArrowLeft", 14)
                     <span>All feature gates</span>
+                </a>
+            }
+            else if (Model.Error is null && Model.IsPlatform)
+            {
+                <a href="@TerraScale.Dashboard.Pages.Admin.Models.AdminTabModel.Page()" data-on:click="@DashboardNav.Page" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                    @UiIcons.Svg("Sliders", 14)
+                    <span>Manage in Admin</span>
                 </a>
             }
             else if (Model.Error is null)
@@ -126,6 +133,10 @@
 
     private static readonly CountNoun GateNoun = new("gate", "gates");
 
+    private string HeaderDescription => Model.IsPlatform
+        ? "Platform gates control console features for every account owner. Apps, Containers and Registry stay off until enabled, and the platform owner always keeps them."
+        : "Set a default for all tenants, then select a gate to add tenant overrides. Your backend checks the key before allowing access.";
+
     private CollectionCount? GatesCount => Model.Error switch
     {
         null => CollectionCounts.Of(Model.Gates.Count),
@@ -136,7 +147,7 @@
     private string ConfiguredSummary =>
         Model.Gates.Count == 0
             ? "No feature gates configured yet."
-            : $"{DashboardFormat.Count(Model.Gates.Count)} {(Model.Gates.Count == 1 ? "gate" : "gates")} · {DashboardFormat.Count(Model.TotalOverrideCount)} {(Model.TotalOverrideCount == 1 ? "tenant override" : "tenant overrides")}";
+            : $"{DashboardFormat.Count(Model.Gates.Count)} {(Model.Gates.Count == 1 ? "gate" : "gates")} · {DashboardFormat.Count(Model.TotalOverrideCount)} {(Model.IsPlatform ? "owner" : "tenant")} {(Model.TotalOverrideCount == 1 ? "override" : "overrides")}";
 
     private string DefaultConfirm(FeatureGate item)
     {

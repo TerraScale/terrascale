@@ -1,0 +1,66 @@
+<section class="ts-card ts-card-flush" id="admin-audit" aria-labelledby="admin-audit-heading">
+    <header class="ts-card-header">
+        <div class="stack-xs">
+            <h2 class="card-title" id="admin-audit-heading">Recent gate changes</h2>
+            <p class="card-sub">Defaults, owner overrides and resets on platform gates, newest first.</p>
+        </div>
+        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.AuditUrl" data-on:click="@DashboardNav.Page">
+            <span>View audit log</span>
+            @UiIcons.Svg("ChevronRight", 13)
+        </a>
+    </header>
+    @if (Model.AuditError is { } error)
+    {
+        <div class="ts-card-body">
+            <ErrorBanner Error="@error" Title="Recent changes unavailable" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" />
+        </div>
+    }
+    else
+    {
+        <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="admin-audit-table" Flush="true" Caption="Recent platform gate changes" EmptyTitle="No gate changes yet" EmptyMessage="Changing a default, adding an owner override or resetting a gate appears here." EmptyIcon="Activity">
+            <Header>
+                <th>Time</th>
+                <th>Change</th>
+                <th>Gate</th>
+                <th>Actor</th>
+            </Header>
+            <Row Context="entry">
+                <tr data-audit-id="@entry.Id">
+                    <td class="muted ts-nowrap tabular-nums" data-label="Time">@DashboardFormat.Date(entry.CreatedAt)</td>
+                    <td data-label="Change"><Badge Tone="@(entry.Action.EndsWith("deleted", StringComparison.Ordinal) ? DashboardTones.Warn : DashboardTones.Info)" Text="@Describe(entry)" /></td>
+                    <td data-label="Gate">
+                        @if (PlatformGates.Find(entry.TargetId) is { } definition)
+                        {
+                            <a href="@AdminTabModel.Page(definition.Key)" data-on:click="@AdminTabModel.Navigate(definition.Key)">@definition.Label</a>
+                        }
+                        else
+                        {
+                            <span class="mono ts-break">@entry.TargetId</span>
+                        }
+                    </td>
+                    <td data-label="Actor">@entry.ActorLabel</td>
+                </tr>
+            </Row>
+        </DataTable>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public AdminTabModel Model { get; set; } = default!;
+
+    private static string Describe(AuditLogEntry entry)
+    {
+        var owner = entry.Metadata is { } metadata && metadata.TryGetValue("tenant_id", out var tenant) && tenant.Length > 0 ? tenant : null;
+        var enabled = entry.Metadata is { } values && values.TryGetValue("enabled", out var state) && bool.TryParse(state, out var parsed) ? parsed : (bool?)null;
+        var deleted = entry.Action.EndsWith("deleted", StringComparison.Ordinal);
+        return (deleted, owner, enabled) switch
+        {
+            (true, { } id, _) => $"Override removed · {id}",
+            (true, null, _) => "Reset to built-in",
+            (false, { } id, { } on) => $"{AdminTabModel.State(on)} for {id}",
+            (false, null, { } on) => $"Default {AdminTabModel.State(on).ToLowerInvariant()}",
+            _ => entry.Action,
+        };
+    }
+}

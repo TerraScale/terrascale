@@ -292,6 +292,8 @@ public static class ServicesExtension
             services.AddServerInitializer<AuthStore>();
             services.AddSingleton<InternalOAuthHelper>();
             services.AddSingleton<FeatureGateStore>();
+            services.AddSingleton<PlatformProductAccess>();
+            services.AddSingleton<IDashboardProducts>(static services => services.GetRequiredService<PlatformProductAccess>());
             services.AddSingleton<FeatureGateAccess>();
             services.AddSingleton<AuthPageStore>();
             services.AddServerInitializer<MfaStore>();
@@ -571,6 +573,7 @@ public static class ServicesExtension
                 app.UseMiddleware<RegistryAuthentication>();
             }
             app.UseMiddleware<ContainerAuthorityMiddleware>();
+            app.UseMiddleware<PlatformProductMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
             if (registry)
             {

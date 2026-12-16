@@ -206,7 +206,7 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<bool> IsVerifiedPlatformOwnerAsync(string userId, CancellationToken cancellationToken)
+    internal async ValueTask<bool> IsVerifiedPlatformOwnerAsync(string userId, CancellationToken cancellationToken)
     {
         if (config.PlatformOwnerEmail.Length == 0)
         {

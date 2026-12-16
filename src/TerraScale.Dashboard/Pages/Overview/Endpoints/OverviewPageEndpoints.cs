@@ -23,14 +23,14 @@ public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLive
         var range = OverviewRoutes.RangeOf(view);
         if (scope.InitialProject is { } active && string.Equals(active.Id, projectId, StringComparison.Ordinal))
         {
-            await PatchOverviewAsync(writer, scope.Client, active, range, cancellationToken);
+            await PatchOverviewAsync(writer, scope, active, range, cancellationToken);
             return;
         }
 
         var requested = view[DashboardTabScopes.ProjectQuery].Length > 0;
         await (await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
-            ProjectInfo project => PatchOverviewAsync(writer, scope.Client, project, range, cancellationToken),
+            ProjectInfo project => PatchOverviewAsync(writer, scope, project, range, cancellationToken),
             ApiFailure failure when !requested && failure is NotFound or Forbidden => PatchNoProjectAsync(writer, cancellationToken),
             ApiFailure failure => DashboardResponses.TabFailedAsync(
                 writer, DashboardErrorMapper.Map(failure), DashboardTabs.PageUrl(TabKey, projectId), false, cancellationToken),
@@ -39,12 +39,12 @@ public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLive
 
     private async ValueTask PatchOverviewAsync(
         DatastarWriter writer,
-        TerraScaleClient client,
+        DashboardTabScope scope,
         ProjectInfo project,
         string range,
         CancellationToken cancellationToken)
     {
-        var model = await OverviewViewModel.LoadAsync(client, project, range, options.HostingEnabled, clock, cancellationToken);
+        var model = await OverviewViewModel.LoadAsync(scope.Client, project, range, options.HostingEnabled && scope.User.Products.Apps, clock, cancellationToken);
         await DashboardResponses.PatchTabAsync<OverviewTab>(writer, DashboardResponses.Parameters((nameof(OverviewTab.Model), model)), cancellationToken);
     }
 

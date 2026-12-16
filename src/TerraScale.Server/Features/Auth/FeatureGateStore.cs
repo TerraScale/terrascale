@@ -56,11 +56,37 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         return result switch
         {
             QueryResponse { Items: [var row] } => new FeatureDecision(key, IsEnabled(row), IsDefault(row) ? "default" : "tenant"),
-            QueryResponse => new FeatureDecision(key, PlatformIdentity.IsPlatformProject(projectId), "missing"),
+            QueryResponse => new FeatureDecision(key, PlatformIdentity.IsPlatformProject(projectId) && !PlatformFeatures.Restricted(key), "missing"),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    internal async ValueTask<ProductGrantsOutcome> ProductsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var where = new FilterNode(FilterOperator.And, Children:
+        [
+            Eq(Project, PlatformIdentity.ProjectId),
+            new FilterNode(FilterOperator.In, Key, JsonSerializer.SerializeToElement(new[] { PlatformFeatures.Apps, PlatformFeatures.Containers, PlatformFeatures.Registry }, ServerJson.Options)),
+            new FilterNode(FilterOperator.In, Tenant, JsonSerializer.SerializeToElement(new[] { DefaultScope, userId }, ServerJson.Options)),
+        ]);
+        var query = new QueryRequest(Where: where, Sort: [new SortSpec(Tenant, SortDirection.Desc)], Limit: 6, IncludeTotal: false);
+        return await engine.QueryAsync(SystemStore.SystemDb, Collection, query, cancellationToken) switch
+        {
+            QueryResponse page => ResolveProducts(page.Items),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private static ProductGrants ResolveProducts(IReadOnlyList<StoredDocument> rows)
+    {
+        bool Granted(string key) => rows.FirstOrDefault(row => SystemDocuments.ReadRequiredString(row, Key) == key) is { } row && IsEnabled(row);
+
+        var containers = Granted(PlatformFeatures.Containers);
+        return new ProductGrants(Granted(PlatformFeatures.Apps), containers, containers && Granted(PlatformFeatures.Registry));
     }
 
     internal async ValueTask<FeatureListOutcome> ListAsync(string projectId, CancellationToken cancellationToken)
@@ -198,7 +224,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
 
         if (PlatformIdentity.IsPlatformProject(projectId))
         {
-            if (key is not (PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
+            if (!PlatformFeatures.Restricted(key) && key is not (PlatformFeatures.Signups or PlatformFeatures.Checkout or PlatformFeatures.Projects or PlatformFeatures.Databases or PlatformFeatures.Webhooks))
             {
                 return new SystemValidation("Choose a built-in platform feature.");
             }

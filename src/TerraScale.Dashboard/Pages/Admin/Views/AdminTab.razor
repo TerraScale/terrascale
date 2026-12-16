@@ -1,0 +1,175 @@
+<ConsolePage Class="admin-gates" data-section="gates">
+    <PageHeader Eyebrow="Platform" Title="Admin" Count="@GatesCount" Noun="@GateNoun" Description="Manage feature access across all regions." Id="admin-header">
+        <Actions>
+            @if (!Model.Denied && Model.Error is null && Model.SelectedKey.Length > 0)
+            {
+                <a href="@AdminTabModel.Page(owner: Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(owner: Model.LookupOwner)" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                    @UiIcons.Svg("ArrowLeft", 14)
+                    <span>All platform gates</span>
+                </a>
+            }
+            else if (!Model.Denied)
+            {
+                <a href="@Model.AuditUrl" data-on:click="@DashboardNav.Page" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                    @UiIcons.Svg("Activity", 14)
+                    <span>Gate audit log</span>
+                </a>
+            }
+        </Actions>
+    </PageHeader>
+    @if (Model.Denied)
+    {
+        <EmptyState Id="admin-denied" Title="Platform owner only" Message="Admin controls are available to the verified owner of the TerraScale platform. Sign in with that account to manage platform gates." Icon="LockKeyhole" />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-error" />
+    }
+    else if (Model.SelectedKey.Length > 0)
+    {
+        @if (Model.Selected is { } gate)
+        {
+            <AdminGateDetail Model="@Model" Gate="@gate" />
+        }
+        else
+        {
+            <EmptyState Id="admin-gate-missing" Title="Gate not found" Message="Admin manages the eight built-in platform gates. Return to the list to choose one." Icon="ShieldCheck">
+                <a href="@AdminTabModel.Page()" data-on:click="@AdminTabModel.Navigate()" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">All platform gates</a>
+            </EmptyState>
+        }
+    }
+    else
+    {
+        <MetricSummaryBar Id="admin-summary" AriaLabel="Platform gate summary">
+            <div class="ts-metric-item" id="admin-open">
+                <span class="stat-label ts-stat-label">Open by default</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.OpenCount) of @DashboardFormat.Count(Model.Gates.Count)</strong>
+                <span class="stat-sub ts-stat-sub">@ClosedSummary</span>
+            </div>
+            <div class="ts-metric-item" id="admin-overrides">
+                <span class="stat-label ts-stat-label">Owner overrides</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.OverrideCount)</strong>
+                <span class="stat-sub ts-stat-sub">@OverrideSummary</span>
+            </div>
+            <div class="ts-metric-item" id="admin-changed">
+                <span class="stat-label ts-stat-label">Edited defaults</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.SavedCount)</strong>
+                <span class="stat-sub ts-stat-sub">@(Model.SavedCount == 0 ? "All defaults intact" : "Reset a gate to return to its built-in default")</span>
+            </div>
+            <div class="ts-metric-item" id="admin-last-change">
+                <span class="stat-label ts-stat-label">Last gate change</span>
+                <strong class="stat-value ts-stat-value tabular-nums">@LastChange</strong>
+                <span class="stat-sub ts-stat-sub">@LastChangeBy</span>
+            </div>
+        </MetricSummaryBar>
+
+        @if (Model.RegistryBlocked)
+        {
+            <div class="ts-callout ts-callout-warn" role="status" id="admin-registry-blocked">
+                <div class="ts-row">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                    <div class="stack-xs">
+                        <strong class="ts-callout-title">Registry is on, but Containers is off</strong>
+                        <span class="ts-callout-message">Registry needs Containers, so owners without a Containers override can’t push images. Turn on Containers or add owner overrides for it.</span>
+                    </div>
+                </div>
+                <a href="@AdminTabModel.Page(PlatformGates.Containers)" data-on:click="@AdminTabModel.Navigate(PlatformGates.Containers)" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Open Containers</a>
+            </div>
+        }
+
+        <section class="ts-card ts-card-flush" aria-labelledby="admin-gates-heading">
+            <header class="ts-card-header">
+                <div class="stack-xs">
+                    <h2 class="card-title" id="admin-gates-heading">Platform gates</h2>
+                    <p class="card-sub">Overrides take priority over defaults. As platform owner, you always have access to Apps, Containers and Registry.</p>
+                </div>
+                <TableFilter Signal="@Model.Filter" TableId="admin-gate-list" Placeholder="Search gates…" Label="Search platform gates" Total="@Model.Gates.Count" Noun="@GateNoun" />
+            </header>
+            <DataTable TItem="AdminGate" Items="@Model.Gates" Id="admin-gate-list" Flush="true" Caption="Platform gates" EmptyTitle="No platform gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">
+                <Header>
+                    <th>Gate</th>
+                    <th>Default</th>
+                    <th>Overrides</th>
+                    <th>Source</th>
+                    <th><span class="sr-only">Actions</span></th>
+                </Header>
+                <Row Context="item">
+                    <tr data-gate="@item.Key" data-filter-text="@DashboardFilter.Text(item.Key, item.Definition.Label, item.Definition.Group, item.Definition.Description)" data-show="@DashboardFilter.Show(Model.Filter)">
+                        <td data-label="Gate">
+                            <div class="ts-row admin-gate-name">
+                                <span class="muted" aria-hidden="true">@UiIcons.Svg(item.Definition.Icon, 16)</span>
+                                <div class="stack-xs">
+                                    <a href="@AdminTabModel.Page(item.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(item.Key, Model.LookupOwner)"><strong>@item.Definition.Label</strong></a>
+                                    <span class="muted">@item.Definition.Group</span>
+                                </div>
+                            </div>
+                        </td>
+                        <td data-label="Default">
+                            <AdminDefaultSwitch Model="@Model" Gate="@item" Compact="true" />
+                        </td>
+                        <td class="tabular-nums" data-label="Overrides">@(item.Definition.AllowsOverrides ? DashboardFormat.Count(item.Overrides.Count) : "—")</td>
+                        <td data-label="Source">
+                            <div class="ts-row">
+                                <Badge Tone="@(item.AtBuiltInDefault ? DashboardTones.Muted : DashboardTones.Info)" Text="@(item.AtBuiltInDefault ? "Built-in" : "Changed")" />
+                            </div>
+                        </td>
+                        <td data-label="Actions">
+                            <div class="ts-row-actions">
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-label="@($"Manage {item.Definition.Label}")" href="@AdminTabModel.Page(item.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(item.Key, Model.LookupOwner)">Manage @UiIcons.Svg("ChevronRight", 14)</a>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+
+        <AdminOwnerLookup Model="@Model" />
+
+        <AdminRecentChanges Model="@Model" />
+
+        @if (Model.OtherGateCount > 0)
+        {
+            <p class="muted" id="admin-other-gates">
+                @($"{DashboardFormat.Count(Model.OtherGateCount)} more {(Model.OtherGateCount == 1 ? "gate is" : "gates are")} saved on the platform project but not checked by the console.")
+                <a href="@DashboardAuthSections.PageUrl(DashboardAuthSections.Features, Model.ProjectId)" data-on:click="@DashboardNav.Page">View in Auth</a>
+            </p>
+        }
+    }
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public AdminTabModel Model { get; set; } = default!;
+
+    private static readonly CountNoun GateNoun = new("gate", "gates");
+
+    private CollectionCount? GatesCount => Model switch
+    {
+        { Denied: true } => null,
+        { Error: not null } => CollectionCounts.Unknown,
+        _ => CollectionCounts.Of(Model.Gates.Count),
+    };
+
+    private string ClosedSummary => Model.Gates.Count == Model.OpenCount
+        ? "All gates on"
+        : $"{Model.Gates.Count - Model.OpenCount} off by default";
+
+    private string OverrideSummary =>
+        Model.OverrideCount == 0
+            ? "No exceptions"
+            : $"Across {DashboardFormat.Count(Model.OverriddenGateCount)} {(Model.OverriddenGateCount == 1 ? "gate" : "gates")}";
+
+    private string LastChange => Model switch
+    {
+        { AuditError: not null } => "Unavailable",
+        { Audit: [var latest, ..] } => DashboardFormat.Date(latest.CreatedAt),
+        _ => "None yet",
+    };
+
+    private string LastChangeBy => Model switch
+    {
+        { AuditError: not null } => "The audit log couldn’t be loaded",
+        { Audit: [var latest, ..] } => $"{latest.ActorLabel} · {latest.TargetId}",
+        _ => "No changes",
+    };
+}

@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Components;
 using TerraScale.Dashboard.Pages.Account.Models;
 using TerraScale.Dashboard.Pages.Account.ViewModels;
 using TerraScale.Dashboard.Pages.Account.Views;
+using TerraScale.Dashboard.Pages.Admin.Endpoints;
+using TerraScale.Dashboard.Pages.Admin.Views;
 using TerraScale.Dashboard.Pages.Analytics.Models;
 using TerraScale.Dashboard.Pages.Analytics.ViewModels;
 using TerraScale.Dashboard.Pages.Analytics.Views;
@@ -86,7 +88,7 @@ public sealed class WorkspaceTabRenderer(
 
         var activeProject = state.ActiveProject;
         if (((tab.ProjectScoped || tab.Key == DashboardTabs.DefaultKey) && activeProject is null)
-            || string.Equals(activeProject?.Id?.Trim(), options.PlatformProjectId, StringComparison.Ordinal))
+            || tab.Key != DashboardTabs.AdminKey && string.Equals(activeProject?.Id?.Trim(), options.PlatformProjectId, StringComparison.Ordinal))
         {
             return null;
         }
@@ -133,7 +135,7 @@ public sealed class WorkspaceTabRenderer(
             case OverviewRoutes.Key:
                 {
                     var project = scope.InitialProject!;
-                    var model = await OverviewViewModel.LoadAsync(scope.Client, project, OverviewRoutes.RangeOf(view), options.HostingEnabled, timeProvider, cancellationToken);
+                    var model = await OverviewViewModel.LoadAsync(scope.Client, project, OverviewRoutes.RangeOf(view), options.HostingEnabled && scope.User.Products.Apps, timeProvider, cancellationToken);
                     var html = await razor.RenderAsync<OverviewTab>(
                         DashboardResponses.Parameters((nameof(OverviewTab.Model), model)),
                         cancellationToken);
@@ -196,7 +198,7 @@ public sealed class WorkspaceTabRenderer(
 
             case AppsTabModel.Tab:
                 {
-                    var model = await AppsViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, options.HostingEnabled, cancellationToken);
+                    var model = await AppsViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, options.HostingEnabled && scope.User.Products.Apps, cancellationToken);
                     var html = await razor.RenderAsync<AppsTab>(
                         DashboardResponses.Parameters((nameof(AppsTab.Model), model)),
                         cancellationToken);
@@ -238,7 +240,7 @@ public sealed class WorkspaceTabRenderer(
                         section,
                         view,
                         scope.InitialProject,
-                        options.HostingEnabled,
+                        options.HostingEnabled && scope.User.Products.Apps,
                         cancellationToken);
                     var html = await razor.RenderAsync<AuthTab>(
                         DashboardResponses.Parameters((nameof(AuthTab.Model), model)),
@@ -323,6 +325,14 @@ public sealed class WorkspaceTabRenderer(
                     return (html, null);
                 }
 
+            case DashboardTabs.AdminKey:
+                {
+                    var model = await AdminRenderer.LoadAsync(scope, options, view, cancellationToken);
+                    var html = await razor.RenderAsync<AdminTab>(
+                        DashboardResponses.Parameters((nameof(AdminTab.Model), model)),
+                        cancellationToken);
+                    return (html, null);
+                }
             case AuthTabModel.ConsoleTab:
                 {
                     if (!state.PlatformOwner)

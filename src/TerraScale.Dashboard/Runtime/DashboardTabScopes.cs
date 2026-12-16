@@ -57,7 +57,8 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         var outcome = await session.ResolveAsync(context, cancellationToken);
         return outcome switch
         {
-            DashboardUser user when IsPlatformProject(projectId) => await ResolvePlatformAsync(context, user, tab, cancellationToken),
+            DashboardUser user when !user.Products.Allows(tab.Key) => new DashboardProjectUnavailable(),
+            DashboardUser user when tab.Key == DashboardTabs.AdminKey || IsPlatformProject(projectId) => await ResolvePlatformAsync(context, user, tab, cancellationToken),
             DashboardUser user => new DashboardTabScope(user, sdk.ForToken(context, user.Token), tab, projectId),
             DashboardAnonymous anonymous => anonymous,
             DashboardUnavailable unavailable => unavailable,

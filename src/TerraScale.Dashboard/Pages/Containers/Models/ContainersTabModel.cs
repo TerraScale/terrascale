@@ -36,7 +36,6 @@ public sealed record ContainersTabModel(
 
     public string RollbackUrl => DashboardTabs.ActionUrl(Tab, Rollback, ProjectId);
 
-    public string AppsUrl => DashboardTabs.PageUrl("apps", ProjectId);
 
     public int ActiveServices => Services.Count(static service => service.Active is not null);
 

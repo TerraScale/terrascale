@@ -25,7 +25,7 @@ internal static class AuthTabRenderer
         }
 
         var section = AuthSections.Find(view[AuthSections.Query]);
-        var model = await AuthTabViewModel.LoadAsync(scope.Client, projectId, section, view, scope.InitialProject, hostingEnabled, cancellationToken);
+        var model = await AuthTabViewModel.LoadAsync(scope.Client, projectId, section, view, scope.InitialProject, hostingEnabled && scope.User.Products.Apps, cancellationToken);
         var parameters = DashboardResponses.Parameters((nameof(AuthTab.Model), model));
         if (sectionScoped)
         {

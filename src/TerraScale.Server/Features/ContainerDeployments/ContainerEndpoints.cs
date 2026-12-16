@@ -1,5 +1,6 @@
 using System.Globalization;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Features.Projects.Audit;
@@ -108,7 +109,7 @@ public sealed class GetContainerEndpoint(RequestAuth auth, SystemStore systemSto
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
         ContainerEndpointSupport.AuthorizedAsync(HttpContext, auth, systemStore, containers, async (service, projectId) =>
-            await service.GetAsync(projectId, DatabaseAccess.RouteValue(HttpContext, "service"), cancellationToken) switch
+            await service.GetAsync(projectId, DatabaseAccess.RouteValue(HttpContext, "service"), PlatformProductMiddleware.CanShowRegistry(HttpContext), cancellationToken) switch
             {
                 ContainerServiceDetail detail => Results.Json(detail, ServerJson.Options),
                 ContainerError error => ContainerEndpointSupport.Error(error),
@@ -197,7 +198,7 @@ public sealed class GetRegistryEndpoint(RequestAuth auth, SystemStore systemStor
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
         ContainerEndpointSupport.AuthorizedAsync(HttpContext, auth, systemStore, containers, async (service, projectId) =>
-            await service.GetAsync(projectId, DatabaseAccess.RouteValue(HttpContext, "service"), cancellationToken) switch
+            await service.GetAsync(projectId, DatabaseAccess.RouteValue(HttpContext, "service"), true, cancellationToken) switch
             {
                 ContainerServiceDetail { Registry: { } summary } => Results.Json(summary, ServerJson.Options),
                 ContainerServiceDetail => RequestAuth.ErrorResult(404, "registry_disabled", "This service has no TerraScale registry."),

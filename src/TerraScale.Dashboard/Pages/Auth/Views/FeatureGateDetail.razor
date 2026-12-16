@@ -39,12 +39,12 @@
         @if (!Model.IsPlatform || Gate.Key != FeatureGatesModel.SignupsKey)
         {
         <SettingsSectionRow Id="feature-override-section"
-                            Title="Add tenant override"
-                            Description="Use the tenant ID your trusted backend supplies when checking this feature. An override takes priority over the project default.">
+                            Title="@(Model.IsPlatform ? "Add owner override" : "Add tenant override")"
+                            Description="@(Model.IsPlatform ? "Use the account owner’s user ID. An override takes priority over the platform default." : "Use the tenant ID your trusted backend supplies when checking this feature. An override takes priority over the project default.")">
             <form class="stack" id="@FeatureGatesModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
                 <input type="hidden" name="operation" value="override" />
                 <input type="hidden" name="key" value="@Gate.Key" />
-                <FormField Label="Tenant ID" For="feature-tenant" Hint="Start with a letter or number. Use letters, numbers, dots, underscores, hyphens, or colons." Required="true">
+                <FormField Label="@(Model.IsPlatform ? "Owner ID" : "Tenant ID")" For="feature-tenant" Hint="Start with a letter or number. Use letters, numbers, dots, underscores, hyphens, or colons." Required="true">
                     <input id="feature-tenant" class="ts-input input mono" name="tenantId" placeholder="org:acme" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" />
                 </FormField>
                 <SwitchControl Name="enabled"

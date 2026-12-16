@@ -56,14 +56,18 @@ internal static class AppHostRegistration
             services.AddSingleton(sp => new AppRoutes(file, publicHost, domain,
                 sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<AppRoutes>>(), sp.GetRequiredService<AppDomainRoutes>()));
             services.AddHostedService(sp => sp.GetRequiredService<AppRoutes>());
-            services.AddSingleton<AppRouteCurrent>(sp =>
-            {
-                var routes = sp.GetRequiredService<AppRoutes>();
-                return (key, request) => origins.Owns(request.Host)
-                    || routes.Resolve(request.Host, request.PathBase + request.Path, out _) is { } match
-                        && match.Key == key && match.Prefix == request.PathBase;
-            });
         }
+        services.AddSingleton<AppServingGate>();
+        services.AddSingleton<AppRouteCurrent>(sp =>
+        {
+            var routes = sp.GetService<AppRoutes>();
+            var gate = sp.GetRequiredService<AppServingGate>();
+            return async (key, request, ct) =>
+                (origins.Owns(request.Host)
+                    || routes?.Resolve(request.Host, request.PathBase + request.Path, out _) is { } match
+                        && match.Key == key && match.Prefix == request.PathBase)
+                && await gate.CheckAsync(key.ProjectId, ct) == AppServing.Allowed;
+        });
         services.AddSingleton(sp => AppMerchantPayments.Configure(origins, local, sp.GetService<AppRoutes>()));
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
         services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);
@@ -119,6 +123,7 @@ internal static class AppHostRegistration
         var routes = app.Services.GetService<AppRoutes>();
         var assets = app.Services.GetRequiredService<DashboardAssets>();
         var limiter = app.Services.GetRequiredService<LocalRateLimiter>();
+        var gate = app.Services.GetRequiredService<AppServingGate>();
         app.Use((context, next) =>
         {
             var request = context.Request;
@@ -172,10 +177,18 @@ internal static class AppHostRegistration
                 };
             return decision switch
             {
-                RateLimitAllowed => context.RequestServices.GetRequiredService<AppWeb>().HandleAsync(context, key),
+                RateLimitAllowed => ServeAsync(context, key, gate),
                 RateLimitExceeded exceeded => RejectAsync(context, exceeded),
             };
         });
+    }
+
+    private static async Task ServeAsync(HttpContext context, AppKey key, AppServingGate gate)
+    {
+        var serving = await gate.CheckAsync(key.ProjectId, context.RequestAborted);
+        await (serving == AppServing.Allowed
+            ? context.RequestServices.GetRequiredService<AppWeb>().HandleAsync(context, key)
+            : AppServingGate.RejectAsync(context, serving));
     }
 
     private static bool TryGetOwnedAppHost(HostString hostString, AppOrigins origins, out string host)

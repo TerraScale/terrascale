@@ -61,6 +61,11 @@ public sealed partial class AppNavigationEndpoint(
             target.ProjectId,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
+        if (!user.Products.Allows(tab.Key) || tab.Key == DashboardTabs.AdminKey && !state.PlatformOwner)
+        {
+            return DatastarResults.Redirect(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null));
+        }
+
         if (target.ProjectId.Length > 0 && state.ActiveProject is null)
         {
             return DatastarResults.Redirect(target.Path);

@@ -36,7 +36,7 @@ else
                     <div class="ts-quick-create-menu">
                         @{ var activeProject = ActiveProject; }
                         <div class="ts-menu-heading">@(activeProject is { IsPlatform: false } ? $"Create in {activeProject.Name}" : "Quick create")</div>
-                        @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject)))
+                        @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject) && Allowed(action.Tab)))
                         {
                             @if (action.Tab == "projects" && activeProject?.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member)
                             {
@@ -222,12 +222,14 @@ else
             : href;
     }
 
+    private bool Allowed(string key) => (User?.Products ?? default).Allows(key);
+
     private IReadOnlyList<CommandPaletteItem> CommandItems
     {
         get
         {
             List<CommandPaletteItem> items = [];
-            foreach (var item in DashboardTabs.All.Where(tab => tab.Key != "health" && (PlatformOwner || tab.Key != DashboardTabs.ConsoleSignInKey)))
+            foreach (var item in DashboardTabs.All.Where(tab => tab.Key != "health" && Allowed(tab.Key)))
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"tab-{item.Key}",
@@ -268,7 +270,7 @@ else
             }
 
             var activeProject = ActiveProject;
-            foreach (var action in CreateActions.Where(a => a.AvailableTo(activeProject)))
+            foreach (var action in CreateActions.Where(a => a.AvailableTo(activeProject) && Allowed(a.Tab)))
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"create-{action.Anchor[1..]}",

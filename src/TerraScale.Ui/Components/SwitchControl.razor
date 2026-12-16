@@ -7,7 +7,7 @@
            checked="@Checked" disabled="@Disabled"
            aria-checked="@(Checked ? "true" : "false")"
            aria-describedby="@(Description is { Length: > 0 } ? DescId : null)"
-           class="ts-switch-input"
+           class="ts-switch-input sr-only"
            data-on:change="@OnChangeExpression" />
     <span class="ts-switch-track" aria-hidden="true">
         <span class="ts-switch-thumb"></span>

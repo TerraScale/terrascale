@@ -1,0 +1,72 @@
+<form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("default", Gate.Key)" data-on:submit__prevent="@Confirm">
+    <input type="hidden" name="operation" value="default" />
+    <input type="hidden" name="key" value="@Gate.Key" />
+    <input type="hidden" name="enabled" value="@(Gate.DefaultEnabled ? "false" : "true")" />
+    <SwitchControl Name="defaultToggle"
+                   Id="@AdminTabModel.ControlId(Compact ? "admin-default-row" : "admin-default", Gate.Key)"
+                   Label="@Label"
+                   Description="@(Compact ? null : Description)"
+                   Checked="@Gate.DefaultEnabled"
+                   OnChangeExpression="el.checked = !el.checked; el.setAttribute('aria-checked', el.checked ? 'true' : 'false'); el.form.requestSubmit()" />
+</form>
+
+@code {
+    [Parameter, EditorRequired]
+    public AdminTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public AdminGate Gate { get; set; } = default!;
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    private string Action => Gate.DefaultEnabled ? "Turn off" : "Turn on";
+
+    private string Label => Compact ? AdminTabModel.State(Gate.DefaultEnabled) : Gate.DefaultEnabled ? "On by default" : "Off by default";
+
+    private string Description => Gate.Definition.AllowsOverrides
+        ? "Owner overrides below keep their own setting."
+        : "Applies to everyone at once.";
+
+    private string Confirm => ConsoleActions.ConfirmSubmit(
+        Model.ChangeUrl,
+        Effect,
+        $"{Action} {Gate.Definition.Label}?",
+        Action,
+        danger: Gate.DefaultEnabled);
+
+    private string Effect
+    {
+        get
+        {
+            var scope = Gate.Definition.AllowsOverrides ? "every owner without an override" : "everyone";
+            var parts = new List<string> { $"{Gate.Definition.Label} turns {(Gate.DefaultEnabled ? "off" : "on")} for {scope}." };
+            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Signups)
+            {
+                parts.Add("New accounts can’t be created. Existing accounts keep signing in.");
+            }
+
+            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Apps)
+            {
+                parts.Add("Their hosted apps will stop serving requests. Stored apps and data are preserved.");
+            }
+
+            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Containers)
+            {
+                parts.Add("Those owners also lose Registry access. Running containers stay online.");
+            }
+
+            if (!Gate.DefaultEnabled && Gate.Definition.Requires is { } required && Model.Find(required) is { DefaultEnabled: false } dependency)
+            {
+                parts.Add($"Owners also need {dependency.Definition.Label}, which is off by default.");
+            }
+
+            if (Gate.DefaultEnabled && Gate.Definition.OwnerRetains)
+            {
+                parts.Add("You keep access as the platform owner.");
+            }
+
+            return string.Join(" ", parts);
+        }
+    }
+}

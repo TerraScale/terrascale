@@ -41,15 +41,18 @@ public static class OverviewViewModel
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);
 
-        IReadOnlyList<OverviewResource> resources =
+        List<OverviewResource> resources =
         [
             new("overview-databases", "Databases", "Database", databases, DashboardTabs.PageUrl("databases", projectId)),
             new("overview-buckets", "File buckets", "FolderOpen", buckets, DashboardTabs.PageUrl("files", projectId)),
             new("overview-keys", "API keys", "KeyRound", keys, DashboardTabs.PageUrl("keys", projectId)),
             new("overview-members", "Members", "Users", members, DashboardTabs.PageUrl("team", projectId)),
             new("overview-webhooks", "Webhooks", "RadioTower", webhooks, DashboardTabs.PageUrl("webhooks", projectId)),
-            new("overview-apps", "Apps", "Rocket", apps, DashboardTabs.PageUrl("apps", projectId)),
         ];
+        if (hostingEnabled)
+        {
+            resources.Add(new("overview-apps", "Apps", "Rocket", apps, DashboardTabs.PageUrl("apps", projectId)));
+        }
 
         return new OverviewModel(project, await trafficTask, resources, activity, activityError, manage);
     }

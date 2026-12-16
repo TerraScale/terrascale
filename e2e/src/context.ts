@@ -1,8 +1,11 @@
 import { upgradeToPro } from "./phases/files-billing.ts";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import { equal, field, obj, str } from "./assert.ts";
 import type { CloudflarePurgeCapture } from "./cf-purge.ts";
-import { expectJson, type HttpClient } from "./http.ts";
+import { expectJson, expectStatus, type HttpClient } from "./http.ts";
+import { linkToken, waitForMail } from "./mail.ts";
+import { PLATFORM_OWNER_EMAIL } from "./server.ts";
 
 export type Session = {
   readonly token: string;
@@ -34,6 +37,7 @@ export class Context {
   readonly account: Account;
   readonly databaseName = "appdb";
   session: Session | undefined;
+  platformOwner: Session | undefined;
   projectA: Project | undefined;
   projectB: Project | undefined;
   apiKey: ApiKey | undefined;
@@ -69,6 +73,19 @@ export class Context {
     expectJson(res, 201, "bootstrap POST /auth/register");
     this.session = this.readSession(res.body, "bootstrap register");
     return this.session;
+  }
+
+  async ensurePlatformOwner(): Promise<Session> {
+    if (this.platformOwner !== undefined) {
+      return this.platformOwner;
+    }
+    const email = PLATFORM_OWNER_EMAIL;
+    const seen = new Set(fs.readdirSync(this.mailDir));
+    expectStatus(await this.http.post("/auth/login/magic", { email }), 202, "request platform owner magic link");
+    const mail = await waitForMail(this.mailDir, email, "Sign in to TerraScale", seen);
+    const signedIn = expectJson(await this.http.post("/auth/login/magic/verify", { token: linkToken(mail, "/login/magic") }), 200, "platform owner magic link");
+    this.platformOwner = { token: str(signedIn["token"], "platform owner token"), userId: str(field(signedIn, "user.id", "platform owner"), "platform owner id") };
+    return this.platformOwner;
   }
 
   async createProject(name: string): Promise<Project> {

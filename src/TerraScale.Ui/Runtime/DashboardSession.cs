@@ -2,6 +2,8 @@ namespace TerraScale.Ui.Runtime;
 
 public sealed record DashboardUser(UserInfo Info, string Token)
 {
+    public DashboardProducts Products { get; init; }
+
     public string Id => Info.Id;
 
     public string Email => Info.Email;
@@ -31,7 +33,7 @@ public readonly record struct DashboardUnavailable(ApiFailure Failure);
 
 public readonly union DashboardSessionOutcome(DashboardUser, DashboardAnonymous, DashboardUnavailable);
 
-public sealed class DashboardSession(DashboardSdkFactory sdk)
+public sealed class DashboardSession(DashboardSdkFactory sdk, IDashboardProducts products)
 {
     private static readonly object OutcomeKey = new();
 
@@ -73,7 +75,12 @@ public sealed class DashboardSession(DashboardSdkFactory sdk)
         var outcome = await client.Auth.GetCurrentUserAsync(cancellationToken);
         return outcome switch
         {
-            UserInfo user => new DashboardUser(user, token),
+            UserInfo user => new DashboardUser(user, token)
+            {
+                Products = context.Request.Path.StartsWithSegments("/app")
+                    ? await products.ResolveAsync(user.Id, cancellationToken)
+                    : default,
+            },
             ApiFailure failure => FromFailure(context, failure),
         };
     }

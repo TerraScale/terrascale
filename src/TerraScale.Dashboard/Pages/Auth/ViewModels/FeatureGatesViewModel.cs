@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Admin.Models;
 using TerraScale.Dashboard.Pages.Auth.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -5,19 +6,12 @@ namespace TerraScale.Dashboard.Pages.Auth.ViewModels;
 
 internal static class FeatureGatesViewModel
 {
-    private static readonly string[] PlatformKeys = ["signups", "checkout", "create-projects", "create-databases", "create-webhooks"];
-
     internal static async ValueTask<FeatureGatesModel> LoadAsync(TerraScaleClient sdk, string projectId, string selectedKey, bool isPlatform, CancellationToken cancellationToken) =>
         await sdk.Auth.Features(projectId).ListAsync(cancellationToken) switch
         {
-            IReadOnlyList<FeatureGate> items => new FeatureGatesModel(projectId, selectedKey, WithPlatformDefaults(items, isPlatform), IsPlatform: isPlatform),
+            IReadOnlyList<FeatureGate> items => new FeatureGatesModel(projectId, selectedKey, isPlatform ? PlatformGates.WithDefaults(items) : items, IsPlatform: isPlatform),
             ApiFailure failure => new FeatureGatesModel(projectId, selectedKey, [], DashboardErrorMapper.Map(failure), IsPlatform: isPlatform),
         };
-
-    private static IReadOnlyList<FeatureGate> WithPlatformDefaults(IReadOnlyList<FeatureGate> items, bool isPlatform) =>
-        isPlatform
-            ? [.. items.Concat(PlatformKeys.Where(key => items.All(item => item.Key != key)).Select(static key => new FeatureGate(key, true, []))).OrderBy(static gate => gate.Key, StringComparer.Ordinal)]
-            : items;
 
     internal static async ValueTask<ConsoleCommandOutcome> ChangeAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
@@ -111,7 +105,7 @@ internal static class FeatureGatesViewModel
         var client = sdk.Auth.Features(projectId);
         return await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
-            ProjectInfo { IsPlatform: true } => await client.CreateDefaultAsync(key, defaultEnabled, cancellationToken) switch
+            ProjectInfo { IsPlatform: true } => await client.CreateDefaultAsync(key, PlatformGates.EnabledWhenMissing(key, defaultEnabled), cancellationToken) switch
             {
                 FeatureGateChanged => Applied(await client.SetOverrideAsync(key, tenantId, enabled, cancellationToken),
                     "Override saved", $"{key} is {state} for {tenantId}.", FeatureGatesModel.OverrideForm),

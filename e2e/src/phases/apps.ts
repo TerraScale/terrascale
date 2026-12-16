@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
+import { allowPlatformFeature, expectFeatureDisabled, restorePlatformFeature } from "../platform-gates.ts";
 import type { Step } from "../runner.ts";
 import { cliDll } from "../server.ts";
 import { directoryOf } from "./tenant-lifecycle.ts";
@@ -63,10 +64,11 @@ export async function prepareStarter(): Promise<PromiseSettledResult<Buffer>> {
 }
 
 export async function appsPhase(ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
-  await step("deploy the starter with versioned browser assets, vote, reject a stale submission, roll back, give a registered app user one personal database and retain the app after a rejected release, then read admin-only execution logs", async () => {
+  await step("apps stay disabled for an ordinary owner until the platform owner allows that account, then deploy the starter with versioned browser assets, vote, reject a stale submission, roll back, give a registered app user one personal database and retain the app after a rejected release, then read admin-only execution logs", async () => {
     const { http } = ctx;
-    const { token } = await ctx.ensureSession();
+    const { token, userId } = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
+    const owner = await ctx.ensurePlatformOwner();
     const app = `/projects/${a.id}/apps/${name}`;
     const result = await starter;
     if (result.status === "rejected") {
@@ -82,208 +84,219 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       expectJson(await http.send("PUT", settings, { token, json: { personalDatabases: true, types: [{ key: "person", fields, databases }] } }), 200, "configure personal databases");
     await configure([{ name: "department", type: "text", required: true }]);
     const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
-    const deployed = expectJson(await deploy(component), 200, "deploy starter");
+    expectFeatureDisabled(await deploy(component), "deploy starter before the platform owner allows apps");
+    await allowPlatformFeature(http, owner.token, userId, "apps");
     try {
-      const first = str(deployed["version"], "deployed version");
-      let version = first;
-      const origin = new URL(str(deployed["url"], "app URL"));
-      const send = async (method: "GET" | "POST", route: string, accept?: string, address = origin, expected?: string, cookie?: string) => {
-        const headers: Record<string, string> = method === "POST"
-          ? { Host: address.host, Origin: address.origin, "Content-Type": "application/x-www-form-urlencoded" }
-          : { Host: address.host };
-        if (expected !== undefined) headers["X-App-Version"] = expected;
-        if (cookie) headers["Cookie"] = cookie;
-        if (accept !== undefined) {
-          headers["Accept"] = accept;
+      const deployed = expectJson(await deploy(component), 200, "deploy starter");
+      try {
+        const first = str(deployed["version"], "deployed version");
+        let version = first;
+        const origin = new URL(str(deployed["url"], "app URL"));
+        const send = async (method: "GET" | "POST", route: string, accept?: string, address = origin, expected?: string, cookie?: string) => {
+          const headers: Record<string, string> = method === "POST"
+            ? { Host: address.host, Origin: address.origin, "Content-Type": "application/x-www-form-urlencoded" }
+            : { Host: address.host };
+          if (expected !== undefined) headers["X-App-Version"] = expected;
+          if (cookie) headers["Cookie"] = cookie;
+          if (accept !== undefined) {
+            headers["Accept"] = accept;
+          }
+          const response = await new Promise<IncomingMessage>((resolve, reject) => {
+            request(http.baseUrl + route, { method, headers, signal: AbortSignal.timeout(15_000) }, resolve)
+              .on("error", reject).end();
+          });
+          return { status: response.statusCode, headers: response.headers, body: await text(response) };
+        };
+        const visit = async (method: "GET" | "POST", route: string): Promise<string> => {
+          const response = await send(method, route);
+          equal(response.status, 200, `${method} ${route} ${response.body.slice(0, 200)}`);
+          equal(response.headers["x-app-version"], version, "active app version");
+          return response.body;
+        };
+        const asset = async (release: string): Promise<void> => {
+          const response = await send("GET", `/_assets/${release}/scripts/brew.js`);
+          equal(response.status, 200, `asset of ${release} ${response.body.slice(0, 200)}`);
+          equal(response.body, script, "bundled browser asset");
+          equal(response.headers["content-type"], "text/javascript; charset=utf-8", "asset media type");
+          equal(response.headers["cache-control"], "public, max-age=31536000, immutable", "asset caching");
+          equal(response.headers["x-app-version"], release, "asset release");
+          equal(response.headers["etag"], `"${release}"`, "asset entity tag");
+        };
+        const results = async () => JSON.parse(await visit("GET", "/api/results"));
+
+        const routeFile = path.join(ctx.dataDir, "app-routes.json");
+        const mount = "/classes/inbox";
+        const tenant = new URL("http://demo.club.example");
+        const scoped = (route: string, host = tenant) => send("GET", route, undefined, host);
+        const domains = `/projects/${a.id}/app-domains`;
+        const pending = new URL(`http://pending-${a.id.toLowerCase()}.com`);
+        const registration = expectJson(await http.post(domains, { host: pending.hostname, app: name, path: "/team" }, { token }), 201, "request route");
+        equal(registration["status"], "pending_verification", "a host needs ownership verification");
+        equal(obj(registration["verification"], "DNS challenge")["type"], "TXT", "DNS verification");
+        equal((await scoped("/team", pending)).headers["x-app-version"], undefined, "an unverified name cannot serve the project app");
+        expectStatus(await http.delete(`${domains}/${str(registration["id"], "route id")}`, { token }), 200, "remove pending route");
+        await writeFile(routeFile + ".new", JSON.stringify([
+          { host: "club.example", projectId: a.id, app: name },
+          { host: "*.club.example", projectId: a.id, app: name },
+          { host: tenant.hostname, path: "/classes", projectId: a.id, app: "other" },
+          { host: tenant.hostname, path: mount, projectId: a.id, app: name },
+        ]));
+        await rename(routeFile + ".new", routeFile);
+        const loaded = Date.now() + 6_000;
+        let mounted = await scoped(mount);
+        while (mounted.status === 404 && Date.now() < loaded) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          mounted = await scoped(mount);
         }
-        const response = await new Promise<IncomingMessage>((resolve, reject) => {
-          request(http.baseUrl + route, { method, headers, signal: AbortSignal.timeout(15_000) }, resolve)
-            .on("error", reject).end();
+        equal(mounted.status, 200, "longest mount on an exact host");
+        ok(mounted.body.includes(`src="${mount}/_assets/${first}/netwasm.browser.mjs"`)
+          && mounted.body.includes(`action="${mount}/_events?`) && mounted.body.includes(`href="${mount}/api/results"`), "mounted assets, stream and links");
+        equal((await scoped(`${mount}/_assets/${first}/scripts/brew.js`)).body, script, "mounted browser asset");
+        ok((await scoped(mount + "/_auth/login")).body.includes(`${mount}/_auth/register?`), "mounted account links");
+        equal((await scoped("/")).status, 404, "exact host never falls through to wildcard");
+        equal((await scoped(mount + "-other")).headers["x-app-version"], undefined, "prefix must end at a segment boundary");
+        equal((await scoped("/", new URL("http://club.example"))).status, 200, "apex domain");
+        equal((await scoped("/", new URL("http://other.club.example"))).headers["x-app-version"], first, "single tenant label");
+        equal((await scoped("/", new URL("http://a.b.club.example"))).status, 404, "wildcard excludes multiple labels");
+        const home = await send("GET", "/");
+        equal(home.status, 200, "starter home");
+        equal(home.headers["x-app-version"], first, "starter home release");
+        const page = home.body;
+        ok(page.includes(`/_assets/${first}/netwasm.browser.mjs`), "home loads its own release entry");
+        ok(/script-src [^;]*blob:/.test(str(home.headers["content-security-policy"], "home policy")), "browser entry can load its adapter");
+        for (const route of ["/_auth/login", "/_pay", "/api/results", `/_assets/${first}/netwasm.browser.mjs`]) {
+          const other = await send("GET", route);
+          const policy = str(other.headers["content-security-policy"], route);
+          ok(!policy.includes("blob:"), `${route} keeps the default policy`);
+        }
+        const action = str(/action="(\/_actions\/coffee\?[^"]+)"/.exec(page)?.[1], "coffee form action").replaceAll("&amp;", "&");
+        ok(action.includes(`version=${first}`), "form action pins the rendered release");
+        const mountedAction = str(/action="([^"]+\/_actions\/coffee\?[^"]+)"/.exec(mounted.body)?.[1], "mounted action").replaceAll("&amp;", "&");
+        equal(mountedAction, mount + action, "mounted form stays on the selected app");
+        const vote = await send("POST", mountedAction, undefined, tenant);
+        equal(vote.status, 200, "mounted submission");
+        const voted = vote.body;
+        ok(voted.includes("1 vote in total"), "starter shows the recorded vote");
+        await asset(first);
+        equal((await send("GET", `/_assets/${first}/scripts/missing.js`)).status, 404, "unknown asset");
+
+        const updated = expectJson(await deploy(withMarker(component, "second")), 200, "deploy second release");
+        version = str(updated["version"], "second version");
+        ok(version !== first, "second release has a new version");
+        equal(arr(updated["releases"], "releases").map((item, i) => str(obj(item, `release ${i}`)["version"], `release ${i}.version`)), [version, first], "release history");
+        const staleApi = await send("GET", "/api/results", "application/json", origin, first);
+        equal(staleApi.status, 409, "old island cannot read a new release");
+        equal(staleApi.headers["x-app-conflict"], "release", "island can distinguish release changes from data conflicts");
+        equal((await send("GET", "/api/results", "application/json", origin, version)).status, 200, "current island can read");
+        const stale = await send("POST", action, "text/html");
+        ok(!str(stale.headers["content-security-policy"], "error policy").includes("blob:"), "stale errors keep the default policy");
+        equal(stale.status, 409, `stale submission ${stale.body.slice(0, 200)}`);
+        ok(stale.body.includes("nothing was saved"), "stale submission explains that nothing was saved");
+        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "stale submission changes nothing");
+        await asset(first);
+        await asset(version);
+
+        const restored = expectJson(await http.post(`${app}/rollback`, { version: first, expectedVersion: version }, { token }), 200, "roll back");
+        equal(restored["version"], first, "rollback activates the first release");
+        version = first;
+        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "rollback keeps poll results");
+        const member = new URLSearchParams({ email: `member-${version.slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
+        const signIn = async (mode: "register" | "login", form = member): Promise<string> => {
+          const response = await new Promise<IncomingMessage>((resolve, reject) => {
+            request(`${http.baseUrl}/_auth/${mode}`, {
+              method: "POST",
+              headers: { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(form.length) },
+              signal: AbortSignal.timeout(15_000),
+            }, resolve).on("error", reject).end(form);
+          });
+          const body = await text(response);
+          ok(response.statusCode === 302 || response.statusCode === 303, `app ${mode}: ${response.statusCode} ${body.slice(0, 200)}`);
+          ok(response.headers["set-cookie"] !== undefined, `app ${mode} sets a session cookie`);
+          return response.headers["set-cookie"].map((value) => value.split(";")[0]).join("; ");
+        };
+        const people = async () => arr(expectJson(await http.get(`/projects/${a.id}/tenants?type=person`, { token }), 200, "person tenants")["items"], "people.items")
+          .map((item, i) => str(obj(item, `person ${i}`)["id"], `person ${i}.id`));
+        await signIn("register");
+        const issues = async () => arr(expectJson(await http.get(`${settings}/issues`, { token }), 200, "provisioning issues")["items"], "issues");
+        const blockedDeadline = Date.now() + 5_000;
+        let blocked = await issues();
+        while (blocked.every((item) => obj(item, "issue")["state"] !== "blocked") && Date.now() < blockedDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          blocked = await issues();
+        }
+        const issue = obj(blocked[0], "blocked signup");
+        equal(issue["state"], "blocked", "missing required attributes block provisioning without failing signup");
+        await configure([]);
+        expectJson(await http.post(`${settings}/issues/${str(issue["id"], "issue id")}/retry`, {}, { token }), 200, "retry after correcting the settings");
+        const deadline = Date.now() + 5_000;
+        let person = await people();
+        while (person.length === 0 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          person = await people();
+        }
+        equal(person.length, 1, "registration creates one person tenant");
+        const personal = async () => (await directoryOf(http, a.id, str(person[0], "person id"), token)).map((db) => {
+          const tenant = obj(db["tenant"], "personal.tenant");
+          return { id: db["id"], name: tenant["name"], environment: tenant["environment"], service: tenant["service"], state: tenant["state"] };
         });
-        return { status: response.statusCode, headers: response.headers, body: await text(response) };
-      };
-      const visit = async (method: "GET" | "POST", route: string): Promise<string> => {
-        const response = await send(method, route);
-        equal(response.status, 200, `${method} ${route} ${response.body.slice(0, 200)}`);
-        equal(response.headers["x-app-version"], version, "active app version");
-        return response.body;
-      };
-      const asset = async (release: string): Promise<void> => {
-        const response = await send("GET", `/_assets/${release}/scripts/brew.js`);
-        equal(response.status, 200, `asset of ${release} ${response.body.slice(0, 200)}`);
-        equal(response.body, script, "bundled browser asset");
-        equal(response.headers["content-type"], "text/javascript; charset=utf-8", "asset media type");
-        equal(response.headers["cache-control"], "public, max-age=31536000, immutable", "asset caching");
-        equal(response.headers["x-app-version"], release, "asset release");
-        equal(response.headers["etag"], `"${release}"`, "asset entity tag");
-      };
-      const results = async () => JSON.parse(await visit("GET", "/api/results"));
-
-      const routeFile = path.join(ctx.dataDir, "app-routes.json");
-      const mount = "/classes/inbox";
-      const tenant = new URL("http://demo.club.example");
-      const scoped = (route: string, host = tenant) => send("GET", route, undefined, host);
-      const domains = `/projects/${a.id}/app-domains`;
-      const pending = new URL(`http://pending-${a.id.toLowerCase()}.com`);
-      const registration = expectJson(await http.post(domains, { host: pending.hostname, app: name, path: "/team" }, { token }), 201, "request route");
-      equal(registration["status"], "pending_verification", "a host needs ownership verification");
-      equal(obj(registration["verification"], "DNS challenge")["type"], "TXT", "DNS verification");
-      equal((await scoped("/team", pending)).headers["x-app-version"], undefined, "an unverified name cannot serve the project app");
-      expectStatus(await http.delete(`${domains}/${str(registration["id"], "route id")}`, { token }), 200, "remove pending route");
-      await writeFile(routeFile + ".new", JSON.stringify([
-        { host: "club.example", projectId: a.id, app: name },
-        { host: "*.club.example", projectId: a.id, app: name },
-        { host: tenant.hostname, path: "/classes", projectId: a.id, app: "other" },
-        { host: tenant.hostname, path: mount, projectId: a.id, app: name },
-      ]));
-      await rename(routeFile + ".new", routeFile);
-      const loaded = Date.now() + 6_000;
-      let mounted = await scoped(mount);
-      while (mounted.status === 404 && Date.now() < loaded) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        mounted = await scoped(mount);
+        const created = await personal();
+        equal(created.map(({ id: _, ...spec }) => spec), [{ name: "main", environment: "production", service: "app", state: "pending" }], "one personal database awaiting its first write");
+        const firstUser = await signIn("login");
+        equal(await people(), person, "login keeps one person tenant");
+        equal(await personal(), created, "login keeps the same personal database");
+        const bound = expectJson(await http.post(`${app}/deploy`, { component: withMarker(component, "personal").toString("base64"), database: "@personal" }, { token }), 200, "deploy a personal release");
+        version = str(bound["version"], "personal version");
+        equal(obj(arr(bound["releases"], "personal releases")[0], "personal release")["database"], { name: "@personal", id: "@personal", readOnly: false }, "release binds each user to their personal database");
+        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "personal release keeps shared poll results");
+        const mine = (cookie: string, method: "POST" | "GET" = "GET") => send(method, "/api/mine", undefined, origin, version, cookie);
+        equal((await mine("")).status, 401, "a personal read requires sign-in");
+        equal((await mine(firstUser, "POST")).body, "saved", "write in the first user's database");
+        equal((await personal())[0]?.state, "ready", "first write activates the personal schema");
+        const secondUser = await signIn("register", member.replace("member-", "other-"));
+        const provisionBy = Date.now() + 5000;
+        let other = await mine(secondUser);
+        while (other.status === 503 && Date.now() < provisionBy) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          other = await mine(secondUser);
+        }
+        equal(other.body, "empty", "the second user cannot see the first user's note");
+        equal((await mine(secondUser, "POST")).body, "saved", "the same document id is available to another user");
+        equal((await mine(firstUser)).body, "found", "the first user still sees their note");
+        const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
+        equal(rejected["code"], "invalid_app", "rejected release");
+        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "retained poll results");
+        await asset(first);
+        const invoked = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "" }, { token }), 200, "admin invoke");
+        equal([invoked["status"], invoked["version"]], [404, version], "invoke returns the app status and release");
+        const staleInvoke = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "", expectedVersion: "0".repeat(64) }, { token }), 409, "stale invoke");
+        equal(staleInvoke["code"], "app_conflict", "stale release");
+        const reader = expectJson(await http.post(`/projects/${a.id}/keys`, { name: "app-logs-reader", scopes: ["read"] }, { token }), 201, "create read key");
+        const readKey = str(reader["secret"], "read key secret");
+        expectStatus(await http.get(domains, { token: readKey }), 403, "project keys cannot manage app domains");
+        equal(expectJson(await http.post(`${app}/invoke`, { path: "/api/results", body: "" }, { token: readKey }), 403, "read key invoke")["code"], "insufficient_scope", "invoke needs admin");
+        equal(expectJson(await http.get(`${app}/logs`, { token: readKey }), 403, "read key logs")["code"], "insufficient_scope", "logs need admin");
+        expectStatus(await http.delete(`/projects/${a.id}/keys/${str(obj(reader["key"], "read key")["id"], "read key id")}`, { token }), 200, "delete read key");
+        equal(expectJson(await http.get(`${app}/logs?limit=0`, { token }), 400, "logs limit")["code"], "invalid_app", "logs limit range");
+        const logs = expectJson(await http.get(`${app}/logs?limit=3`, { token }), 200, "app logs");
+        const entries = arr(logs["items"], "logs.items").map((item, i) => obj(item, `log ${i}`));
+        equal(entries.length, 3, "logs honor the limit");
+        ok(entries.every((entry) => typeof entry["at"] === "string" && typeof entry["durationMs"] === "number"), "log timing");
+        equal(entries.map(({ at: _, durationMs: __, ...entry }) => entry), [
+          { method: "POST", trigger: "invoke", status: 409, version, error: "app_conflict" },
+          { method: "POST", trigger: "invoke", status: 404, version, error: null },
+          { method: "GET", trigger: "web", status: 200, version, error: null },
+        ], "logs keep only run metadata, newest first, including failures");
+        await restorePlatformFeature(http, owner.token, userId, "apps");
+        equal((await send("GET", "/api/results")).status, 403, "revocation stops the existing public app");
+        await allowPlatformFeature(http, owner.token, userId, "apps");
+        equal(await results(), { coffee: 1, tea: 0, total: 1 }, "reopening Apps retains the deployment and data");
+      } finally {
+        expectStatus(await http.delete(app, { token }), 200, "delete starter");
       }
-      equal(mounted.status, 200, "longest mount on an exact host");
-      ok(mounted.body.includes(`src="${mount}/_assets/${first}/netwasm.browser.mjs"`)
-        && mounted.body.includes(`action="${mount}/_events?`) && mounted.body.includes(`href="${mount}/api/results"`), "mounted assets, stream and links");
-      equal((await scoped(`${mount}/_assets/${first}/scripts/brew.js`)).body, script, "mounted browser asset");
-      ok((await scoped(mount + "/_auth/login")).body.includes(`${mount}/_auth/register?`), "mounted account links");
-      equal((await scoped("/")).status, 404, "exact host never falls through to wildcard");
-      equal((await scoped(mount + "-other")).headers["x-app-version"], undefined, "prefix must end at a segment boundary");
-      equal((await scoped("/", new URL("http://club.example"))).status, 200, "apex domain");
-      equal((await scoped("/", new URL("http://other.club.example"))).headers["x-app-version"], first, "single tenant label");
-      equal((await scoped("/", new URL("http://a.b.club.example"))).status, 404, "wildcard excludes multiple labels");
-      const home = await send("GET", "/");
-      equal(home.status, 200, "starter home");
-      equal(home.headers["x-app-version"], first, "starter home release");
-      const page = home.body;
-      ok(page.includes(`/_assets/${first}/netwasm.browser.mjs`), "home loads its own release entry");
-      ok(/script-src [^;]*blob:/.test(str(home.headers["content-security-policy"], "home policy")), "browser entry can load its adapter");
-      for (const route of ["/_auth/login", "/_pay", "/api/results", `/_assets/${first}/netwasm.browser.mjs`]) {
-        const other = await send("GET", route);
-        const policy = str(other.headers["content-security-policy"], route);
-        ok(!policy.includes("blob:"), `${route} keeps the default policy`);
-      }
-      const action = str(/action="(\/_actions\/coffee\?[^"]+)"/.exec(page)?.[1], "coffee form action").replaceAll("&amp;", "&");
-      ok(action.includes(`version=${first}`), "form action pins the rendered release");
-      const mountedAction = str(/action="([^"]+\/_actions\/coffee\?[^"]+)"/.exec(mounted.body)?.[1], "mounted action").replaceAll("&amp;", "&");
-      equal(mountedAction, mount + action, "mounted form stays on the selected app");
-      const vote = await send("POST", mountedAction, undefined, tenant);
-      equal(vote.status, 200, "mounted submission");
-      const voted = vote.body;
-      ok(voted.includes("1 vote in total"), "starter shows the recorded vote");
-      await asset(first);
-      equal((await send("GET", `/_assets/${first}/scripts/missing.js`)).status, 404, "unknown asset");
-
-      const updated = expectJson(await deploy(withMarker(component, "second")), 200, "deploy second release");
-      version = str(updated["version"], "second version");
-      ok(version !== first, "second release has a new version");
-      equal(arr(updated["releases"], "releases").map((item, i) => str(obj(item, `release ${i}`)["version"], `release ${i}.version`)), [version, first], "release history");
-      const staleApi = await send("GET", "/api/results", "application/json", origin, first);
-      equal(staleApi.status, 409, "old island cannot read a new release");
-      equal(staleApi.headers["x-app-conflict"], "release", "island can distinguish release changes from data conflicts");
-      equal((await send("GET", "/api/results", "application/json", origin, version)).status, 200, "current island can read");
-      const stale = await send("POST", action, "text/html");
-      ok(!str(stale.headers["content-security-policy"], "error policy").includes("blob:"), "stale errors keep the default policy");
-      equal(stale.status, 409, `stale submission ${stale.body.slice(0, 200)}`);
-      ok(stale.body.includes("nothing was saved"), "stale submission explains that nothing was saved");
-      equal(await results(), { coffee: 1, tea: 0, total: 1 }, "stale submission changes nothing");
-      await asset(first);
-      await asset(version);
-
-      const restored = expectJson(await http.post(`${app}/rollback`, { version: first, expectedVersion: version }, { token }), 200, "roll back");
-      equal(restored["version"], first, "rollback activates the first release");
-      version = first;
-      equal(await results(), { coffee: 1, tea: 0, total: 1 }, "rollback keeps poll results");
-      const member = new URLSearchParams({ email: `member-${version.slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
-      const signIn = async (mode: "register" | "login", form = member): Promise<string> => {
-        const response = await new Promise<IncomingMessage>((resolve, reject) => {
-          request(`${http.baseUrl}/_auth/${mode}`, {
-            method: "POST",
-            headers: { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(form.length) },
-            signal: AbortSignal.timeout(15_000),
-          }, resolve).on("error", reject).end(form);
-        });
-        const body = await text(response);
-        ok(response.statusCode === 302 || response.statusCode === 303, `app ${mode}: ${response.statusCode} ${body.slice(0, 200)}`);
-        ok(response.headers["set-cookie"] !== undefined, `app ${mode} sets a session cookie`);
-        return response.headers["set-cookie"].map((value) => value.split(";")[0]).join("; ");
-      };
-      const people = async () => arr(expectJson(await http.get(`/projects/${a.id}/tenants?type=person`, { token }), 200, "person tenants")["items"], "people.items")
-        .map((item, i) => str(obj(item, `person ${i}`)["id"], `person ${i}.id`));
-      await signIn("register");
-      const issues = async () => arr(expectJson(await http.get(`${settings}/issues`, { token }), 200, "provisioning issues")["items"], "issues");
-      const blockedDeadline = Date.now() + 5_000;
-      let blocked = await issues();
-      while (blocked.every((item) => obj(item, "issue")["state"] !== "blocked") && Date.now() < blockedDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        blocked = await issues();
-      }
-      const issue = obj(blocked[0], "blocked signup");
-      equal(issue["state"], "blocked", "missing required attributes block provisioning without failing signup");
-      await configure([]);
-      expectJson(await http.post(`${settings}/issues/${str(issue["id"], "issue id")}/retry`, {}, { token }), 200, "retry after correcting the settings");
-      const deadline = Date.now() + 5_000;
-      let person = await people();
-      while (person.length === 0 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        person = await people();
-      }
-      equal(person.length, 1, "registration creates one person tenant");
-      const personal = async () => (await directoryOf(http, a.id, str(person[0], "person id"), token)).map((db) => {
-        const tenant = obj(db["tenant"], "personal.tenant");
-        return { id: db["id"], name: tenant["name"], environment: tenant["environment"], service: tenant["service"], state: tenant["state"] };
-      });
-      const created = await personal();
-      equal(created.map(({ id: _, ...spec }) => spec), [{ name: "main", environment: "production", service: "app", state: "pending" }], "one personal database awaiting its first write");
-      const firstUser = await signIn("login");
-      equal(await people(), person, "login keeps one person tenant");
-      equal(await personal(), created, "login keeps the same personal database");
-      const bound = expectJson(await http.post(`${app}/deploy`, { component: withMarker(component, "personal").toString("base64"), database: "@personal" }, { token }), 200, "deploy a personal release");
-      version = str(bound["version"], "personal version");
-      equal(obj(arr(bound["releases"], "personal releases")[0], "personal release")["database"], { name: "@personal", id: "@personal", readOnly: false }, "release binds each user to their personal database");
-      equal(await results(), { coffee: 1, tea: 0, total: 1 }, "personal release keeps shared poll results");
-      const mine = (cookie: string, method: "POST" | "GET" = "GET") => send(method, "/api/mine", undefined, origin, version, cookie);
-      equal((await mine("")).status, 401, "a personal read requires sign-in");
-      equal((await mine(firstUser, "POST")).body, "saved", "write in the first user's database");
-      equal((await personal())[0]?.state, "ready", "first write activates the personal schema");
-      const secondUser = await signIn("register", member.replace("member-", "other-"));
-      const provisionBy = Date.now() + 5000;
-      let other = await mine(secondUser);
-      while (other.status === 503 && Date.now() < provisionBy) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        other = await mine(secondUser);
-      }
-      equal(other.body, "empty", "the second user cannot see the first user's note");
-      equal((await mine(secondUser, "POST")).body, "saved", "the same document id is available to another user");
-      equal((await mine(firstUser)).body, "found", "the first user still sees their note");
-      const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
-      equal(rejected["code"], "invalid_app", "rejected release");
-      equal(await results(), { coffee: 1, tea: 0, total: 1 }, "retained poll results");
-      await asset(first);
-      const invoked = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "" }, { token }), 200, "admin invoke");
-      equal([invoked["status"], invoked["version"]], [404, version], "invoke returns the app status and release");
-      const staleInvoke = expectJson(await http.post(`${app}/invoke`, { path: "/api/missing", body: "", expectedVersion: "0".repeat(64) }, { token }), 409, "stale invoke");
-      equal(staleInvoke["code"], "app_conflict", "stale release");
-      const reader = expectJson(await http.post(`/projects/${a.id}/keys`, { name: "app-logs-reader", scopes: ["read"] }, { token }), 201, "create read key");
-      const readKey = str(reader["secret"], "read key secret");
-      expectStatus(await http.get(domains, { token: readKey }), 403, "project keys cannot manage app domains");
-      equal(expectJson(await http.post(`${app}/invoke`, { path: "/api/results", body: "" }, { token: readKey }), 403, "read key invoke")["code"], "insufficient_scope", "invoke needs admin");
-      equal(expectJson(await http.get(`${app}/logs`, { token: readKey }), 403, "read key logs")["code"], "insufficient_scope", "logs need admin");
-      expectStatus(await http.delete(`/projects/${a.id}/keys/${str(obj(reader["key"], "read key")["id"], "read key id")}`, { token }), 200, "delete read key");
-      equal(expectJson(await http.get(`${app}/logs?limit=0`, { token }), 400, "logs limit")["code"], "invalid_app", "logs limit range");
-      const logs = expectJson(await http.get(`${app}/logs?limit=3`, { token }), 200, "app logs");
-      const entries = arr(logs["items"], "logs.items").map((item, i) => obj(item, `log ${i}`));
-      equal(entries.length, 3, "logs honor the limit");
-      ok(entries.every((entry) => typeof entry["at"] === "string" && typeof entry["durationMs"] === "number"), "log timing");
-      equal(entries.map(({ at: _, durationMs: __, ...entry }) => entry), [
-        { method: "POST", trigger: "invoke", status: 409, version, error: "app_conflict" },
-        { method: "POST", trigger: "invoke", status: 404, version, error: null },
-        { method: "GET", trigger: "web", status: 200, version, error: null },
-      ], "logs keep only run metadata, newest first, including failures");
+      expectStatus(await http.get(`${app}/logs`, { token }), 404, "logs end with the app");
     } finally {
-      expectStatus(await http.delete(app, { token }), 200, "delete starter");
+      await restorePlatformFeature(http, owner.token, userId, "apps").catch(() => undefined);
     }
-    expectStatus(await http.get(`${app}/logs`, { token }), 404, "logs end with the app");
+    expectFeatureDisabled(await deploy(component), "deploy starter after the default is restored");
   });
 }

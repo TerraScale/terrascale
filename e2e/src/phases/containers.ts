@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { arr, equal, field, num, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
+import { allowPlatformFeature, expectFeatureDisabled, restorePlatformFeature } from "../platform-gates.ts";
 import type { Step } from "../runner.ts";
 import { containerAllowlistFile, containerLedgerFile, containerRegistryHost, serverIdentity } from "../server.ts";
 
@@ -25,7 +26,24 @@ function observe(dataDir: string, projectId: string, version: number, image: str
 }
 
 export async function containersPhase(ctx: Context, step: Step): Promise<void> {
-  await step("owner-only container releases stay requested until the operator reports them active, replay idempotently, reject stale versions, roll back to an observed release and stay within approved digests", async () => {
+  const { userId } = await ctx.ensureSession();
+  const owner = await ctx.ensurePlatformOwner();
+  try {
+    await containerSteps(ctx, step, owner.token, userId);
+  } finally {
+    await restorePlatformFeature(ctx.http, owner.token, userId, "containers").catch(() => undefined);
+    await restorePlatformFeature(ctx.http, owner.token, userId, "registry").catch(() => undefined);
+  }
+  await step("restored defaults disable containers and the registry for the ordinary owner again", async () => {
+    const { token } = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    expectFeatureDisabled(await ctx.http.get(`/projects/${a.id}/containers`, { token }), "GET containers after restore");
+    expectFeatureDisabled(await ctx.http.get(`/projects/${a.id}/containers/api/registry`, { token }), "GET registry after restore");
+  });
+}
+
+async function containerSteps(ctx: Context, step: Step, ownerToken: string, userId: string): Promise<void> {
+  await step("containers stay disabled for an ordinary owner until the platform owner allows that account, then owner-only container releases stay requested until the operator reports them active, replay idempotently, reject stale versions, roll back to an observed release and stay within approved digests", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
     const { a, b } = await ctx.ensureProjects();
@@ -34,8 +52,10 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
     const deploy = (body: unknown, idempotencyKey?: string) =>
       http.post(`${base}/api/deploy`, body, { token, headers: idempotencyKey === undefined ? {} : { "idempotency-key": idempotencyKey } });
 
-    expectStatus(await http.get(`${base}/api`, { token }), 404, "GET unlisted container service");
     await writeFile(containerAllowlistFile(ctx.dataDir), JSON.stringify({ services: [{ projectId: a.id, service: "api", repository, region: serverIdentity.region }] }));
+    expectFeatureDisabled(await http.get(base, { token }), "GET containers before the platform owner allows them");
+    await allowPlatformFeature(http, ownerToken, userId, "containers");
+    expectStatus(await http.get(`${base}/worker`, { token }), 404, "GET unlisted container service");
 
     const denied = expectJson(await http.get(base, { token: key.secret }), 403, "GET containers with an API key");
     equal(denied["code"], "owner_session_required", "API keys are rejected");
@@ -106,7 +126,7 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
     equal(field(expectJson(await deploy({ image: `${repository}@${digestC}`, expectedVersion: 3 }, "e2e-digest-0003"), 202, "deploy an approved digest"), "version", "approved"), 4, "approved digest is requested");
   });
 
-  await step("owners push and pull OCI images through the project-scoped registry with deduplicated storage, digest checks and owner-only access", async () => {
+  await step("the registry needs its own allowance on top of containers, then owners push and pull OCI images through the project-scoped registry with deduplicated storage, digest checks and owner-only access", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
@@ -115,6 +135,18 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
     const registryRepository = `${containerRegistryHost}/ts/${lowerProjectId}/api`;
     const v2 = `/v2/ts/${lowerProjectId}/api`;
     await writeFile(containerAllowlistFile(ctx.dataDir), JSON.stringify({ services: [{ projectId: a.id, service: "api", repository: registryRepository, region: serverIdentity.region }] }));
+
+    const summary = `/projects/${a.id}/containers/api/registry`;
+    expectFeatureDisabled(await http.get(summary, { token }), "GET registry with only containers allowed");
+    const hidden = expectJson(await http.get(`/projects/${a.id}/containers/api`, { token }), 200, "service without registry access");
+    ok(hidden["registry"] == null, "service hides registry metadata");
+    expectStatus(await http.get("/v2/", { token }), 403, "registry discovery also requires access");
+    expectStatus(await http.send("POST", `${v2}/blobs/uploads/`, { token }), 403, "push with only containers allowed");
+    await allowPlatformFeature(http, ownerToken, userId, "registry");
+    await restorePlatformFeature(http, ownerToken, userId, "containers");
+    expectFeatureDisabled(await http.get(summary, { token }), "GET registry with only the registry allowed");
+    expectStatus(await http.send("POST", `${v2}/blobs/uploads/`, { token }), 403, "push with only the registry allowed");
+    await allowPlatformFeature(http, ownerToken, userId, "containers");
 
     const sha = (bytes: Uint8Array): string => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
     const append = (location: string, query: string): string => `${location}${location.includes("?") ? "&" : "?"}${query}`;

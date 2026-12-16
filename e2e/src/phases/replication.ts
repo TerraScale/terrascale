@@ -11,6 +11,7 @@ import { insertThroughConsole } from "../dashboard-replication.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { follow, Mirror } from "../live-wire.ts";
 import { linkToken, waitForMail } from "../mail.ts";
+import { sharedCrossRegionRelease } from "../replication-containers.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
@@ -144,6 +145,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   };
   const accountEmail = `repl-${randomBytes(4).toString("hex")}@example.com`;
   let token = "";
+  let accountId = "";
+  let platformOwnerToken = "";
   let bookmark = "";
   let dbBase = "";
   const remember = (res: HttpResponse): HttpResponse => {
@@ -169,7 +172,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const databases = `/projects/${personal["id"]}/databases`;
     equal(expectJson(await h1.post(databases, { name: "local" }, { token }), 201, "Free default placement")["regions"], ["gru"], "Free defaults to one region");
     expectStatus(await h1.post(databases, { name: "multi", regions: ["gru", "fra"] }, { token }), 402, "Free multi-region limit");
-    await upgradeToPro(h1, str(obj(expectJson(reg, 201, "registered")["user"], "user")["id"], "owner"));
+    accountId = str(obj(expectJson(reg, 201, "registered")["user"], "user")["id"], "owner");
+    await upgradeToPro(h1, accountId);
     const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
     dbBase = `/projects/${projectId}/databases/main`;
     expectJson(remember(await h1.post(`/projects/${projectId}/databases`, { name: "main" }, { token })), 201, "POST main");
@@ -182,12 +186,6 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await write(h2, { id: "o_fra", from: "fra" });
     const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
-    const repository = "registry.example.com/e2e/api";
-    fs.writeFileSync(containerAllowlistFile(n1.spec.dataDir), JSON.stringify({ services: [{ projectId, service: "api", repository, region: "gru" }] }));
-    const release = (client: HttpClient) => client.post(`/projects/${projectId}/containers/api/deploy`,
-      { image: `${repository}@sha256:${"a".repeat(64)}`, expectedVersion: 0 }, { token, headers: { "idempotency-key": "cross-region-release" } });
-    expectStatus(await release(h2), 202, "fra-1 forwards the owner request to gru-1");
-    equal(expectJson(await release(h1), 200, "retry at the authority")["replayed"], true, "both regions share one release");
   });
 
   await step("only authenticated peers can manage platform OAuth clients and see each new secret once", async () => {
@@ -207,6 +205,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const code = str(/Sign-in code:\s*([0-9]{6})/.exec(mail.text)?.[1], "owner sign-in code");
     const signedIn = expectJson(await h1.post("/auth/login/code/verify", { email, code }), 200, "owner code login");
     const ownerToken = str(signedIn["token"], "platform owner token");
+    platformOwnerToken = ownerToken;
     expectStatus(await internal.post(clients, request, { token: ownerToken }), 401, "owner session cannot replace peer secret");
     const creation = await internal.post(clients, request, { headers });
     equal(creation.headers.get("cache-control"), "no-store", "creation cache control");
@@ -242,6 +241,11 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       ["oauth_client.secret_rotated", "system", "orchestrator"],
       ["oauth_client.created", "system", "deploy-01"],
     ], "bounded operator attribution");
+  });
+
+  await step("containers open only after the platform owner allows the account, and both regions share one release", async () => {
+    const projectId = dbBase.slice("/projects/".length, dbBase.lastIndexOf("/databases/"));
+    await sharedCrossRegionRelease({ gru: h1, fra: h2, gruDataDir: n1.spec.dataDir, projectId, token, userId: accountId, platformOwnerToken });
   });
 
   await step("analytics answers the same numbers on gru-1 and fra-1 with every node covered", async () => {

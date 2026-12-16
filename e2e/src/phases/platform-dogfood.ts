@@ -40,6 +40,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     token = str(signedIn["token"], "platform owner token");
     const owner = obj(signedIn["user"], "platform owner user");
     ownerUserId = str(owner["id"], "platform owner id");
+    ctx.platformOwner = { token, userId: ownerUserId };
     equal(owner["emailVerified"], true, "verified platform owner");
     const listed = items(expectJson(await http.get("/projects", { token }), 200, "GET /projects verified"), "projects");
     const platform = obj(listed.find((p) => p["id"] === projectId), "platform project entry");
@@ -181,6 +182,32 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     ok((await tab("keys")).includes("API keys are disabled") && !(await tab("team")).includes("Invite member"), "platform access cannot be delegated");
     ok((await tab("explorer", "&db=system&col=users")).includes(PLATFORM_OWNER_EMAIL), "owner can browse system users");
     ok((await tab("auth", "&section=login-page")).includes('name="console" value="1"'), "project Auth edits the console login page");
+    const admin = await http.get("/app/admin", { headers: { cookie: headers.cookie } });
+    expectStatus(admin, 200, "owner opens /app/admin");
+    ok(admin.text.includes('data-tab="admin"') && admin.text.includes('id="admin-gate-list"'), "the platform owner sees the admin page");
+    for (const key of ["apps", "containers", "registry", "signups", "checkout", "create-projects", "create-databases", "create-webhooks"]) {
+      ok(admin.text.includes(`data-gate="${key}"`), `built-in gate ${key}`);
+    }
+    expectStatus(await http.get("/v2/", { token }), 200, "platform owner always has registry access");
+    const customer = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    const action = "/app/_/admin/gates/change?gate=apps";
+    const change = (operation: string, extra = {}) => http.form(action, { operation, key: "apps", ...extra }, { headers: { ...headers, origin: http.baseUrl } });
+    const apps = () => http.get(`/projects/${a.id}/apps`, { token: customer.token });
+    expectStatus(await apps(), 403, "ordinary owner cannot use Apps");
+    expectStatus(await change("override", { tenantId: customer.userId, enabled: "true" }), 200, "add owner override through Admin");
+    expectStatus(await apps(), 200, "Admin grants this user Apps");
+    const lookup = await http.get(`/app/admin?gate=apps&owner=${customer.userId}`, { headers: { cookie: headers.cookie } });
+    expectStatus(lookup, 200, "open Apps detail");
+    ok(lookup.text.includes(customer.userId) && lookup.text.includes("admin-lookup-table"), "owner can inspect an override");
+    expectStatus(await change("inherit", { tenantId: customer.userId }), 200, "remove one override");
+    expectStatus(await apps(), 403, "customer inherits the disabled default again");
+    expectStatus(await change("default", { enabled: "true" }), 200, "enable Apps by default");
+    expectStatus(await apps(), 200, "customer inherits the new default");
+    expectStatus(await change("override", { tenantId: customer.userId, enabled: "false" }), 200, "override an enabled default");
+    expectStatus(await apps(), 403, "the negative override wins");
+    expectStatus(await change("reset"), 200, "reset Apps through Admin");
+    expectStatus(await apps(), 403, "reset removes the override and restores the restricted default");
   });
 
   await step("outsiders and delegation are denied and platform resources are protected", async () => {
@@ -195,6 +222,13 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const home = await http.get("/app", { headers });
     ok(home.text.includes('data-tab="setup"') && home.text.includes("Choose a plan") && !home.text.includes(projectId), "a new customer still sees onboarding");
     expectStatus(await http.get(`/app/projects?projectId=${projectId}`, { headers }), 404, "outsider direct link");
+    const admin = await http.get("/app/admin", { headers: { cookie: outsiderCookie }, redirect: "manual" });
+    ok(admin.status !== 200 && !admin.text.includes('data-tab="admin"'), `outsiders cannot open /app/admin: got ${admin.status}`);
+    for (const name of ["apps", "containers", "admin"]) {
+      ok(!home.text.includes(`/app/${name}`), `outsider navigation hides ${name}`);
+      expectStatus(await http.get(`/app/_/tabs/${name}`, { headers }), 404, `outsider cannot fetch the ${name} tab`);
+    }
+    expectStatus(await http.form("/app/_/admin/gates/change", { operation: "default", key: "apps", enabled: "true" }, { headers: { ...headers, origin: http.baseUrl } }), 404, "outsider cannot change platform gates");
     expectStatus(await http.get("/app/_/tabs/databases", { headers: { ...headers, cookie: outsiderCookie + "; ts_project=" + projectId } }), 404, "outsider remembered platform project");
     for (const path of ["tabs/auth", "tabs/databases", "tabs/explorer", "stream/databases", "explorer/export"]) {
       const response = await http.get(`/app/_/${path}?projectId=${projectId}&db=system&col=mail_outbox`, { headers });

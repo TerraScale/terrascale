@@ -58,6 +58,11 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             requested,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
+        if (!user.Products.Allows(tab.Key) || tab.Key == DashboardTabs.AdminKey && !state.PlatformOwner)
+        {
+            return Results.NotFound();
+        }
+
         if (requested.Length > 0 && state.ActiveProject is null)
         {
             var error = state.ProjectsError ?? new DashboardError(

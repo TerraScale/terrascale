@@ -35,9 +35,7 @@
     {
         <EmptyState Icon="Server"
                     Title="Container releases are turned off"
-                    Message="This TerraScale deployment has not enabled container releases, so no services can be approved here. WebAssembly apps remain available under Apps.">
-            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.AppsUrl">@UiIcons.Svg("Globe", 15) Open Apps</a>
-        </EmptyState>
+                    Message="An operator must enable container releases on this deployment before services can be approved." />
     }
     else if (Model.Error is { } error)
     {

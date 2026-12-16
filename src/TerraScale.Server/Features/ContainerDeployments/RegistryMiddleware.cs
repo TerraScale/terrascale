@@ -1,11 +1,12 @@
 using System.Globalization;
 using System.Text;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.ContainerDeployments;
 
-internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth auth)
+internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth auth, PlatformProductAccess products)
 {
     internal static readonly object Route = new();
 
@@ -39,19 +40,28 @@ internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth a
 
         if (ping)
         {
-            if (await auth.ResolveCallerAsync(context, context.RequestAborted) is not AuthenticatedUser)
+            if (await auth.ResolveCallerAsync(context, context.RequestAborted) is not AuthenticatedUser user)
             {
                 await Challenge(context);
                 return;
             }
 
-            await Results.Json(new { }, ServerJson.Options).ExecuteAsync(context);
+            var failure = await DenialAsync(products, user.UserId, context.RequestAborted);
+            await (failure ?? Results.Json(new { }, ServerJson.Options)).ExecuteAsync(context);
             return;
         }
 
         context.Items[Route] = parts;
         await next(context);
     }
+
+    internal static async ValueTask<IResult?> DenialAsync(PlatformProductAccess products, string userId, CancellationToken cancellationToken) =>
+        await products.CheckAsync(userId, PlatformFeatures.Registry, cancellationToken) switch
+        {
+            PlatformFeatureEnabled => null,
+            PlatformFeatureDisabled => new RegistryFailure(403, "DENIED", "This feature is currently disabled.").Result(),
+            SystemStorageError => new RegistryFailure(503, "UNAVAILABLE", "Feature availability could not be checked.").Result(),
+        };
 
     private static bool Normalize(HttpContext context)
     {
@@ -90,7 +100,7 @@ internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth a
     }
 }
 
-internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth, SystemStore store, TimeProvider time)
+internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth, SystemStore store, TimeProvider time, PlatformProductAccess products)
 {
     public async Task InvokeAsync(HttpContext context)
     {
@@ -104,7 +114,8 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
         var result = await OwnerSessionAccess.AuthorizeAsync(auth, store, context, project, context.RequestAborted) switch
         {
             AccessDenied denied => new RegistryFailure(denied.StatusCode, "DENIED", denied.Error.Message).Result(),
-            OwnerSessionGranted => await ServeAsync(context, project, parts),
+            OwnerSessionGranted granted => await RegistryAuthentication.DenialAsync(products, granted.User.UserId, context.RequestAborted)
+                ?? await ServeAsync(context, project, parts),
         };
         await result.ExecuteAsync(context);
     }

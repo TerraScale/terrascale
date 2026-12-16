@@ -6,7 +6,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Hosting;
 
-public delegate bool AppRouteCurrent(AppKey key, AppRequest request);
+public delegate ValueTask<bool> AppRouteCurrent(AppKey key, AppRequest request, CancellationToken cancellationToken);
 public delegate ValueTask<AuthBranding> ResolveAuthBranding(string projectId, CancellationToken ct);
 
 public sealed partial class AppWeb(
@@ -296,7 +296,7 @@ public sealed partial class AppWeb(
 
     private async ValueTask StreamAsync(DatastarWriter writer, AppWatch watch, AppWatchFrame first, CancellationToken ct)
     {
-        if (!watch.Current(routeCurrent))
+        if (!await watch.CurrentAsync(routeCurrent, ct))
         {
             return;
         }
@@ -313,7 +313,7 @@ public sealed partial class AppWeb(
             var completed = await Task.WhenAny(heartbeat, next);
             if (completed == heartbeat)
             {
-                if (!await heartbeat || !watch.Current(routeCurrent))
+                if (!await heartbeat || !await watch.CurrentAsync(routeCurrent, ct))
                 {
                     return;
                 }
@@ -325,8 +325,12 @@ public sealed partial class AppWeb(
             {
                 return;
             }
+            if (!await watch.CurrentAsync(routeCurrent, ct))
+            {
+                return;
+            }
             var frame = await watch.RefreshAsync(this, ct);
-            if (!watch.Current(routeCurrent))
+            if (!await watch.CurrentAsync(routeCurrent, ct))
             {
                 return;
             }
@@ -362,7 +366,7 @@ public sealed partial class AppWeb(
 
         public AppSubscription Subscription => subscription;
 
-        public bool Current(AppRouteCurrent? check) => check is null || check(key, request);
+        public ValueTask<bool> CurrentAsync(AppRouteCurrent? check, CancellationToken ct) => check is null ? ValueTask.FromResult(true) : check(key, request, ct);
 
         public async ValueTask<AppWatchFrame> RefreshAsync(AppWeb web, CancellationToken ct)
         {

@@ -90,12 +90,12 @@ public sealed partial class ContainerReleases
         return new ContainerServiceList(services);
     }
 
-    internal async ValueTask<ContainerDetailOutcome> GetAsync(string projectId, string service, CancellationToken cancellationToken) =>
+    internal async ValueTask<ContainerDetailOutcome> GetAsync(string projectId, string service, bool includeRegistry, CancellationToken cancellationToken) =>
         Resolve(projectId, service) switch
         {
             AllowedContainer entry => await ledger.ReadAsync(projectId, entry.Service, cancellationToken) switch
             {
-                LedgerSnapshot snapshot => Detail(entry, snapshot) with { Registry = Registry?.Open(entry)?.Summary(time.GetUtcNow()) },
+                LedgerSnapshot snapshot => Detail(entry, snapshot) with { Registry = includeRegistry ? Registry?.Open(entry)?.Summary(time.GetUtcNow()) : null },
                 ContainerError error => error,
             },
             ContainerError error => error,

@@ -47,6 +47,7 @@ public static class DashboardTabs
     public const string ObserveSection = "Observe";
     public const string AccountSection = "Account";
     public const string MetricsKey = "metrics";
+    public const string AdminKey = "admin";
     public const string ConsoleSignInKey = "signin";
     public const string DatabasesKey = "databases";
     public const string SetupKey = "setup";
@@ -76,6 +77,7 @@ public static class DashboardTabs
         new("billing", "Billing & Usage", AccountSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
         new("account", "Account", AccountSection, "UserRound", "Profile, security, sessions and account deletion.", false, Live: false, InNav: false),
         new(SetupKey, "Get started", WorkspaceSection, "Sparkles", "Choose a plan, then create your first project and database.", false, Live: false, InNav: false),
+        new(AdminKey, "Admin", AccountSection, "Sliders", "Manage platform feature gates and account overrides.", false, Live: false),
         new(ConsoleSignInKey, "Console sign-in", AccountSection, "LockKeyhole", "Sign-in methods and branding for the TerraScale console sign-in page.", false, Live: false, InNav: false),
     ];
 

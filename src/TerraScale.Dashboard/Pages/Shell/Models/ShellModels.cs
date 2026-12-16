@@ -22,6 +22,7 @@ public sealed record ShellState(
         var data = JsonSerializer.SerializeToUtf8Bytes(new
         {
             user.Info,
+            user.Products,
             Projects,
             ProjectId = ActiveProject?.Id,
             Summary,
