@@ -34,7 +34,7 @@ public sealed partial class ServerDashboardLiveSource(
     private Action<RealtimeChangePayload>[] _systemListeners = [];
     private SystemFeed? _systemFeed;
 
-    public DashboardLiveSubscribeOutcome Subscribe(string? projectId, string userId, bool documents, Action<DashboardLiveEvent> onEvent)
+    public DashboardLiveSubscribeOutcome Subscribe(string? projectId, string userId, bool includeProjectDocuments, Action<DashboardLiveEvent> onEvent)
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(onEvent);
@@ -61,7 +61,7 @@ public sealed partial class ServerDashboardLiveSource(
             SystemListener listener => Keep(subscription, listener),
             RealtimeCapacityExceeded exceeded => Refuse(exceeded, "system"),
         };
-        if (refused is null && documents && audience.ProjectId is { } project)
+        if (refused is null && includeProjectDocuments && audience.ProjectId is { } project)
         {
             refused = hub.SubscribeProject(project, new RealtimeSubscriberIdentity(null, CallerKey(userId), Dashboard: true)) switch
             {
@@ -160,7 +160,7 @@ public sealed partial class ServerDashboardLiveSource(
     {
         try
         {
-            await foreach (var payload in feed.Realtime.Reader.ReadAllAsync(feed.Stopping))
+            await foreach (var payload in feed.Realtime.ReadChangesAsync(feed.Stopping))
             {
                 foreach (var listener in Volatile.Read(ref _systemListeners))
                 {
@@ -225,7 +225,7 @@ public sealed partial class ServerDashboardLiveSource(
     {
         try
         {
-            await foreach (var payload in realtime.Reader.ReadAllAsync(cancellationToken))
+            await foreach (var payload in realtime.ReadChangesAsync(cancellationToken))
             {
                 deliver(payload);
             }

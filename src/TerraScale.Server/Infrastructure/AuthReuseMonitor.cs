@@ -11,8 +11,8 @@ public sealed partial class AuthReuseMonitor : BackgroundService
     private readonly AuthLedger _ledger;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<AuthReuseMonitor> _logger;
-    private readonly Channel<string> _pending = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
-    private readonly Channel<bool> _issuerChanged = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+    private readonly Channel<string> _redemptionsToCheck = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly CoalescingSignal _issuerChanged = new(singleReader: true);
     private readonly IDisposable _subscription;
     private string _lastIssuerVerdict = string.Empty;
 
@@ -37,7 +37,7 @@ public sealed partial class AuthReuseMonitor : BackgroundService
         {
             var issuer = WatchIssuerAsync(stoppingToken);
             await ResolveBacklogAsync(stoppingToken);
-            await foreach (var tokenHash in _pending.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var tokenHash in _redemptionsToCheck.Reader.ReadAllAsync(stoppingToken))
             {
                 await ResolveAsync(tokenHash, stoppingToken);
             }
@@ -67,11 +67,11 @@ public sealed partial class AuthReuseMonitor : BackgroundService
 
             if (AuthLedger.RedemptionTokenHash(docId) is { } tokenHash)
             {
-                _pending.Writer.TryWrite(tokenHash);
+                _redemptionsToCheck.Writer.TryWrite(tokenHash);
             }
             else if (AuthLedger.IsIssuerDeclaration(docId))
             {
-                _issuerChanged.Writer.TryWrite(true);
+                _issuerChanged.Set();
             }
         }
     }
@@ -95,7 +95,7 @@ public sealed partial class AuthReuseMonitor : BackgroundService
             wait.CancelAfter(IssuerCheckInterval);
             try
             {
-                await _issuerChanged.Reader.ReadAsync(wait.Token);
+                await _issuerChanged.ConsumeAsync(wait.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {

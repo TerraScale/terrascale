@@ -20,12 +20,12 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
     private readonly Dictionary<string, UserShare> _users = new(StringComparer.Ordinal);
     private readonly string _instance = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
 
-    public DashboardLiveShareOutcome Acquire(string userId, string? projectId, bool documents, Action<DashboardLiveEvent> onEvent)
+    public DashboardLiveShareOutcome Acquire(string userId, string? projectId, bool includeProjectDocuments, Action<DashboardLiveEvent> onEvent)
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(onEvent);
         var project = projectId is { Length: > 0 } ? projectId : null;
-        var key = $"{project}\u001f{(documents ? 'd' : 'w')}";
+        var key = $"{project}\u001f{(includeProjectDocuments ? 'd' : 'w')}";
         List<SharedTopic> evicted = [];
         DashboardLiveShareOutcome outcome;
         lock (_gate)
@@ -38,7 +38,7 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
 
             outcome = user.Topics.TryGetValue(key, out var shared)
                 ? Lease(user, shared, onEvent)
-                : Open(user, key, project, documents) switch
+                : Open(user, key, project, includeProjectDocuments) switch
                 {
                     SharedTopic opened => Lease(user, Track(user, opened, evicted), onEvent),
                     DashboardLiveUnavailable unavailable => unavailable,
@@ -77,13 +77,17 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
         return topic;
     }
 
-    private TopicOutcome Open(UserShare user, string key, string? projectId, bool documents)
+    private TopicOutcome Open(UserShare user, string key, string? projectId, bool includeProjectDocuments)
     {
         var topic = new SharedTopic(user, key, timeProvider.GetTimestamp(), timeProvider);
         DashboardLiveSubscribeOutcome subscribed;
         try
         {
-            subscribed = source.Subscribe(projectId, user.UserId, documents, topic.Dispatch);
+            subscribed = source.Subscribe(
+                projectId,
+                user.UserId,
+                includeProjectDocuments: includeProjectDocuments,
+                onEvent: topic.Dispatch);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -106,11 +110,11 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
     public string RenderMark() =>
         string.Create(CultureInfo.InvariantCulture, $"{_instance}.{timeProvider.GetTimestamp()}");
 
-    public string? Prime(string userId, string? projectId, bool documents)
+    public string? Prime(string userId, string? projectId, bool includeProjectDocuments)
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         var project = projectId is { Length: > 0 } ? projectId : null;
-        var key = $"{project}\u001f{(documents ? 'd' : 'w')}";
+        var key = $"{project}\u001f{(includeProjectDocuments ? 'd' : 'w')}";
         List<SharedTopic> evicted = [];
         var primed = false;
         lock (_gate)
@@ -122,7 +126,7 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
             }
             else if (user.Streams < MaxStreamsPerUser)
             {
-                var opened = Open(user, key, project, documents);
+                var opened = Open(user, key, project, includeProjectDocuments);
                 if (opened is SharedTopic topic)
                 {
                     Track(user, topic, evicted);

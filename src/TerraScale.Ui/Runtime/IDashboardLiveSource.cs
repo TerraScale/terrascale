@@ -26,5 +26,5 @@ public readonly union DashboardLiveSubscribeOutcome(IDisposable, DashboardLiveRe
 
 public interface IDashboardLiveSource
 {
-    DashboardLiveSubscribeOutcome Subscribe(string? projectId, string userId, bool documents, Action<DashboardLiveEvent> onEvent);
+    DashboardLiveSubscribeOutcome Subscribe(string? projectId, string userId, bool includeProjectDocuments, Action<DashboardLiveEvent> onEvent);
 }

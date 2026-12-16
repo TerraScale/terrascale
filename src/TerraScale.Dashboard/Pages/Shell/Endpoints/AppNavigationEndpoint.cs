@@ -111,7 +111,7 @@ public sealed partial class AppNavigationEndpoint(
                 var mark = tab.Live
                     ? tab.Key == HealthRoutes.Key
                         ? live.RenderMark()
-                        : live.PrimeRenderMark(scope, tab.Key == ExplorerRoutes.Key && ExplorerRoutes.FollowsDocuments(ExplorerState.From(view)))
+                        : live.PrimeRenderMark(scope, includeProjectDocuments: tab.Key == ExplorerRoutes.Key && ExplorerRoutes.FollowsDocuments(ExplorerState.From(view)))
                     : null;
                 await frame.RenderAsync(writer, scope, view, ct);
                 await DashboardResponses.TabLoadedAsync(writer, ct);

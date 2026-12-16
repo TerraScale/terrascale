@@ -44,12 +44,12 @@ public sealed partial class CloudflarePurgeQueue(
     private readonly union PurgeOutcome(Purged, PurgeRejected, RetryPurge, RateLimited);
 
     private readonly Lock _gate = new();
-    private HashSet<string> _pending = new(StringComparer.Ordinal);
+    private HashSet<string> _pendingTags = new(StringComparer.Ordinal);
     private Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
     private long _rateLimitedUntilUtcTicks;
     private int _rateLimitStreak;
 
-    public void Enqueue(string tag)
+    public void EnqueueTag(string tag)
     {
         if (!config.CloudflarePurgeEnabled || string.IsNullOrEmpty(tag))
         {
@@ -58,14 +58,14 @@ public sealed partial class CloudflarePurgeQueue(
 
         lock (_gate)
         {
-            if (_pending.Count < MaxPendingTags)
+            if (_pendingTags.Count < MaxPendingTags)
             {
-                _pending.Add(tag);
+                _pendingTags.Add(tag);
             }
         }
     }
 
-    public void Enqueue(params ReadOnlySpan<string> tags)
+    private void RequeueTags(ReadOnlySpan<string> tags)
     {
         if (!config.CloudflarePurgeEnabled || tags.IsEmpty)
         {
@@ -81,12 +81,12 @@ public sealed partial class CloudflarePurgeQueue(
                     continue;
                 }
 
-                if (_pending.Count >= MaxPendingTags)
+                if (_pendingTags.Count >= MaxPendingTags)
                 {
                     break;
                 }
 
-                _pending.Add(tag);
+                _pendingTags.Add(tag);
             }
         }
     }
@@ -110,7 +110,7 @@ public sealed partial class CloudflarePurgeQueue(
         }
     }
 
-    public void EnqueueDocument(string projectId, string database, string collection, string? documentId = null)
+    public void EnqueueDocument(string projectId, string database, string collection, string? documentId)
     {
         if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
         {
@@ -203,7 +203,7 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        Enqueue(ReadCacheHeaders.DatabaseTag(projectId, database));
+        EnqueueTag(ReadCacheHeaders.DatabaseTag(projectId, database));
     }
 
     public async Task FlushAsync(CancellationToken cancellationToken)
@@ -231,15 +231,15 @@ public sealed partial class CloudflarePurgeQueue(
             Array.Copy(tags, offset, chunk, 0, count);
             try
             {
-                if (await SendChunkAsync(chunk, cancellationToken))
+                if (await SendChunkAsync(chunk, cancellationToken) == FlushAction.RequeueRemainingTags)
                 {
-                    Enqueue(tags.AsSpan(offset));
+                    RequeueTags(tags.AsSpan(offset));
                     return;
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                Enqueue(tags.AsSpan(offset));
+                RequeueTags(tags.AsSpan(offset));
                 throw;
             }
         }
@@ -291,15 +291,15 @@ public sealed partial class CloudflarePurgeQueue(
         Dictionary<CollectionPurgeKey, CollectionPurgeState>? drainedCollections = null;
         lock (_gate)
         {
-            if (_pending.Count == 0 && _collections.Count == 0)
+            if (_pendingTags.Count == 0 && _collections.Count == 0)
             {
                 return [];
             }
 
-            if (_pending.Count > 0)
+            if (_pendingTags.Count > 0)
             {
-                drainedTags = _pending;
-                _pending = new HashSet<string>(StringComparer.Ordinal);
+                drainedTags = _pendingTags;
+                _pendingTags = new HashSet<string>(StringComparer.Ordinal);
             }
 
             if (_collections.Count > 0)
@@ -339,43 +339,61 @@ public sealed partial class CloudflarePurgeQueue(
         return result;
     }
 
-    private async ValueTask<bool> SendChunkAsync(string[] tags, CancellationToken cancellationToken)
+    private enum FlushAction { NextChunk, RetryChunk, RequeueRemainingTags }
+
+    private async ValueTask<FlushAction> SendChunkAsync(string[] tags, CancellationToken cancellationToken)
     {
         var started = timeProvider.GetTimestamp();
         var remaining = RequestTimeout;
         for (var attempt = 0; remaining > TimeSpan.Zero; attempt++)
         {
             var outcome = await TrySendChunkAsync(tags, remaining, cancellationToken);
-            if (outcome is Purged)
+            var delay = attempt == 0 ? FlushInterval : TimeSpan.FromSeconds(1);
+            var action = outcome switch
             {
-                Volatile.Write(ref _rateLimitStreak, 0);
-                return false;
+                Purged => OnPurged(),
+                RateLimited limited => OnRateLimited(limited.RetryAfter),
+                PurgeRejected => FlushAction.NextChunk,
+                RetryPurge when attempt >= 2 => FlushAction.NextChunk,
+                RetryPurge retry => RetryAfter(retry.RetryAfter, ref delay),
+            };
+            if (action != FlushAction.RetryChunk)
+            {
+                return action;
             }
 
-            if (outcome is RateLimited limited)
-            {
-                ApplyRateLimitCooldown(limited.RetryAfter);
-                return true;
-            }
-
-            if (outcome is PurgeRejected || attempt >= 2)
-            {
-                return false;
-            }
-
-            var retry = outcome is RetryPurge transient ? transient : default;
-            var backoff = attempt == 0 ? FlushInterval : TimeSpan.FromSeconds(1);
-            var delay = retry.RetryAfter is { } hint && hint > backoff ? hint : backoff;
             if (delay > RequestTimeout - timeProvider.GetElapsedTime(started))
             {
-                return false;
+                return FlushAction.NextChunk;
             }
 
             await Task.Delay(delay, timeProvider, cancellationToken);
             remaining = RequestTimeout - timeProvider.GetElapsedTime(started);
         }
 
-        return false;
+        return FlushAction.NextChunk;
+
+        FlushAction OnPurged()
+        {
+            Volatile.Write(ref _rateLimitStreak, 0);
+            return FlushAction.NextChunk;
+        }
+
+        FlushAction OnRateLimited(TimeSpan? retryAfter)
+        {
+            ApplyRateLimitCooldown(retryAfter);
+            return FlushAction.RequeueRemainingTags;
+        }
+
+        static FlushAction RetryAfter(TimeSpan? hint, ref TimeSpan delay)
+        {
+            if (hint > delay)
+            {
+                delay = hint.Value;
+            }
+
+            return FlushAction.RetryChunk;
+        }
     }
 
     private void ApplyRateLimitCooldown(TimeSpan? retryAfter)

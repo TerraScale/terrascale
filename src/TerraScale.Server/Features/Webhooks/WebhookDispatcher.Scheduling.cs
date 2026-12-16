@@ -62,7 +62,7 @@ public sealed partial class WebhookDispatcher
             }
         }
 
-        _wakeup.Writer.TryWrite(true);
+        _wakeup.Set();
     }
 
     public void ScheduleCreated(IReadOnlyList<WebhookDeliveryRecord> records)
@@ -106,7 +106,7 @@ public sealed partial class WebhookDispatcher
             }
         }
 
-        _wakeup.Writer.TryWrite(true);
+        _wakeup.Set();
     }
 
     private void Schedule(string webhookId, string projectId, DateTimeOffset dueAt)
@@ -116,7 +116,7 @@ public sealed partial class WebhookDispatcher
             ScheduleLocked(webhookId, projectId, dueAt, _servedSequence, needsStoreScan: true);
         }
 
-        _wakeup.Writer.TryWrite(true);
+        _wakeup.Set();
     }
 
     private void ScheduleLocked(string webhookId, string projectId, DateTimeOffset dueAt, long served, bool needsStoreScan)
@@ -133,7 +133,7 @@ public sealed partial class WebhookDispatcher
             : new ScheduledHook(projectId, dueAt, version, served, needsStoreScan);
     }
 
-    private void Reconcile() => _reconcileWakeup.Writer.TryWrite(true);
+    private void Reconcile() => _reconcileWakeup.Set();
 
     private async Task PumpAsync(CancellationToken stoppingToken)
     {
@@ -456,7 +456,7 @@ public sealed partial class WebhookDispatcher
             }
         }
 
-        _wakeup.Writer.TryWrite(true);
+        _wakeup.Set();
     }
 
     private static DateTimeOffset Earliest(DateTimeOffset? first, DateTimeOffset second) =>
@@ -484,15 +484,13 @@ public sealed partial class WebhookDispatcher
                 LogReconcileLoopFailed(_logger, ex);
             }
 
-            wake ??= _reconcileWakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            wake ??= _reconcileWakeup.WaitForSignalAsync(stoppingToken).AsTask();
             using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             var completed = await Task.WhenAny(wake, Task.Delay(wait, _time, delayCancellation.Token));
             if (ReferenceEquals(completed, wake))
             {
                 wake = null;
-                while (_reconcileWakeup.Reader.TryRead(out _))
-                {
-                }
+                _reconcileWakeup.Drain();
             }
 
             await delayCancellation.CancelAsync();
@@ -551,7 +549,7 @@ public sealed partial class WebhookDispatcher
             }
         }
 
-        _wakeup.Writer.TryWrite(true);
+        _wakeup.Set();
     }
 
     private int FreeDeliverySlots()

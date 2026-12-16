@@ -618,7 +618,7 @@ public static class ServicesExtension
     {
         services.TryAddSingleton<BackupStore>();
         services.TryAddSingleton<TieredStorageStore>();
-        services.TryAddSingleton<PendingS3TaskStore>();
+        services.TryAddSingleton<PrefixPurgeStore>();
         services.TryAddSingleton<LiveDatabasePin>();
         services.AddServerInitializer<TieredStorageService>();
         services.AddHostedService<TieredEvictionWorker>();

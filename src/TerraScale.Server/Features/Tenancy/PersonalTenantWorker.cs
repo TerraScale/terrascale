@@ -37,7 +37,7 @@ public sealed partial class PersonalTenantWorker(
 
     private async Task ConsumeAsync(CancellationToken stoppingToken)
     {
-        await foreach (var signal in tenants.Work.ReadAllAsync(stoppingToken))
+        await foreach (var signal in tenants.ReadWorkAsync(stoppingToken))
         {
             await ProcessAsync(signal, stoppingToken);
         }

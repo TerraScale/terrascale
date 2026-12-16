@@ -7,29 +7,24 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
 
-public static class PendingS3TaskKind
-{
-    public const string PurgePrefix = "purge_prefix";
-}
-
-public sealed record PendingS3Task(
+public sealed record PendingPrefixPurge(
     string Id,
     string NodeId,
-    string Kind,
-    string Target,
+    string Prefix,
     string Reason,
     int Attempts,
     DateTimeOffset NextAttemptAt,
     string? LastError);
 
-public readonly record struct PendingTaskSaved(string Id);
+public readonly record struct PurgeChangeSaved(string Id);
 
-public readonly union PendingTaskWriteOutcome(PendingTaskSaved, TierStorageFailure);
+public readonly union PurgeWriteOutcome(PurgeChangeSaved, TierStorageFailure);
 
-public readonly union PendingTaskListOutcome(IReadOnlyList<PendingS3Task>, TierStorageFailure);
+public readonly union DuePurgesOutcome(IReadOnlyList<PendingPrefixPurge>, TierStorageFailure);
 
-public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeProvider)
+public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timeProvider)
 {
+    private const string PurgeKind = "purge_prefix";
     public const string Collection = "pending_s3_purges";
 
     public const int MaxBatch = 100;
@@ -58,23 +53,22 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
 
     public bool IsReady => Volatile.Read(ref _initialized) == 1;
 
-    public static string TaskId(string nodeId, string kind, string target) =>
-        $"q_{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{nodeId}\n{kind}\n{target}")))[..40]}";
+    private static string PurgeId(string nodeId, string prefix) =>
+        $"q_{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{nodeId}\n{PurgeKind}\n{prefix}")))[..40]}";
 
-    public ValueTask<PendingTaskWriteOutcome> EnqueueAsync(string kind, string target, string reason, CancellationToken cancellationToken) =>
+    public ValueTask<PurgeWriteOutcome> SchedulePrefixPurgeAsync(string prefix, string reason, CancellationToken cancellationToken) =>
         WriteAsync(
-            new PendingS3Task(
-                TaskId(engine.NodeId, kind, target),
+            new PendingPrefixPurge(
+                PurgeId(engine.NodeId, prefix),
                 engine.NodeId,
-                kind,
-                target,
+                prefix,
                 reason,
                 0,
                 timeProvider.GetUtcNow(),
                 null),
             cancellationToken);
 
-    public ValueTask<PendingTaskWriteOutcome> RescheduleAsync(PendingS3Task task, string error, CancellationToken cancellationToken)
+    public ValueTask<PurgeWriteOutcome> RescheduleAsync(PendingPrefixPurge task, string error, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(task);
         var attempts = task.Attempts + 1;
@@ -82,39 +76,39 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         return WriteAsync(task with { Attempts = attempts, NextAttemptAt = timeProvider.GetUtcNow() + delay, LastError = Truncate(error) }, cancellationToken);
     }
 
-    public async ValueTask<PendingTaskWriteOutcome> CompleteAsync(PendingS3Task task, CancellationToken cancellationToken)
+    public async ValueTask<PurgeWriteOutcome> CompleteAsync(PendingPrefixPurge task, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(task);
         var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, task.Id, cancellationToken);
         return deleted switch
         {
-            DocumentDeleted => new PendingTaskSaved(task.Id),
-            DocumentNotFound => new PendingTaskSaved(task.Id),
-            CollectionNotFound => new PendingTaskSaved(task.Id),
+            DocumentDeleted => new PurgeChangeSaved(task.Id),
+            DocumentNotFound => new PurgeChangeSaved(task.Id),
+            CollectionNotFound => new PurgeChangeSaved(task.Id),
             ForeignKeyFailure fk => new TierStorageFailure(fk.Detail),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };
     }
 
-    public async ValueTask<PendingTaskListOutcome> ListDueAsync(string kind, int limit, CancellationToken cancellationToken)
+    public async ValueTask<DuePurgesOutcome> ListDueBatchAsync(CancellationToken cancellationToken)
     {
         var filter = new FilterNode(
             FilterOperator.And,
             Children:
             [
                 new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(engine.NodeId)),
-                new FilterNode(FilterOperator.Eq, "kind", SystemDocuments.ToElement(kind)),
+                new FilterNode(FilterOperator.Eq, "kind", SystemDocuments.ToElement(PurgeKind)),
             ]);
         var page = await engine.QueryAsync(
             SystemStore.SystemDb,
             Collection,
-            new QueryRequest(Where: filter, Sort: [new SortSpec("next_attempt_at")], Limit: Math.Clamp(limit, 1, MaxBatch), IncludeTotal: false),
+            new QueryRequest(Where: filter, Sort: [new SortSpec("next_attempt_at")], Limit: MaxBatch, IncludeTotal: false),
             cancellationToken);
         var now = timeProvider.GetUtcNow();
         return page switch
         {
-            QueryResponse response => Due(response, now, limit),
-            CollectionNotFound => Array.Empty<PendingS3Task>(),
+            QueryResponse response => Due(response, now),
+            CollectionNotFound => Array.Empty<PendingPrefixPurge>(),
             EngineValidationFailure v => new TierStorageFailure(v.Message),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };
@@ -136,13 +130,13 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         };
     }
 
-    private async ValueTask<PendingTaskWriteOutcome> WriteAsync(PendingS3Task task, CancellationToken cancellationToken)
+    private async ValueTask<PurgeWriteOutcome> WriteAsync(PendingPrefixPurge task, CancellationToken cancellationToken)
     {
         var values = new Dictionary<string, object?>
         {
             ["node_id"] = task.NodeId,
-            ["kind"] = task.Kind,
-            ["target"] = task.Target,
+            ["kind"] = PurgeKind,
+            ["target"] = task.Prefix,
             ["reason"] = task.Reason,
             ["attempts"] = task.Attempts,
             ["next_attempt_at"] = SystemDocuments.Timestamp(task.NextAttemptAt),
@@ -155,7 +149,7 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         var written = await engine.UpsertDocumentAsync(SystemStore.SystemDb, Collection, task.Id, SystemDocuments.BuildJson(values), cancellationToken);
         return written switch
         {
-            StoredDocument => new PendingTaskSaved(task.Id),
+            StoredDocument => new PurgeChangeSaved(task.Id),
             CollectionNotFound nf => new TierStorageFailure($"Collection '{nf.Name}' is missing."),
             DocumentNotFound dnf => new TierStorageFailure($"Pending task '{dnf.Id}' vanished during write."),
             EngineValidationFailure v => new TierStorageFailure(v.Message),
@@ -165,26 +159,25 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         };
     }
 
-    private static List<PendingS3Task> Due(QueryResponse response, DateTimeOffset now, int limit)
+    private static List<PendingPrefixPurge> Due(QueryResponse response, DateTimeOffset now)
     {
-        var due = new List<PendingS3Task>();
+        var due = new List<PendingPrefixPurge>();
         foreach (var document in response.Items)
         {
-            var task = new PendingS3Task(
+            var task = new PendingPrefixPurge(
                 document.Id,
                 SystemDocuments.ReadRequiredString(document, "node_id"),
-                SystemDocuments.ReadRequiredString(document, "kind"),
                 SystemDocuments.ReadRequiredString(document, "target"),
                 SystemDocuments.ReadRequiredString(document, "reason"),
                 (int)SystemDocuments.ReadLong(document, "attempts"),
                 SystemDocuments.ReadTimestamp(document, "next_attempt_at") ?? now,
                 SystemDocuments.ReadString(document, "last_error"));
-            if (task.NextAttemptAt <= now && task.Target.Length > 0)
+            if (task.NextAttemptAt <= now && task.Prefix.Length > 0)
             {
                 due.Add(task);
             }
 
-            if (due.Count >= limit)
+            if (due.Count >= MaxBatch)
             {
                 break;
             }
@@ -200,7 +193,7 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         CollectionMode.Schema,
         [
             new FieldDefinition("node_id", FieldType.Text, Required: true),
-            new FieldDefinition("kind", FieldType.Text, Required: true, AllowedValues: [PendingS3TaskKind.PurgePrefix]),
+            new FieldDefinition("kind", FieldType.Text, Required: true, AllowedValues: [PurgeKind]),
             new FieldDefinition("target", FieldType.Text, Required: true),
             new FieldDefinition("reason", FieldType.Text),
             new FieldDefinition("attempts", FieldType.Whole),

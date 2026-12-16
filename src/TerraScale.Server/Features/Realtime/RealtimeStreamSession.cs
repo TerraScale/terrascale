@@ -133,10 +133,9 @@ public sealed class RealtimeStreamSession(
 
     private async ValueTask DrainLiveAsync(SseClient sse, long liveCursor, CancellationToken cancellationToken)
     {
-        var reader = subscription.Reader;
-        while (!subscription.IsClosed && await reader.WaitToReadAsync(cancellationToken))
+        while (!subscription.IsClosed && await subscription.WaitForChangesAsync(cancellationToken))
         {
-            while (reader.TryRead(out var payload) && !subscription.IsClosed)
+            while (subscription.TryReadChange(out var payload) && !subscription.IsClosed)
             {
                 if (payload.Seq <= liveCursor || (_caughtUp.Count > 0 && _caughtUp.Contains(payload.Seq)) || !scope.Filter.Matches(payload))
                 {
@@ -209,13 +208,12 @@ public sealed class RealtimeStreamSession(
         try
         {
             using var timer = new PeriodicTimer(hub.Config.ReauthorizeInterval, timeProvider);
-            var requests = subscription.ReauthorizeRequests;
             Task<bool>? tick = null;
             Task<bool>? requested = null;
             while (!subscription.IsDisposed)
             {
                 tick ??= timer.WaitForNextTickAsync(cancellationToken).AsTask();
-                requested ??= requests.WaitToReadAsync(cancellationToken).AsTask();
+                requested ??= subscription.WaitForReauthorizationRequestAsync(cancellationToken).AsTask();
                 var completed = await Task.WhenAny(tick, requested);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (ReferenceEquals(completed, tick))
@@ -225,9 +223,7 @@ public sealed class RealtimeStreamSession(
                 else
                 {
                     requested = null;
-                    while (requests.TryRead(out _))
-                    {
-                    }
+                    subscription.DrainReauthorizationRequests();
                 }
 
                 if (!await reauthorize(cancellationToken))

@@ -1,5 +1,5 @@
-using System.Threading.Channels;
 using TerraScale.Engine;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
@@ -52,11 +52,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly HttpClient _client;
     private readonly SemaphoreSlim _pingGate = new(MaxConcurrentPings, MaxConcurrentPings);
     private readonly CancellationTokenSource _deliveryCancellation = new();
-    private readonly Channel<bool> _wakeup = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-    });
+    private readonly CoalescingSignal _wakeup = new(singleReader: true);
     private readonly Lock _inFlightGate = new();
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _inFlightPerHook = new(StringComparer.Ordinal);
@@ -64,11 +60,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
     private readonly Dictionary<string, BreakerState> _breakers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _lastPing = new(StringComparer.Ordinal);
     private readonly HashSet<Task> _dispatches = [];
-    private readonly Channel<bool> _reconcileWakeup = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-    });
+    private readonly CoalescingSignal _reconcileWakeup = new(singleReader: true);
     private int _deliveryFlights;
     private DateTimeOffset _nextPruneAt = DateTimeOffset.MinValue;
     private DateTimeOffset _nextTakeoverAt = DateTimeOffset.MinValue;
@@ -268,7 +260,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
             {
                 _takeover.Beat();
                 await PumpAsync(stoppingToken);
-                if (!_wakeup.Reader.TryPeek(out _))
+                if (!_wakeup.IsPending)
                 {
                     await PruneIfDueAsync(stoppingToken);
                     await TakeOverIfDueAsync(stoppingToken);
@@ -283,16 +275,14 @@ public sealed partial class WebhookDispatcher : BackgroundService
                 LogPumpFailed(_logger, ex);
             }
 
-            if (wake is null && _wakeup.Reader.TryRead(out _))
+            if (wake is null && _wakeup.TryConsume())
             {
-                while (_wakeup.Reader.TryRead(out _))
-                {
-                }
+                _wakeup.Drain();
 
                 continue;
             }
 
-            wake ??= _wakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            wake ??= _wakeup.WaitForSignalAsync(stoppingToken).AsTask();
             if (!wake.IsCompleted)
             {
                 var wait = WaitFor(_time.GetUtcNow());
@@ -312,9 +302,7 @@ public sealed partial class WebhookDispatcher : BackgroundService
             }
 
             wake = null;
-            while (_wakeup.Reader.TryRead(out _))
-            {
-            }
+            _wakeup.Drain();
         }
     }
 

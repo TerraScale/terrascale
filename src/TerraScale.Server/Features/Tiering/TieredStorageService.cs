@@ -31,7 +31,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     private readonly SnapshotStreamCodec _codec;
     private readonly DocumentEngine _engine;
     private readonly TieredStorageStore _store;
-    private readonly PendingS3TaskStore _pending;
+    private readonly PrefixPurgeStore _purges;
     private readonly BackupStore _backups;
     private readonly PlatformEventBus _bus;
     private readonly LiveDatabasePin _livePins;
@@ -47,7 +47,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         SnapshotStreamCodec codec,
         DocumentEngine engine,
         TieredStorageStore store,
-        PendingS3TaskStore pending,
+        PrefixPurgeStore purges,
         BackupStore backups,
         PlatformEventBus bus,
         LiveDatabasePin livePins,
@@ -62,7 +62,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         _codec = codec;
         _engine = engine;
         _store = store;
-        _pending = pending;
+        _purges = purges;
         _backups = backups;
         _bus = bus;
         _livePins = livePins;
@@ -93,7 +93,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public string ManifestKey(string databaseKey) => ManifestKey(NodeId, databaseKey);
 
-    public PendingS3TaskStore PendingTasks => _pending;
+    public ValueTask<long> CountPendingPurgesAsync(CancellationToken cancellationToken) =>
+        _purges.IsReady ? _purges.CountAsync(cancellationToken) : ValueTask.FromResult(0L);
 
     public void SetPeerCatchUpChecker(Func<string, CancellationToken, ValueTask<PeerConfirmationOutcome>>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
 
@@ -133,7 +134,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return failed;
         }
 
-        var queue = await _pending.InitializeAsync(cancellationToken);
+        var queue = await _purges.InitializeAsync(cancellationToken);
         if (queue is TierStorageFailure queueFailure)
         {
             return queueFailure;

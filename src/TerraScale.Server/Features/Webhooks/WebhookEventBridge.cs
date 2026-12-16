@@ -21,12 +21,12 @@ public sealed partial class WebhookEventBridge(
     TimeProvider time,
     ILogger<WebhookEventBridge> logger) : BackgroundService
 {
-    public const int QueueCapacity = 10_000;
+    public const int PlatformEventCapacity = 10_000;
 
     public static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _outboxStop = new();
-    private readonly Channel<PlatformEvent> _queue = Channel.CreateBounded<PlatformEvent>(new BoundedChannelOptions(QueueCapacity)
+    private readonly Channel<PlatformEvent> _platformEvents = Channel.CreateBounded<PlatformEvent>(new BoundedChannelOptions(PlatformEventCapacity)
     {
         FullMode = BoundedChannelFullMode.Wait,
         SingleReader = true,
@@ -68,13 +68,13 @@ public sealed partial class WebhookEventBridge(
     {
         ReleaseSubscriptions();
         await _outboxStop.CancelAsync();
-        _queue.Writer.TryComplete();
+        _platformEvents.Writer.TryComplete();
         if (ExecuteTask is { IsCompleted: false } running)
         {
             await Task.WhenAny(running, Task.Delay(DrainTimeout, time, cancellationToken));
-            if (_queue.Reader.Count > 0)
+            if (_platformEvents.Reader.Count > 0)
             {
-                LogDrainIncomplete(logger, _queue.Reader.Count);
+                LogDrainIncomplete(logger, _platformEvents.Reader.Count);
             }
         }
 
@@ -102,7 +102,7 @@ public sealed partial class WebhookEventBridge(
     {
         try
         {
-            await foreach (var platformEvent in _queue.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var platformEvent in _platformEvents.Reader.ReadAllAsync(stoppingToken))
             {
                 try
                 {
@@ -193,7 +193,7 @@ public sealed partial class WebhookEventBridge(
         };
         if (route)
         {
-            Enqueue(platformEvent);
+            BufferPlatformEventOrDrop(platformEvent);
         }
     }
 
@@ -225,12 +225,12 @@ public sealed partial class WebhookEventBridge(
         return false;
     }
 
-    private void Enqueue(PlatformEvent platformEvent)
+    private void BufferPlatformEventOrDrop(PlatformEvent platformEvent)
     {
-        if (!_queue.Writer.TryWrite(platformEvent))
+        if (!_platformEvents.Writer.TryWrite(platformEvent))
         {
             var dropped = Interlocked.Increment(ref _dropped);
-            LogQueueFull(logger, QueueCapacity, dropped);
+            LogQueueFull(logger, PlatformEventCapacity, dropped);
         }
     }
 
@@ -354,7 +354,7 @@ public sealed partial class WebhookEventBridge(
     {
         var deliveries = new List<NewWebhookDelivery>();
         AddDeliveries(deliveries, hooks, projectId, database, eventId, eventType, payload, occurredAt);
-        return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
+        return await PersistDeliveriesAsync(deliveries, cancellationToken) switch
         {
             WebhookDeliveriesInserted inserted => inserted.Inserted,
             WebhookStorageFailure failure => LogQueueFailure(failure),
@@ -390,7 +390,7 @@ public sealed partial class WebhookEventBridge(
         }
     }
 
-    private async ValueTask<WebhookInsertOutcome> EnqueueDeliveriesAsync(List<NewWebhookDelivery> deliveries, CancellationToken cancellationToken)
+    private async ValueTask<WebhookInsertOutcome> PersistDeliveriesAsync(List<NewWebhookDelivery> deliveries, CancellationToken cancellationToken)
     {
         if (deliveries.Count == 0)
         {

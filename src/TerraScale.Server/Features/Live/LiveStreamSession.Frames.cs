@@ -190,7 +190,6 @@ public sealed partial class LiveStreamSession
         {
             using var reauthTimer = new PeriodicTimer(_config.ReauthorizeInterval, _timeProvider);
             using var usageTimer = new PeriodicTimer(_config.UsageFlushInterval, _timeProvider);
-            var requests = _reauthorize.Reader;
             Task<bool>? reauth = null;
             Task<bool>? usage = null;
             Task<bool>? requested = null;
@@ -198,7 +197,7 @@ public sealed partial class LiveStreamSession
             {
                 reauth ??= reauthTimer.WaitForNextTickAsync(cancellationToken).AsTask();
                 usage ??= usageTimer.WaitForNextTickAsync(cancellationToken).AsTask();
-                requested ??= requests.WaitToReadAsync(cancellationToken).AsTask();
+                requested ??= _reauthorize.WaitForSignalAsync(cancellationToken).AsTask();
                 var completed = await Task.WhenAny(reauth, usage, requested);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (ReferenceEquals(completed, usage))
@@ -219,9 +218,7 @@ public sealed partial class LiveStreamSession
                 else
                 {
                     requested = null;
-                    while (requests.TryRead(out _))
-                    {
-                    }
+                    _reauthorize.Drain();
                 }
 
                 if (!await CheckAccessAsync(cancellationToken))

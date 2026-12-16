@@ -20,10 +20,10 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
 
     public string RenderMark() => share.RenderMark();
 
-    public string? PrimeRenderMark(DashboardTabScope scope, bool documents = false)
+    public string? PrimeRenderMark(DashboardTabScope scope, bool includeProjectDocuments = false)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        return share.Prime(scope.User.Info.Id, scope.ProjectId, documents);
+        return share.Prime(scope.User.Info.Id, scope.ProjectId, includeProjectDocuments);
     }
 
     public static string WithRenderMark(string streamUrl, string mark) => DashboardUrls.Append(streamUrl, RenderedQuery, mark);
@@ -33,12 +33,12 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter = null,
         string? rendered = null,
-        bool documents = false)
+        bool includeProjectDocuments = false)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
         return DatastarResults.Stream((writer, cancellationToken) =>
-            RunAsync(writer, scope.ProjectId, scope.User.Info.Id, documents, render, filter, true, rendered, cancellationToken));
+            RunAsync(writer, scope.ProjectId, scope.User.Info.Id, includeProjectDocuments, render, filter, tab: true, rendered, cancellationToken));
     }
 
     public ValueTask FollowAsync(
@@ -46,13 +46,13 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         DashboardTabScope scope,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
-        bool documents,
+        bool includeProjectDocuments,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, documents, render, filter, false, null, cancellationToken);
+        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, includeProjectDocuments, render, filter, tab: false, rendered: null, cancellationToken);
     }
 
     public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render, string? rendered = null)
@@ -66,7 +66,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         DatastarWriter writer,
         string? projectId,
         string userId,
-        bool documents,
+        bool includeProjectDocuments,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
         bool tab,
@@ -79,7 +79,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
             SingleReader = true,
             SingleWriter = false,
         });
-        var acquired = share.Acquire(userId, projectId, documents, live =>
+        var acquired = share.Acquire(userId, projectId, includeProjectDocuments, live =>
         {
             if (filter is null || filter(live))
             {

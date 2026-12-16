@@ -1,7 +1,7 @@
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Live;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Live;
 
@@ -31,13 +31,7 @@ public sealed partial class LiveDatabase : IDisposable
     private HashSet<LiveStreamSession> _prompt = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<LiveStreamSession> _opening = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<LiveStreamSession, long> _awaiting = new(ReferenceEqualityComparer.Instance);
-    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-        SingleWriter = false,
-        AllowSynchronousContinuations = false,
-    });
+    private readonly CoalescingSignal _wake = new(singleReader: true);
     private readonly CancellationTokenSource _stop = new();
     private Task _loop = Task.CompletedTask;
     private LiveWatermark? _watermark;
@@ -366,7 +360,7 @@ public sealed partial class LiveDatabase : IDisposable
         }
 
         _stop.Cancel();
-        _wake.Writer.TryComplete();
+        _wake.Complete();
         lock (_lock)
         {
             _seqWaiter?.TrySetResult();
@@ -384,7 +378,7 @@ public sealed partial class LiveDatabase : IDisposable
         || string.Equals(kind, OpLogKinds.CollectionAddRelation, StringComparison.Ordinal)
         || string.Equals(kind, OpLogKinds.CollectionDropRelation, StringComparison.Ordinal);
 
-    private void Wake() => _wake.Writer.TryWrite(true);
+    private void Wake() => _wake.Set();
 
     private void MarkDirty(LiveSharedQuery query, long seq = 0, bool force = false)
     {

@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
@@ -13,11 +13,7 @@ public sealed partial class WebhookEventBridge
 
     private readonly ConcurrentDictionary<string, byte> _hydrations = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _unreadableLoggedAt = new(StringComparer.Ordinal);
-    private readonly Channel<bool> _hydrationWake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-    });
+    private readonly CoalescingSignal _hydrationWake = new(singleReader: true);
 
     private const string ColdCatalog = "cold database catalog";
 
@@ -62,7 +58,7 @@ public sealed partial class WebhookEventBridge
 
         if (requested)
         {
-            _hydrationWake.Writer.TryWrite(true);
+            _hydrationWake.Set();
         }
     }
 
@@ -87,8 +83,8 @@ public sealed partial class WebhookEventBridge
         {
             try
             {
-                await _hydrationWake.Reader.WaitToReadAsync(stoppingToken);
-                _hydrationWake.Reader.TryRead(out _);
+                await _hydrationWake.WaitForSignalAsync(stoppingToken);
+                _hydrationWake.TryConsume();
                 foreach (var key in Drain(_hydrations).Order(StringComparer.Ordinal))
                 {
                     await HydrateForCoverAsync(key, stoppingToken);
@@ -128,7 +124,7 @@ public sealed partial class WebhookEventBridge
         if (covered)
         {
             Interlocked.Exchange(ref _coverSoon, 1);
-            _outboxWake.Writer.TryWrite(true);
+            _outboxWake.Set();
         }
     }
 

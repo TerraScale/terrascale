@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Replication;
 
@@ -46,12 +45,7 @@ public sealed partial class MailOutbox : BackgroundService
     private readonly ILogger<MailOutbox> _logger;
     private readonly SemaphoreSlim _concurrency;
     private readonly CancellationTokenSource _deliveryCancellation = new();
-    private readonly Channel<bool> _wakeup = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-        SingleWriter = false,
-    });
+    private readonly CoalescingSignal _wakeup = new(singleReader: true);
     private readonly Lock _inFlightGate = new();
     private readonly HashSet<string> _inFlight = new(StringComparer.Ordinal);
     private readonly HashSet<Task> _dispatches = [];
@@ -118,7 +112,7 @@ public sealed partial class MailOutbox : BackgroundService
         }
     }
 
-    public void Nudge() => _wakeup.Writer.TryWrite(true);
+    public void Nudge() => _wakeup.Set();
 
     public async ValueTask<MailEnqueueOutcome> EnqueueAsync(OutgoingMail mail, CancellationToken cancellationToken)
     {
@@ -305,16 +299,14 @@ public sealed partial class MailOutbox : BackgroundService
                 LogPumpFailed(_logger, ex);
             }
 
-            wake ??= _wakeup.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            wake ??= _wakeup.WaitForSignalAsync(stoppingToken).AsTask();
             using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             var delay = Task.Delay(PollInterval, _time, delayCancellation.Token);
             var completed = await Task.WhenAny(wake, delay);
             if (ReferenceEquals(completed, wake))
             {
                 wake = null;
-                while (_wakeup.Reader.TryRead(out _))
-                {
-                }
+                _wakeup.Drain();
             }
 
             await delayCancellation.CancelAsync();

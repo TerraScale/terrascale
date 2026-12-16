@@ -308,7 +308,10 @@ public sealed class AppSubscription : IDisposable
         _owner = owner;
     }
 
-    public ChannelReader<bool> Reader => _changes.Reader;
+    internal bool IsComplete => _changes.Reader.Completion.IsCompleted;
+
+    internal ValueTask<bool> WaitForChangeAsync(CancellationToken cancellationToken) =>
+        _changes.Reader.WaitToReadAsync(cancellationToken);
 
     internal string Id { get; }
     internal Guid View { get; }

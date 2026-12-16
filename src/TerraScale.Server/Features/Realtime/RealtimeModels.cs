@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
 
@@ -174,7 +175,7 @@ public sealed class RealtimeSubscription : IDisposable
     private readonly Channel<RealtimeChangePayload> _channel;
     private readonly Action<RealtimeSubscription> _release;
     private readonly Lock _publishLock = new();
-    private readonly Channel<bool> _reauthorize = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+    private readonly CoalescingSignal _reauthorize = new(singleReader: false);
     private int _overflowed;
     private int _closed;
     private int _disposed;
@@ -204,7 +205,10 @@ public sealed class RealtimeSubscription : IDisposable
 
     internal RealtimeLease? Lease { get; set; }
 
-    public ChannelReader<bool> ReauthorizeRequests => _reauthorize.Reader;
+    internal ValueTask<bool> WaitForReauthorizationRequestAsync(CancellationToken cancellationToken) =>
+        _reauthorize.WaitForSignalAsync(cancellationToken);
+
+    internal void DrainReauthorizationRequests() => _reauthorize.Drain();
 
     public RealtimeTermination? Termination
     {
@@ -217,9 +221,16 @@ public sealed class RealtimeSubscription : IDisposable
         }
     }
 
-    public void RequestReauthorization() => _reauthorize.Writer.TryWrite(true);
+    public void RequestReauthorization() => _reauthorize.Set();
 
-    public ChannelReader<RealtimeChangePayload> Reader => _channel.Reader;
+    internal IAsyncEnumerable<RealtimeChangePayload> ReadChangesAsync(CancellationToken cancellationToken) =>
+        _channel.Reader.ReadAllAsync(cancellationToken);
+
+    internal ValueTask<bool> WaitForChangesAsync(CancellationToken cancellationToken) =>
+        _channel.Reader.WaitToReadAsync(cancellationToken);
+
+    internal bool TryReadChange([System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out RealtimeChangePayload payload) =>
+        _channel.Reader.TryRead(out payload);
 
     public bool Overflowed => Volatile.Read(ref _overflowed) == 1;
 

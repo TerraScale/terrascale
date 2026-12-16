@@ -1,6 +1,6 @@
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
@@ -24,11 +24,7 @@ public sealed partial class WebhookEventBridge
     private readonly Dictionary<string, PendingAdvance> _pendingAdvances = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingAdvance> _inflightAdvances = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LocalConsumerMark> _lastCommittedMarks = new(StringComparer.Ordinal);
-    private readonly Channel<bool> _advanceWake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-    });
+    private readonly CoalescingSignal _advanceWake = new(singleReader: true);
     private TaskCompletionSource? _advanceDrainWaiter;
     private DateTimeOffset _behindLoggedAt = DateTimeOffset.MinValue;
 
@@ -93,7 +89,7 @@ public sealed partial class WebhookEventBridge
         {
             if (deliveries.Count > 0)
             {
-                var queued = await EnqueueDeliveriesAsync(deliveries, cancellationToken);
+                var queued = await PersistDeliveriesAsync(deliveries, cancellationToken);
                 if (queued is WebhookStorageFailure failed)
                 {
                     return RetryLater(failed.Message);
@@ -263,7 +259,7 @@ public sealed partial class WebhookEventBridge
             }
         }
 
-        _advanceWake.Writer.TryWrite(true);
+        _advanceWake.Set();
     }
 
     private async ValueTask FlushPendingAdvanceAsync(string databaseKey, CancellationToken cancellationToken)
@@ -282,7 +278,7 @@ public sealed partial class WebhookEventBridge
                 wait = _advanceDrainWaiter.Task;
             }
 
-            _advanceWake.Writer.TryWrite(true);
+            _advanceWake.Set();
             await wait.WaitAsync(cancellationToken);
         }
     }
@@ -295,14 +291,12 @@ public sealed partial class WebhookEventBridge
             {
                 if (!await FlushAdvanceBatchAsync(stoppingToken))
                 {
-                    if (!await _advanceWake.Reader.WaitToReadAsync(stoppingToken))
+                    if (!await _advanceWake.WaitForSignalAsync(stoppingToken))
                     {
                         break;
                     }
 
-                    while (_advanceWake.Reader.TryRead(out _))
-                    {
-                    }
+                    _advanceWake.Drain();
                 }
             }
         }
@@ -528,7 +522,7 @@ public sealed partial class WebhookEventBridge
             return null;
         }
 
-        return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
+        return await PersistDeliveriesAsync(deliveries, cancellationToken) switch
         {
             WebhookDeliveriesInserted => store.SyncDeliveriesToDisk(),
             WebhookStorageFailure failure => failure,

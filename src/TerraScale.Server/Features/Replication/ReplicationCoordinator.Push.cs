@@ -16,26 +16,23 @@ public sealed partial class ReplicationCoordinator
 
     private readonly Lock _peerWorkersLock = new();
     private readonly Dictionary<string, PeerPushWorker> _peerWorkers = new(StringComparer.Ordinal);
-    private long _outboundQueuedBytes;
     private long _peerWorkersVersion = -1;
 
     public bool HasPeersConfigured => _discovery.IsConfigured;
 
-    private readonly record struct OutboundBatchItem(CommittedOpBatch Batch, long EstimatedBytes);
+    private readonly record struct OutboundBatchItem(CommittedOpBatch Batch, long EstimatedBytes) : IReplicationQueueItem;
 
     public async Task PushLoopAsync(CancellationToken cancellationToken)
     {
-        var reader = _outbound.Reader;
         var maxStoredBytes = ReplicationCompression.PushBatchStoredBytes(_engine.MaxDocumentBytes);
-        while (await reader.WaitToReadAsync(cancellationToken))
+        while (await _outbound.WaitForWorkAsync(cancellationToken))
         {
             var pending = new Dictionary<(string DatabaseKey, long RestoreEpoch), List<OpLogEntry>>();
             var order = new List<(string DatabaseKey, long RestoreEpoch)>();
             var drainedEntries = 0;
             long drainedBytes = 0;
-            while (reader.TryRead(out var item))
+            while (_outbound.TryDequeue(out var item))
             {
-                ReleaseQueueBytes(ref _outboundQueuedBytes, item.EstimatedBytes);
                 var batch = item.Batch;
                 var key = (batch.DatabaseKey, batch.RestoreEpoch);
                 if (!pending.TryGetValue(key, out var entries))
@@ -271,32 +268,6 @@ public sealed partial class ReplicationCoordinator
         }
 
         await Task.WhenAll(tasks).WaitAsync(cancellationToken);
-    }
-
-    private static bool TryReserveQueueBytes(ref long counter, long bytes, long limit)
-    {
-        while (true)
-        {
-            var current = Volatile.Read(ref counter);
-            if (current > 0 && current + bytes > limit)
-            {
-                return false;
-            }
-
-            if (Interlocked.CompareExchange(ref counter, current + bytes, current) == current)
-            {
-                return true;
-            }
-        }
-    }
-
-    private static void ReleaseQueueBytes(ref long counter, long bytes)
-    {
-        var remaining = Interlocked.Add(ref counter, -bytes);
-        if (remaining < 0)
-        {
-            Interlocked.CompareExchange(ref counter, 0, remaining);
-        }
     }
 
     private static long EstimateBatchBytes(CommittedOpBatch batch)

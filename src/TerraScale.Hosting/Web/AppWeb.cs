@@ -321,7 +321,7 @@ public sealed partial class AppWeb(
                 heartbeat = timer.WaitForNextTickAsync(ct).AsTask();
                 continue;
             }
-            if (!await next || watch.Subscription.Reader.Completion.IsCompleted)
+            if (!await next || watch.Subscription.IsComplete)
             {
                 return;
             }
@@ -353,7 +353,7 @@ public sealed partial class AppWeb(
         }
 
         Task<bool> Next() => busy == 0
-            ? watch.Subscription.Reader.WaitToReadAsync(ct).AsTask()
+            ? watch.Subscription.WaitForChangeAsync(ct).AsTask()
             : DelayAsync(BusyDelay(busy), ct);
     }
 

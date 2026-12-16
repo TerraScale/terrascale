@@ -16,7 +16,7 @@ public sealed partial class DeletedAccountSweeper(
         try
         {
             await deleted.WhenLoadedAsync(stoppingToken);
-            await foreach (var sweep in deleted.Sweeps.ReadAllAsync(stoppingToken))
+            await foreach (var sweep in deleted.ReadSweepsAsync(stoppingToken))
             {
                 try
                 {

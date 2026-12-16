@@ -248,7 +248,7 @@ public sealed partial class WebhookDispatcher
             }
         }
 
-        _wakeup.Writer.TryWrite(true);
+        _wakeup.Set();
         return Math.Max(1, count);
     }
 

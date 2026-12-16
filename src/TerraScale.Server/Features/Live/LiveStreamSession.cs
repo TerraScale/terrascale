@@ -1,10 +1,10 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
-using System.Threading.Channels;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Datastar;
 using TerraScale.Engine.Live;
 using TerraScale.Server.Features.Realtime;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Live;
 
@@ -24,8 +24,8 @@ public sealed partial class LiveStreamSession : IDisposable
     private readonly LiveConfig _config;
     private readonly TimeProvider _timeProvider;
     private readonly Lock _lock = new();
-    private readonly Channel<bool> _pending = OneSlot();
-    private readonly Channel<bool> _reauthorize = OneSlot();
+    private readonly CoalescingSignal _refreshRequested = new(singleReader: true);
+    private readonly CoalescingSignal _reauthorize = new(singleReader: true);
     private RealtimeTermination? _termination;
     private RealtimeLease? _lease;
     private LiveDatabase? _database;
@@ -57,11 +57,11 @@ public sealed partial class LiveStreamSession : IDisposable
 
     internal bool Holding { get; set; }
 
-    public void Signal() => _pending.Writer.TryWrite(true);
+    public void Signal() => _refreshRequested.Set();
 
     public void RequestWatermark() => _database?.RequestWatermark(this);
 
-    public void RequestReauthorization() => _reauthorize.Writer.TryWrite(true);
+    public void RequestReauthorization() => _reauthorize.Set();
 
     public void Terminate(string eventType, string reason)
     {
@@ -80,8 +80,8 @@ public sealed partial class LiveStreamSession : IDisposable
             return;
         }
 
-        _pending.Writer.TryComplete();
-        _reauthorize.Writer.TryComplete();
+        _refreshRequested.Complete();
+        _reauthorize.Complete();
         _openTimer?.Dispose();
         if (_database is { } database)
         {
@@ -151,14 +151,6 @@ public sealed partial class LiveStreamSession : IDisposable
         _pinned = pinned;
     }
 
-    private static Channel<bool> OneSlot() => Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-        SingleWriter = false,
-        AllowSynchronousContinuations = false,
-    });
-
     private RealtimeTermination? Termination
     {
         get
@@ -172,7 +164,6 @@ public sealed partial class LiveStreamSession : IDisposable
 
     private async Task LoopAsync(SseClient sse, CancellationToken cancellationToken)
     {
-        var reader = _pending.Reader;
         var datastar = _request.Options.Datastar;
         while (true)
         {
@@ -187,14 +178,12 @@ public sealed partial class LiveStreamSession : IDisposable
                 return;
             }
 
-            if (!await reader.WaitToReadAsync(cancellationToken))
+            if (!await _refreshRequested.WaitForSignalAsync(cancellationToken))
             {
                 return;
             }
 
-            while (reader.TryRead(out _))
-            {
-            }
+            _refreshRequested.Drain();
         }
     }
 

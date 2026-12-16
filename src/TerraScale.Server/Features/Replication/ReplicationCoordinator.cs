@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -49,13 +48,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly ILogger<ReplicationCoordinator> _logger;
     private readonly Dictionary<string, long> _lastPushedSeq = new(StringComparer.Ordinal);
     private readonly AsyncLocal<CommitBookmarkSlot?> _currentSlot = new();
-    private readonly Channel<OutboundBatchItem> _outbound = Channel.CreateBounded<OutboundBatchItem>(
-        new BoundedChannelOptions(OutboundCapacity)
-        {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
-            SingleWriter = false,
-        });
+    private readonly ReplicationQueue<OutboundBatchItem> _outbound = new(OutboundCapacity, MaxOutboundQueueBytes);
     private readonly Lock _gate = new();
     private readonly Dictionary<string, PulseSlot> _pulses = new(StringComparer.Ordinal);
     private readonly KeyedGatePool _pullGates = new();
@@ -164,7 +157,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             _subscriptions[i].Dispose();
         }
 
-        _outbound.Writer.TryComplete();
+        _outbound.Complete();
         lock (_peerWorkersLock)
         {
             foreach (var worker in _peerWorkers.Values)
@@ -364,7 +357,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     public async Task<bool> DrainOutboundAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         Volatile.Write(ref _draining, 1);
-        _outbound.Writer.TryComplete();
+        _outbound.Complete();
         var finished = await Task.WhenAny(_pushLoopDrained.Task, Task.Delay(timeout, _timeProvider, cancellationToken));
         return ReferenceEquals(finished, _pushLoopDrained.Task);
     }
@@ -418,20 +411,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
         Pulse(batch.DatabaseKey);
-        var estimatedBytes = EstimateBatchBytes(batch);
-        var reserved = TryReserveQueueBytes(ref _outboundQueuedBytes, estimatedBytes, MaxOutboundQueueBytes);
-        if (!reserved || !_outbound.Writer.TryWrite(new OutboundBatchItem(batch, estimatedBytes)))
+        var item = new OutboundBatchItem(batch, EstimateBatchBytes(batch));
+        if (!_outbound.TryEnqueue(item) && Volatile.Read(ref _draining) == 0)
         {
-            if (reserved)
-            {
-                ReleaseQueueBytes(ref _outboundQueuedBytes, estimatedBytes);
-            }
-
-            if (Volatile.Read(ref _draining) == 0)
-            {
-                var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
-                LogOutboundDropped(_logger, batch.Entries.Count, batch.DatabaseKey, dropped);
-            }
+            var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
+            LogOutboundDropped(_logger, batch.Entries.Count, batch.DatabaseKey, dropped);
         }
     }
 

@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Live;
 
@@ -59,15 +58,12 @@ public sealed partial class LiveDatabase
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
-        var reader = _wake.Reader;
         using var alarm = _timeProvider.CreateTimer(static state => ((LiveDatabase)state!).Wake(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         try
         {
             while (true)
             {
-                while (reader.TryRead(out _))
-                {
-                }
+                _wake.Drain();
 
                 var wait = NextWork();
                 if (wait is { } due && due <= TimeSpan.Zero)
@@ -77,7 +73,7 @@ public sealed partial class LiveDatabase
                 }
 
                 alarm.Change(wait ?? Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-                if (!await reader.WaitToReadAsync(cancellationToken))
+                if (!await _wake.WaitForSignalAsync(cancellationToken))
                 {
                     return;
                 }

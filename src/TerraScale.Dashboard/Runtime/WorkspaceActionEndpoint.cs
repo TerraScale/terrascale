@@ -75,7 +75,7 @@ public abstract class WorkspaceTabEndpoint(DashboardTabScopes scopes, DashboardL
             TabKey,
             scope => ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
             {
-                var rendered = live.PrimeRenderMark(scope, FollowsDocuments(view));
+                var rendered = live.PrimeRenderMark(scope, includeProjectDocuments: FollowsDocuments(view));
                 await RenderAsync(writer, scope, view, ct);
                 var streamUrl = DashboardTabs.StreamUrl(TabKey, scope.ProjectId, query);
                 await DashboardResponses.RepointStreamAsync(writer, rendered is not null ? DashboardLiveFeed.WithRenderMark(streamUrl, rendered) : streamUrl, ct);
@@ -116,7 +116,7 @@ public abstract class WorkspaceStreamEndpoint(DashboardTabScopes scopes, Dashboa
                 (writer, trigger, ct) => RenderAsync(writer, scope, view, trigger, ct),
                 change => Accepts(change, view),
                 DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery),
-                FollowsDocuments(view))),
+                includeProjectDocuments: FollowsDocuments(view))),
             cancellationToken);
     }
 

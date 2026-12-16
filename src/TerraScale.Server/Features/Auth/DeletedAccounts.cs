@@ -42,7 +42,8 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
 
     public int Known => _deleted.Count;
 
-    public ChannelReader<DeletedAccountSweep> Sweeps => _sweeps.Reader;
+    public IAsyncEnumerable<DeletedAccountSweep> ReadSweepsAsync(CancellationToken cancellationToken) =>
+        _sweeps.Reader.ReadAllAsync(cancellationToken);
 
     public ValueTask WhenLoadedAsync(CancellationToken cancellationToken) =>
         _loaded.Task.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(_loaded.Task.WaitAsync(cancellationToken));

@@ -49,7 +49,8 @@ public sealed class RevokedCredentials : IServerInitializer, IDisposable
 
     public int RevokedClients => _clients.Count;
 
-    public ChannelReader<RevokedSweep> Sweeps => _sweeps.Reader;
+    public IAsyncEnumerable<RevokedSweep> ReadSweepsAsync(CancellationToken cancellationToken) =>
+        _sweeps.Reader.ReadAllAsync(cancellationToken);
 
     public ValueTask WhenLoadedAsync(CancellationToken cancellationToken) =>
         _loaded.Task.IsCompletedSuccessfully ? ValueTask.CompletedTask : new ValueTask(_loaded.Task.WaitAsync(cancellationToken));

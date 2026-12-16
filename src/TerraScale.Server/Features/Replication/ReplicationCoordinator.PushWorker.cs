@@ -1,11 +1,11 @@
-using System.Threading.Channels;
+using System.Diagnostics.CodeAnalysis;
 using TerraScale.Engine.Replication;
 
 namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationCoordinator
 {
-    private sealed class QueuedPush(ReplicationPushRequest request, long estimatedBytes)
+    private sealed class QueuedPush(ReplicationPushRequest request, long estimatedBytes) : IReplicationQueueItem
     {
         private readonly Lock _encodeLock = new();
         private EncodedReplicationPayload? _encoded;
@@ -37,15 +37,8 @@ public sealed partial class ReplicationCoordinator
         private const int PushBurstStreakThreshold = 3;
 
         private readonly ReplicationCoordinator _owner;
-        private readonly Channel<QueuedPush> _channel = Channel.CreateBounded<QueuedPush>(
-            new BoundedChannelOptions(PeerOutboundCapacity)
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
-                SingleWriter = false,
-            });
+        private readonly ReplicationQueue<QueuedPush> _pushes = new(PeerOutboundCapacity, MaxPeerQueueBytes);
         private PeerDescriptor _peer;
-        private long _queuedBytes;
         private QueuedPush? _carryOver;
         private long _lastSendTimestamp;
         private int _recentPushStreak;
@@ -61,23 +54,9 @@ public sealed partial class ReplicationCoordinator
 
         public void UpdateDescriptor(PeerDescriptor peer) => Volatile.Write(ref _peer, peer);
 
-        public bool TryEnqueue(QueuedPush item)
-        {
-            if (!TryReserveQueueBytes(ref _queuedBytes, item.EstimatedBytes, MaxPeerQueueBytes))
-            {
-                return false;
-            }
+        public bool TryEnqueue(QueuedPush item) => _pushes.TryEnqueue(item);
 
-            if (_channel.Writer.TryWrite(item))
-            {
-                return true;
-            }
-
-            ReleaseQueueBytes(ref _queuedBytes, item.EstimatedBytes);
-            return false;
-        }
-
-        public void Complete() => _channel.Writer.TryComplete();
+        public void Complete() => _pushes.Complete();
 
         private async Task RunGuardedAsync(CancellationToken cancellationToken)
         {
@@ -100,9 +79,8 @@ public sealed partial class ReplicationCoordinator
 
         private async Task RunAsync(CancellationToken cancellationToken)
         {
-            var reader = _channel.Reader;
             var maxStoredBytes = ReplicationCompression.PushBatchStoredBytes(_owner._engine.MaxDocumentBytes);
-            while (_carryOver is not null || await reader.WaitToReadAsync(cancellationToken))
+            while (_carryOver is not null || await _pushes.WaitForWorkAsync(cancellationToken))
             {
                 var peer = Volatile.Read(ref _peer);
                 if (Volatile.Read(ref _owner._draining) == 0 && !_owner._discovery.IsReachable(peer.Node))
@@ -112,7 +90,7 @@ public sealed partial class ReplicationCoordinator
                 }
 
                 var coalesceBurst = BeginBatchAndCheckBurst();
-                var drained = await DrainBatchAsync(reader, peer.Node, maxStoredBytes, coalesceBurst, cancellationToken);
+                var drained = await DrainBatchAsync(peer.Node, maxStoredBytes, coalesceBurst, cancellationToken);
                 if (drained.Count == 0)
                 {
                     continue;
@@ -250,7 +228,6 @@ public sealed partial class ReplicationCoordinator
         }
 
         private async ValueTask<List<QueuedPush>> DrainBatchAsync(
-            ChannelReader<QueuedPush> reader,
             string peerNode,
             long maxStoredBytes,
             bool coalesceBurst,
@@ -262,7 +239,7 @@ public sealed partial class ReplicationCoordinator
             long totalBytes = 0;
             var hasPlatform = false;
 
-            DrainAvailable(reader, maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
+            DrainAvailable(maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
 
             if (coalesceBurst
                 && pending.Count > 0
@@ -274,9 +251,9 @@ public sealed partial class ReplicationCoordinator
                 try
                 {
                     while (ShouldContinueCoalescing(peerNode, pending.Count, totalEntries, totalBytes, maxStoredBytes, hasPlatform)
-                        && await reader.WaitToReadAsync(coalesceToken))
+                        && await _pushes.WaitForWorkAsync(coalesceToken))
                     {
-                        DrainAvailable(reader, maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
+                        DrainAvailable(maxStoredBytes, pending, indexByKey, ref totalEntries, ref totalBytes, ref hasPlatform);
                     }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -310,7 +287,6 @@ public sealed partial class ReplicationCoordinator
             && totalBytes < maxStoredBytes / 2;
 
         private void DrainAvailable(
-            ChannelReader<QueuedPush> reader,
             long maxStoredBytes,
             List<PendingDrainBatch> pending,
             Dictionary<(string DatabaseKey, long RestoreEpoch), int> indexByKey,
@@ -318,7 +294,7 @@ public sealed partial class ReplicationCoordinator
             ref long totalBytes,
             ref bool hasPlatform)
         {
-            while (TryTakeNext(reader, out var next))
+            while (TryTakeNext(out var next))
             {
                 var nextEntries = next.Request.Entries.Count;
                 var key = (next.Request.DatabaseKey, next.Request.RestoreEpoch);
@@ -358,7 +334,7 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        private bool TryTakeNext(ChannelReader<QueuedPush> reader, out QueuedPush item)
+        private bool TryTakeNext([NotNullWhen(true)] out QueuedPush? item)
         {
             if (_carryOver is { } carried)
             {
@@ -367,15 +343,7 @@ public sealed partial class ReplicationCoordinator
                 return true;
             }
 
-            if (reader.TryRead(out var read))
-            {
-                ReleaseQueueBytes(ref _queuedBytes, read.EstimatedBytes);
-                item = read;
-                return true;
-            }
-
-            item = null!;
-            return false;
+            return _pushes.TryDequeue(out item);
         }
 
         private static void PrioritizePlatformFirst(List<QueuedPush> items)
@@ -606,9 +574,8 @@ public sealed partial class ReplicationCoordinator
                 keys.Add(carried.Request.DatabaseKey);
             }
 
-            while (_channel.Reader.TryRead(out var stale))
+            while (_pushes.TryDequeue(out var stale))
             {
-                ReleaseQueueBytes(ref _queuedBytes, stale.EstimatedBytes);
                 droppedCount++;
                 keys ??= new HashSet<string>(StringComparer.Ordinal);
                 keys.Add(stale.Request.DatabaseKey);

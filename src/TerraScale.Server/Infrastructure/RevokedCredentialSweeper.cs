@@ -18,7 +18,7 @@ public sealed partial class RevokedCredentialSweeper(
         try
         {
             await revoked.WhenLoadedAsync(stoppingToken);
-            await foreach (var sweep in revoked.Sweeps.ReadAllAsync(stoppingToken))
+            await foreach (var sweep in revoked.ReadSweepsAsync(stoppingToken))
             {
                 try
                 {

@@ -119,7 +119,7 @@ public sealed class WorkspaceTabRenderer(
         var baseUrl = DashboardTabs.FeedUrl(tab, scope.ProjectId, query);
         var mark = tab.Key == HealthRoutes.Key
             ? live.RenderMark()
-            : live.PrimeRenderMark(scope, tab.Key == ExplorerRoutes.Key && ExplorerRoutes.FollowsDocuments(ExplorerState.From(view)));
+            : live.PrimeRenderMark(scope, includeProjectDocuments: tab.Key == ExplorerRoutes.Key && ExplorerRoutes.FollowsDocuments(ExplorerState.From(view)));
         return mark is not null ? DashboardLiveFeed.WithRenderMark(baseUrl, mark) : baseUrl;
     }
 

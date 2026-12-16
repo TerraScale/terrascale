@@ -12,8 +12,7 @@ public sealed partial class QueueHandle<T>
 
     public async Task<AckOutcome> AckAsync(QueueLease<T> lease, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(lease);
-        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
+        ValidateLease(lease);
         if (Options.KeepCompletedKeys && lease.Key is not null)
         {
             var patch = new JsonObject
@@ -28,7 +27,7 @@ public sealed partial class QueueHandle<T>
                 cancellationToken).ConfigureAwait(false);
             return retained switch
             {
-                StoredDocument => new QueueAcked(lease.Id, true),
+                StoredDocument => new QueueAcked(lease.Id, Retained: true),
                 ApiFailure failure when IsStale(failure) => new QueueLeaseLost(lease.Id),
                 ApiFailure failure => failure,
             };
@@ -36,7 +35,7 @@ public sealed partial class QueueHandle<T>
         var deleted = await Store.DeleteAsync(lease.Id, lease.Version, cancellationToken).ConfigureAwait(false);
         return deleted switch
         {
-            DeletedResponse => new QueueAcked(lease.Id, false),
+            DeletedResponse => new QueueAcked(lease.Id, Retained: false),
             ApiFailure failure when IsStale(failure) => new QueueLeaseLost(lease.Id),
             ApiFailure failure => failure,
         };
@@ -48,8 +47,7 @@ public sealed partial class QueueHandle<T>
         TimeSpan? delay = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(lease);
-        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
+        ValidateLease(lease);
         if (lease.Attempt >= lease.MaxAttempts)
         {
             var exhausted = await DeadLetterRecordAsync(lease.Id, lease.Version, QueueRecordFormat.ReasonMaxAttempts, error, cancellationToken)
@@ -88,8 +86,7 @@ public sealed partial class QueueHandle<T>
 
     public async Task<DeadLetterOutcome> DeadLetterAsync(QueueLease<T> lease, string? error = null, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(lease);
-        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
+        ValidateLease(lease);
         var updated = await DeadLetterRecordAsync(lease.Id, lease.Version, QueueRecordFormat.ReasonRejected, error, cancellationToken)
             .ConfigureAwait(false);
         return updated switch
@@ -127,8 +124,7 @@ public sealed partial class QueueHandle<T>
         TimeSpan? delay = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(letter);
-        CheckScope(letter.Tenant, letter.Queue, letter.Version, nameof(letter));
+        ValidateDeadLetter(letter);
         var wait = delay ?? TimeSpan.Zero;
         ArgumentOutOfRangeException.ThrowIfLessThan(wait, TimeSpan.Zero, nameof(delay));
         var visibleAt = NowMs() + CeilMilliseconds(wait);
@@ -153,8 +149,7 @@ public sealed partial class QueueHandle<T>
 
     public async Task<DeleteDeadLetterOutcome> DeleteDeadLetterAsync(QueueDeadLetter letter, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(letter);
-        CheckScope(letter.Tenant, letter.Queue, letter.Version, nameof(letter));
+        ValidateDeadLetter(letter);
         var deleted = await Store.DeleteAsync(letter.Id, letter.Version, cancellationToken).ConfigureAwait(false);
         return deleted switch
         {

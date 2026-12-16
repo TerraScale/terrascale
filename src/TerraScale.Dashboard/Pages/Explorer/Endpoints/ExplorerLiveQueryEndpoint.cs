@@ -122,7 +122,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 }
             },
             live => ExplorerRoutes.Touches(live, state),
-            true,
+            includeProjectDocuments: true,
             cancellationToken);
     }
 

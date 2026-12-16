@@ -32,7 +32,7 @@ public sealed partial class DefaultIndexWorker(
 
     private static readonly TimeSpan[] RetrySchedule = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30)];
 
-    private readonly Channel<string> _queue = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<string> _databasesToIndex = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Lock _stateLock = new();
     private readonly HashSet<string> _pending = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _failedAttempts = new(StringComparer.Ordinal);
@@ -98,9 +98,9 @@ public sealed partial class DefaultIndexWorker(
         try
         {
             await Task.Delay(startDelay, timeProvider, stoppingToken);
-            while (await _queue.Reader.WaitToReadAsync(stoppingToken))
+            while (await _databasesToIndex.Reader.WaitToReadAsync(stoppingToken))
             {
-                while (_queue.Reader.TryRead(out var databaseKey))
+                while (_databasesToIndex.Reader.TryRead(out var databaseKey))
                 {
                     var pause = await TurnAsync(databaseKey, stoppingToken);
                     await Task.Delay(pause, timeProvider, stoppingToken);
@@ -432,7 +432,7 @@ public sealed partial class DefaultIndexWorker(
             }
         }
 
-        _queue.Writer.TryWrite(databaseKey);
+        _databasesToIndex.Writer.TryWrite(databaseKey);
     }
 
     private void DisposeSubscriptions()

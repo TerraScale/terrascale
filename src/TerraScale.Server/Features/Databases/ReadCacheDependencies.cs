@@ -117,7 +117,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                     && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var displacedProject, out var displacedDatabase))
                 {
                     purgeQueue.EnqueueCollection(displacedProject, displacedDatabase, entry.Collection);
-                    purgeQueue.Enqueue(DeleteTag(displacedProject, displacedDatabase, entry.Collection));
+                    purgeQueue.EnqueueTag(DeleteTag(displacedProject, displacedDatabase, entry.Collection));
                     lastPurged = entry.Collection;
                 }
 
@@ -133,7 +133,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                 && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or OpLogKinds.CollectionDropField or OpLogKinds.CollectionAddField
                 && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var database))
             {
-                purgeQueue.Enqueue(DeleteTag(projectId, database, entry.Collection));
+                purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
                 lastPurged = entry.Collection;
             }
         }
@@ -208,7 +208,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
             var pending = new Queue<(string Collection, bool Direct)>();
             foreach (var source in sources)
             {
-                pending.Enqueue((source, true));
+                pending.Enqueue((source, Direct: true));
             }
 
             while (pending.TryDequeue(out var next))
@@ -225,7 +225,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                         && action.RefCollection is { } parent && sources.Add(parent))
                     {
                         tags.Add(DeleteTag(projectId, database, parent));
-                        pending.Enqueue((parent, false));
+                        pending.Enqueue((parent, Direct: false));
                     }
                 }
             }

@@ -122,8 +122,7 @@ public sealed partial class QueueHandle<T>
         TimeSpan? visibilityTimeout = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(lease);
-        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
+        ValidateLease(lease);
         var timeout = visibilityTimeout ?? Options.VisibilityTimeout;
         ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromSeconds(1), nameof(visibilityTimeout));
         var expiresAt = NowMs() + CeilMilliseconds(timeout);
@@ -283,6 +282,18 @@ public sealed partial class QueueHandle<T>
 
     private bool InScope(QueueRecord record) =>
         string.Equals(record.Tenant, Tenant, StringComparison.Ordinal) && string.Equals(record.Queue, Name, StringComparison.Ordinal);
+
+    private void ValidateLease(QueueLease<T> lease)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        CheckScope(lease.Tenant, lease.Queue, lease.Version, nameof(lease));
+    }
+
+    private void ValidateDeadLetter(QueueDeadLetter letter)
+    {
+        ArgumentNullException.ThrowIfNull(letter);
+        CheckScope(letter.Tenant, letter.Queue, letter.Version, nameof(letter));
+    }
 
     private void CheckScope(string tenant, string queue, DateTimeOffset version, string parameter)
     {

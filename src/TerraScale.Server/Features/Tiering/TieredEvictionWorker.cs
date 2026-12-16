@@ -52,7 +52,7 @@ public sealed partial class TieredEvictionWorker(
             LogPurgePass(logger, purges.Completed, purges.Failed);
         }
 
-        var morePurges = purges.Processed >= PendingS3TaskStore.MaxBatch && purges.Completed > 0;
+        var morePurges = purges.Processed >= PrefixPurgeStore.MaxBatch && purges.Completed > 0;
         if (!tiering.IsEnabled)
         {
             return morePurges;

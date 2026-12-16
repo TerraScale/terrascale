@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
-using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Replication;
@@ -26,11 +25,7 @@ public sealed partial class WebhookEventBridge
     public static readonly TimeSpan SeekSlack = TimeSpan.FromMinutes(5);
 
     private readonly ConcurrentDictionary<string, byte> _dirty = new(StringComparer.Ordinal);
-    private readonly Channel<bool> _outboxWake = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = true,
-    });
+    private readonly CoalescingSignal _outboxWake = new(singleReader: true);
     private readonly Dictionary<string, DateTimeOffset> _retryAt = new(StringComparer.Ordinal);
     private FrozenSet<string>? _activeProjects;
     private int _hooksChanged;
@@ -67,7 +62,7 @@ public sealed partial class WebhookEventBridge
     private void MarkDirty(string databaseKey)
     {
         Enqueue(databaseKey);
-        _outboxWake.Writer.TryWrite(true);
+        _outboxWake.Set();
     }
 
     private bool Enqueue(string databaseKey)
@@ -98,7 +93,7 @@ public sealed partial class WebhookEventBridge
     private void MarkHooksChanged()
     {
         Volatile.Write(ref _hooksChanged, 1);
-        _outboxWake.Writer.TryWrite(true);
+        _outboxWake.Set();
     }
 
     private void OnDatabaseOpened(DatabaseOpenedEvent opened)
@@ -141,7 +136,7 @@ public sealed partial class WebhookEventBridge
                     continue;
                 }
 
-                wake ??= _outboxWake.Reader.WaitToReadAsync(stoppingToken).AsTask();
+                wake ??= _outboxWake.WaitForSignalAsync(stoppingToken).AsTask();
                 if (!wake.IsCompleted)
                 {
                     if (NextOutboxTimer() is { } due)
@@ -163,7 +158,7 @@ public sealed partial class WebhookEventBridge
                 if (wake.IsCompleted)
                 {
                     wake = null;
-                    _outboxWake.Reader.TryRead(out _);
+                    _outboxWake.TryConsume();
                 }
             }
         }

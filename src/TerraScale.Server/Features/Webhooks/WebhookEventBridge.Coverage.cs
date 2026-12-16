@@ -285,7 +285,7 @@ public sealed partial class WebhookEventBridge
             return Failed(dropFailure.Message);
         }
 
-        var queued = await EnqueueDeliveriesAsync(deliveries, cancellationToken);
+        var queued = await PersistDeliveriesAsync(deliveries, cancellationToken);
         return queued switch
         {
             WebhookDeliveriesInserted inserted => CoveredQueued(inserted, origin),

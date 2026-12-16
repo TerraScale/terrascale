@@ -31,7 +31,7 @@ public sealed partial class ChangeStreamHub : IDisposable
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
     private readonly IDisposable _restoredListener;
-    private readonly Channel<CommittedDispatch> _dispatch;
+    private readonly Channel<CommittedDispatch> _systemChanges;
     private readonly AuthCache _authCache;
     private int _activeSubscribers;
     private int _collectionSubscribers;
@@ -57,13 +57,13 @@ public sealed partial class ChangeStreamHub : IDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         NodeId = engine.NodeId;
-        _dispatch = Channel.CreateBounded<CommittedDispatch>(new BoundedChannelOptions(Math.Max(16, admission.Config.DispatchQueueCapacity))
+        _systemChanges = Channel.CreateBounded<CommittedDispatch>(new BoundedChannelOptions(Math.Max(16, admission.Config.DispatchQueueCapacity))
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
             SingleWriter = false,
         });
-        _ = Task.Run(PumpAsync);
+        _ = Task.Run(DispatchSystemChangesAsync);
         _localListener = engine.AddLocalCommitListener(batch => OnCommitted(new CommittedDispatch(batch, false)));
         _remoteListener = engine.AddRemoteApplyListener(batch => OnCommitted(new CommittedDispatch(batch, true)));
         _restoredListener = engine.AddDatabaseRestoredListener(OnRestored);
@@ -77,7 +77,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public bool IsStopping => _admission.IsStopping;
 
-    public int DispatchQueueDepth => _dispatch.Reader.Count;
+    public int DispatchQueueDepth => _systemChanges.Reader.Count;
 
     public long DroppedBatches => Interlocked.Read(ref _droppedBatches);
 
@@ -217,7 +217,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         _localListener.Dispose();
         _remoteListener.Dispose();
         _restoredListener.Dispose();
-        _dispatch.Writer.TryComplete();
+        _systemChanges.Writer.TryComplete();
         lock (_topicLock)
         {
             foreach (var (_, subscribers) in _topics)
@@ -351,7 +351,7 @@ public sealed partial class ChangeStreamHub : IDisposable
             return;
         }
 
-        if (!_dispatch.Writer.TryWrite(item) && Volatile.Read(ref _disposed) == 0)
+        if (!_systemChanges.Writer.TryWrite(item) && Volatile.Read(ref _disposed) == 0)
         {
             Interlocked.Increment(ref _droppedBatches);
             try
@@ -360,14 +360,14 @@ public sealed partial class ChangeStreamHub : IDisposable
             }
             finally
             {
-                OverflowAll();
+                RequireSubscriberResync();
             }
         }
     }
 
-    private async Task PumpAsync()
+    private async Task DispatchSystemChangesAsync()
     {
-        await foreach (var item in _dispatch.Reader.ReadAllAsync())
+        await foreach (var item in _systemChanges.Reader.ReadAllAsync())
         {
             try
             {
@@ -381,7 +381,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
-    private void OverflowAll()
+    private void RequireSubscriberResync()
     {
         List<RealtimeSubscription> all = [];
         lock (_topicLock)

@@ -160,7 +160,7 @@ public sealed class InternalMetricsEndpoint(
             return null;
         }
 
-        var pending = tiering.PendingTasks.IsReady ? await tiering.PendingTasks.CountAsync(cancellationToken) : 0;
+        var pending = await tiering.CountPendingPurgesAsync(cancellationToken);
         return new TieringSaturation(tiering.IsEnabled, pending);
     }
 

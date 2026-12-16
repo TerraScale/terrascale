@@ -42,7 +42,8 @@ public sealed partial class PersonalTenants(
 
     private readonly union ConsoleSettingsOutcome(ConsoleSettings, PersonalTenantRetry);
 
-    public ChannelReader<PersonalTenantSignal> Work => _work.Reader;
+    public IAsyncEnumerable<PersonalTenantSignal> ReadWorkAsync(CancellationToken cancellationToken) =>
+        _work.Reader.ReadAllAsync(cancellationToken);
 
     public Task ConsoleWorkspaceReady => _consoleWorkspace.Task;
 
