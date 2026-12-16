@@ -159,13 +159,13 @@ internal readonly partial struct QueueStore
         if (count == 1)
         {
             var single = messages[0];
-            if (single is null || single.Body.ValueKind == JsonValueKind.Undefined || single.DelayMs is < 0
+            if (single is null || !single.HasBody || single.DelayMs is < 0
                 || (single.DeliverAt.HasValue && single.DelayMs.HasValue) || single.Group is { Length: 0 or > 128 }
                 || single.DeduplicationId is { Length: 0 or > 128 })
             {
                 return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt.");
             }
-            var bodyUtf8 = JsonMarshal.GetRawUtf8Value(single.Body);
+            var bodyUtf8 = single.BodyUtf8Span();
             if (bodyUtf8.Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
             if (single.DeduplicationId is null)
             {
@@ -177,13 +177,13 @@ internal readonly partial struct QueueStore
             for (var i = 0; i < count; i++)
             {
                 var item = messages[i];
-                if (item is null || item.Body.ValueKind == JsonValueKind.Undefined || item.DelayMs is < 0
+                if (item is null || !item.HasBody || item.DelayMs is < 0
                     || (item.DeliverAt.HasValue && item.DelayMs.HasValue) || item.Group is { Length: 0 or > 128 }
                     || item.DeduplicationId is { Length: 0 or > 128 })
                 {
                     return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt.");
                 }
-                if (JsonMarshal.GetRawUtf8Value(item.Body).Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
+                if (item.BodyUtf8Span().Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
             }
         }
 
@@ -195,13 +195,15 @@ internal readonly partial struct QueueStore
         bool findKeyRented = false, findKeyHealthy = false, findKeyReset = false;
         int batchCount = 0, maxUsed = 0, size = 0;
         bool chunkHasLane = false, chunkHasDelay = false, chunkHasToken = false;
+        bool allSimpleImmediate = true;
+        QueueOutboxItem[]? hints = null;
 
         try
         {
             for (var i = 0; i < count; i++)
             {
                 var item = messages[i];
-                var bytes = JsonMarshal.GetRawUtf8Value(item.Body).Length;
+                var bytes = item.BodyUtf8Span().Length;
                 var token = item.DeduplicationId;
                 if (token is not null)
                 {
@@ -230,6 +232,7 @@ internal readonly partial struct QueueStore
                     if (existing is not null)
                     {
                         receipts[i] = new QueueReceipt(existing, true);
+                        allSimpleImmediate = false;
                         continue;
                     }
                 }
@@ -248,10 +251,10 @@ internal readonly partial struct QueueStore
                 var due = item.DeliverAt is { } deliverAt
                     ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
                     : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
-                if (due != _now) { chunkHasDelay = true; }
-                if (item.Group is not null) { chunkHasLane = true; }
+                if (due != _now) { chunkHasDelay = true; allSimpleImmediate = false; }
+                if (item.Group is not null) { chunkHasLane = true; allSimpleImmediate = false; }
 
-                buffer[batchCount++] = new SendEntry(id, due, item.Body, item.Group, token, bytes);
+                buffer[batchCount++] = new SendEntry(id, due, item.Body, item.Group, token, bytes, item.RawBodyUtf8);
                 if (batchCount > maxUsed) { maxUsed = batchCount; }
                 receipts[i] = new QueueReceipt(id, false);
             }
@@ -261,6 +264,14 @@ internal readonly partial struct QueueStore
                 CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
                 mutated = true;
             }
+            if (allSimpleImmediate && mutated)
+            {
+                hints = new QueueOutboxItem[count];
+                for (var i = 0; i < count; i++)
+                {
+                    hints[i] = new QueueOutboxItem(receipts[i].Id, 1L, 0L);
+                }
+            }
         }
         finally
         {
@@ -268,7 +279,7 @@ internal readonly partial struct QueueStore
             ReturnSendBuffer(buffer, maxUsed);
         }
 
-        return new QueueSent(receipts);
+        return new QueueSent(receipts, hints);
     }
 
     private QueueSent SendSingleNoDedup(ReadOnlySpan<byte> queueUtf8, QueueSend item, ReadOnlySpan<byte> bodyUtf8, List<PendingOp>? pending, out bool mutated)
@@ -280,6 +291,7 @@ internal readonly partial struct QueueStore
         var simple = item.Group is null && due == _now;
         var meta = BumpQueueEnqueued(queueUtf8, 1, needMeta: pending is not null);
         InsertSingleJob(queueUtf8, _now, id, bodyUtf8, due, item.Group, simple);
+        var jobSeq = simple ? raw.sqlite3_last_insert_rowid(_db) : 0L;
         MaybePruneKeys(_now, insertedKeys: false);
         mutated = true;
         if (pending is not null)
@@ -289,7 +301,7 @@ internal readonly partial struct QueueStore
                 : SerializeSingleSendDeltaGeneral(in meta, queueUtf8, _now, id, due, bodyUtf8, item.Group, token: null);
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
         }
-        return new QueueSent([new QueueReceipt(id, false)]);
+        return new QueueSent([new QueueReceipt(id, false)], simple ? [new QueueOutboxItem(id, 1L, jobSeq)] : null);
     }
 
     private void CommitSend(ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp>? pending)
@@ -379,7 +391,7 @@ internal readonly partial struct QueueStore
                                 usedTransient = true;
                             }
 
-                            var bodyUtf8 = JsonMarshal.GetRawUtf8Value(entry.Body);
+                            var bodyUtf8 = entry.BodyUtf8Span();
                             if (scratchPos + bodyUtf8.Length <= scratch.Length)
                             {
                                 bodyUtf8.CopyTo(scratch.AsSpan(scratchPos));
@@ -424,7 +436,7 @@ internal readonly partial struct QueueStore
                         {
                             ref readonly var entry = ref entries[offset + i];
                             BindUtf8(stmt, pStmt, p, EncodeAscii(entry.Id, idBuf));
-                            BindUtf8(stmt, pStmt, p + 1, JsonMarshal.GetRawUtf8Value(entry.Body));
+                            BindUtf8(stmt, pStmt, p + 1, entry.BodyUtf8Span());
                             chunkBytes += entry.BodyBytes;
                             if (simpleUniform) { p += 2; }
                             else

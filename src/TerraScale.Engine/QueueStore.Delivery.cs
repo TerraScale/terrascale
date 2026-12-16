@@ -130,7 +130,9 @@ internal readonly partial struct QueueStore
                         var lane = ColType(stmt, pStmt, 3) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 3);
                         var created = ColInt64(stmt, pStmt, 5);
                         updates.Add(new UpdateEntry(seq, id, expires, attempt + 1, leaseToken, false));
-                        (messages ??= new List<QueueDelivery>(cmd.Limit)).Add(new QueueDelivery(id, ParseBody(bodyUtf8), lane, attempt + 1, At(created), leaseToken, expiresAt));
+                        var body = cmd.RawBodyOnly ? EngineJson.NullElement : ParseBody(bodyUtf8);
+                        var rawBody = cmd.RawBodyOnly ? bodyUtf8.ToArray() : null;
+                        (messages ??= new List<QueueDelivery>(cmd.Limit)).Add(new QueueDelivery(id, body, lane, attempt + 1, At(created), leaseToken, expiresAt, rawBody));
                     }
                     var resetRc = Reset(stmt, pStmt);
                     if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }

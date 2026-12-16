@@ -44,8 +44,8 @@ public sealed partial class QueueService
         {
             var message = send.Messages[i];
             if (message is not { Group: null, DeduplicationId: null, DelayMs: null, DeliverAt: null }
-                || message.Body.ValueKind == JsonValueKind.Undefined) { return false; }
-            bytes += JsonMarshal.GetRawUtf8Value(message.Body).Length;
+                || !message.HasBody) { return false; }
+            bytes += message.BodyUtf8Span().Length;
             if (bytes > 256 * 1024) { return false; }
         }
         return true;
@@ -91,10 +91,10 @@ public sealed partial class QueueService
 
                 var command = group.Combined is { } messages ? new SendQueueCommand(send.Queue, messages) : send;
                 result = await _engine.QueueAsync(database, command, group.Combined is null ? ct : CancellationToken.None).ConfigureAwait(false);
-                if (result is QueueSent)
+                if (result is QueueSent published)
                 {
                     if (group.Combined is not null) { group.Bookmark = _replication.CurrentCommitScope?.Resolve(database); }
-                    Notify(database, send.Queue);
+                    Notify(database, send.Queue, published.OutboxHints);
                 }
             }
             catch (Exception ex)

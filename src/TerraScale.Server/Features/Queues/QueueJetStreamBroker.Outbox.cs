@@ -17,7 +17,7 @@ public sealed partial class QueueJetStreamBroker
         QueueFailure? Failure,
         StorageFailure? StorageFailure);
 
-    public void NotifyOutbox(string databaseKey, string queue)
+    public void NotifyOutbox(string databaseKey, string queue, IReadOnlyList<QueueOutboxItem>? hints = null)
     {
         if (!IsEnabled || Volatile.Read(ref _disposed) != 0)
         {
@@ -25,6 +25,7 @@ public sealed partial class QueueJetStreamBroker
         }
         EnsureStarted();
         var channel = GetOrAddChannel(databaseKey, queue);
+        channel.EnqueueHints(hints);
         Interlocked.Increment(ref channel.DirtyVersion);
         channel.PulseWake();
         RequestFlush(databaseKey, queue);
@@ -114,8 +115,91 @@ public sealed partial class QueueJetStreamBroker
             {
                 return cached;
             }
-            channel.Initialized = false;
             var targetDirty = Volatile.Read(ref channel.DirtyVersion);
+            var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            var nextDue = Volatile.Read(ref channel.NextScheduledDueMs);
+            if ((nextDue == 0 || nextDue > nowMs) && channel.TryTakeHints(OutboxBatchSize, out var hintedItems, out var moreHints))
+            {
+                if (hintedItems is null || hintedItems.Count == 0)
+                {
+                    Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                    return new OutboxFlushResult(
+                        channel.QueueExists,
+                        channel.LastVisibilitySeconds,
+                        nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
+                        channel.LastHasReadyBrokerRows,
+                        null,
+                        null);
+                }
+
+                if (_nats is null || _nats.ConnectionState == NatsConnectionState.Reconnecting)
+                {
+                    channel.MarkNeedsDbScan();
+                    ScheduleFlush(databaseKey, queue, nowMs + 500L);
+                    return new OutboxFlushResult(
+                        true,
+                        channel.LastVisibilitySeconds,
+                        nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
+                        channel.LastHasReadyBrokerRows,
+                        BrokerUnavailable(),
+                        null);
+                }
+
+                var (hintAcks, hintError) = await PublishOutboxBatchAsync(channel, channel.LastVisibilitySeconds, hintedItems, cancellationToken).ConfigureAwait(false);
+                if (hintAcks.Count > 0)
+                {
+                    channel.RecordHandedOff(hintAcks);
+                    channel.LastHasReadyBrokerRows = true;
+                }
+                if (hintError is not null)
+                {
+                    channel.MarkNeedsDbScan();
+                    ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
+                    return new OutboxFlushResult(
+                        true,
+                        channel.LastVisibilitySeconds,
+                        nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
+                        channel.LastHasReadyBrokerRows,
+                        hintError,
+                        null);
+                }
+                if (!moreHints)
+                {
+                    Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                    if (channel.PendingHandedOffCount >= HandedOffFlushThreshold && Volatile.Read(ref channel.Receivers) == 0)
+                    {
+                        _ = await FlushPendingHandedOffAsync(databaseKey, queue, channel, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    return new OutboxFlushResult(
+                        true,
+                        channel.LastVisibilitySeconds,
+                        nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
+                        true,
+                        null,
+                        null);
+                }
+                Interlocked.Increment(ref channel.DirtyVersion);
+                RequestFlush(databaseKey, queue);
+                return new OutboxFlushResult(
+                    true,
+                    channel.LastVisibilitySeconds,
+                    nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
+                    true,
+                    null,
+                    null);
+            }
+
+            var markOutcome = await FlushPendingHandedOffAsync(databaseKey, queue, channel, CancellationToken.None).ConfigureAwait(false);
+            if (markOutcome is QueueFailure preMarkFailure)
+            {
+                return new OutboxFlushResult(channel.QueueExists, channel.LastVisibilitySeconds, null, channel.LastHasReadyBrokerRows, preMarkFailure, null);
+            }
+            if (markOutcome is StorageFailure preMarkStorage)
+            {
+                return new OutboxFlushResult(channel.QueueExists, channel.LastVisibilitySeconds, null, channel.LastHasReadyBrokerRows, null, preMarkStorage);
+            }
+
+            channel.Initialized = false;
             var prepared = await _engine.PrepareQueueOutboxAsync(databaseKey, queue, OutboxBatchSize, cancellationToken).ConfigureAwait(false);
             switch (prepared)
             {
@@ -142,6 +226,7 @@ public sealed partial class QueueJetStreamBroker
                     if (!batch.QueueExists || batch.Items.Count == 0)
                     {
                         Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                        channel.MarkDbScanCleanIfUnchanged(targetDirty);
                         channel.Initialized = true;
                         return new OutboxFlushResult(
                             batch.QueueExists,
@@ -167,17 +252,8 @@ public sealed partial class QueueJetStreamBroker
                     var (acks, publishError) = await PublishOutboxBatchAsync(channel, batch.VisibilitySeconds, batch.Items, cancellationToken).ConfigureAwait(false);
                     if (acks.Count > 0)
                     {
-                        var marked = await _engine.MarkQueueOutboxHandedOffAsync(databaseKey, queue, acks, CancellationToken.None).ConfigureAwait(false);
-                        switch (marked)
-                        {
-                            case QueueBrokerAcked:
-                                channel.LastHasReadyBrokerRows = true;
-                                break;
-                            case QueueFailure markFailure:
-                                return new OutboxFlushResult(true, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, markFailure, null);
-                            case StorageFailure markStorage:
-                                return new OutboxFlushResult(true, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, null, markStorage);
-                        }
+                        channel.RecordHandedOff(acks);
+                        channel.LastHasReadyBrokerRows = true;
                     }
 
                     if (publishError is not null)
@@ -189,7 +265,12 @@ public sealed partial class QueueJetStreamBroker
                     if (batch.Items.Count < OutboxBatchSize)
                     {
                         Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                        channel.MarkDbScanCleanIfUnchanged(targetDirty);
                         channel.Initialized = true;
+                        if (channel.PendingHandedOffCount >= HandedOffFlushThreshold && Volatile.Read(ref channel.Receivers) == 0)
+                        {
+                            _ = await FlushPendingHandedOffAsync(databaseKey, queue, channel, CancellationToken.None).ConfigureAwait(false);
+                        }
                         return new OutboxFlushResult(
                             true,
                             batch.VisibilitySeconds,
@@ -214,6 +295,49 @@ public sealed partial class QueueJetStreamBroker
         finally
         {
             channel.OutboxGate.Release();
+        }
+    }
+
+    private async ValueTask<QueueBrokerAckOutcome> FlushPendingHandedOffAsync(
+        string databaseKey,
+        string queue,
+        QueueChannelState channel,
+        CancellationToken cancellationToken)
+    {
+        var pending = channel.TakePendingHandedOff();
+        if (pending is null || pending.Count == 0)
+        {
+            return new QueueBrokerAcked(0);
+        }
+        try
+        {
+            var marked = await _engine.MarkQueueOutboxHandedOffAsync(databaseKey, queue, pending, cancellationToken).ConfigureAwait(false);
+            if (marked is StorageFailure)
+            {
+                channel.RestorePendingHandedOff(pending);
+            }
+            return marked;
+        }
+        catch
+        {
+            channel.RestorePendingHandedOff(pending);
+            throw;
+        }
+    }
+
+    private async Task FlushAllPendingHandedOffAsync(CancellationToken cancellationToken)
+    {
+        foreach (var (key, channel) in _channels)
+        {
+            if (channel.PendingHandedOffCount == 0) { continue; }
+            try
+            {
+                _ = await FlushPendingHandedOffAsync(key.DatabaseKey, key.Queue, channel, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LogBrokerWarning(_logger, "flush_handed_off", ex.GetType().Name);
+            }
         }
     }
 

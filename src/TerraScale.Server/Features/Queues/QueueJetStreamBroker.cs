@@ -20,6 +20,8 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     private const int OutboxBatchSize = SendQueueCommand.MaxCommitMessages;
     private const int MaxOutboxWorkers = 4;
     private const int MaxStalePullRounds = 32;
+    private const int MaxHintQueue = 8192;
+    private const int HandedOffFlushThreshold = 2048;
     private static readonly TimeSpan DuplicateWindow = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan BrokerOpTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LeaseKeeperInterval = TimeSpan.FromMilliseconds(100);
@@ -79,6 +81,17 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
 
     public bool IsEnabled => _nats is not null;
 
+    internal bool HasKnownWork(string databaseKey, string queue)
+    {
+        if (!_channels.TryGetValue((databaseKey, queue), out var channel))
+        {
+            return false;
+        }
+        return channel.LastHasReadyBrokerRows
+            || Volatile.Read(ref channel.FlushedVersion) < Volatile.Read(ref channel.DirtyVersion)
+            || channel.HasPendingHints;
+    }
+
     internal static string DatabaseToken(string databaseKey) => HashHex16(databaseKey);
 
     internal static string QueueToken(string queue) => HashHex16(queue);
@@ -137,6 +150,7 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
             {
             }
         }
+        await FlushAllPendingHandedOffAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
@@ -252,7 +266,7 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
         {
             if (string.Equals(pair.Key.DatabaseKey, databaseKey, StringComparison.Ordinal))
             {
-                pair.Value.Initialized = false;
+                pair.Value.ResetForRestore();
                 NotifyOutbox(pair.Key.DatabaseKey, pair.Key.Queue);
             }
         }
@@ -425,43 +439,17 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     private static QueueFailure BrokerUnavailable() =>
         new(503, "queue_broker_unavailable", "The queue broker is temporarily unavailable. Retry shortly.");
 
-    private static byte[] SerializeEnvelope(string id, long dispatchGen) =>
-        JsonSerializer.SerializeToUtf8Bytes(new BrokerEnvelope(id, dispatchGen), ServerJson.Options);
-
-    private static bool TryDeserializeEnvelope(ReadOnlySpan<byte> data, out BrokerEnvelope envelope)
-    {
-        if (data.IsEmpty)
-        {
-            envelope = default;
-            return false;
-        }
-        try
-        {
-            var parsed = JsonSerializer.Deserialize<BrokerEnvelope>(data, ServerJson.Options);
-            if (!string.IsNullOrEmpty(parsed.Id) && parsed.DispatchGen > 0)
-            {
-                envelope = parsed;
-                return true;
-            }
-        }
-        catch (JsonException)
-        {
-        }
-        envelope = default;
-        return false;
-    }
-
     private readonly record struct BrokerEnvelope(string Id, long DispatchGen);
 
     private readonly record struct InFlightKey(string DatabaseKey, string Queue, string Id, string Lease);
 
-    private sealed class InFlightDelivery(INatsJSMsg<byte[]> message, long expiresAtMs, TimeSpan ackWait, long nowMs)
+    private sealed class InFlightDelivery(BrokerMessage message, long expiresAtMs, TimeSpan ackWait, long nowMs)
     {
         private readonly long _heartbeatIntervalMs = Math.Max(250L, (long)(ackWait.TotalMilliseconds / 2.0));
         private long _expiresAtMs = expiresAtMs;
         private long _nextHeartbeatMs = nowMs + Math.Max(250L, (long)(ackWait.TotalMilliseconds / 2.0));
 
-        public INatsJSMsg<byte[]> Message { get; } = message;
+        public BrokerMessage Message { get; } = message;
 
         public long ExpiresAtMs => Volatile.Read(ref _expiresAtMs);
 
@@ -480,14 +468,23 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     private sealed class QueueChannelState(string databaseToken, string queueToken) : IDisposable
     {
         private readonly Lock _wakeLock = new();
+        private readonly Lock _stateLock = new();
+        private readonly Queue<QueueOutboxItem> _hints = new();
+        private readonly Dictionary<(string Id, long DispatchGen), QueueOutboxAck> _pendingHandedOff = [];
         private readonly string _messagePrefix = $"tsq:{databaseToken}:{queueToken}:";
         private TaskCompletionSource? _wakeTcs;
+        private bool _needsDbScan = true;
+        private volatile int _hintCount;
+        private volatile int _pendingHandedOffCount;
 
         public string Subject { get; } = $"{SubjectPrefix}{databaseToken}.{queueToken}";
         public string ConsumerName { get; } = $"q_{databaseToken}_{queueToken}";
+        public string NextSubject { get; } = $"$JS.API.CONSUMER.MSG.NEXT.{StreamName}.q_{databaseToken}_{queueToken}";
         public string MessageIdFor(QueueOutboxItem item) => $"{_messagePrefix}{item.Id}:{item.DispatchGen}";
         public SemaphoreSlim OutboxGate { get; } = new(1, 1);
         public SemaphoreSlim ConsumerGate { get; } = new(1, 1);
+        public SemaphoreSlim PullGate { get; } = new(1, 1);
+        public INatsSub<byte[]>? DeliverSub;
         public INatsJSConsumer? Consumer;
         public INatsJSConsumer? Publishing;
         public int Receivers;
@@ -498,7 +495,153 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
         public int LastVisibilitySeconds = 30;
         public bool QueueExists;
         public volatile bool Initialized;
-        public bool LastHasReadyBrokerRows;
+        public volatile bool LastHasReadyBrokerRows;
+        public bool HasPendingHints => _hintCount > 0;
+        public int PendingHandedOffCount => _pendingHandedOffCount;
+
+        public void EnqueueHints(IReadOnlyList<QueueOutboxItem>? hints)
+        {
+            lock (_stateLock)
+            {
+                if (hints is { Count: > 0 } && Initialized && !_needsDbScan && _hints.Count + hints.Count <= MaxHintQueue)
+                {
+                    for (var i = 0; i < hints.Count; i++)
+                    {
+                        _hints.Enqueue(hints[i]);
+                    }
+                    _hintCount = _hints.Count;
+                    return;
+                }
+                _needsDbScan = true;
+                if (_hints.Count > 0)
+                {
+                    _hints.Clear();
+                    _hintCount = 0;
+                }
+            }
+        }
+
+        public void MarkNeedsDbScan()
+        {
+            lock (_stateLock)
+            {
+                _needsDbScan = true;
+                if (_hints.Count > 0)
+                {
+                    _hints.Clear();
+                    _hintCount = 0;
+                }
+            }
+        }
+
+        public void ResetForRestore()
+        {
+            Initialized = false;
+            lock (_stateLock)
+            {
+                _needsDbScan = true;
+                _hints.Clear();
+                _hintCount = 0;
+                _pendingHandedOff.Clear();
+                _pendingHandedOffCount = 0;
+            }
+        }
+
+        public bool TryTakeHints(int maxCount, out List<QueueOutboxItem>? items, out bool hasMore)
+        {
+            lock (_stateLock)
+            {
+                if (!Initialized || _needsDbScan)
+                {
+                    items = null;
+                    hasMore = false;
+                    return false;
+                }
+                if (_hints.Count == 0)
+                {
+                    items = null;
+                    hasMore = false;
+                    return true;
+                }
+                var take = Math.Min(maxCount, _hints.Count);
+                items = new List<QueueOutboxItem>(take);
+                for (var i = 0; i < take; i++)
+                {
+                    items.Add(_hints.Dequeue());
+                }
+                _hintCount = _hints.Count;
+                hasMore = _hints.Count > 0;
+                return true;
+            }
+        }
+
+        public void MarkDbScanCleanIfUnchanged(long scannedDirtyVersion)
+        {
+            lock (_stateLock)
+            {
+                if (Volatile.Read(ref DirtyVersion) == scannedDirtyVersion && _hints.Count == 0)
+                {
+                    _needsDbScan = false;
+                }
+            }
+        }
+
+        public void RecordHandedOff(List<QueueOutboxAck> acks)
+        {
+            if (acks.Count == 0) { return; }
+            lock (_stateLock)
+            {
+                for (var i = 0; i < acks.Count; i++)
+                {
+                    var ack = acks[i];
+                    _pendingHandedOff[(ack.Id, ack.DispatchGen)] = ack;
+                }
+                _pendingHandedOffCount = _pendingHandedOff.Count;
+            }
+        }
+
+        public void CancelHandedOff(string id, long dispatchGen)
+        {
+            if (_pendingHandedOffCount == 0) { return; }
+            lock (_stateLock)
+            {
+                if (_pendingHandedOff.Remove((id, dispatchGen)))
+                {
+                    _pendingHandedOffCount = _pendingHandedOff.Count;
+                }
+            }
+        }
+
+        public List<QueueOutboxAck>? TakePendingHandedOff()
+        {
+            if (_pendingHandedOffCount == 0) { return null; }
+            lock (_stateLock)
+            {
+                if (_pendingHandedOff.Count == 0) { return null; }
+                var list = new List<QueueOutboxAck>(_pendingHandedOff.Count);
+                foreach (var ack in _pendingHandedOff.Values)
+                {
+                    list.Add(ack);
+                }
+                _pendingHandedOff.Clear();
+                _pendingHandedOffCount = 0;
+                return list;
+            }
+        }
+
+        public void RestorePendingHandedOff(List<QueueOutboxAck> acks)
+        {
+            if (acks.Count == 0) { return; }
+            lock (_stateLock)
+            {
+                for (var i = 0; i < acks.Count; i++)
+                {
+                    var ack = acks[i];
+                    _pendingHandedOff.TryAdd((ack.Id, ack.DispatchGen), ack);
+                }
+                _pendingHandedOffCount = _pendingHandedOff.Count;
+            }
+        }
 
         public Task WakeTask
         {
@@ -522,11 +665,43 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
             previous?.TrySetResult();
         }
 
+        public async ValueTask ResetDeliverSubAsync()
+        {
+            var sub = Interlocked.Exchange(ref DeliverSub, null);
+            if (sub is not null)
+            {
+                try
+                {
+                    await sub.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                }
+            }
+        }
+
         public void Dispose()
         {
+            var sub = Interlocked.Exchange(ref DeliverSub, null);
+            if (sub is not null)
+            {
+                _ = DisposeSubQuietlyAsync(sub);
+            }
             OutboxGate.Dispose();
             ConsumerGate.Dispose();
+            PullGate.Dispose();
             PulseWake();
+        }
+
+        private static async Task DisposeSubQuietlyAsync(INatsSub<byte[]> sub)
+        {
+            try
+            {
+                await sub.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+            }
         }
     }
 

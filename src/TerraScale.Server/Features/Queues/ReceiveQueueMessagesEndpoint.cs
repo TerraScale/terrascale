@@ -1,5 +1,8 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
 using TerraScale.Endpoints;
+using TerraScale.Endpoints.Binding;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
 
@@ -22,6 +25,79 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
         Produces<ApiError>(StatusCodes.Status404NotFound);
     }
 
+    protected override async ValueTask<Bound<QueueReceiveRequest>> BindAsync(CancellationToken cancellationToken)
+    {
+        var request = HttpContext.Request;
+        if (request.ContentLength is not (> 0 and <= 4096) || request.QueryString.HasValue
+            || !DirectJson.IsUtf8JsonContentType(request.ContentType))
+        {
+            return await base.BindAsync(cancellationToken);
+        }
+
+        var read = await DirectJson.ReadJsonBodyUtf8Async(HttpContext, cancellationToken);
+        if (read is not PooledUtf8Body body)
+        {
+            return new Validation("The JSON request body is invalid.");
+        }
+
+        using (body)
+        {
+            try
+            {
+                if (TryParseSimpleReceive(body.Span, out var simple)) { return simple; }
+                var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+                var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueReceiveRequest>());
+                return parsed is null ? new QueueReceiveRequest() : parsed;
+            }
+            catch (JsonException)
+            {
+                return new Validation("The JSON request body is invalid.");
+            }
+        }
+    }
+
+    private static bool TryParseSimpleReceive(ReadOnlySpan<byte> utf8, out QueueReceiveRequest result)
+    {
+        result = default!;
+        var reader = new Utf8JsonReader(utf8);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
+        int? limit = null;
+        int? waitMs = null;
+        int? visibilitySeconds = null;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                result = new QueueReceiveRequest(limit, waitMs, visibilitySeconds);
+                return true;
+            }
+            if (reader.TokenType != JsonTokenType.PropertyName) { return false; }
+            if (reader.ValueTextEquals("limit"u8))
+            {
+                if (!reader.Read()) { return false; }
+                if (reader.TokenType == JsonTokenType.Null) { limit = null; continue; }
+                if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out var v)) { return false; }
+                limit = v;
+            }
+            else if (reader.ValueTextEquals("waitMs"u8))
+            {
+                if (!reader.Read()) { return false; }
+                if (reader.TokenType == JsonTokenType.Null) { waitMs = null; continue; }
+                if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out var v)) { return false; }
+                waitMs = v;
+            }
+            else if (reader.ValueTextEquals("visibilitySeconds"u8))
+            {
+                if (!reader.Read()) { return false; }
+                if (reader.TokenType == JsonTokenType.Null) { visibilitySeconds = null; continue; }
+                if (reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out var v)) { return false; }
+                visibilitySeconds = v;
+            }
+            else { return false; }
+        }
+        return false;
+    }
+
     public override async ValueTask<IResult> HandleAsync(QueueReceiveRequest request, CancellationToken cancellationToken)
     {
         if (request.WaitMs is < 0 or > QueueService.MaxWaitMs)
@@ -36,7 +112,7 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
             return access.Error!;
         }
 
-        var command = new ReceiveQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.Limit ?? 1, request.VisibilitySeconds);
+        var command = new ReceiveQueueCommand(QueueEndpointSupport.Queue(HttpContext), request.Limit ?? 1, request.VisibilitySeconds) { RawBodyOnly = true };
         var outcome = await queues.ExecuteAsync(db.EngineKey, command, request.WaitMs ?? 0, cancellationToken);
         return QueueEndpointSupport.Result(outcome, result => result is QueueReceived received ? Received(received) : null);
     }
@@ -45,10 +121,20 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
     {
         QueueEndpointSupport.Work(HttpContext, read: received.Messages.Count, written: received.Messages.Count);
         var bodyBytes = 0;
+        var hasRaw = false;
         for (var i = 0; i < received.Messages.Count; i++)
         {
-            bodyBytes += JsonMarshal.GetRawUtf8Value(received.Messages[i].Body).Length;
-            if (bodyBytes > 32 * 1024) { return QueueEndpointSupport.Ok(new QueueReceiveResponse(received.Messages)); }
+            var m = received.Messages[i];
+            if (m.RawBodyUtf8 is { } raw)
+            {
+                hasRaw = true;
+                bodyBytes += raw.Length;
+            }
+            else
+            {
+                bodyBytes += JsonMarshal.GetRawUtf8Value(m.Body).Length;
+            }
+            if (!hasRaw && bodyBytes > 32 * 1024) { return QueueEndpointSupport.Ok(new QueueReceiveResponse(received.Messages)); }
         }
         return DirectJson.Write(received.Messages, static (writer, messages) =>
         {
@@ -60,7 +146,8 @@ public sealed class ReceiveQueueMessagesEndpoint(DatabaseAccess dbAccess, QueueS
                 writer.WriteStartObject();
                 writer.WriteString("id"u8, message.Id);
                 writer.WritePropertyName("body"u8);
-                message.Body.WriteTo(writer);
+                if (message.RawBodyUtf8 is { } raw) { writer.WriteRawValue(raw, skipInputValidation: true); }
+                else { message.Body.WriteTo(writer); }
                 if (message.Group is { } group) { writer.WriteString("group"u8, group); }
                 writer.WriteNumber("attempt"u8, message.Attempt);
                 writer.WriteString("enqueuedAt"u8, message.EnqueuedAt);

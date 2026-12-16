@@ -114,14 +114,14 @@ internal static class QueueEndpointSupport
 
     public static bool TryToSend(QueueSendRequest? request, out QueueSend send, out string error)
     {
-        if (request is null || request.Body.ValueKind == System.Text.Json.JsonValueKind.Undefined)
+        if (request is null || (request.RawBodyUtf8.IsEmpty && request.Body.ValueKind == System.Text.Json.JsonValueKind.Undefined))
         {
             send = null!;
             error = "Each message needs a body; send any JSON value, including null.";
             return false;
         }
 
-        send = new QueueSend(request.Body, request.DelayMs, request.DeliverAt, request.DeduplicationId, request.Group);
+        send = new QueueSend(request.Body, request.DelayMs, request.DeliverAt, request.DeduplicationId, request.Group, request.RawBodyUtf8);
         error = string.Empty;
         return true;
     }

@@ -177,11 +177,12 @@ public sealed partial class BillingStore
         }
 
         var epoch = _cache.CaptureStorageQuotaEpoch();
+        var committedBefore = _cache.CaptureTenantCommittedBytes();
         var now = timeProvider.GetUtcNow();
         var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
         if (IsCacheableQuota(outcome))
         {
-            _cache.SetStorageQuota(ownerId, outcome, now + RequestQuotaCacheTtl, epoch);
+            _cache.SetStorageQuota(ownerId, outcome, now + RequestQuotaCacheTtl, epoch, committedBefore);
         }
 
         return outcome;

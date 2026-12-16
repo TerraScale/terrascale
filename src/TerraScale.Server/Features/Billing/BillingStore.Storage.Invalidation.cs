@@ -14,18 +14,20 @@ public sealed partial class BillingStore
         {
             if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
             {
+                var batchBytes = EstimateBatchBytes(batch);
+                RecordTenantCommittedBytes(batchBytes);
                 if (TryResolveOwnerByDbKey(batch.DatabaseKey, out var ownerId))
                 {
                     _ownerStorage.Invalidate(ownerId);
                     if (_storageQuota.TryGetValue(ownerId, out var cached)
                         && cached.Outcome is QuotaAvailable
                         && cached.ExpiresAt > _timeProvider.GetUtcNow()
-                        && cached.TryConsume(EstimateBatchBytes(batch)))
+                        && cached.TryConsume(batchBytes))
                     {
                         return;
                     }
 
-                    InvalidateStorageQuota(ownerId);
+                    EvictStorageQuotaEntry(ownerId);
                 }
 
                 return;

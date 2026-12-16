@@ -32,7 +32,7 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
     {
         var request = HttpContext.Request;
         if (request.ContentLength is not (> 0 and <= MaxBufferedBatchBytes) || request.QueryString.HasValue
-            || request.ContentType is not ("application/json" or DirectJson.ContentType))
+            || !DirectJson.IsUtf8JsonContentType(request.ContentType))
         {
             return await base.BindAsync(cancellationToken);
         }
@@ -47,8 +47,7 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
         {
             try
             {
-                var root = JsonElement.Parse(body.Span);
-                if (SimpleBatch(root) is { } batch) { return batch; }
+                if (TryParseSimpleBatch(body.Span, out var batch)) { return batch; }
                 var options = HttpContext.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
                 var parsed = JsonSerializer.Deserialize(body.Span, options.GetTypeInfo<QueueBatchRequest>());
                 return parsed is null ? new Validation("A JSON request body is required.") : parsed;
@@ -60,27 +59,47 @@ public sealed class SendQueueBatchEndpoint(DatabaseAccess dbAccess, QueueService
         }
     }
 
-    private static QueueBatchRequest? SimpleBatch(JsonElement root)
+    private static bool TryParseSimpleBatch(ReadOnlySpan<byte> utf8, out QueueBatchRequest result)
     {
-        if (root.ValueKind != JsonValueKind.Object || root.GetPropertyCount() != 1
-            || !root.TryGetProperty("messages"u8, out var items) || items.ValueKind != JsonValueKind.Array
-            || items.GetArrayLength() is not (> 0 and <= QueueEndpointSupport.MaxBatchMessages))
+        result = default!;
+        var reader = new Utf8JsonReader(utf8);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
+        if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("messages"u8)) { return false; }
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) { return false; }
+
+        Span<int> starts = stackalloc int[QueueEndpointSupport.MaxBatchMessages];
+        Span<int> lengths = stackalloc int[QueueEndpointSupport.MaxBatchMessages];
+        var count = 0;
+
+        while (reader.Read())
         {
-            return null;
+            if (reader.TokenType == JsonTokenType.EndArray) { break; }
+            if (reader.TokenType != JsonTokenType.StartObject || count >= QueueEndpointSupport.MaxBatchMessages) { return false; }
+            if (!reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("body"u8)) { return false; }
+            if (!reader.Read() || reader.TokenType is JsonTokenType.None or JsonTokenType.Comment) { return false; }
+            var start = (int)reader.TokenStartIndex;
+            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+            {
+                reader.Skip();
+            }
+            var end = (int)reader.BytesConsumed;
+            if (end <= start) { return false; }
+            if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject) { return false; }
+            starts[count] = start;
+            lengths[count] = end - start;
+            count++;
         }
 
-        var messages = new QueueSendRequest[items.GetArrayLength()];
-        var index = 0;
-        foreach (var item in items.EnumerateArray())
+        if (count == 0 || !reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read()) { return false; }
+
+        var owned = utf8.ToArray();
+        var messages = new QueueSendRequest[count];
+        for (var i = 0; i < count; i++)
         {
-            if (item.ValueKind != JsonValueKind.Object || item.GetPropertyCount() != 1
-                || !item.TryGetProperty("body"u8, out var body))
-            {
-                return null;
-            }
-            messages[index++] = new QueueSendRequest(body);
+            messages[i] = new QueueSendRequest(default, RawBodyUtf8: owned.AsMemory(starts[i], lengths[i]));
         }
-        return new QueueBatchRequest(messages);
+        result = new QueueBatchRequest(messages);
+        return true;
     }
 
     public override async ValueTask<IResult> HandleAsync(QueueBatchRequest request, CancellationToken cancellationToken)

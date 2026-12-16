@@ -37,6 +37,7 @@ internal static class OpLogWriter
     private static ReadOnlySpan<byte> DocUpdateUtf8 => "doc_update"u8;
     private static ReadOnlySpan<byte> DocUpsertUtf8 => "doc_upsert"u8;
     private static ReadOnlySpan<byte> DocDeleteUtf8 => "doc_delete"u8;
+    private static ReadOnlySpan<byte> QueueUtf8 => "queue_change"u8;
     private static ReadOnlySpan<byte> EmptyJsonUtf8 => "{}"u8;
 
     private const string InsertOpLogSql = """
@@ -84,12 +85,26 @@ internal static class OpLogWriter
     public static string ResolvePayloadText(in PendingOp op) =>
         op.Payload.Length > 0 || op.PayloadUtf8 is null ? op.Payload : Encoding.UTF8.GetString(op.PayloadUtf8);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static OpLogEntry CreateCommittedEntry(long seq, string opId, string nodeId, long hlc, in PendingOp op, CollectionEpoch epoch, string createdAt)
+    {
+        if (ReferenceEquals(op.Kind, OpLogKinds.Queue) && op.Payload.Length == 0 && op.PayloadUtf8 is { } rawUtf8)
+        {
+            return new OpLogEntry(seq, opId, nodeId, hlc, op.Kind, op.Collection, op.DocId, string.Empty, createdAt)
+            {
+                Epoch = epoch,
+                PayloadByteCount = rawUtf8.Length,
+            };
+        }
+        return new OpLogEntry(seq, opId, nodeId, hlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), createdAt) { Epoch = epoch };
+    }
+
     public static OpLogEntry CreateTransientEntry(
         string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch, string now, TimeProvider timeProvider)
     {
         var hlc = op.Hlc > 0 ? op.Hlc : clock.Next();
         var opId = FastUlid.NewString(timeProvider.GetUtcNow());
-        return new OpLogEntry(0, opId, nodeId, hlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), now) { Epoch = epoch };
+        return CreateCommittedEntry(0, opId, nodeId, hlc, in op, epoch, now);
     }
 
     public static List<OpLogEntry> CreateTransientEntries(
@@ -103,7 +118,7 @@ internal static class OpLogWriter
             var hlc = op.Hlc > 0 ? op.Hlc : clock.Next();
             var opId = FastUlid.NewString(utcNowMs);
             var epoch = epochs is not null ? epochs[i] : singleEpoch;
-            entries.Add(new OpLogEntry(0, opId, nodeId, hlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), now) { Epoch = epoch });
+            entries.Add(CreateCommittedEntry(0, opId, nodeId, hlc, in op, epoch, now));
         }
         return entries;
     }
@@ -140,10 +155,12 @@ internal static class OpLogWriter
         if (ReferenceEquals(kind, OpLogKinds.DocumentUpdate)) { utf8 = DocUpdateUtf8; return true; }
         if (ReferenceEquals(kind, OpLogKinds.DocumentUpsert)) { utf8 = DocUpsertUtf8; return true; }
         if (ReferenceEquals(kind, OpLogKinds.DocumentDelete)) { utf8 = DocDeleteUtf8; return true; }
+        if (ReferenceEquals(kind, OpLogKinds.Queue)) { utf8 = QueueUtf8; return true; }
         if (string.Equals(kind, OpLogKinds.DocumentInsert, StringComparison.Ordinal)) { utf8 = DocInsertUtf8; return true; }
         if (string.Equals(kind, OpLogKinds.DocumentUpdate, StringComparison.Ordinal)) { utf8 = DocUpdateUtf8; return true; }
         if (string.Equals(kind, OpLogKinds.DocumentUpsert, StringComparison.Ordinal)) { utf8 = DocUpsertUtf8; return true; }
         if (string.Equals(kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)) { utf8 = DocDeleteUtf8; return true; }
+        if (string.Equals(kind, OpLogKinds.Queue, StringComparison.Ordinal)) { utf8 = QueueUtf8; return true; }
         utf8 = default;
         return false;
     }
@@ -311,7 +328,7 @@ internal static class OpLogWriter
             if (NativeSqlite.Reset(pOpLog) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); }
         }
 
-        if (entries is not null) { entries.Add(new OpLogEntry(maxSeq, opId!, nodeId, maxHlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), nowText ?? Encoding.UTF8.GetString(nowUtf8)) { Epoch = epoch }); }
+        if (entries is not null) { entries.Add(CreateCommittedEntry(maxSeq, opId!, nodeId, maxHlc, in op, epoch, nowText ?? Encoding.UTF8.GetString(nowUtf8))); }
         return 1;
     }
 
@@ -382,7 +399,7 @@ internal static class OpLogWriter
         }
         finally { if (dbAdded) { db.DangerousRelease(); } }
 
-        if (entries is not null) { entries.Add(new OpLogEntry(maxSeq, opId!, nodeId, maxHlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), nowText ?? Encoding.UTF8.GetString(nowUtf8)) { Epoch = epoch }); }
+        if (entries is not null) { entries.Add(CreateCommittedEntry(maxSeq, opId!, nodeId, maxHlc, in op, epoch, nowText ?? Encoding.UTF8.GetString(nowUtf8))); }
         return 1;
     }
 
@@ -534,7 +551,7 @@ internal static class OpLogWriter
                 var op = ops[i];
                 var hlc = op.Hlc > 0 ? op.Hlc : firstHlc + i;
                 var epoch = epochs is not null ? epochs[i] : singleEpoch;
-                entries.Add(new OpLogEntry(firstSeq + i, opIds![i], nodeId, hlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), resolvedNow) { Epoch = epoch });
+                entries.Add(CreateCommittedEntry(firstSeq + i, opIds![i], nodeId, hlc, in op, epoch, resolvedNow));
             }
         }
 
@@ -638,7 +655,7 @@ internal static class OpLogWriter
                 else if (i == count - 1) { maxSeq = LastInsertRowid(db, pDb); }
                 opLogResetOk &= ResetStmt(opLogStmt, pOpLog);
                 if (hlc > maxHlc) { maxHlc = hlc; }
-                if (entries is not null) { entries.Add(new OpLogEntry(seq, opId!, nodeId, hlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), resolvedNow!) { Epoch = epoch }); }
+                if (entries is not null) { entries.Add(CreateCommittedEntry(seq, opId!, nodeId, hlc, in op, epoch, resolvedNow!)); }
             }
 
             docVersionHealthy = docVersionResetOk;

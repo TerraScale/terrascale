@@ -58,7 +58,7 @@ public sealed partial class QueueService : IDisposable
             if (command is ReceiveQueueCommand { WaitOnly: false } brokerReceive)
             {
                 var effectiveWait = _stopped ? 0 : Math.Min(Math.Max(0, waitMs), MaxWaitMs);
-                if (effectiveWait > 0)
+                if (effectiveWait > 0 && !_broker.HasKnownWork(databaseKey, brokerReceive.Queue))
                 {
                     var started = _time.GetTimestamp();
                     var ready = await ReceiveAsync(databaseKey, brokerReceive with { WaitOnly = true }, effectiveWait, cancellationToken).ConfigureAwait(false);
@@ -102,17 +102,19 @@ public sealed partial class QueueService : IDisposable
 
         if (Wakes(command, outcome) is { } queue)
         {
-            Notify(databaseKey, queue);
+            Notify(databaseKey, queue, outcome is QueueSent sent ? sent.OutboxHints : null);
         }
 
         return outcome;
     }
 
-    public void Notify(string databaseKey, string queue)
+    public void Notify(string databaseKey, string queue) => Notify(databaseKey, queue, null);
+
+    private void Notify(string databaseKey, string queue, IReadOnlyList<QueueOutboxItem>? hints)
     {
         ArgumentNullException.ThrowIfNull(databaseKey);
         ArgumentNullException.ThrowIfNull(queue);
-        _broker.NotifyOutbox(databaseKey, queue);
+        _broker.NotifyOutbox(databaseKey, queue, hints);
         NotifyLocal(databaseKey, queue);
     }
 

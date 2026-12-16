@@ -63,7 +63,18 @@ public sealed class DatabaseRegionProxyMiddleware(
             var lookup = dbTask.Result;
             if (lookup is DatabaseInfo cachedDb)
             {
-                if (IsQueueRequest(context)) { return RouteQueueAsync(context, projectId, cachedDb, cancellationToken); }
+                if (IsQueueRequest(context))
+                {
+                    if (authority.TryIsLocalCached(cachedDb))
+                    {
+                        ReadCacheHeaders.ApplyNoStore(context.Response);
+                        context.Features.Set(new LocalQueueOwner(cachedDb.ProjectId, cachedDb.Id));
+                        DatabaseAccess.StashResolvedDatabase(context, cachedDb);
+                        return next(context);
+                    }
+
+                    return RouteQueueAsync(context, projectId, cachedDb, cancellationToken);
+                }
                 if (DatabaseRegions.AllowsRegion(cachedDb.Regions, config.Region))
                 {
                     DatabaseAccess.StashResolvedDatabase(context, cachedDb);

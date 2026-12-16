@@ -22,6 +22,14 @@ public sealed partial class DocumentEngine
         {
             return ValueTask.FromResult<QueueOutboxOutcome>(new QueueFailure(403, "protected_database", "Queues require an application database."));
         }
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<QueueOutboxOutcome>(cancellationToken);
+        }
+        if (TryRunPrepareOutboxReadOnlyFast(databaseKey, queue, limit, cancellationToken, out var readOutcome))
+        {
+            return ValueTask.FromResult(readOutcome);
+        }
         return RunQueueBrokerWriteAsync<QueueOutboxOutcome>(
             databaseKey,
             (in QueueStore store, List<PendingOp>? pending, out bool mutated) => store.PrepareOutbox(queue, limit, pending, out mutated),
@@ -30,6 +38,52 @@ public sealed partial class DocumentEngine
             static failure => failure,
             recordOpLog: true,
             cancellationToken);
+    }
+
+    private bool TryRunPrepareOutboxReadOnlyFast(
+        string databaseKey,
+        string queue,
+        int limit,
+        CancellationToken cancellationToken,
+        out QueueOutboxOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+        if (!slot.TryAcquireRawSlot()) { slot.ExitReader(); outcome = default; return false; }
+        if (!slot.TryPopRawLive(out var entry) && !SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out entry))
+        {
+            slot.ReleaseRawSlot();
+            slot.ExitReader();
+            outcome = default;
+            return false;
+        }
+
+        using var rawLease = new FastRawLease(slot, entry);
+        var deadline = BeginFastDeadline(rawLease.Handle, rawLease.State, SqliteAdapter.ReadCommandTimeout, cancellationToken);
+        var txStarted = false;
+        try
+        {
+            if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail))
+            {
+                outcome = txFail;
+                return true;
+            }
+            txStarted = true;
+            var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            return store.TryPrepareOutboxReadOnly(queue, limit, out outcome);
+        }
+        catch (SqliteException ex)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var primary = ex.SqliteErrorCode & 0xFF;
+            outcome = primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? StorageFailure.Busy(ex.Message) : new StorageFailure(ex.Message);
+            return true;
+        }
+        finally
+        {
+            if (txStarted) { SqliteRaw.RollbackQuietlyRaw(rawLease.Handle, rawLease.State); }
+            if (deadline) { EndFastDeadline(rawLease.State); }
+        }
     }
 
     public ValueTask<QueueBrokerAckOutcome> MarkQueueOutboxHandedOffAsync(
@@ -61,6 +115,7 @@ public sealed partial class DocumentEngine
         string queue,
         IReadOnlyList<QueueBrokerCandidate> candidates,
         int? visibilitySeconds,
+        bool rawBodyOnly = false,
         CancellationToken cancellationToken = default)
     {
         if (IsPlatformDatabaseKey(databaseKey))
@@ -70,7 +125,7 @@ public sealed partial class DocumentEngine
         return RunQueueBrokerWriteAsync<QueueBrokerClaimOutcome>(
             databaseKey,
             (in QueueStore store, List<PendingOp>? pending, out bool mutated) =>
-                store.ClaimBrokerMessages(queue, candidates, visibilitySeconds, pending, out mutated),
+                store.ClaimBrokerMessages(queue, candidates, visibilitySeconds, pending, out mutated, rawBodyOnly),
             static outcome => outcome is StorageFailure or QueueFailure,
             static failure => failure,
             static failure => failure,

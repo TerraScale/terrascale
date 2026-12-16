@@ -28,6 +28,21 @@ public sealed partial class QueueAuthority(
         new(time, TimeSpan.FromSeconds(15), 4096, static value => !string.IsNullOrEmpty(value));
     internal int Replicas { get; } = config.IsProduction || Environment.GetEnvironmentVariable("TS_NATS_REPLICAS") == "3" ? 3 : 1;
 
+    internal bool TryIsLocalCached(DatabaseInfo database)
+    {
+        if (database.IsPlatform || PlatformIdentity.IsProtectedDatabase(database.ProjectId, database.Name)) { return false; }
+        if (!DatabaseRegions.AllowsRegion(database.Regions, config.Region)) { return false; }
+        if (nats is null) { return !discovery.IsConfigured; }
+        if (nats.ConnectionState != NatsConnectionState.Open || nats.ServerInfo is not { } server) { return false; }
+        var key = new OwnerKey(database.ProjectId, database.Id, server.Id, server.ClientId);
+        return _activeLookups.TryGetFresh(key, out var owner)
+            && string.Equals(owner, config.Node, StringComparison.Ordinal)
+            && nats.ConnectionState == NatsConnectionState.Open
+            && nats.ServerInfo is { } active
+            && active.ClientId == key.ClientId
+            && active.Id == key.Server;
+    }
+
     public async ValueTask<bool> IsLocalAsync(DatabaseInfo database, CancellationToken cancellationToken) =>
         DatabaseRegions.AllowsRegion(database.Regions, config.Region) &&
         string.Equals(await OwnerAsync(database, cancellationToken), config.Node, StringComparison.Ordinal);

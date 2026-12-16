@@ -37,6 +37,9 @@ public sealed record OpLogEntry(
     string CreatedAt)
 {
     public CollectionEpoch? Epoch { get; init; }
+
+    [JsonIgnore]
+    public int PayloadByteCount { get; init; }
 }
 
 [JsonConverter(typeof(CollectionEpochJsonConverter))]

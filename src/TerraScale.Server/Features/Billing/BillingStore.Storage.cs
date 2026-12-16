@@ -31,7 +31,7 @@ public sealed partial class BillingStore
         private const int MaxOwners = 16_384;
         private const int MaxProjectOwnerEntries = 65_536;
 
-        private const long MaxStorageQuotaHeadroomBudgetBytes = 4L * 1024 * 1024;
+        private const long MaxStorageQuotaHeadroomBudgetBytes = 16L * 1024 * 1024;
         private const long MinBatchEstimateBytes = 512L;
 
         private sealed record CachedQuota(QuotaAvailable Quota, DateTimeOffset ExpiresAt, DateTimeOffset PeriodEnd, long Epoch)
@@ -73,6 +73,7 @@ public sealed partial class BillingStore
         private int _storageQuotaCount;
         private long _requestQuotaEpoch;
         private long _storageQuotaEpoch;
+        private long _tenantCommittedBytes;
 
         private readonly KeyedGatePool _borrow = new();
         private readonly AnalyticsStore _analytics;
@@ -102,6 +103,10 @@ public sealed partial class BillingStore
         public long CaptureRequestQuotaEpoch() => Interlocked.Read(ref _requestQuotaEpoch);
 
         public long CaptureStorageQuotaEpoch() => Interlocked.Read(ref _storageQuotaEpoch);
+
+        public long CaptureTenantCommittedBytes() => Volatile.Read(ref _tenantCommittedBytes);
+
+        public void RecordTenantCommittedBytes(long bytes) => Interlocked.Add(ref _tenantCommittedBytes, bytes);
 
         public IReadOnlyList<PlanInfo>? FindPlans(out long epoch)
         {
@@ -332,21 +337,38 @@ public sealed partial class BillingStore
             return false;
         }
 
-        public void SetStorageQuota(string ownerId, QuotaCheckOutcome outcome, DateTimeOffset expiresAt, long epoch)
+        public void SetStorageQuota(string ownerId, QuotaCheckOutcome outcome, DateTimeOffset expiresAt, long epoch, long committedBytesBefore)
         {
             if (Volatile.Read(ref _storageQuotaEpoch) != epoch)
             {
                 return;
             }
 
-            var remainingBudget = outcome switch
+            var committedDelta = Math.Max(0L, Volatile.Read(ref _tenantCommittedBytes) - committedBytesBefore);
+            long remainingBudget;
+            switch (outcome)
             {
-                QuotaAvailable avail => Math.Min(
-                    MaxStorageQuotaHeadroomBudgetBytes,
-                    (avail.Limit > avail.Used ? avail.Limit - avail.Used : 0L) / 2),
-                PlanLimitExceeded => 0L,
-                BillingStorageError => 0L,
-            };
+                case QuotaAvailable avail:
+                    var rawBudget = Math.Min(
+                        MaxStorageQuotaHeadroomBudgetBytes,
+                        (avail.Limit > avail.Used ? avail.Limit - avail.Used : 0L) / 2);
+                    remainingBudget = rawBudget - committedDelta;
+                    if (remainingBudget <= 0)
+                    {
+                        return;
+                    }
+                    break;
+                case PlanLimitExceeded:
+                    if (committedDelta > 0)
+                    {
+                        return;
+                    }
+                    remainingBudget = 0L;
+                    break;
+                default:
+                    remainingBudget = 0L;
+                    break;
+            }
             StoreQuota(_storageQuota, ref _storageQuotaCount, ownerId, new StorageQuotaEntry(outcome, expiresAt, remainingBudget));
             Thread.MemoryBarrier();
             if (Volatile.Read(ref _storageQuotaEpoch) != epoch && _storageQuota.TryRemove(ownerId, out _))
@@ -434,13 +456,21 @@ public sealed partial class BillingStore
             }
         }
 
+        public void EvictStorageQuotaEntry(string ownerId)
+        {
+            if (_storageQuota.TryRemove(ownerId, out _))
+            {
+                Interlocked.Decrement(ref _storageQuotaCount);
+            }
+        }
+
         private static long EstimateBatchBytes(CommittedOpBatch batch)
         {
             var bytes = 0L;
             var entries = batch.Entries;
             for (var i = 0; i < entries.Count; i++)
             {
-                var payloadLength = entries[i].Payload?.Length ?? 0;
+                var payloadLength = entries[i].PayloadByteCount > 0 ? entries[i].PayloadByteCount : entries[i].Payload?.Length ?? 0;
                 bytes += (payloadLength * 2L) + MinBatchEstimateBytes;
             }
 

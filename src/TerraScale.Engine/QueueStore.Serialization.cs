@@ -152,7 +152,7 @@ internal readonly partial struct QueueStore
             Copy(c1, dst, ref pos);
             Copy(tsSlice, dst, ref pos);
             Copy(c2, dst, ref pos);
-            Copy(JsonMarshal.GetRawUtf8Value(entry.Body), dst, ref pos);
+            Copy(entry.BodyUtf8Span(), dst, ref pos);
             Copy(c3, dst, ref pos);
         }
 
@@ -175,7 +175,7 @@ internal readonly partial struct QueueStore
                 writer.WriteString("id"u8, EncodeAscii(entry.Id, idBuf));
                 writer.WriteNumber("due"u8, entry.Due);
                 writer.WritePropertyName("body"u8);
-                writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(entry.Body), skipInputValidation: true);
+                writer.WriteRawValue(entry.BodyUtf8Span(), skipInputValidation: true);
                 if (entry.Lane is not null) { writer.WriteString("lane"u8, entry.Lane); }
                 if (entry.Token is not null) { writer.WriteString("token"u8, entry.Token); }
                 writer.WriteBoolean("insert"u8, true);

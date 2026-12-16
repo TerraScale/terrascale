@@ -10,7 +10,8 @@ public sealed record QueueSendRequest(
     int? DelayMs = null,
     DateTimeOffset? DeliverAt = null,
     string? DeduplicationId = null,
-    string? Group = null);
+    string? Group = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] ReadOnlyMemory<byte> RawBodyUtf8 = default);
 
 public sealed record QueueBatchRequest(IReadOnlyList<QueueSendRequest> Messages);
 

@@ -29,11 +29,6 @@ internal readonly partial struct QueueStore
         SELECT 1 FROM _ts_jobs WHERE queue=?1 AND dead=0 AND broker_state=1 AND due<=?2 LIMIT 1
         """;
 
-    private const string MarkHandedOffSql = """
-        UPDATE _ts_jobs SET broker_state=1,broker_seq=?4
-        WHERE seq=?5 AND queue=?1 AND id=?2 AND dispatch_gen=?3 AND dead=0 AND broker_state=0
-        """;
-
     private const string ClaimLookupSql = """
         SELECT seq,body,lane,attempt,created,due,lease,dead,dispatch_gen FROM _ts_jobs
         WHERE queue=?1 AND id=?2
@@ -143,51 +138,13 @@ internal readonly partial struct QueueStore
         return new QueueOutboxBatch(true, items, meta.Attempts, meta.Visibility, nextDueAt, hasReadyJobs);
     }
 
-    internal QueueBrokerAckOutcome MarkOutboxHandedOff(string queue, IReadOnlyList<QueueOutboxAck> acks, out bool mutated)
-    {
-        mutated = false;
-        if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
-        if (acks.Count == 0) { return new QueueBrokerAcked(0); }
-
-        EnsureSchema();
-        Span<byte> queueBuf = stackalloc byte[96];
-        Span<byte> idBuf = stackalloc byte[64];
-        var queueUtf8 = EncodeAscii(queue, queueBuf);
-        var updated = 0;
-
-        Borrow(MarkHandedOffSql, out var lease);
-        var healthy = false;
-        var wasReset = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
-            for (var i = 0; i < acks.Count; i++)
-            {
-                var ack = acks[i];
-                healthy = wasReset = false;
-                if (TryEncodeAscii(ack.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 2, idUtf8); }
-                else { BindText(stmt, pStmt, 2, ack.Id); }
-                BindInt64(stmt, pStmt, 3, ack.DispatchGen);
-                BindInt64(stmt, pStmt, 4, unchecked((long)ack.BrokerSeq));
-                BindInt64(stmt, pStmt, 5, ack.JobSequence);
-                StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
-                updated += raw.sqlite3_changes(_db);
-            }
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
-
-        mutated = updated > 0;
-        return new QueueBrokerAcked(updated);
-    }
-
     internal QueueBrokerClaimOutcome ClaimBrokerMessages(
         string queue,
         IReadOnlyList<QueueBrokerCandidate> candidates,
         int? visibilitySeconds,
         List<PendingOp>? pending,
-        out bool mutated)
+        out bool mutated,
+        bool rawBodyOnly = false)
     {
         mutated = false;
         if (!ValidName(queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
@@ -211,8 +168,8 @@ internal readonly partial struct QueueStore
         var effectiveVisibility = visibilitySeconds ?? meta.Visibility;
         var expires = _now + effectiveVisibility * 1000L;
         var expiresAt = At(expires);
-        List<QueueDelivery> deliveries = [];
-        List<BrokerUpdateEntry> updates = [];
+        List<QueueDelivery> deliveries = new(candidates.Count);
+        List<BrokerUpdateEntry> updates = new(candidates.Count);
         HashSet<string>? seenIds = candidates.Count > 1 ? new HashSet<string>(candidates.Count, StringComparer.Ordinal) : null;
         var totalBytes = 0L;
         var deadLetteredAny = false;
@@ -220,7 +177,7 @@ internal readonly partial struct QueueStore
         for (var i = 0; i < candidates.Count; i++)
         {
             var candidate = candidates[i];
-            if (!TryLookupClaimRow(queueUtf8, candidate.Id, out var row))
+            if (!TryLookupClaimRow(queueUtf8, candidate.Id, rawBodyOnly, out var row))
             {
                 decisions[i] = new QueueBrokerDecision(QueueBrokerAction.DiscardAck);
                 continue;
@@ -261,7 +218,7 @@ internal readonly partial struct QueueStore
             totalBytes += row.BodyBytes;
             var leaseToken = NewLease();
             var nextAttempt = row.Attempt + 1;
-            var delivery = new QueueDelivery(candidate.Id, row.Body, row.Lane, nextAttempt, At(row.Created), leaseToken, expiresAt);
+            var delivery = new QueueDelivery(candidate.Id, row.Body, row.Lane, nextAttempt, At(row.Created), leaseToken, expiresAt, row.RawBodyUtf8);
             deliveries.Add(delivery);
             updates.Add(new BrokerUpdateEntry(row.Seq, candidate.Id, expires, nextAttempt, leaseToken, false, candidate.BrokerSeq));
             decisions[i] = new QueueBrokerDecision(QueueBrokerAction.Claimed, delivery);
@@ -542,6 +499,7 @@ internal readonly partial struct QueueStore
     private readonly record struct ClaimRow(
         long Seq,
         System.Text.Json.JsonElement Body,
+        byte[]? RawBodyUtf8,
         int BodyBytes,
         string? Lane,
         int Attempt,
@@ -551,7 +509,7 @@ internal readonly partial struct QueueStore
         bool Dead,
         long DispatchGen);
 
-    private bool TryLookupClaimRow(ReadOnlySpan<byte> queueUtf8, string id, out ClaimRow row)
+    private bool TryLookupClaimRow(ReadOnlySpan<byte> queueUtf8, string id, bool rawBodyOnly, out ClaimRow row)
     {
         Borrow(ClaimLookupSql, out var lease);
         var healthy = false;
@@ -571,10 +529,12 @@ internal readonly partial struct QueueStore
             {
                 var bodyUtf8 = ColTextSpan(stmt, pStmt, 1);
                 var dead = ColInt64(stmt, pStmt, 7) != 0;
-                var body = dead ? EngineJson.NullElement : ParseBody(bodyUtf8);
+                var body = dead || rawBodyOnly ? EngineJson.NullElement : ParseBody(bodyUtf8);
+                var rawBody = !dead && rawBodyOnly ? bodyUtf8.ToArray() : null;
                 row = new ClaimRow(
                     ColInt64(stmt, pStmt, 0),
                     body,
+                    rawBody,
                     bodyUtf8.Length,
                     ColType(stmt, pStmt, 2) == raw.SQLITE_NULL ? null : ColString(stmt, pStmt, 2),
                     (int)ColInt64(stmt, pStmt, 3),

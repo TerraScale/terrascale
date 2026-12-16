@@ -48,14 +48,18 @@ public sealed partial class QueueJetStreamBroker
             var wake = waitMs > 0 ? channel.WakeTask : Task.CompletedTask;
             var pending = FlushOutboxAsync(databaseKey, command.Queue, cancellationToken);
             OutboxFlushResult flush;
+            var overlapConsumer = Interlocked.Exchange(ref channel.Publishing, null)
+                ?? (!pending.IsCompleted && channel.Consumer is { } readyConsumer
+                    && channel.AckWait == ComputeAckWait(channel.LastVisibilitySeconds)
+                    ? readyConsumer : null);
             if (!pending.IsCompleted && command.Limit == 1 && Volatile.Read(ref channel.Receivers) == 1
-                && Interlocked.Exchange(ref channel.Publishing, null) is { } publishing)
+                && overlapConsumer is not null)
             {
-                var transfer = await PullDuringHandoffAsync(channel, publishing, pending, cancellationToken).ConfigureAwait(false);
+                var transfer = await PullDuringHandoffAsync(channel, overlapConsumer, pending, waitMs, cancellationToken).ConfigureAwait(false);
                 flush = transfer.Flush;
                 if (transfer.Message is { } message)
                 {
-                    var claim = await ClaimPulledAsync(databaseKey, command.Queue, channel, [message], command.VisibilitySeconds, cancellationToken).ConfigureAwait(false);
+                    var claim = await ClaimPulledAsync(databaseKey, command.Queue, channel, [message], command.VisibilitySeconds, command.RawBodyOnly, cancellationToken).ConfigureAwait(false);
                     if (claim.Outcome is { } result) { return result; }
                 }
             }
@@ -106,10 +110,10 @@ public sealed partial class QueueJetStreamBroker
                 return BrokerUnavailable();
             }
 
-            List<INatsJSMsg<byte[]>> pulled;
+            List<BrokerMessage> pulled;
             try
             {
-                pulled = await FetchNoWaitBatchAsync(consumer, command.Limit, cancellationToken).ConfigureAwait(false);
+                pulled = await FetchNoWaitBatchAsync(channel, consumer, command.Limit, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
             {
@@ -131,7 +135,7 @@ public sealed partial class QueueJetStreamBroker
 
             if (pulled.Count > 0)
             {
-                var step = await ClaimPulledAsync(databaseKey, command.Queue, channel, pulled, command.VisibilitySeconds, cancellationToken).ConfigureAwait(false);
+                var step = await ClaimPulledAsync(databaseKey, command.Queue, channel, pulled, command.VisibilitySeconds, command.RawBodyOnly, cancellationToken).ConfigureAwait(false);
                 if (step.Outcome is { } stepOutcome)
                 {
                     return stepOutcome;
@@ -169,10 +173,10 @@ public sealed partial class QueueJetStreamBroker
                 continue;
             }
 
-            INatsJSMsg<byte[]>? nextMsg;
+            BrokerMessage? nextMsg;
             try
             {
-                nextMsg = await WaitNextMessageAsync(consumer, slice, cancellationToken).ConfigureAwait(false);
+                nextMsg = await WaitNextMessageAsync(channel, consumer, slice, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsTransientBrokerException(ex, cancellationToken))
             {
@@ -186,12 +190,12 @@ public sealed partial class QueueJetStreamBroker
                 continue;
             }
 
-            List<INatsJSMsg<byte[]>> waitedBatch = [nextMsg];
+            List<BrokerMessage> waitedBatch = [nextMsg.Value];
             if (command.Limit > 1)
             {
                 try
                 {
-                    var extra = await FetchNoWaitBatchAsync(consumer, command.Limit - 1, cancellationToken).ConfigureAwait(false);
+                    var extra = await FetchNoWaitBatchAsync(channel, consumer, command.Limit - 1, cancellationToken).ConfigureAwait(false);
                     if (extra.Count > 0)
                     {
                         waitedBatch.AddRange(extra);
@@ -203,7 +207,7 @@ public sealed partial class QueueJetStreamBroker
                 }
             }
 
-            var waitedStep = await ClaimPulledAsync(databaseKey, command.Queue, channel, waitedBatch, command.VisibilitySeconds, cancellationToken).ConfigureAwait(false);
+            var waitedStep = await ClaimPulledAsync(databaseKey, command.Queue, channel, waitedBatch, command.VisibilitySeconds, command.RawBodyOnly, cancellationToken).ConfigureAwait(false);
             if (waitedStep.Outcome is { } waitedOutcome)
             {
                 return waitedOutcome;
@@ -287,12 +291,13 @@ public sealed partial class QueueJetStreamBroker
         string databaseKey,
         string queue,
         QueueChannelState channel,
-        List<INatsJSMsg<byte[]>> pulled,
+        List<BrokerMessage> pulled,
         int? visibilitySeconds,
+        bool rawBodyOnly,
         CancellationToken cancellationToken)
     {
         List<QueueBrokerCandidate> candidates = new(pulled.Count);
-        List<INatsJSMsg<byte[]>> validMessages = new(pulled.Count);
+        List<BrokerMessage> validMessages = new(pulled.Count);
         var discardedMalformed = false;
 
         for (var i = 0; i < pulled.Count; i++)
@@ -304,8 +309,7 @@ public sealed partial class QueueJetStreamBroker
                 discardedMalformed = true;
                 continue;
             }
-            var seq = msg.Metadata?.Sequence.Stream ?? 0UL;
-            candidates.Add(new QueueBrokerCandidate(envelope.Id, envelope.DispatchGen, seq));
+            candidates.Add(new QueueBrokerCandidate(envelope.Id, envelope.DispatchGen, msg.StreamSeq));
             validMessages.Add(msg);
         }
 
@@ -317,7 +321,7 @@ public sealed partial class QueueJetStreamBroker
         QueueBrokerClaimOutcome claimOutcome;
         try
         {
-            claimOutcome = await _engine.ClaimQueueBrokerMessagesAsync(databaseKey, queue, candidates, visibilitySeconds, cancellationToken).ConfigureAwait(false);
+            claimOutcome = await _engine.ClaimQueueBrokerMessagesAsync(databaseKey, queue, candidates, visibilitySeconds, rawBodyOnly, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -329,11 +333,11 @@ public sealed partial class QueueJetStreamBroker
         {
             QueueFailure failure => await FailClaimAsync(validMessages, failure).ConfigureAwait(false),
             StorageFailure storage => await FailClaimAsync(validMessages, storage).ConfigureAwait(false),
-            QueueBrokerClaimResult claim => await ApplyClaimDecisionsAsync(databaseKey, queue, channel, validMessages, claim, discardedMalformed).ConfigureAwait(false),
+            QueueBrokerClaimResult claim => await ApplyClaimDecisionsAsync(databaseKey, queue, channel, candidates, validMessages, claim, discardedMalformed).ConfigureAwait(false),
         };
     }
 
-    private async Task<ClaimStepResult> FailClaimAsync(List<INatsJSMsg<byte[]>> messages, QueueOutcome outcome)
+    private async Task<ClaimStepResult> FailClaimAsync(List<BrokerMessage> messages, QueueOutcome outcome)
     {
         await ReleaseAllPulledAsync(messages).ConfigureAwait(false);
         return new ClaimStepResult(outcome, null, false);
@@ -343,7 +347,8 @@ public sealed partial class QueueJetStreamBroker
         string databaseKey,
         string queue,
         QueueChannelState channel,
-        List<INatsJSMsg<byte[]>> validMessages,
+        List<QueueBrokerCandidate> candidates,
+        List<BrokerMessage> validMessages,
         QueueBrokerClaimResult claim,
         bool discardedMalformed)
     {
@@ -354,19 +359,23 @@ public sealed partial class QueueJetStreamBroker
         for (var i = 0; i < claim.Decisions.Count; i++)
         {
             var decision = claim.Decisions[i];
+            var candidate = candidates[i];
             var msg = validMessages[i];
             switch (decision.Action)
             {
                 case QueueBrokerAction.Claimed:
+                    channel.CancelHandedOff(candidate.Id, candidate.DispatchGen);
                     var delivery = decision.Delivery!;
                     var key = new InFlightKey(databaseKey, queue, delivery.Id, delivery.Lease);
                     _inFlight[key] = new InFlightDelivery(msg, delivery.ExpiresAt.ToUnixTimeMilliseconds(), ackWait, nowMs);
                     break;
                 case QueueBrokerAction.DiscardAck:
+                    channel.CancelHandedOff(candidate.Id, candidate.DispatchGen);
                     madeProgress = true;
                     await SafeAckAsync(msg, doubleAck: false, CancellationToken.None).ConfigureAwait(false);
                     break;
                 case QueueBrokerAction.DeadLetterAck:
+                    channel.CancelHandedOff(candidate.Id, candidate.DispatchGen);
                     madeProgress = true;
                     await SafeAckAsync(msg, doubleAck: true, CancellationToken.None).ConfigureAwait(false);
                     break;
@@ -392,19 +401,25 @@ public sealed partial class QueueJetStreamBroker
         return new ClaimStepResult(null, claim.NextDueAt, madeProgress);
     }
 
-    private async ValueTask<(OutboxFlushResult Flush, INatsJSMsg<byte[]>? Message)> PullDuringHandoffAsync(
+    private async ValueTask<(OutboxFlushResult Flush, BrokerMessage? Message)> PullDuringHandoffAsync(
         QueueChannelState channel,
         INatsJSConsumer consumer,
         ValueTask<OutboxFlushResult> pending,
+        int waitMs,
         CancellationToken cancellationToken)
     {
-        var pull = WaitNextMessageAsync(consumer, TimeSpan.FromSeconds(1), cancellationToken);
+        using var pullCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var pull = PullSingleDirectAsync(channel, consumer, TimeSpan.FromSeconds(1), pullCts.Token).AsTask();
         var flushed = false;
         try
         {
             var flush = await pending.ConfigureAwait(false);
-            flushed = flush.Failure is null && flush.StorageFailure is null && flush.QueueExists;
-            if (!flushed) { return (flush, null); }
+            flushed = flush.Failure is null && flush.StorageFailure is null && flush.QueueExists && (flush.HasReadyBrokerRows || waitMs > 0);
+            if (!flushed)
+            {
+                await pullCts.CancelAsync().ConfigureAwait(false);
+                return (flush, null);
+            }
             try
             {
                 return (flush, await pull.ConfigureAwait(false));
@@ -429,18 +444,29 @@ public sealed partial class QueueJetStreamBroker
                 }
                 catch (Exception ex) when (ex is OperationCanceledException || IsTransientBrokerException(ex, cancellationToken))
                 {
-                    LogBrokerWarning(_logger, "handoff_release", ex.GetType().Name);
+                    if (!pullCts.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                    {
+                        LogBrokerWarning(_logger, "handoff_release", ex.GetType().Name);
+                    }
                 }
             }
         }
     }
 
-    private async Task<List<INatsJSMsg<byte[]>>> FetchNoWaitBatchAsync(
+    private async Task<List<BrokerMessage>> FetchNoWaitBatchAsync(
+        QueueChannelState channel,
         INatsJSConsumer consumer,
         int maxMsgs,
         CancellationToken cancellationToken)
     {
-        List<INatsJSMsg<byte[]>> pulled = [];
+        if (maxMsgs == 1)
+        {
+            using var singleTimeout = CreateBrokerTimeout(cancellationToken);
+            var single = await PullSingleDirectAsync(channel, consumer, null, singleTimeout.Token).ConfigureAwait(false);
+            return single is { } msg ? [msg] : [];
+        }
+
+        List<BrokerMessage> pulled = [];
         using var timeout = CreateBrokerTimeout(cancellationToken);
         var opts = new NatsJSFetchOpts { MaxMsgs = maxMsgs };
         await foreach (var msg in consumer.FetchNoWaitAsync<byte[]>(
@@ -448,23 +474,17 @@ public sealed partial class QueueJetStreamBroker
             serializer: NatsDefaultSerializer<byte[]>.Default,
             cancellationToken: timeout.Token).ConfigureAwait(false))
         {
-            pulled.Add(msg);
+            pulled.Add(new BrokerMessage(msg.Data ?? [], msg.ReplyTo, msg.Metadata?.Sequence.Stream ?? 0UL, msg));
         }
         return pulled;
     }
 
-    private static async Task<INatsJSMsg<byte[]>?> WaitNextMessageAsync(
+    private ValueTask<BrokerMessage?> WaitNextMessageAsync(
+        QueueChannelState channel,
         INatsJSConsumer consumer,
         TimeSpan expires,
-        CancellationToken cancellationToken)
-    {
-        var opts = new NatsJSNextOpts { Expires = expires };
-        var result = await consumer.NextAsync<byte[]>(
-            serializer: NatsDefaultSerializer<byte[]>.Default,
-            opts: opts,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-        return result is { } msg ? msg : null;
-    }
+        CancellationToken cancellationToken) =>
+        PullSingleDirectAsync(channel, consumer, expires, cancellationToken);
 
     private async Task<ClaimStepResult> CheckEmptyPullAsync(
         string databaseKey,
@@ -494,6 +514,10 @@ public sealed partial class QueueJetStreamBroker
                 return new ClaimStepResult(null, null, true);
             }
 
+            var marked = await FlushPendingHandedOffAsync(databaseKey, queue, channel, CancellationToken.None).ConfigureAwait(false);
+            if (marked is QueueFailure markFailure) { return new ClaimStepResult(markFailure, null, false); }
+            if (marked is StorageFailure markStorage) { return new ClaimStepResult(markStorage, null, false); }
+
             var recoverOutcome = await _engine.RecoverOrphanedQueueBrokerRowsAsync(databaseKey, queue, cancellationToken).ConfigureAwait(false);
             return recoverOutcome switch
             {
@@ -522,6 +546,7 @@ public sealed partial class QueueJetStreamBroker
             LogOrphansRecovered(_logger, requeued, queue);
         }
         Interlocked.Increment(ref channel.DirtyVersion);
+        channel.MarkNeedsDbScan();
         channel.Initialized = false;
         return new ClaimStepResult(null, null, true);
     }
@@ -551,6 +576,14 @@ public sealed partial class QueueJetStreamBroker
                 if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
                 {
                     return;
+                }
+                foreach (var (chanKey, chan) in _channels)
+                {
+                    if (stoppingToken.IsCancellationRequested) { return; }
+                    if (chan.PendingHandedOffCount > 0 && Volatile.Read(ref chan.Receivers) == 0)
+                    {
+                        _ = await FlushPendingHandedOffAsync(chanKey.DatabaseKey, chanKey.Queue, chan, stoppingToken).ConfigureAwait(false);
+                    }
                 }
                 if (_inFlight.IsEmpty)
                 {
@@ -604,52 +637,11 @@ public sealed partial class QueueJetStreamBroker
         }
     }
 
-    private async Task ReleaseAllPulledAsync(List<INatsJSMsg<byte[]>> messages)
+    private async Task ReleaseAllPulledAsync(List<BrokerMessage> messages)
     {
         for (var i = 0; i < messages.Count; i++)
         {
             await SafeNakAsync(messages[i], 0L, CancellationToken.None).ConfigureAwait(false);
-        }
-    }
-
-    private async Task SafeAckAsync(INatsJSMsg<byte[]> msg, bool doubleAck, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var timeout = CreateBrokerTimeout(cancellationToken);
-            var opts = doubleAck ? new AckOpts { DoubleAck = true } : (AckOpts?)null;
-            await msg.AckAsync(opts, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogBrokerWarning(_logger, "ack", ex.GetType().Name);
-        }
-    }
-
-    private async Task SafeNakAsync(INatsJSMsg<byte[]> msg, long delayMs, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var timeout = CreateBrokerTimeout(cancellationToken);
-            var opts = delayMs > 0 ? new AckOpts { NakDelay = TimeSpan.FromMilliseconds(delayMs) } : (AckOpts?)null;
-            await msg.NakAsync(opts, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogBrokerWarning(_logger, "nak", ex.GetType().Name);
-        }
-    }
-
-    private async Task SafeAckProgressAsync(INatsJSMsg<byte[]> msg, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var timeout = CreateBrokerTimeout(cancellationToken);
-            await msg.AckProgressAsync(cancellationToken: timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogBrokerWarning(_logger, "ack_progress", ex.GetType().Name);
         }
     }
 
@@ -685,7 +677,7 @@ public sealed partial class QueueJetStreamBroker
 
     private void InvalidateBrokerOnNotFound(QueueChannelState channel, Exception ex)
     {
-        if (ex is NatsJSApiException { Error.Code: 404 } or NatsNoReplyException or NatsJSException)
+        if (ex is NatsJSApiException { Error.Code: 404 } or NatsNoReplyException or NatsNoRespondersException or NatsJSException)
         {
             channel.Consumer = null;
             _streamReady = false;

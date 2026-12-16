@@ -145,7 +145,11 @@ internal readonly partial struct QueueStore
     internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes);
 
     private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged);
-    private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes);
+    private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes, ReadOnlyMemory<byte> RawBodyUtf8 = default)
+    {
+        public ReadOnlySpan<byte> BodyUtf8Span() =>
+            !RawBodyUtf8.IsEmpty ? RawBodyUtf8.Span : System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(Body);
+    }
 
     private sealed class HandleState
     {
