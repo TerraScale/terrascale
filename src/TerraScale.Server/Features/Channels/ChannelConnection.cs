@@ -116,7 +116,11 @@ public sealed partial class ChannelConnection : IDisposable
         ArgumentNullException.ThrowIfNull(reason);
         if (Interlocked.CompareExchange(ref _close, reason, null) is not null) { return; }
         _outbound.Complete();
-        if (reason.Code == SlowConsumer) { AbortTransport(); }
+        if (reason.Code == SlowConsumer)
+        {
+            _hub.RecordSlowConsumer();
+            AbortTransport();
+        }
     }
 
     private async Task ReadLoopAsync(CancellationToken cancellationToken)
@@ -684,6 +688,6 @@ public sealed partial class ChannelConnection : IDisposable
         }
     }
 
-    [LoggerMessage(EventId = 7703, Level = LogLevel.Warning, Message = "Channel connection failed")]
+    [LoggerMessage(EventId = 9303, Level = LogLevel.Warning, Message = "Channel connection failed")]
     private static partial void LogConnectionFailed(ILogger logger, Exception exception);
 }

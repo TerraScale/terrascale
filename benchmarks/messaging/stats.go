@@ -165,6 +165,10 @@ func (f *PayloadFactory) VerifyPayloadBytes(raw []byte, expectedSeq uint64) erro
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return fmt.Errorf("invalid payload json: %w", err)
 	}
+	return f.verifyPayload(p, expectedSeq)
+}
+
+func (f *PayloadFactory) verifyPayload(p BenchPayload, expectedSeq uint64) error {
 	if p.Seq != expectedSeq {
 		return fmt.Errorf("seq mismatch: got %d want %d", p.Seq, expectedSeq)
 	}

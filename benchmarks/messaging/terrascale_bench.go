@@ -73,13 +73,15 @@ type tsQueuesListResponse struct {
 	Queues []tsQueueStats `json:"queues"`
 }
 
-type tsChannelFrame struct {
-	Op      string          `json:"op"`
-	Channel string          `json:"channel,omitempty"`
-	Event   string          `json:"event,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
-	Code    string          `json:"code,omitempty"`
-	Message string          `json:"message,omitempty"`
+type tsChannelFrame = tsFrame[json.RawMessage]
+
+type tsFrame[T any] struct {
+	Op      string `json:"op"`
+	Channel string `json:"channel,omitempty"`
+	Event   string `json:"event,omitempty"`
+	Data    T      `json:"data,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 func newTSClient(cfg BenchConfig) *tsClient {

@@ -337,10 +337,8 @@ func runNatsPubSubThroughput(cfg BenchConfig, pf *PayloadFactory, url string) Sc
 		p := phase.Load()
 		if p == 0 {
 			n := warmRecv.Add(1)
-			if cfg.CrossRegion {
-				if err := pf.VerifyPayloadBytes(m.Data, uint64(n)); err != nil {
-					verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup: %w", err))
-				}
+			if err := pf.VerifyPayloadBytes(m.Data, uint64(n)); err != nil {
+				verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup: %w", err))
 			}
 			if n >= int64(cfg.WarmupPubSubThr) {
 				warmOnce.Do(func() { close(warmDone) })

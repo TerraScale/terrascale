@@ -76,6 +76,8 @@ public sealed partial class ChannelHub : BackgroundService
     private int _connections;
     private int _relayPending;
     private long _relayDropped;
+    private long _reportedDrops;
+    private long _slowConsumers;
 
     public ChannelHub(ChannelsConfig config, TimeProvider time, ILogger<ChannelHub> logger, INatsConnection? nats = null)
     {
@@ -124,6 +126,20 @@ public sealed partial class ChannelHub : BackgroundService
     public int Connections => Volatile.Read(ref _connections);
 
     public long RelayDropped => Interlocked.Read(ref _relayDropped);
+
+    internal void RecordSlowConsumer() => Interlocked.Increment(ref _slowConsumers);
+
+    private void ReportDeliveryPressure()
+    {
+        var closed = Interlocked.Exchange(ref _slowConsumers, 0);
+        var total = RelayDropped;
+        var lost = total - _reportedDrops;
+        _reportedDrops = total;
+        if (closed != 0 || lost != 0)
+        {
+            LogDeliveryPressure(_logger, closed, lost);
+        }
+    }
 
     public CancellationToken Stopping => _stopping.Token;
 
@@ -371,6 +387,7 @@ public sealed partial class ChannelHub : BackgroundService
             {
                 try
                 {
+                    ReportDeliveryPressure();
                     Tick();
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -385,6 +402,7 @@ public sealed partial class ChannelHub : BackgroundService
 
         _relay.Writer.TryComplete();
         await pump.ConfigureAwait(false);
+        ReportDeliveryPressure();
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -632,6 +650,9 @@ public sealed partial class ChannelHub : BackgroundService
 
     private static string TopicKey(ChannelScope scope, string name) => string.Concat(scope.Key, TopicSeparator, name);
 
-    [LoggerMessage(EventId = 7701, Level = LogLevel.Warning, Message = "Channel maintenance tick failed")]
+    [LoggerMessage(EventId = 9304, Level = LogLevel.Warning, Message = "Realtime delivery since last check. Closed {SlowConsumers} slow subscribers and dropped {RelayDrops} relay messages")]
+    private static partial void LogDeliveryPressure(ILogger logger, long slowConsumers, long relayDrops);
+
+    [LoggerMessage(EventId = 9301, Level = LogLevel.Warning, Message = "Channel maintenance tick failed")]
     private static partial void LogTickFailed(ILogger logger, Exception exception);
 }

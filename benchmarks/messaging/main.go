@@ -317,6 +317,11 @@ func main() {
 	env.Method += " durable-e2e-roundtrip times send, receive and double ack per message on both targets and reports per-phase percentiles; a TerraScale send returns after the local commit, so its JetStream dispatch time lands in the receive phase."
 	if cfg.SDKBatchSize > 0 {
 		env.Method += fmt.Sprintf(" TerraScale pubsub-throughput uses the Go SDK at both ends. Each BroadcastBatch call writes up to %d individually masked WebSocket frames. The timed interval includes SDK encoding, transfer and payload verification. Native NATS uses one Publish per event.", cfg.SDKBatchSize)
+	} else if runTS && cfg.Scenarios["pubsub-throughput"] {
+		env.Method += fmt.Sprintf(" The WebSocket throughput reader buffers up to %d frames while a second goroutine decodes and verifies them in order. Timing includes verification.", pendingFrameLimit(pf))
+	}
+	if runNats && cfg.Scenarios["pubsub-throughput"] {
+		env.Method += " The native Core NATS throughput subscriber has unlimited pending messages and verifies each payload before timing ends."
 	}
 	var results []ScenarioResult
 

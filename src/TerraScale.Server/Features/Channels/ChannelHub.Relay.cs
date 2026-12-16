@@ -613,7 +613,7 @@ public sealed partial class ChannelHub
         }
     }
 
-    [LoggerMessage(EventId = 7702, Level = LogLevel.Warning, Message = "Channel relay {Operation} failed")]
+    [LoggerMessage(EventId = 9302, Level = LogLevel.Warning, Message = "Channel relay {Operation} failed")]
     private static partial void LogRelayFailed(ILogger logger, string operation, Exception exception);
 
     private sealed class ChannelRelaySubscription(

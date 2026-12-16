@@ -297,6 +297,10 @@ func firstError(chans ...<-chan error) error {
 	return nil
 }
 
+func pendingFrameLimit(pf *PayloadFactory) int {
+	return min(65_536, (64<<20)/(pf.SampleBytes()+512))
+}
+
 func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory) ScenarioResult {
 	res := ScenarioResult{
 		Target:       "terrascale",
@@ -313,7 +317,8 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 		return runSDKThroughput(res, cfg, pf)
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	channel := fmt.Sprintf("bench_%s_psthr", cfg.RunID)
 
 	subConn, pubConn, err := dialTSPubSub(ctx, cfg, client, channel)
@@ -339,17 +344,31 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 	var warmOnce sync.Once
 	var timedOnce sync.Once
 
+	pending := make(chan []byte, pendingFrameLimit(pf))
 	go func() {
+		defer close(pending)
 		for {
 			_, raw, rerr := subConn.ReadMessage()
 			if rerr != nil {
 				select {
-				case subErrCh <- rerr:
+				case subErrCh <- fmt.Errorf("subscriber stopped after %d warmup and %d timed frames: %w", warmRecv.Load(), timedRecv.Load(), rerr):
 				default:
 				}
 				return
 			}
-			var frame tsChannelFrame
+			select {
+			case pending <- raw:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		for raw := range pending {
+			if ctx.Err() != nil {
+				return
+			}
+			var frame tsFrame[BenchPayload]
 			if uerr := json.Unmarshal(raw, &frame); uerr != nil {
 				select {
 				case subErrCh <- uerr:
@@ -373,10 +392,11 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 			}
 			if phase.Load() == 0 {
 				n := warmRecv.Add(1)
-				if cfg.CrossRegion {
-					if err := pf.VerifyPayloadAny(frame.Data, uint64(n)); err != nil {
-						verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup: %w", err))
-					}
+				if frame.Event != "bench" {
+					verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup frame %d has event %q, expected bench", n, frame.Event))
+				}
+				if err := pf.verifyPayload(frame.Data, uint64(n)); err != nil {
+					verifyErr.CompareAndSwap(nil, fmt.Errorf("warmup: %w", err))
 				}
 				if n >= int64(cfg.WarmupPubSubThr) {
 					warmOnce.Do(func() { close(warmDone) })
@@ -384,10 +404,10 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 				continue
 			}
 			n := timedRecv.Add(1)
-			if cfg.CrossRegion && frame.Event != "bench" {
+			if frame.Event != "bench" {
 				verifyErr.CompareAndSwap(nil, fmt.Errorf("frame %d has event %q, expected bench", n, frame.Event))
 			}
-			if err := pf.VerifyPayloadAny(frame.Data, uint64(n)); err != nil {
+			if err := pf.verifyPayload(frame.Data, uint64(n)); err != nil {
 				verifyErr.CompareAndSwap(nil, err)
 			}
 			if n >= int64(cfg.CountPubSubThr) {
