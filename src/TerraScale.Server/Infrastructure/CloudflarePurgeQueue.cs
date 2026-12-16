@@ -43,6 +43,8 @@ public sealed partial class CloudflarePurgeQueue(
 
     private readonly union PurgeOutcome(Purged, PurgeRejected, RetryPurge, RateLimited);
 
+    private enum FlushAction { NextChunk, RequeueRemainingTags }
+
     private readonly Lock _gate = new();
     private HashSet<string> _pendingTags = new(StringComparer.Ordinal);
     private Dictionary<CollectionPurgeKey, CollectionPurgeState> _collections = [];
@@ -339,60 +341,58 @@ public sealed partial class CloudflarePurgeQueue(
         return result;
     }
 
-    private enum FlushAction { NextChunk, RetryChunk, RequeueRemainingTags }
-
     private async ValueTask<FlushAction> SendChunkAsync(string[] tags, CancellationToken cancellationToken)
     {
-        var started = timeProvider.GetTimestamp();
-        var remaining = RequestTimeout;
-        for (var attempt = 0; remaining > TimeSpan.Zero; attempt++)
+        var outcome = await SendWithRetriesAsync(tags, cancellationToken);
+        return outcome switch
         {
-            var outcome = await TrySendChunkAsync(tags, remaining, cancellationToken);
-            var delay = attempt == 0 ? FlushInterval : TimeSpan.FromSeconds(1);
-            var action = outcome switch
-            {
-                Purged => OnPurged(),
-                RateLimited limited => OnRateLimited(limited.RetryAfter),
-                PurgeRejected => FlushAction.NextChunk,
-                RetryPurge when attempt >= 2 => FlushAction.NextChunk,
-                RetryPurge retry => RetryAfter(retry.RetryAfter, ref delay),
-            };
-            if (action != FlushAction.RetryChunk)
-            {
-                return action;
-            }
+            Purged => ResetRateLimitStreak(),
+            RateLimited limited => PauseForRateLimit(limited.RetryAfter),
+            PurgeRejected or RetryPurge => FlushAction.NextChunk,
+        };
 
-            if (delay > RequestTimeout - timeProvider.GetElapsedTime(started))
-            {
-                return FlushAction.NextChunk;
-            }
-
-            await Task.Delay(delay, timeProvider, cancellationToken);
-            remaining = RequestTimeout - timeProvider.GetElapsedTime(started);
-        }
-
-        return FlushAction.NextChunk;
-
-        FlushAction OnPurged()
+        FlushAction ResetRateLimitStreak()
         {
             Volatile.Write(ref _rateLimitStreak, 0);
             return FlushAction.NextChunk;
         }
 
-        FlushAction OnRateLimited(TimeSpan? retryAfter)
+        FlushAction PauseForRateLimit(TimeSpan? retryAfter)
         {
             ApplyRateLimitCooldown(retryAfter);
             return FlushAction.RequeueRemainingTags;
         }
+    }
 
-        static FlushAction RetryAfter(TimeSpan? hint, ref TimeSpan delay)
+    private async ValueTask<PurgeOutcome> SendWithRetriesAsync(string[] tags, CancellationToken cancellationToken)
+    {
+        var started = timeProvider.GetTimestamp();
+        var remaining = RequestTimeout;
+        for (var attempt = 0; ; attempt++)
         {
-            if (hint > delay)
+            var outcome = await TrySendChunkAsync(tags, remaining, cancellationToken);
+            var delay = outcome switch
             {
-                delay = hint.Value;
+                RetryPurge retry when attempt < 2 => RetryDelay(attempt, retry.RetryAfter),
+                Purged or RateLimited or PurgeRejected or RetryPurge => (TimeSpan?)null,
+            };
+            if (delay is null || delay > RequestTimeout - timeProvider.GetElapsedTime(started))
+            {
+                return outcome;
             }
 
-            return FlushAction.RetryChunk;
+            await Task.Delay(delay.Value, timeProvider, cancellationToken);
+            remaining = RequestTimeout - timeProvider.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return outcome;
+            }
+        }
+
+        static TimeSpan RetryDelay(int attempt, TimeSpan? hint)
+        {
+            var delay = attempt == 0 ? FlushInterval : TimeSpan.FromSeconds(1);
+            return hint > delay ? hint.Value : delay;
         }
     }
 

@@ -93,9 +93,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public string ManifestKey(string databaseKey) => ManifestKey(NodeId, databaseKey);
 
-    public ValueTask<long> CountPendingPurgesAsync(CancellationToken cancellationToken) =>
-        _purges.IsReady ? _purges.CountAsync(cancellationToken) : ValueTask.FromResult(0L);
-
     public void SetPeerCatchUpChecker(Func<string, CancellationToken, ValueTask<PeerConfirmationOutcome>>? checker) => Volatile.Write(ref _peerCatchUpChecker, checker);
 
     public ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>

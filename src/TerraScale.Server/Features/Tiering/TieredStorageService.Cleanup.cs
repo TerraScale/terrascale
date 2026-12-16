@@ -4,7 +4,12 @@ using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
-public sealed record PurgeBatchResult(int Processed, int Completed, int Failed);
+internal readonly record struct PendingPurgePass(int Attempted, int Completed)
+{
+    public int StillPending => Attempted - Completed;
+
+    public bool MayHaveMoreDue => Attempted >= PrefixPurgeStore.MaxBatch && Completed > 0;
+}
 
 public sealed partial class TieredStorageService
 {
@@ -127,6 +132,23 @@ public sealed partial class TieredStorageService
         return statesFailure is { } failedStates ? failedStates : new TierPurged(keyPrefix, deleted);
     }
 
+    private const long UnknownPendingPurgeCount = -1;
+
+    public async ValueTask<long> CountPendingPurgesAsync(CancellationToken cancellationToken)
+    {
+        if (!_purges.IsReady)
+        {
+            return 0;
+        }
+
+        var counted = await _purges.CountPendingAsync(cancellationToken);
+        return counted switch
+        {
+            long pending => pending,
+            TierStorageFailure => UnknownPendingPurgeCount,
+        };
+    }
+
     private async ValueTask EnqueuePurgeAsync(string prefix, string reason, CancellationToken cancellationToken)
     {
         if (!_s3.IsEnabled || StorageKeyRules.ValidatePrefix(prefix) is not null)
@@ -135,84 +157,90 @@ public sealed partial class TieredStorageService
         }
 
         var queued = await _purges.SchedulePrefixPurgeAsync(prefix, reason, cancellationToken);
-        if (queued is TierStorageFailure failure)
-        {
-            LogPurgeFailed(_logger, prefix, $"could not enqueue purge: {failure.Message}");
-        }
-
-        SignalWork();
-    }
-
-    public async ValueTask<PurgeBatchResult> ProcessPendingPurgesAsync(CancellationToken cancellationToken)
-    {
-        if (!_s3.IsEnabled || !_purges.IsReady)
-        {
-            return new PurgeBatchResult(0, 0, 0);
-        }
-
-        var due = await _purges.ListDueBatchAsync(cancellationToken);
-        var tasks = due switch
-        {
-            IReadOnlyList<PendingPrefixPurge> found => found,
-            TierStorageFailure failure => ListFailed(failure),
-        };
-        if (tasks is null)
-        {
-            return new PurgeBatchResult(0, 0, 1);
-        }
-
-        var completed = 0;
-        foreach (var task in tasks)
-        {
-            var purged = await PurgePendingTargetAsync(task.Prefix, cancellationToken);
-            var recorded = purged switch
-            {
-                TierPurged done => await RecordPurgeAsync(task, done, cancellationToken),
-                TierStorageFailure failure => await RetryPurgeAsync(task, failure, cancellationToken),
-            };
-            if (recorded)
-            {
-                completed++;
-            }
-        }
-
-        return new PurgeBatchResult(tasks.Count, completed, tasks.Count - completed);
-
-        IReadOnlyList<PendingPrefixPurge>? ListFailed(TierStorageFailure failure)
-        {
-            LogPurgeFailed(_logger, PrefixPurgeStore.Collection, failure.Message);
-            return null;
-        }
-    }
-
-    private async ValueTask<bool> RecordPurgeAsync(PendingPrefixPurge task, TierPurged done, CancellationToken cancellationToken)
-    {
-        var result = await _purges.CompleteAsync(task, cancellationToken);
-        var error = result switch
+        var error = queued switch
         {
             PurgeChangeSaved => null,
             TierStorageFailure failure => failure.Message,
         };
         if (error is not null)
         {
-            LogPurgeFailed(_logger, task.Prefix, $"Recording purge completion failed: {error}");
-            return false;
+            LogPurgeFailed(_logger, prefix, $"could not enqueue purge: {error}");
         }
 
-        LogPurged(_logger, task.Prefix, done.ObjectsDeleted);
-        return true;
+        SignalWork();
     }
 
-    private async ValueTask<bool> RetryPurgeAsync(PendingPrefixPurge task, TierStorageFailure failure, CancellationToken cancellationToken)
+    internal async ValueTask<PendingPurgePass> ProcessPendingPurgesAsync(CancellationToken cancellationToken)
     {
-        var result = await _purges.RescheduleAsync(task, failure.Message, cancellationToken);
-        var message = result switch
+        if (!_s3.IsEnabled || !_purges.IsReady)
+        {
+            return default;
+        }
+
+        var due = await _purges.ListDueBatchAsync(cancellationToken);
+        return due switch
+        {
+            IReadOnlyList<PendingPrefixPurge> purges => await AttemptDuePurgesAsync(purges, cancellationToken),
+            TierStorageFailure failure => ReportQueueUnreadable(failure),
+        };
+
+        PendingPurgePass ReportQueueUnreadable(TierStorageFailure failure)
+        {
+            LogPurgeFailed(_logger, PrefixPurgeStore.Collection, failure.Message);
+            return default;
+        }
+    }
+
+    private async ValueTask<PendingPurgePass> AttemptDuePurgesAsync(IReadOnlyList<PendingPrefixPurge> purges, CancellationToken cancellationToken)
+    {
+        var completed = 0;
+        foreach (var purge in purges)
+        {
+            var purged = await PurgePendingTargetAsync(purge.Prefix, cancellationToken);
+            var recorded = purged switch
+            {
+                TierPurged done => await RecordPurgeCompletedAsync(purge, done, cancellationToken),
+                TierStorageFailure failure => await SchedulePurgeRetryAsync(purge, failure, cancellationToken),
+            };
+            if (recorded == PurgeDisposition.Completed)
+            {
+                completed++;
+            }
+        }
+
+        return new PendingPurgePass(Attempted: purges.Count, Completed: completed);
+    }
+
+    private enum PurgeDisposition { Completed, StillPending }
+
+    private async ValueTask<PurgeDisposition> RecordPurgeCompletedAsync(PendingPrefixPurge purge, TierPurged done, CancellationToken cancellationToken)
+    {
+        var deleted = await _purges.DeleteCompletedAsync(purge, cancellationToken);
+        var error = deleted switch
+        {
+            PurgeChangeSaved => null,
+            TierStorageFailure failure => failure.Message,
+        };
+        if (error is not null)
+        {
+            LogPurgeFailed(_logger, purge.Prefix, $"Recording purge completion failed: {error}");
+            return PurgeDisposition.StillPending;
+        }
+
+        LogPurged(_logger, purge.Prefix, done.ObjectsDeleted);
+        return PurgeDisposition.Completed;
+    }
+
+    private async ValueTask<PurgeDisposition> SchedulePurgeRetryAsync(PendingPrefixPurge purge, TierStorageFailure failure, CancellationToken cancellationToken)
+    {
+        var rescheduled = await _purges.ScheduleRetryAsync(purge, failure.Message, cancellationToken);
+        var message = rescheduled switch
         {
             PurgeChangeSaved => failure.Message,
             TierStorageFailure error => $"{failure.Message} Rescheduling failed: {error.Message}",
         };
-        LogPurgeFailed(_logger, task.Prefix, message);
-        return false;
+        LogPurgeFailed(_logger, purge.Prefix, message);
+        return PurgeDisposition.StillPending;
     }
 
     public async ValueTask ScheduleDatabasePurgeAsync(string databaseKey, CancellationToken cancellationToken)

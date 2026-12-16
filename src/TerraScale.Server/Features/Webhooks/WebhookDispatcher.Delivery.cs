@@ -45,7 +45,7 @@ public sealed partial class WebhookDispatcher
                 _config.MaxAttempts,
                 now),
             cancellationToken);
-        Schedule(hook.Id, hook.ProjectId, now);
+        ScheduleHookScan(hook.Id, hook.ProjectId, now);
         return inserted switch
         {
             WebhookDeliveryRecord created => created.ToInfo(),

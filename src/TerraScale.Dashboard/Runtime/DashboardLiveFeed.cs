@@ -38,7 +38,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
         return DatastarResults.Stream((writer, cancellationToken) =>
-            RunAsync(writer, scope.ProjectId, scope.User.Info.Id, includeProjectDocuments, render, filter, tab: true, rendered, cancellationToken));
+            RunAsync(writer, scope, includeProjectDocuments, render, filter, tab: true, rendered, cancellationToken));
     }
 
     public ValueTask FollowAsync(
@@ -52,7 +52,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(render);
-        return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, includeProjectDocuments, render, filter, tab: false, rendered: null, cancellationToken);
+        return RunAsync(writer, scope, includeProjectDocuments, render, filter, tab: false, rendered: null, cancellationToken);
     }
 
     public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render, string? rendered = null)
@@ -64,8 +64,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
 
     private async ValueTask RunAsync(
         DatastarWriter writer,
-        string? projectId,
-        string userId,
+        DashboardTabScope scope,
         bool includeProjectDocuments,
         DashboardLiveRender render,
         Func<DashboardLiveEvent, bool>? filter,
@@ -79,7 +78,7 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
             SingleReader = true,
             SingleWriter = false,
         });
-        var acquired = share.Acquire(userId, projectId, includeProjectDocuments, live =>
+        var acquired = share.Acquire(scope.User.Info.Id, scope.ProjectId, includeProjectDocuments, live =>
         {
             if (filter is null || filter(live))
             {

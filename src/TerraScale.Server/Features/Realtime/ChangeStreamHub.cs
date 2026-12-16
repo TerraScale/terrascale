@@ -394,7 +394,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 
         foreach (var subscription in all)
         {
-            subscription.MarkOverflowed();
+            subscription.RequireResync();
         }
 
         LogQueueOverflow(_logger, Config.DispatchQueueCapacity, all.Count);

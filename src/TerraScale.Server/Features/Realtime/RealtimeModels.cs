@@ -254,25 +254,9 @@ public sealed class RealtimeSubscription : IDisposable
             return;
         }
 
-        if (_channel.Writer.TryWrite(payload))
+        if (!_channel.Writer.TryWrite(payload))
         {
-            return;
-        }
-
-        var complete = false;
-        lock (_publishLock)
-        {
-            if (_closed == 0 && _overflowed == 0)
-            {
-                Volatile.Write(ref _overflowed, 1);
-                Volatile.Write(ref _closed, 1);
-                complete = true;
-            }
-        }
-
-        if (complete)
-        {
-            _channel.Writer.TryComplete();
+            RequireResync();
         }
     }
 
@@ -287,7 +271,7 @@ public sealed class RealtimeSubscription : IDisposable
         _channel.Writer.TryComplete();
     }
 
-    internal void MarkOverflowed()
+    internal void RequireResync()
     {
         var complete = false;
         lock (_publishLock)

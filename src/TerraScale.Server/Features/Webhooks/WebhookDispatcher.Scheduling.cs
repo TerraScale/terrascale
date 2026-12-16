@@ -51,12 +51,12 @@ public sealed partial class WebhookDispatcher
 
     private readonly record struct DueHook(WebhookHookRef Hook, long Version, DateTimeOffset DueAt, bool NeedsStoreScan);
 
-    public void Schedule(IEnumerable<NewWebhookDelivery> deliveries)
+    public void ScheduleHookScans(IEnumerable<NewWebhookDelivery> attemptedDeliveries)
     {
-        ArgumentNullException.ThrowIfNull(deliveries);
+        ArgumentNullException.ThrowIfNull(attemptedDeliveries);
         lock (_inFlightGate)
         {
-            foreach (var delivery in deliveries)
+            foreach (var delivery in attemptedDeliveries)
             {
                 ScheduleLocked(delivery.WebhookId, delivery.ProjectId, delivery.NextAttemptAt, FreshEvents, needsStoreScan: true);
             }
@@ -65,7 +65,7 @@ public sealed partial class WebhookDispatcher
         _wakeup.Set();
     }
 
-    public void ScheduleCreated(IReadOnlyList<WebhookDeliveryRecord> records)
+    public void ScheduleSavedDeliveries(IReadOnlyList<WebhookDeliveryRecord> records)
     {
         ArgumentNullException.ThrowIfNull(records);
         if (records.Count == 0)
@@ -109,7 +109,7 @@ public sealed partial class WebhookDispatcher
         _wakeup.Set();
     }
 
-    private void Schedule(string webhookId, string projectId, DateTimeOffset dueAt)
+    private void ScheduleHookScan(string webhookId, string projectId, DateTimeOffset dueAt)
     {
         lock (_inFlightGate)
         {

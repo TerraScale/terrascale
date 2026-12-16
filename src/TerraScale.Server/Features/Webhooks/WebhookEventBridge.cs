@@ -414,11 +414,11 @@ public sealed partial class WebhookEventBridge(
         Interlocked.Add(ref _queued, inserted.Inserted);
         if (inserted.Records is { Count: > 0 } records && inserted.Inserted == deliveries.Count)
         {
-            dispatcher.ScheduleCreated(records);
+            dispatcher.ScheduleSavedDeliveries(records);
         }
         else
         {
-            dispatcher.Schedule(deliveries);
+            dispatcher.ScheduleHookScans(deliveries);
         }
 
         return inserted;

@@ -47,12 +47,12 @@ public sealed partial class TieredEvictionWorker(
     private async Task<bool> RunPassAsync(CancellationToken stoppingToken)
     {
         var purges = await tiering.ProcessPendingPurgesAsync(stoppingToken);
-        if (purges.Processed > 0)
+        if (purges.Attempted > 0)
         {
-            LogPurgePass(logger, purges.Completed, purges.Failed);
+            LogPurgePass(logger, purges.Completed, purges.StillPending);
         }
 
-        var morePurges = purges.Processed >= PrefixPurgeStore.MaxBatch && purges.Completed > 0;
+        var morePurges = purges.MayHaveMoreDue;
         if (!tiering.IsEnabled)
         {
             return morePurges;

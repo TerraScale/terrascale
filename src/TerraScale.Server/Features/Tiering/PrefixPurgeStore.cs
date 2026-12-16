@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
 
-public sealed record PendingPrefixPurge(
+internal sealed record PendingPrefixPurge(
     string Id,
     string NodeId,
     string Prefix,
@@ -16,24 +16,26 @@ public sealed record PendingPrefixPurge(
     DateTimeOffset NextAttemptAt,
     string? LastError);
 
-public readonly record struct PurgeChangeSaved(string Id);
+internal readonly record struct PurgeChangeSaved(string Id);
 
-public readonly union PurgeWriteOutcome(PurgeChangeSaved, TierStorageFailure);
+internal readonly union PurgeWriteOutcome(PurgeChangeSaved, TierStorageFailure);
 
-public readonly union DuePurgesOutcome(IReadOnlyList<PendingPrefixPurge>, TierStorageFailure);
+internal readonly union DuePurgesOutcome(IReadOnlyList<PendingPrefixPurge>, TierStorageFailure);
+
+internal readonly union PendingPurgeCountOutcome(long, TierStorageFailure);
 
 public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timeProvider)
 {
     private const string PurgeKind = "purge_prefix";
-    public const string Collection = "pending_s3_purges";
+    internal const string Collection = "pending_s3_purges";
 
-    public const int MaxBatch = 100;
+    internal const int MaxBatch = 100;
 
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromHours(1);
 
     private int _initialized;
 
-    public async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
+    internal async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
         var created = await engine.CreateCollectionAsync(SystemStore.SystemDb, Definition(), cancellationToken);
         var outcome = created switch
@@ -51,12 +53,12 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
         return outcome;
     }
 
-    public bool IsReady => Volatile.Read(ref _initialized) == 1;
+    internal bool IsReady => Volatile.Read(ref _initialized) == 1;
 
     private static string PurgeId(string nodeId, string prefix) =>
         $"q_{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{nodeId}\n{PurgeKind}\n{prefix}")))[..40]}";
 
-    public ValueTask<PurgeWriteOutcome> SchedulePrefixPurgeAsync(string prefix, string reason, CancellationToken cancellationToken) =>
+    internal ValueTask<PurgeWriteOutcome> SchedulePrefixPurgeAsync(string prefix, string reason, CancellationToken cancellationToken) =>
         WriteAsync(
             new PendingPrefixPurge(
                 PurgeId(engine.NodeId, prefix),
@@ -68,29 +70,29 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
                 null),
             cancellationToken);
 
-    public ValueTask<PurgeWriteOutcome> RescheduleAsync(PendingPrefixPurge task, string error, CancellationToken cancellationToken)
+    internal ValueTask<PurgeWriteOutcome> ScheduleRetryAsync(PendingPrefixPurge purge, string error, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(task);
-        var attempts = task.Attempts + 1;
+        ArgumentNullException.ThrowIfNull(purge);
+        var attempts = purge.Attempts + 1;
         var delay = TimeSpan.FromSeconds(Math.Min(MaxBackoff.TotalSeconds, 30 * Math.Pow(2, Math.Min(attempts - 1, 10))));
-        return WriteAsync(task with { Attempts = attempts, NextAttemptAt = timeProvider.GetUtcNow() + delay, LastError = Truncate(error) }, cancellationToken);
+        return WriteAsync(purge with { Attempts = attempts, NextAttemptAt = timeProvider.GetUtcNow() + delay, LastError = Truncate(error) }, cancellationToken);
     }
 
-    public async ValueTask<PurgeWriteOutcome> CompleteAsync(PendingPrefixPurge task, CancellationToken cancellationToken)
+    internal async ValueTask<PurgeWriteOutcome> DeleteCompletedAsync(PendingPrefixPurge purge, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(task);
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, task.Id, cancellationToken);
+        ArgumentNullException.ThrowIfNull(purge);
+        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, purge.Id, cancellationToken);
         return deleted switch
         {
-            DocumentDeleted => new PurgeChangeSaved(task.Id),
-            DocumentNotFound => new PurgeChangeSaved(task.Id),
-            CollectionNotFound => new PurgeChangeSaved(task.Id),
+            DocumentDeleted => new PurgeChangeSaved(purge.Id),
+            DocumentNotFound => new PurgeChangeSaved(purge.Id),
+            CollectionNotFound => new PurgeChangeSaved(purge.Id),
             ForeignKeyFailure fk => new TierStorageFailure(fk.Detail),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };
     }
 
-    public async ValueTask<DuePurgesOutcome> ListDueBatchAsync(CancellationToken cancellationToken)
+    internal async ValueTask<DuePurgesOutcome> ListDueBatchAsync(CancellationToken cancellationToken)
     {
         var filter = new FilterNode(
             FilterOperator.And,
@@ -114,7 +116,7 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
         };
     }
 
-    public async ValueTask<long> CountAsync(CancellationToken cancellationToken)
+    internal async ValueTask<PendingPurgeCountOutcome> CountPendingAsync(CancellationToken cancellationToken)
     {
         var page = await engine.QueryAsync(
             SystemStore.SystemDb,
@@ -123,33 +125,33 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
             cancellationToken);
         return page switch
         {
-            QueryResponse response => response.Items.Count,
-            CollectionNotFound => 0,
-            EngineValidationFailure => 0,
-            StorageFailure => -1,
+            QueryResponse response => (long)response.Items.Count,
+            CollectionNotFound => 0L,
+            EngineValidationFailure => 0L,
+            StorageFailure s => new TierStorageFailure(s.Detail),
         };
     }
 
-    private async ValueTask<PurgeWriteOutcome> WriteAsync(PendingPrefixPurge task, CancellationToken cancellationToken)
+    private async ValueTask<PurgeWriteOutcome> WriteAsync(PendingPrefixPurge purge, CancellationToken cancellationToken)
     {
         var values = new Dictionary<string, object?>
         {
-            ["node_id"] = task.NodeId,
+            ["node_id"] = purge.NodeId,
             ["kind"] = PurgeKind,
-            ["target"] = task.Prefix,
-            ["reason"] = task.Reason,
-            ["attempts"] = task.Attempts,
-            ["next_attempt_at"] = SystemDocuments.Timestamp(task.NextAttemptAt),
+            ["target"] = purge.Prefix,
+            ["reason"] = purge.Reason,
+            ["attempts"] = purge.Attempts,
+            ["next_attempt_at"] = SystemDocuments.Timestamp(purge.NextAttemptAt),
         };
-        if (task.LastError is { Length: > 0 } error)
+        if (purge.LastError is { Length: > 0 } error)
         {
             values["last_error"] = error;
         }
 
-        var written = await engine.UpsertDocumentAsync(SystemStore.SystemDb, Collection, task.Id, SystemDocuments.BuildJson(values), cancellationToken);
+        var written = await engine.UpsertDocumentAsync(SystemStore.SystemDb, Collection, purge.Id, SystemDocuments.BuildJson(values), cancellationToken);
         return written switch
         {
-            StoredDocument => new PurgeChangeSaved(task.Id),
+            StoredDocument => new PurgeChangeSaved(purge.Id),
             CollectionNotFound nf => new TierStorageFailure($"Collection '{nf.Name}' is missing."),
             DocumentNotFound dnf => new TierStorageFailure($"Pending task '{dnf.Id}' vanished during write."),
             EngineValidationFailure v => new TierStorageFailure(v.Message),
@@ -164,7 +166,7 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
         var due = new List<PendingPrefixPurge>();
         foreach (var document in response.Items)
         {
-            var task = new PendingPrefixPurge(
+            var purge = new PendingPrefixPurge(
                 document.Id,
                 SystemDocuments.ReadRequiredString(document, "node_id"),
                 SystemDocuments.ReadRequiredString(document, "target"),
@@ -172,9 +174,9 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
                 (int)SystemDocuments.ReadLong(document, "attempts"),
                 SystemDocuments.ReadTimestamp(document, "next_attempt_at") ?? now,
                 SystemDocuments.ReadString(document, "last_error"));
-            if (task.NextAttemptAt <= now && task.Prefix.Length > 0)
+            if (purge.NextAttemptAt <= now && purge.Prefix.Length > 0)
             {
-                due.Add(task);
+                due.Add(purge);
             }
 
             if (due.Count >= MaxBatch)
