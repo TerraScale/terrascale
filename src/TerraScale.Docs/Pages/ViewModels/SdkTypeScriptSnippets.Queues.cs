@@ -7,14 +7,14 @@ internal static partial class SdkTypeScriptSnippets
         import { createQueueClient } from '@terrascale/sdk/queues'
 
         async function processNext(db: DatabaseClient, save: (id: string, payload: unknown) => Promise<void>) {
-          const queues = createQueueClient(db)
-          const reminders = queues.queue('reminders')
-          const result = await reminders.lease()
+          const queues = createQueueClient(db, { tenant: 'shop' })
+          const orders = queues.queue('orders')
+          const result = await orders.lease()
           if (!result.ok) return result.error
           if (!result.data) return 'empty'
 
           await save(result.data.id, result.data.payload)
-          const ack = await reminders.ack(result.data)
+          const ack = await orders.ack(result.data)
           return ack.ok ? ack.data.status : ack.error
         }
         """;

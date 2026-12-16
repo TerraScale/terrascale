@@ -517,9 +517,9 @@
 <CodeSnippet Language="TSX" Title="Cursor-paginated one-shot query" Code="@SdkTypeScriptSnippets.ReactUseQuery" Id="sdk-typescript-code-react-use-query" />
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Consume hosted app queues" />
-<p>Use the SDK checkout to process <DocsLink Href="/docs/apps#queues">reminders from a hosted app</DocsLink>. Connect to the same database. This example uses the default <code>queue_messages</code> collection and empty tenant. If the app sets a tenant, use the same label here. Run <code>await queues.ensure()</code> once during setup and check that it succeeded before starting workers. The separate <code>jobs</code> API stores scheduled work in a different format.</p>
-<p>Coordinate workers in one region. A lease gives the worker 30 seconds here. Save once per message ID, then acknowledge. If the worker stops between those steps, another worker can receive the same reminder. For longer work, call <code>extendLease</code> and use the new lease. If an acknowledgement returns <code>lease_lost</code>, stop using the old lease.</p>
-<CodeSnippet Language="TypeScript" Title="Process one reminder" Code="@SdkTypeScriptSnippets.ConsumeQueue" Id="sdk-typescript-consume-queue" />
+<p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps#queues">hosted C# app</DocsLink>. Run <code>await queues.ensure()</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
+<p>Use the same tenant and queue name as the producer. Run workers in one region. Delivery is at least once, so make <code>save</code> idempotent by message ID. If saving fails, the message can be leased again after the timeout. The separate <code>jobs</code> API uses its own storage format. If the acknowledgement returns <code>lease_lost</code>, stop using that lease.</p>
+<CodeSnippet Language="TypeScript" Title="Process one order" Code="@SdkTypeScriptSnippets.ConsumeQueue" Id="sdk-typescript-consume-queue" />
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
 <p>For raw insert, update and delete feeds, <code>subscribe()</code> opens a <DocsLink Href="/docs/realtime#raw-change-streams">raw change stream</DocsLink> at three scopes with automatic <code>Last-Event-ID</code> resume:</p>

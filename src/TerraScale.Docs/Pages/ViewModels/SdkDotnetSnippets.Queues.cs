@@ -3,46 +3,39 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkDotnetSnippets
 {
     public const string Queues = """
-        using TerraScale.Sdk;
+        var queues = client.Database("main").Queues(new QueueOptions { Tenant = "acme", ConsumerId = "mailer-1" });
+        Console.WriteLine(await queues.EnsureAsync() switch
+        {
+            QueueStoreReady ready => $"store {ready.Collection} ready",
+            ApiFailure failure => failure.Code,
+        });
+
+        var emails = queues.Queue<WelcomeEmail>("emails");
+        Console.WriteLine(await emails.EnqueueAsync(new WelcomeEmail("ada@example.com"), new EnqueueOptions { IdempotencyKey = "welcome:ada" }) switch
+        {
+            QueueEnqueued queued => $"queued {queued.Id}",
+            QueueDuplicate duplicate => $"already queued ({duplicate.State})",
+            ApiFailure failure => failure.Code,
+        });
+
+        Console.WriteLine(await emails.LeaseAsync() switch
+        {
+            QueueLease<WelcomeEmail> lease => Mailer.Describe(await emails.AckAsync(lease)),
+            QueueEmpty => "nothing to send",
+            ApiFailure failure => failure.Code,
+        });
+
+        public static class Mailer
+        {
+            public static string Describe(AckOutcome outcome) => outcome switch
+            {
+                QueueAcked acked => $"acknowledged {acked.Id}",
+                QueueLeaseLost lost => $"lease expired for {lost.Id}; another worker may deliver it",
+                ApiFailure failure => failure.Code,
+            };
+        }
 
         [TerraScaleDocument]
-        public sealed record Reminder(string Member);
-
-        public static class Reminders
-        {
-            public static async Task<string> EnqueueAsync(DatabaseClient db, string member, string key)
-            {
-                var reminders = db.Queues().Queue<Reminder>("reminders");
-                var options = new EnqueueOptions { IdempotencyKey = key };
-                return await reminders.EnqueueAsync(new Reminder(member), options) switch
-                {
-                    QueueEnqueued queued => $"queued {queued.Id}",
-                    QueueDuplicate duplicate => $"already queued ({duplicate.State})",
-                    ApiFailure failure => failure.Code,
-                };
-            }
-
-            public static async Task<string> ProcessNextAsync(DatabaseClient db, Func<string, Reminder, Task> save)
-            {
-                var reminders = db.Queues().Queue<Reminder>("reminders");
-                return await reminders.LeaseAsync() switch
-                {
-                    QueueLease<Reminder> lease => await SaveAndAckAsync(lease),
-                    QueueEmpty => "empty",
-                    ApiFailure failure => failure.Code,
-                };
-
-                async Task<string> SaveAndAckAsync(QueueLease<Reminder> lease)
-                {
-                    await save(lease.Id, lease.Payload);
-                    return await reminders.AckAsync(lease) switch
-                    {
-                        QueueAcked acked => $"acknowledged {acked.Id}",
-                        QueueLeaseLost lost => $"lease lost for {lost.Id}",
-                        ApiFailure failure => failure.Code,
-                    };
-                }
-            }
-        }
+        public sealed record WelcomeEmail(string To);
         """;
 }
