@@ -33,6 +33,9 @@ These rules are locked. Every change must satisfy all of them before it is commi
 
 ## Code quality and scale
 
+- **Design interfaces for people.** A reader should understand a call, command or control without opening its implementation. Name the action and target in domain language. Make inputs, units, side effects, success, failure and recovery clear. Use the same terms across code, APIs, SDKs, tools, UI and docs. Keep the common path short and hide tuning behind sensible defaults.
+- For queues, events and streams, make it clear who sends and receives the work, what survives a restart, when work is complete and what happens on overload, cancellation or redelivery. Distinguish saving work from waking a worker and accepting a request from finishing it.
+- Review a real caller and a failure case before shipping. Remove redundant layers and keep the most efficient correct implementation behind the interface. Measure performance-sensitive changes. Preserve published contracts and update affected examples and documentation together.
 - Zero comments in code, scripts and YAML. The only exception is a `#!/usr/bin/env bash` shebang on line 1.
 - Every `.cs` file is at most 800 lines. Split files with partial classes or focused types.
 - Use concrete DI registrations. Never use `IOptions<T>` for TerraScale configuration.
