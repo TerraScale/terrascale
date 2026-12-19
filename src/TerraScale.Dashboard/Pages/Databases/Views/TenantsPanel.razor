@@ -75,6 +75,20 @@ else
             }
             <DirectoryPager Model="@Model" NextCursor="@Listing.NextCursor" Count="@Listing.Tenants.Count" Noun="@Noun" Id="databases-tenants-pager" />
         }
+        @if (Model.Capacity.Known)
+        {
+            <UsageLine Id="databases-capacity"
+                       Icon="Database"
+                       Label="Databases"
+                       Value="@DashboardFormat.Count(Model.Capacity.Databases)"
+                       Limit="@(Model.Capacity.DatabaseLimit is { } limit ? DashboardFormat.Count(limit) : null)"
+                       Ratio="@Model.Capacity.DatabaseRatio"
+                       Meta="@CapacityMeta"
+                       ActionLabel="View storage usage"
+                       ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                       ActionOnClick="@DashboardNav.Page"
+                       Flush="true" />
+        }
     </section>
 
     @if (!Model.IsPlatform && Model.Query.IsFirstPage && !Model.Query.Narrowed && Listing.Databases is null)
@@ -91,6 +105,10 @@ else
     public TenantListing Listing { get; set; }
 
     private string Title => Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : Model.IsPlatform ? "People and projects" : "Tenants";
+
+    private string CapacityMeta => Model.IsPlatform && Model.PersonalTitle is { } personal && Model.Capacity.Standard is { } shared
+        ? $"{DashboardFormat.Count(shared)} shared · {personal}"
+        : Model.Capacity.Breakdown;
 
     private string Noun => (Model.IsPlatform ? "People and projects" : Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : "Tenants").ToLowerInvariant();
 

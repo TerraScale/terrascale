@@ -1,28 +1,55 @@
-<header class="@RootClass" id="@Id">
-    <div class="section-header-text">
-        <span class="section-kicker">@Eyebrow</span>
-        <div class="ts-page-title-row">
-            <h1 class="section-header-title">@Title</h1>
-            @if (Count is { } count && Noun is { } noun)
+@if (ShowHeading)
+{
+    <header class="@RootClass" id="@Id">
+        <div class="section-header-text">
+            @if (Eyebrow is { Length: > 0 })
             {
-                <CountBadge Count="@count" Noun="@noun" Id="@(Id is { Length: > 0 } ? $"{Id}-count" : null)" />
+                <span class="section-kicker">@Eyebrow</span>
             }
-            @Badges
+            <div class="ts-page-title-row">
+                <h1 class="section-header-title">@Title</h1>
+                @if (Count is { } count && Noun is { } noun)
+                {
+                    <CountBadge Count="@count" Noun="@noun" Id="@(Id is { Length: > 0 } ? $"{Id}-count" : null)" />
+                }
+                @Badges
+            </div>
+            @if (Description is { Length: > 0 })
+            {
+                <p class="section-header-sub">@Description</p>
+            }
+            @Details
         </div>
-        @if (Description is { Length: > 0 })
+        @if (Actions is not null)
         {
-            <p class="section-header-sub">@Description</p>
+            <div class="section-header-actions">@Actions</div>
         }
-        @Details
-    </div>
-    @if (Actions is not null)
-    {
-        <div class="section-header-actions">@Actions</div>
-    }
-</header>
+    </header>
+}
+else if (HasBarContent)
+{
+    <header class="@CompactRootClass" id="@Id">
+        <h1 class="sr-only">@Title</h1>
+        @if (Badges is not null || Details is not null)
+        {
+            <div class="ts-page-header-meta">@Badges@Details</div>
+        }
+        @if (Actions is not null)
+        {
+            <div class="section-header-actions">@Actions</div>
+        }
+    </header>
+}
+else
+{
+    <h1 class="sr-only" id="@Id">@Title</h1>
+}
 
 @code {
-    [Parameter, EditorRequired]
+    [Parameter]
+    public bool ShowHeading { get; set; }
+
+    [Parameter]
     public string Eyebrow { get; set; } = string.Empty;
 
     [Parameter, EditorRequired]
@@ -52,8 +79,15 @@
     [Parameter]
     public RenderFragment? Actions { get; set; }
 
+    private bool HasBarContent => Actions is not null || Badges is not null || Details is not null;
+
     private string RootClass =>
         Class is { Length: > 0 }
             ? $"ts-section-header section-header ts-page-header {Class}"
             : "ts-section-header section-header ts-page-header";
+
+    private string CompactRootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-page-header ts-page-header-bar {Class}"
+            : "ts-page-header ts-page-header-bar";
 }

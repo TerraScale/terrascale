@@ -1,6 +1,9 @@
 <ConsolePage data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
      data-signals__ifmissing="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
     <PageHeader Id="overview-header" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
+        <Badges>
+            <Badge Tone="@(Model.Project.IsPlatform ? DashboardTones.Info : DashboardTones.Muted)" Text="@Model.KindLabel" />
+        </Badges>
         <Actions>
             @if (Model.Project.IsPlatform)
             {

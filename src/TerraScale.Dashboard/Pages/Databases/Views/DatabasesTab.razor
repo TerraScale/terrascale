@@ -14,19 +14,19 @@
     private RenderFragment Body => Model.Content switch
     {
         DatabaseOpened opened => @<DatabaseDetailPanel Model="@Model" Detail="@opened.Detail" Opened="@opened" />,
-        StandardListing standard => @<div class="stack-lg">
+        StandardListing standard => @<div class="ts-stack">
             <DatabasesDirectoryHeader Model="@Model" />
             @Standard(standard)
         </div>,
-        TenantListing tenants => @<div class="stack-lg">
+        TenantListing tenants => @<div class="ts-stack">
             <DatabasesDirectoryHeader Model="@Model" />
             <TenantsPanel Model="@Model" Listing="@tenants" />
         </div>,
-        TenantDatabases group => @<div class="stack-lg">
+        TenantDatabases group => @<div class="ts-stack">
             <DatabasesDirectoryHeader Model="@Model" />
             <TenantDatabasesPanel Model="@Model" Group="@group" />
         </div>,
-        SchemaListing schemas => @<div class="stack-lg">
+        SchemaListing schemas => @<div class="ts-stack">
             <DatabasesDirectoryHeader Model="@Model" />
             <SchemaVersionsPanel Model="@schemas.Schemas" />
         </div>,
@@ -47,6 +47,12 @@
         : standard.Matches?.Any is true
             ? $"No {(Model.IsPlatform ? "shared" : "standard")} database name starts with “{Model.Query.Search}”. Matches in {Model.TenantsLabel.ToLowerInvariant()} are listed below."
             : $"No database name starts with “{Model.Query.Search}”.";
+
+    private string? CapacityLimit => Model.Capacity.DatabaseLimit is { } limit ? DashboardFormat.Count(limit) : null;
+
+    private string CapacityMeta => Model.IsPlatform && Model.PersonalTitle is { } personal && Model.Capacity.Standard is { } shared
+        ? $"{DashboardFormat.Count(shared)} shared · {personal}"
+        : Model.Capacity.Breakdown;
 
     private RenderFragment Standard(StandardListing standard) => Standard(standard.Page, standard);
 
@@ -70,6 +76,20 @@
                         <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">@($"Open {Model.TenantsLabel.ToLowerInvariant()}")</a>
                     }
                 </EmptyState>
+                @if (Model.Capacity.Known)
+                {
+                    <UsageLine Id="databases-capacity"
+                               Icon="Database"
+                               Label="Databases"
+                               Value="@DashboardFormat.Count(Model.Capacity.Databases)"
+                               Limit="@CapacityLimit"
+                               Ratio="@Model.Capacity.DatabaseRatio"
+                               Meta="@CapacityMeta"
+                               ActionLabel="View storage usage"
+                               ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                               ActionOnClick="@DashboardNav.Page"
+                               Flush="false" />
+                }
             }
             else
             {
@@ -93,6 +113,20 @@
                                     Message="@NoMatchMessage(standard)" />
                     }
                     <DirectoryPager Model="@Model" NextCursor="@(page.NextCursor)" Count="@(page.Rows.Count)" />
+                    @if (Model.Capacity.Known)
+                    {
+                        <UsageLine Id="databases-capacity"
+                                   Icon="Database"
+                                   Label="Databases"
+                                   Value="@DashboardFormat.Count(Model.Capacity.Databases)"
+                                   Limit="@CapacityLimit"
+                                   Ratio="@Model.Capacity.DatabaseRatio"
+                                   Meta="@CapacityMeta"
+                                   ActionLabel="View storage usage"
+                                   ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                                   ActionOnClick="@DashboardNav.Page"
+                                   Flush="true" />
+                    }
                 </section>
                 @if (standard.Matches is { Searched: true } matches)
                 {

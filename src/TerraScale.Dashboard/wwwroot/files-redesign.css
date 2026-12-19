@@ -14,7 +14,6 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    min-height: min(540px, calc(100svh - 176px));
     max-height: calc(100svh - var(--ts-header-h, 46px) - 32px);
     padding: 12px;
     border: 1px solid var(--ts-line);
@@ -45,19 +44,6 @@
     color: var(--ts-ink);
     font-size: var(--ts-t-ui);
     font-weight: var(--ts-w-medium);
-  }
-
-  #files-tab .files-bucket-quota {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border: 1px solid var(--ts-line);
-    border-radius: var(--ts-r-pill);
-    background: var(--ts-surface);
-    color: var(--ts-muted);
-    font-size: var(--ts-t-label);
-    line-height: 1.3;
-    white-space: nowrap;
   }
 
   #files-tab .files-create-trigger {
@@ -129,24 +115,8 @@
     color: var(--ts-cat-cobalt);
   }
 
-  #files-tab .files-buckets > .files-storage {
-    margin-top: auto;
-    padding-top: 10px;
-    border-top: 1px solid var(--ts-line);
-  }
-
-  #files-tab .files-buckets .ts-usage-meter {
-    gap: 6px;
-    padding: 0;
-    border: 0;
-  }
-
-  #files-tab .files-buckets .ts-usage-meter-val {
-    font-size: 0.9375rem;
-  }
-
-  #files-tab .files-buckets .ts-usage-meter-values {
-    gap: 4px;
+  #files-browser > #files-usage {
+    grid-column: 1 / -1;
   }
 
   #files-tab .files-panel {
@@ -994,13 +964,8 @@
       order: 1;
     }
 
-    #files-tab .files-buckets > .files-storage {
+    #files-browser > #files-usage {
       order: 2;
-      margin-top: 0;
-      padding: 12px 14px;
-      border: 1px solid var(--ts-line);
-      border-radius: var(--ts-r-lg);
-      background: var(--ts-bg-alt);
     }
 
     #files-tab .files-bucket-current {

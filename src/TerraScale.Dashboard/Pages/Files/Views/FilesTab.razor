@@ -1,5 +1,5 @@
 <ConsolePage data-tab="files" id="files-tab">
-    <PageHeader Eyebrow="Data" Title="Files" Count="@Buckets" Noun="@BucketNoun" Description="Buckets and the files stored in them for this project." Id="files-header" />
+    <PageHeader Eyebrow="Data" Title="Files" Count="@Buckets" Noun="@BucketNoun" Id="files-header" />
     <ErrorBanner Error="@Model.Error" Id="files-error" RetryUrl="@(Model.Buckets.Count == 0 ? DashboardTabs.PageUrl(FilesRoutes.Key, Model.ProjectId) : null)" />
     @if (!Model.CanWrite && Model.Error is null)
     {
@@ -29,14 +29,7 @@
                 <div class="files-bucket-heading" id="files-create">
                     <div class="files-bucket-title">
                         <h2>Buckets</h2>
-                        @if (BucketQuotaShort is { } quota)
-                        {
-                            <span class="files-bucket-quota mono tabular-nums" title="Buckets used of your plan limit">@quota</span>
-                        }
-                        else
-                        {
-                            <CountBadge Count="@Buckets" Noun="@BucketNoun" />
-                        }
+                        <CountBadge Count="@Buckets" Noun="@BucketNoun" />
                     </div>
                     @CreateBucket
                 </div>
@@ -54,12 +47,12 @@
                         </a>
                     }
                 </nav>
-                @Storage
             </aside>
             @if (Model.Detail is { } detail)
             {
                 <BucketObjectsPanel Model="@Model" Detail="@detail" />
             }
+            @Storage
         </div>
     }
 </ConsolePage>
@@ -79,6 +72,11 @@
     private double? BucketQuotaRatio => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
         ? (double)Model.Buckets.Count / usage.Limits.MaxBucketsPerProject
         : null;
+
+    private string BucketUsageMeta(ProjectUsage usage) =>
+        usage.Limits.MaxBucketsPerProject > 0
+            ? $"{DashboardFormat.Count(Model.Buckets.Count)} of {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)} buckets"
+            : $"{DashboardFormat.Count(Model.Buckets.Count)} {(Model.Buckets.Count == 1 ? "bucket" : "buckets")}";
 
     private static string RatioTone(double ratio) =>
         ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;
@@ -158,13 +156,18 @@
     private RenderFragment Storage => @<text>
         @if (Model.Usage is { } usage)
         {
-            <div class="files-storage">
-                <UsageMeter Label="Project storage"
-                            Value="@DashboardFormat.Bytes(usage.StorageBytes)"
-                            Limit="@(usage.Limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(usage.Limits.MaxStorageBytes) : null)"
-                            Ratio="@Model.StorageQuotaRatio"
-                            ExactTitle="@($"{usage.StorageBytes:N0} bytes")" />
-            </div>
+            <UsageLine Id="files-usage"
+                       Icon="HardDrive"
+                       Label="Storage"
+                       Value="@DashboardFormat.Bytes(usage.StorageBytes)"
+                       Limit="@(usage.Limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(usage.Limits.MaxStorageBytes) : null)"
+                       Ratio="@Model.StorageQuotaRatio"
+                       Meta="@BucketUsageMeta(usage)"
+                       ExactTitle="@($"{usage.StorageBytes:N0} bytes")"
+                       ActionLabel="View storage usage"
+                       ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                       ActionOnClick="@DashboardNav.Page"
+                       Flush="@(Model.Buckets.Count > 0)" />
         }
     </text>;
 }

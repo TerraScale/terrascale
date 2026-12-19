@@ -1,0 +1,116 @@
+<footer class="@RootClass" id="@Id" role="status" aria-label="@Label" title="@ExactTitle">
+    <div class="ts-usage-line-main">
+        @if (Icon is { Length: > 0 } icon)
+        {
+            <span class="ts-usage-line-icon" aria-hidden="true">@UiIcons.Svg(icon, 14)</span>
+        }
+        <span class="ts-usage-line-label">@Label</span>
+        <strong class="ts-usage-line-value mono tabular-nums">@Value</strong>
+        @if (Limit is { Length: > 0 } limit)
+        {
+            <span class="ts-usage-line-limit mono tabular-nums">of @limit</span>
+        }
+        @if (Meta is { Length: > 0 } meta)
+        {
+            <span class="ts-usage-line-sep" aria-hidden="true">·</span>
+            <span class="ts-usage-line-meta">@meta</span>
+        }
+        @if (Extra is not null)
+        {
+            <span class="ts-usage-line-extra">@Extra</span>
+        }
+    </div>
+    @if (Ratio is { } ratio && double.IsFinite(ratio))
+    {
+        var tone = ToneClass(ratio);
+        var widthPct = ClampedPercent(ratio);
+        var pctLabel = PercentLabel(ratio);
+        <div class="ts-usage-line-meter">
+            <div class="ts-usage-line-track"
+                 role="progressbar"
+                 aria-label="@Label"
+                 aria-valuemin="0"
+                 aria-valuemax="100"
+                 aria-valuenow="@widthPct"
+                 aria-valuetext="@ValueText(ratio)">
+                <div class="@($"ts-usage-line-fill is-{tone}")" style="@($"width: {widthPct}%")"></div>
+            </div>
+            <span class="@($"ts-usage-line-pct mono tabular-nums is-{tone}")">@pctLabel</span>
+        </div>
+    }
+    @if (ActionLabel is { Length: > 0 } actionLabel && ActionHref is { Length: > 0 } actionHref)
+    {
+        <a class="ts-usage-line-link" href="@actionHref" data-on:click="@ActionOnClick">
+            <span>@actionLabel</span>
+            @UiIcons.Svg("ArrowUpRight", 13)
+        </a>
+    }
+</footer>
+
+@code {
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Value { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Limit { get; set; }
+
+    [Parameter]
+    public double? Ratio { get; set; }
+
+    [Parameter]
+    public string? Meta { get; set; }
+
+    [Parameter]
+    public string? ExactTitle { get; set; }
+
+    [Parameter]
+    public string? ActionLabel { get; set; }
+
+    [Parameter]
+    public string? ActionHref { get; set; }
+
+    [Parameter]
+    public string? ActionOnClick { get; set; }
+
+    [Parameter]
+    public bool Flush { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? Extra { get; set; }
+
+    private string RootClass
+    {
+        get
+        {
+            var flush = Flush ? " ts-usage-line-flush" : string.Empty;
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"ts-usage-line{flush}{extra}";
+        }
+    }
+
+    private string ValueText(double ratio) =>
+        Limit is { Length: > 0 } limit
+            ? $"{Value} of {limit} ({PercentLabel(ratio)})"
+            : $"{Value} ({PercentLabel(ratio)})";
+
+    private static string ClampedPercent(double ratio) =>
+        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string PercentLabel(double ratio) =>
+        $"{Math.Max(0d, ratio * 100d).ToString("0.#", CultureInfo.InvariantCulture)}%";
+
+    private static string ToneClass(double ratio) =>
+        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;
+}

@@ -1,20 +1,25 @@
 <section class="ts-card ts-card-flush" aria-labelledby="auth-where-heading">
-    <header class="ts-card-header">
+    <header class="ts-card-header ts-row-between">
         <div class="stack-xs">
             <h2 class="card-title" id="auth-where-heading">Where people sign in</h2>
             @if (Model.IsPlatform)
             {
-                <p class="card-sub">These settings control the TerraScale console at <a href="/login">/login</a> and <a href="/register">/register</a>.</p>
+                <p class="card-sub"><a class="mono" href="/login">/login</a> · <a class="mono" href="/register">/register</a></p>
             }
             else
             {
-                <p class="card-sub">Every app in this project serves the hosted sign-in page at <span class="mono">/_auth/login</span> and <span class="mono">/_auth/register</span>.</p>
+                <p class="card-sub"><span class="mono">/_auth/login</span> · <span class="mono">/_auth/register</span></p>
             }
         </div>
-        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Link(AuthSections.LoginPage)" data-on:click="@DashboardNav.Page">
-            @UiIcons.Svg("Sliders", 14)
-            <span>Customize login page</span>
-        </a>
+        <div class="ts-row">
+            <StatusPill Label="@(Model.Page is { Customized: true } ? "Custom login page" : "Default login page")"
+                        Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
+                        ShowDot="false" />
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Link(AuthSections.LoginPage)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Sliders", 14)
+                <span>Customize login page</span>
+            </a>
+        </div>
     </header>
     @if (Model.AppsError is { Code: "hosting_disabled" })
     {

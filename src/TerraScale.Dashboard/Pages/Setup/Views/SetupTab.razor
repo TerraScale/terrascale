@@ -1,5 +1,5 @@
 <ConsolePage data-tab="setup" data-step="@SetupRoutes.StepName(Model.Step)" id="setup">
-    <PageHeader Id="setup-title" Eyebrow="@($"Step {Model.StepNumber} of {SetupModel.StepCount}")" Title="@Title" Description="@Description" />
+    <PageHeader Id="setup-title" ShowHeading="true" Eyebrow="@($"Step {Model.StepNumber} of {SetupModel.StepCount}")" Title="@Title" Description="@Description" />
     <div class="ts-setup">
         <SetupProgress Model="@Model" />
         <section class="ts-setup-main" aria-labelledby="setup-title" tabindex="-1" data-init="@RestoreFocus">

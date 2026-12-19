@@ -201,12 +201,6 @@
                                         <strong class="card-title">Uploaded images</strong>
                                         <span class="muted">Uploading leaves the running release unchanged. Copy an image digest to request a release.</span>
                                     </div>
-                                    <UsageMeter Label="Registry storage"
-                                                Value="@DashboardFormat.Bytes(registry.StoredBytes)"
-                                                Limit="@(registry.LimitBytes is > 0 ? DashboardFormat.Bytes(registry.LimitBytes.Value) : null)"
-                                                Ratio="@registry.Ratio"
-                                                Meta="Layers shared between tags are stored and counted once."
-                                                ExactTitle="@($"{registry.StoredBytes:N0} bytes")" />
                                     @if (registry.Tags.Count == 0)
                                     {
                                         <span class="muted">No images uploaded yet.</span>
@@ -233,6 +227,13 @@
                                         }
                                     }
                                     <span class="muted" style="overflow-wrap: anywhere">Push with <code class="mono">@ContainersTabModel.PushHint(service.Service)</code></span>
+                                    <UsageLine Icon="HardDrive"
+                                               Label="Registry storage"
+                                               Value="@DashboardFormat.Bytes(registry.StoredBytes)"
+                                               Limit="@(registry.LimitBytes is > 0 ? DashboardFormat.Bytes(registry.LimitBytes.Value) : null)"
+                                               Ratio="@registry.Ratio"
+                                               Meta="Shared layers counted once"
+                                               ExactTitle="@($"{registry.StoredBytes:N0} bytes")" />
                                 </section>
                             }
 

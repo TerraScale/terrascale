@@ -121,52 +121,6 @@
         </div>
     }
 
-    <MetricSummaryBar Id="team-metrics" AriaLabel="Team summary" Class="ts-team-summary">
-        <div class="ts-metric-item" id="team-stat-members">
-            <span class="stat-label">Members</span>
-            <strong class="stat-value tabular-nums">@CollectionCounts.Text(MembersCount)</strong>
-            @if (Model.Members.Count > 0 && Model.MembersError is null)
-            {
-                <div class="ts-seat-meter" aria-label="Role distribution">
-                    @foreach (var role in TeamRoutes.AllRoles)
-                    {
-                        var count = Model.RoleCount(role);
-                        if (count > 0)
-                        {
-                            var pct = ((double)count / Model.Members.Count * 100.0).ToString("0.##", CultureInfo.InvariantCulture);
-                            <span class="ts-seat-seg is-@role" style="width: @pct%" title="@($"{RoleLabel(role)}: {DashboardFormat.Count(count)}")"></span>
-                        }
-                    }
-                </div>
-            }
-            else
-            {
-                <span class="stat-sub">Owner included</span>
-            }
-        </div>
-        <div class="ts-metric-item" id="team-stat-invites">
-            <span class="stat-label">Pending invites</span>
-            <strong class="stat-value tabular-nums">@CollectionCounts.Text(InvitesCount)</strong>
-            <span class="stat-sub">@(Model.IsPersonal ? "Personal project is owner-only" : Model.CanManage ? "Expire after 7 days" : "Admin access required")</span>
-        </div>
-        <div class="ts-metric-item" id="team-stat-admins">
-            <span class="stat-label">Admins</span>
-            <strong class="stat-value tabular-nums">@(Model.MembersError is null ? DashboardFormat.Count(Model.AdminCount) : "—")</strong>
-            <span class="stat-sub">Manage keys and members</span>
-        </div>
-        <div class="ts-metric-item" id="team-stat-role">
-            <span class="stat-label">Your role</span>
-            <div class="ts-team-role-pill">
-                <StatusPill Label="@(Model.CallerRole.Length > 0 ? RoleLabel(Model.CallerRole) : "—")" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" ShowDot="true" />
-                @if (Model.CallerRole.Length > 0)
-                {
-                    <span class="ts-access-scope is-@Model.CallerRole">@TeamRoutes.RoleScopeSummary(Model.CallerRole)</span>
-                }
-            </div>
-            <span class="stat-sub">@Model.LiveLabel</span>
-        </div>
-    </MetricSummaryBar>
-
     <SubTabBar Id="team-sections" Role="tablist" AriaLabel="Team sections">
         <button type="button"
                 role="tab"
@@ -371,6 +325,43 @@
                 <span class="muted">No members match your current filter.</span>
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ResetMembersFilter">Reset filters</button>
             </div>
+            <footer class="ts-usage-line ts-usage-line-flush ts-team-usage-line" id="team-metrics" role="status" aria-label="Team summary">
+                <div class="ts-usage-line-main ts-team-usage-counts">
+                    <span class="ts-usage-line-icon" aria-hidden="true">@UiIcons.Svg("Users", 14)</span>
+                    <span class="ts-team-usage-stat tabular-nums" id="team-stat-members">
+                        <strong class="ts-usage-line-value mono">@CollectionCounts.Text(MembersCount)</strong>
+                        <span>@(Model.MembersError is null ? MemberNoun.For(Model.Members.Count) : MemberNoun.Plural)</span>
+                    </span>
+                    <span class="ts-usage-line-sep" aria-hidden="true">·</span>
+                    <span class="ts-team-usage-stat tabular-nums" id="team-stat-invites">
+                        <strong class="ts-usage-line-value mono">@CollectionCounts.Text(InvitesCount)</strong>
+                        <span>@(InvitesKnown ? InviteNoun.For(Model.Invites.Count) : InviteNoun.Plural)</span>
+                    </span>
+                    <span class="ts-usage-line-sep" aria-hidden="true">·</span>
+                    <span class="ts-team-usage-stat tabular-nums" id="team-stat-admins">
+                        <strong class="ts-usage-line-value mono">@(Model.MembersError is null ? DashboardFormat.Count(Model.AdminCount) : "—")</strong>
+                        <span>@(Model.MembersError is null ? AdminNoun.For(Model.AdminCount) : AdminNoun.Plural)</span>
+                    </span>
+                </div>
+                @if (Model.Members.Count > 0 && Model.MembersError is null)
+                {
+                    <div class="ts-seat-meter" aria-label="Role distribution">
+                        @foreach (var role in TeamRoutes.AllRoles)
+                        {
+                            var count = Model.RoleCount(role);
+                            if (count > 0)
+                            {
+                                var pct = ((double)count / Model.Members.Count * 100.0).ToString("0.##", CultureInfo.InvariantCulture);
+                                <span class="ts-seat-seg is-@role" style="width: @pct%" title="@($"{RoleLabel(role)}: {DashboardFormat.Count(count)}")"></span>
+                            }
+                        }
+                    </div>
+                }
+                <div class="ts-team-usage-role" id="team-stat-role">
+                    <span class="ts-team-usage-role-label">Your role:</span>
+                    <StatusPill Label="@(Model.CallerRole.Length > 0 ? RoleLabel(Model.CallerRole) : "—")" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" ShowDot="true" />
+                </div>
+            </footer>
         </div>
     </section>
 
@@ -406,11 +397,8 @@
         else
         {
             <div class="ts-card ts-card-flush">
-                <header class="ts-card-header">
-                    <div class="ts-stack-xs">
-                        <h2 class="card-title">Pending invites</h2>
-                        <p class="card-sub">Invites expire after 7 days. Generate a fresh link to copy or share it again.</p>
-                    </div>
+                <header class="ts-card-header ts-row-between">
+                    <h2 class="card-title">Pending invites</h2>
                     <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="team-invite-drawer" aria-haspopup="dialog" aria-controls="team-invite-drawer">
                         @UiIcons.Svg("UserPlus", 14)
                         <span>Invite member</span>
@@ -601,6 +589,7 @@
 
     private static readonly CountNoun MemberNoun = new("member", "members");
     private static readonly CountNoun InviteNoun = new("pending invite", "pending invites");
+    private static readonly CountNoun AdminNoun = new("admin", "admins");
 
     private static readonly string ClearMembersFilterEscape = $"evt.key === 'Escape' && (${MembersFilter} = '')";
     private static readonly string ClearMembersFilterClick = $"${MembersFilter} = ''; el.parentElement.querySelector('input')?.focus()";
@@ -654,9 +643,11 @@
         ? "Only the platform owner can access this project. Team invitations are disabled."
         : "Scoped project access, role assignments, and pending invitations.";
 
+    private bool InvitesKnown => Model.CanManage && !Model.IsPersonal && !IsPlatform && Model.MembersError is null;
+
     private CollectionCount MembersCount => CollectionCounts.Known(Model.Members.Count, Model.MembersError is null);
 
-    private CollectionCount InvitesCount => CollectionCounts.Known(Model.Invites.Count, Model.CanManage && !Model.IsPersonal && !IsPlatform && Model.MembersError is null);
+    private CollectionCount InvitesCount => CollectionCounts.Known(Model.Invites.Count, InvitesKnown);
 
     private string SubtabClass(string section) => section == ActiveSection ? "ts-subtab is-active" : "ts-subtab";
 

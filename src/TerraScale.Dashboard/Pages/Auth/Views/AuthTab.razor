@@ -78,16 +78,7 @@
             }
             else
             {
-                <PageHeader Id="auth-header" Eyebrow="Auth" Title="@Model.Section.Label" Description="@Model.Section.Description">
-                    <Actions>
-                        @if (Model.Section.Key is AuthSections.Overview or AuthSections.LoginPage)
-                        {
-                            <StatusPill Label="@(Model.Page is { Customized: true } ? "Custom login page" : "Default login page")"
-                                        Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
-                                        ShowDot="false" />
-                        }
-                    </Actions>
-                </PageHeader>
+                <PageHeader Id="auth-header" Eyebrow="Auth" Title="@Model.Section.Label" />
                 @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.Audit))
                 {
                     <ErrorBanner Error="@pageError" RetryUrl="@Model.Link(Model.Section.Key)" />

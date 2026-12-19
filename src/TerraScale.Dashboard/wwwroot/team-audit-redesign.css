@@ -3,28 +3,41 @@
     gap: 6px;
   }
 
-  .ts-team-summary .ts-metric-item {
-    min-width: 0;
+  .ts-team-usage-line {
+    gap: 8px 16px;
   }
 
-  .ts-team-role-pill {
-    display: flex;
+  .ts-team-usage-stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .ts-team-usage-role {
+    display: inline-flex;
     align-items: center;
-    flex-wrap: wrap;
     gap: 8px;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .ts-team-usage-role-label {
+    color: var(--ts-muted);
+    font-size: var(--ts-t-label);
   }
 
   .ts-seat-meter {
     display: flex;
     align-items: stretch;
     gap: 2px;
-    width: 100%;
-    max-width: 180px;
-    height: 6px;
-    margin-top: 4px;
+    flex: 0 1 140px;
+    width: 140px;
+    min-width: 72px;
+    height: 4px;
     border-radius: var(--ts-r-pill);
     overflow: hidden;
-    background: var(--ts-surface-raised);
+    background: color-mix(in oklab, var(--ts-ink) 12%, transparent);
   }
 
   .ts-seat-seg {
@@ -965,6 +978,10 @@
 
     .ts-role-cards {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ts-team-usage-role {
+      margin-left: 0;
     }
   }
 

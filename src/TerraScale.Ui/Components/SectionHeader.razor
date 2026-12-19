@@ -1,9 +1,5 @@
 <header class="@RootClass" id="@Id">
     <div class="section-header-text">
-        @if (ResolvedEyebrow is { Length: > 0 })
-        {
-            <span class="section-kicker">@ResolvedEyebrow</span>
-        }
         @if (Count is { } count && Noun is { } noun)
         {
             <div class="ts-page-title-row">
@@ -15,7 +11,7 @@
         {
             @Heading
         }
-        @if (ResolvedDescription is { Length: > 0 })
+        @if (ShowDescription && ResolvedDescription is { Length: > 0 })
         {
             <p class="section-header-sub">@ResolvedDescription</p>
         }
@@ -35,6 +31,9 @@
 
     [Parameter]
     public string? Description { get; set; }
+
+    [Parameter]
+    public bool ShowDescription { get; set; }
 
     [Parameter]
     public string? Kicker { get; set; }
@@ -70,8 +69,6 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
-
-    private string? ResolvedEyebrow => Eyebrow is { Length: > 0 } ? Eyebrow : Kicker;
 
     private string? ResolvedDescription => Description is { Length: > 0 } ? Description : Subtitle;
 

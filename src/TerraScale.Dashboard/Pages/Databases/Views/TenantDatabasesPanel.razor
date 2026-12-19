@@ -70,6 +70,20 @@
                         Message="@EmptyMessage" />
         }
         <DirectoryPager Model="@Model" NextCursor="@Group.Page.NextCursor" Count="@Group.Page.Rows.Count" Id="databases-tenant-pager" />
+        @if (Model.Capacity.Known)
+        {
+            <UsageLine Id="databases-capacity"
+                       Icon="Database"
+                       Label="Databases"
+                       Value="@DashboardFormat.Count(Model.Capacity.Databases)"
+                       Limit="@(Model.Capacity.DatabaseLimit is { } limit ? DashboardFormat.Count(limit) : null)"
+                       Ratio="@Model.Capacity.DatabaseRatio"
+                       Meta="@CapacityMeta"
+                       ActionLabel="View storage usage"
+                       ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                       ActionOnClick="@DashboardNav.Page"
+                       Flush="true" />
+        }
     </section>
 </section>
 
@@ -81,6 +95,10 @@
     public TenantDatabases Group { get; set; }
 
     private DirectoryCrumbs Crumbs => Model.Crumbs(Group.Tenant.Id);
+
+    private string CapacityMeta => Model.IsPlatform && Model.PersonalTitle is { } personal && Model.Capacity.Standard is { } shared
+        ? $"{DashboardFormat.Count(shared)} shared · {personal}"
+        : Model.Capacity.Breakdown;
 
     private string EmptyMessage => (Model.Query.Search.Length > 0, Model.IsPlatform, Defaults.Count > 0) switch
     {
