@@ -8,24 +8,16 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     public async ValueTask<TeamTabModel> LoadAsync(
         DashboardTabScope scope,
         string projectId,
-        string action,
-        string auditCursor,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
         var sdk = scope.Client;
         var currentUserId = scope.User.Id;
-        ArgumentNullException.ThrowIfNull(auditCursor);
         var initialProject = trigger is null && scope.InitialProject is { } active && active.Id == projectId ? active : null;
         var projectTask = initialProject is null ? sdk.Projects.GetProjectAsync(projectId, cancellationToken) : null;
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
-        var auditTask = sdk.Projects.ListAuditLogsAsync(
-            projectId,
-            new PageOptions(TeamRoutes.AuditPageSize, auditCursor.Length > 0 ? auditCursor : null),
-            action.Length > 0 ? action : null,
-            cancellationToken);
-        await Task.WhenAll(new Task?[] { membersTask, auditTask, projectTask }.OfType<Task>());
+        await Task.WhenAll(new Task?[] { membersTask, projectTask }.OfType<Task>());
         var (projectName, personal) = initialProject is not null
             ? (initialProject.Name, initialProject.IsPersonal)
             : await projectTask! switch
@@ -35,7 +27,6 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
                 null => (string.Empty, false),
             };
         var (members, invites, membersError) = MembersOf(await membersTask);
-        var (audit, nextCursor, auditError) = AuditOf(await auditTask);
         var callerRole = members.FirstOrDefault(member => string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))?.Role ?? string.Empty;
         return new TeamTabModel(
             projectId,
@@ -46,11 +37,6 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             members,
             invites,
             membersError,
-            audit,
-            auditError,
-            action,
-            auditCursor,
-            nextCursor,
             ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
 
@@ -207,12 +193,6 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     {
         ProjectMembersResponse response => (response.Members, response.Invites, null),
         ApiFailure failure => ([], [], DashboardErrorMapper.Map(failure)),
-    };
-
-    private static (IReadOnlyList<AuditLogEntry> Items, string? NextCursor, DashboardError? Error) AuditOf(ListPageOutcome<AuditLogEntry> outcome) => outcome switch
-    {
-        ItemPage<AuditLogEntry> page => (page.Items, page.NextCursor, null),
-        ApiFailure failure => ([], null, DashboardErrorMapper.Map(failure)),
     };
 
     private static string RemovedMessage(RemovedMemberResponse removed)

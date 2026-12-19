@@ -25,10 +25,11 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
         return caller switch
         {
             AuthenticatedUser user => await ListForUserAsync(user.UserId, CursorPagination.Parse(request), cancellationToken),
-            AuthenticatedApiKey key when !key.Scopes.HasFlag(ApiKeyScopes.Read) => RequestAuth.ErrorResult(
-                StatusCodes.Status403Forbidden,
-                "insufficient_scope",
-                $"This API key lacks the '{ApiKeyScopePolicy.Describe(ApiKeyScopes.Read)}' scope required for this operation."),
+            AuthenticatedApiKey key when (key.Scopes & (ApiKeyScopes.MetricsRead | ApiKeyScopes.DbRead)) == ApiKeyScopes.None =>
+                RequestAuth.ErrorResult(
+                    StatusCodes.Status403Forbidden,
+                    "insufficient_scope",
+                    $"This API key lacks the '{ApiKeyScopePolicy.MetricsReadScope}' or '{ApiKeyScopePolicy.DbReadScope}' scope required for this operation."),
             AuthenticatedApiKey key => CursorPagination.Parse(request) switch
             {
                 PageRequest { Offset: 0 } => await SingleProjectForKeyAsync(key.ProjectId, cancellationToken),

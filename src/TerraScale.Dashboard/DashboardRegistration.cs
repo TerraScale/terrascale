@@ -15,6 +15,7 @@ public static class DashboardRegistration
             services.AddSingleton<DashboardTabScopes>();
             services.AddSingleton<Pages.Account.ViewModels.AccountViewModel>();
             services.AddSingleton<Pages.Analytics.ViewModels.AnalyticsViewModel>();
+            services.AddSingleton<Pages.Audit.ViewModels.AuditViewModel>();
             services.AddSingleton<Pages.Billing.ViewModels.BillingViewModel>();
             services.AddSingleton<Pages.Databases.ViewModels.DatabasesViewModel>();
             services.AddSingleton<Pages.Explorer.ViewModels.ExplorerViewModel>();
@@ -39,6 +40,7 @@ public static class DashboardRegistration
             services.AddFrame<Pages.Auth.Endpoints.AuthStreamEndpoint>(DashboardTabs.Auth);
             services.AddFrame<Pages.Keys.Endpoints.KeysStreamEndpoint>("keys");
             services.AddFrame<Pages.Team.Endpoints.TeamStreamEndpoint>(DashboardTabs.Team);
+            services.AddFrame<Pages.Audit.Endpoints.AuditStreamEndpoint>(DashboardTabs.Audit);
             services.AddFrame<Pages.Analytics.Endpoints.AnalyticsStreamEndpoint>(DashboardTabs.MetricsKey);
             services.AddFrame<Pages.Billing.Endpoints.BillingStreamEndpoint>("billing");
             services.AddFrame<Pages.Health.Endpoints.HealthStreamEndpoint>("health");

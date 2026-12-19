@@ -51,7 +51,7 @@ public sealed class DatabaseDirectoryEndpoint(
         var isAdmin = caller switch
         {
             AuthenticatedUser => ProjectRoles.Parse(project.Role) >= ProjectRole.Admin,
-            AuthenticatedApiKey key => key.Scopes.HasFlag(ApiKeyScopes.Admin),
+            AuthenticatedApiKey key => key.Scopes.HasFlag(ApiKeyScopes.TenancyManage),
             UnauthorizedCaller => false,
         };
         var includeSystem = !PlatformIdentity.IsPlatformProject(project.Id)
@@ -119,7 +119,7 @@ public sealed class DatabaseDirectoryEndpoint(
         AuthenticatedApiKey => RequestAuth.ErrorResult(
             StatusCodes.Status403Forbidden,
             "insufficient_scope",
-            $"This API key lacks the '{ApiKeyScopePolicy.Describe(ApiKeyScopes.Admin)}' scope required for this operation."),
+            $"This API key lacks the '{ApiKeyScopePolicy.Describe(ApiKeyScopes.TenancyManage)}' scope required for this operation."),
         UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
     };
 }

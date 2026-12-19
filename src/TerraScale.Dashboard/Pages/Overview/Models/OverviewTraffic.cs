@@ -48,6 +48,12 @@ public sealed record OverviewTraffic(
 
     public long Errors => Status4xx + Status5xx;
 
+    public long BytesIn => Totals?.BytesIn ?? 0L;
+
+    public long BytesOut => Totals?.BytesOut ?? 0L;
+
+    public long TotalBytes => BytesIn + BytesOut;
+
     public double ErrorRate => HasTraffic ? (double)Errors / Requests : 0d;
 
     public double ServerErrorRate => HasTraffic ? (double)Status5xx / Requests : 0d;
@@ -187,7 +193,19 @@ public sealed record OverviewTraffic(
         ? $"Documents {DashboardFormat.Bytes(storage.HotDbBytes + storage.ColdDbBytes)} · Files {DashboardFormat.Bytes(storage.BlobBytes)}"
         : "Storage unavailable";
 
-    public OverviewCharts? Charts => charts ??= Analytics is { Series.Count: > 0 } analytics ? new OverviewCharts(analytics.Series, Range, LoadedAt, Status5xx > 0) : null;
+    public string BandwidthSummary => $"In {DashboardFormat.Bytes(BytesIn)} · Out {DashboardFormat.Bytes(BytesOut)}";
+
+    public string ErrorsChartSummary => HasTraffic
+        ? $"{DashboardFormat.Count(Errors)} · {SuccessPercent(1d - ErrorRate)} ok"
+        : "0 errors";
+
+    public OverviewCharts? Charts => charts ??= BuildCharts();
+
+    private OverviewCharts? BuildCharts() => Analytics is { } analytics
+        ? analytics.Series.Count > 0 && AnalyticsCharts.HasAnyData(analytics.Series)
+            ? new OverviewCharts(analytics.Series, Range, LoadedAt, Status5xx > 0, analytics.Totals)
+            : OverviewCharts.ZeroBaseline(Range, LoadedAt)
+        : null;
 
     public IReadOnlyList<AnalyticsEndpointStat> TopEndpoints => Analytics?.Endpoints is { } endpoints
         ? [.. endpoints.Where(static item => item.Requests > 0).Take(OverviewRoutes.EndpointLimit)]

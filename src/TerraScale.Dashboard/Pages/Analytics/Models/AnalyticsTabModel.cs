@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Analytics.Models;
@@ -18,6 +19,8 @@ public sealed record AnalyticsTabModel(
     public DatabaseTarget? Target { get; init; }
 
     public string? Tenant { get; init; }
+
+    public DateTimeOffset LoadedAt { get; init; }
 
     public string CurrentUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, Sort, Tenant);
 
@@ -96,11 +99,33 @@ public sealed record AnalyticsTabModel(
 
     public bool HasLatency => Requests > 0 && (P50 > 0d || P95 > 0d || P99 > 0d);
 
+    public string SuccessRateDisplay
+    {
+        get
+        {
+            if (Requests <= 0L)
+            {
+                return "—";
+            }
+
+            var ratio = Math.Clamp(1d - ErrorRate, 0d, 1d);
+            return ratio switch
+            {
+                >= 1d => "100%",
+                >= 0.9999d => "99.99%",
+                _ => (Math.Floor(ratio * 10000d) / 100d).ToString("0.##", CultureInfo.InvariantCulture) + "%",
+            };
+        }
+    }
+
+    public AnalyticsCharts BuildCharts() =>
+        AnalyticsCharts.FromSeries(Analytics?.Series, Range, LoadedAt, Analytics?.Totals);
+
     public IReadOnlyList<(string Range, string Label)> WiderRanges => Range switch
     {
-        "1h" => [("24h", "View last 24h"), ("7d", "View last 7d")],
-        "24h" => [("7d", "View last 7d"), ("30d", "View last 30d")],
-        "7d" => [("30d", "View last 30d")],
+        "1h" => [("24h", "Try 24h"), ("7d", "Try 7d")],
+        "24h" => [("7d", "Try 7d"), ("30d", "Try 30d")],
+        "7d" => [("30d", "Try 30d")],
         _ => [],
     };
 

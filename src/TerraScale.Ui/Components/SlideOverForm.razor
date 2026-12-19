@@ -16,11 +16,21 @@
     </button>
 }
 
-<dialog class="ts-slideover" data-preserve-attr="open" id="@Id" aria-labelledby="@TitleId" aria-describedby="@(Description is { Length: > 0 } ? DescId : null)">
+<dialog class="@DialogClasses" data-preserve-attr="open" id="@Id" aria-labelledby="@TitleId" aria-describedby="@(Description is { Length: > 0 } ? DescId : null)">
     <div class="ts-slideover-panel">
         <header class="ts-slideover-header">
+            @if (Icon is { Length: > 0 })
+            {
+                <span class="ts-slideover-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
+            }
             <div class="ts-slideover-heading">
-                <h2 class="ts-slideover-title" id="@TitleId">@Title</h2>
+                <div class="ts-slideover-title-row">
+                    <h2 class="ts-slideover-title" id="@TitleId">@Title</h2>
+                    @if (Badge is { Length: > 0 })
+                    {
+                        <span class="badge badge-accent ts-slideover-badge">@Badge</span>
+                    }
+                </div>
                 @if (Description is { Length: > 0 })
                 {
                     <p class="ts-slideover-desc" id="@DescId">@Description</p>
@@ -31,9 +41,29 @@
             </button>
         </header>
         <form class="ts-slideover-form" id="@FormId" enctype="@Encoding" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
-            <div class="ts-slideover-body">
-                @ChildContent
-            </div>
+            @if (ContextPanel is not null)
+            {
+                <div class="ts-dialog-split">
+                    <div class="ts-slideover-body">
+                        @ChildContent
+                    </div>
+                    <aside class="ts-dialog-context" aria-label="@(ContextTitle is { Length: > 0 } ? ContextTitle : "Context")">
+                        @if (ContextTitle is { Length: > 0 })
+                        {
+                            <h3 class="ts-dialog-context-title">@ContextTitle</h3>
+                        }
+                        <div class="ts-dialog-context-body">
+                            @ContextPanel
+                        </div>
+                    </aside>
+                </div>
+            }
+            else
+            {
+                <div class="ts-slideover-body">
+                    @ChildContent
+                </div>
+            }
             <div class="ts-drawer-error" role="alert" data-drawer-error hidden></div>
             <footer class="ts-slideover-footer">
                 <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>
@@ -107,9 +137,35 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
+    [Parameter]
+    public RenderFragment? ContextPanel { get; set; }
+
+    [Parameter]
+    public string? DialogClass { get; set; }
+
+    [Parameter]
+    public string? ContextTitle { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public string? Badge { get; set; }
+
     private string TitleId => $"{Id}-title";
 
     private string DescId => $"{Id}-desc";
+
+    private string DialogClasses
+    {
+        get
+        {
+            var baseClasses = ContextPanel is not null
+                ? "ts-slideover ts-dialog-has-context"
+                : "ts-slideover";
+            return DialogClass is { Length: > 0 } ? $"{baseClasses} {DialogClass}" : baseClasses;
+        }
+    }
 
     private string SubmitButtonClass =>
         SubmitDanger ? "ts-btn ts-btn-danger btn btn-danger" : "ts-btn ts-btn-primary btn btn-primary";

@@ -99,6 +99,38 @@ public static class ApiKeyScopes
     public const string Write = "write";
 
     public const string Admin = "admin";
+
+    public const string DbRead = "db:read";
+
+    public const string DbWrite = "db:write";
+
+    public const string DbAdmin = "db:admin";
+
+    public const string BackupsManage = "backups:manage";
+
+    public const string FnRead = "fn:read";
+
+    public const string FnInvoke = "fn:invoke";
+
+    public const string FnDeploy = "fn:deploy";
+
+    public const string FnLogs = "fn:logs";
+
+    public const string FilesRead = "files:read";
+
+    public const string FilesWrite = "files:write";
+
+    public const string FilesAdmin = "files:admin";
+
+    public const string LiveSubscribe = "live:subscribe";
+
+    public const string WebhooksManage = "webhooks:manage";
+
+    public const string TenancyManage = "tenancy:manage";
+
+    public const string MetricsRead = "metrics:read";
+
+    public const string AuditRead = "audit:read";
 }
 
 public sealed record UpdateProjectRequest(string Name);

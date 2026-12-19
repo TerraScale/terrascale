@@ -49,7 +49,7 @@ public static class AuditLogQueries
         return caller switch
         {
             AuthenticatedUser => ProjectRoles.Parse(project.Role) >= ProjectRole.Admin,
-            AuthenticatedApiKey key => key.Scopes.HasFlag(ApiKeyScopes.Admin),
+            AuthenticatedApiKey key => key.Scopes.HasFlag(ApiKeyScopes.AuditRead),
             UnauthorizedCaller => false,
         };
     }

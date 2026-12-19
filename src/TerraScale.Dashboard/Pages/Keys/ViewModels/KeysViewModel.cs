@@ -30,15 +30,19 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Invalid key name", $"Use 1 to {KeysRoutes.MaxApiKeyNameLength} printable characters for the API key name.");
         }
 
-        if (input.Scopes.FirstOrDefault(static value => !KeysRoutes.ApiKeyScopeOptions.Contains(value, StringComparer.Ordinal)) is { } unknown)
-        {
-            return new ConsoleInvalid("Unknown scope", $"'{unknown}' is not an API key scope. Choose from read, write and admin.");
-        }
-
-        var scopesRequested = input.Scopes.ToArray();
+        var scopesRequested = input.Scopes
+            .Select(static value => value.Trim())
+            .Where(static value => value.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
         if (scopesRequested.Length == 0)
         {
             return new ConsoleInvalid("Scope required", KeysRoutes.ScopeRequiredMessage);
+        }
+
+        if (scopesRequested.FirstOrDefault(static value => !KeysRoutes.IsKnownApiKeyScope(value)) is { } unknown)
+        {
+            return new ConsoleInvalid("Unknown scope", $"'{unknown}' is not a supported API key scope.");
         }
 
         if (!KeysRoutes.TryExpiry(input.ExpiresInDays, timeProvider.GetUtcNow(), out var expiresAt))
@@ -54,7 +58,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             cancellationToken) switch
         {
             CreatedApiKeyResponse created => new ConsoleRevealed(
-                ApiKeyReveal(projectId, $"API key '{created.Key.Name}' created", created),
+                ApiKeyReveal($"API key '{created.Key.Name}' created", created),
                 null,
                 DashboardTones.Ok,
                 $"API key '{created.Key.Name}' is ready.",
@@ -79,7 +83,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         return await sdk.Projects.RotateApiKeyAsync(projectId, keyId, cancellationToken) switch
         {
             CreatedApiKeyResponse rotated => new ConsoleRevealed(
-                ApiKeyReveal(projectId, $"API key '{rotated.Key.Name}' rotated", rotated),
+                ApiKeyReveal($"API key '{rotated.Key.Name}' rotated", rotated),
                 null,
                 DashboardTones.Ok,
                 $"The old secret for '{rotated.Key.Name}' no longer works.",
@@ -250,7 +254,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             "OAuth application created");
     }
 
-    private static SecretReveal ApiKeyReveal(string projectId, string title, CreatedApiKeyResponse created)
+    private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created)
     {
         var expiry = created.Key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never";
         return new SecretReveal(
@@ -261,10 +265,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             [
                 new SecretDetail("Key ID", created.Key.Id),
                 new SecretDetail("Prefix", created.Key.Prefix),
-            ])
-        {
-            QuickConnectProjectId = projectId,
-        };
+            ]);
     }
 
     private static SecretReveal OAuthReveal(string title, OAuthClientInfo client, string secret) =>

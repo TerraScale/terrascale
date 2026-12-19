@@ -90,7 +90,7 @@ public sealed record OverviewModel(
 
     public string KindLabel => ProjectsModel.KindOf(Project) + " project";
 
-    public string TeamAuditUrl => $"{DashboardTabs.PageUrl("team", ProjectId)}&section=audit#team-audit";
+    public string TeamAuditUrl => DashboardTabs.PageUrl(DashboardTabs.Audit, ProjectId);
 
     public static string AuditTone(string action)
     {

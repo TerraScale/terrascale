@@ -49,6 +49,7 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
             known.Target = targetError is null ? target : null;
         }
 
+        var now = timeProvider.GetUtcNow();
         return new AnalyticsTabModel(
             projectId,
             range,
@@ -60,10 +61,11 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
             summary,
             summaryError,
             targetError ?? choicesError,
-            ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+            ConsoleActions.LiveLabel(trigger, now))
         {
             Target = target,
             Tenant = target?.TenantId ?? tenant,
+            LoadedAt = now,
         };
     }
 

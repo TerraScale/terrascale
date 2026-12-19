@@ -111,12 +111,28 @@ public readonly record struct AuthenticatedUser(string UserId, string Email, str
 }
 
 [Flags]
-public enum ApiKeyScopes
+public enum ApiKeyScopes : ulong
 {
     None = 0,
-    Read = 1,
-    Write = 2,
-    Admin = 4,
+    DbRead = 1UL << 0,
+    DbWrite = 1UL << 1,
+    DbAdmin = 1UL << 2,
+    Backups = 1UL << 3,
+    AppsRead = 1UL << 4,
+    AppsInvoke = 1UL << 5,
+    AppsDeploy = 1UL << 6,
+    AppsLogs = 1UL << 7,
+    FilesRead = 1UL << 8,
+    FilesWrite = 1UL << 9,
+    FilesAdmin = 1UL << 10,
+    LiveRead = 1UL << 11,
+    WebhooksManage = 1UL << 12,
+    TenancyManage = 1UL << 13,
+    MetricsRead = 1UL << 14,
+    AuditRead = 1UL << 15,
+    Read = DbRead | AppsRead | FilesRead | LiveRead | MetricsRead,
+    Write = DbWrite | FilesWrite,
+    Admin = DbAdmin | Backups | AppsInvoke | AppsDeploy | AppsLogs | FilesAdmin | WebhooksManage | TenancyManage | AuditRead,
     All = Read | Write | Admin,
 }
 

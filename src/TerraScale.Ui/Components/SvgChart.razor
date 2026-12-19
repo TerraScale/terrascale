@@ -1,9 +1,15 @@
 @using System.Text
 
-<figure class="chart ts-chart" id="@Id">
+<figure class="@FigureClass" id="@Id">
     <figcaption class="chart-head ts-chart-head">
         <div class="ts-chart-title-wrap">
-            <span class="chart-title ts-chart-title">@Title</span>
+            <span class="chart-title ts-chart-title">
+                @if (Icon is { Length: > 0 })
+                {
+                    <span class="ts-chart-icon" aria-hidden="true">@UiIcons.Svg(Icon, Compact ? 14 : 16)</span>
+                }
+                <span>@Title</span>
+            </span>
             @if (HeaderMeta is not null)
             {
                 <div class="ts-chart-meta">@HeaderMeta</div>
@@ -20,19 +26,19 @@
             <EmptyState Title="No data yet" Message="@EmptyMessage" Icon="LineChart" Flush="true" Compact="true">@EmptyActions</EmptyState>
         </div>
     }
-    else if (AllZero && ZeroSeriesMessage is { Length: > 0 } zeroMessage)
-    {
-        <div class="ts-chart-empty ts-chart-zero" role="status">
-            <span class="ts-chart-zero-icon" aria-hidden="true">@UiIcons.Svg("CircleCheck", 18)</span>
-            <span class="ts-chart-zero-text">@zeroMessage</span>
-            @if (EmptyActions is not null)
-            {
-                <div class="ts-chart-empty-actions">@EmptyActions</div>
-            }
-        </div>
-    }
     else
     {
+        @if (AllZero && ZeroSeriesMessage is { Length: > 0 } zeroMessage)
+        {
+            <div class="ts-chart-zero-bar" role="status">
+                <span class="ts-chart-zero-icon" aria-hidden="true">@UiIcons.Svg("CircleCheck", 15)</span>
+                <span class="ts-chart-zero-text">@zeroMessage</span>
+                @if (EmptyActions is not null)
+                {
+                    <div class="ts-chart-empty-actions">@EmptyActions</div>
+                }
+            </div>
+        }
         <div class="chart-body ts-chart-body">
             <div class="chart-y ts-chart-y mono" style="@HeightStyle" aria-hidden="true">
                 @foreach (var tick in Ticks)
@@ -48,13 +54,20 @@
                             <line class="chart-grid" x1="0" x2="@Width" y1="@line" y2="@line" vector-effect="non-scaling-stroke"></line>
                         }
                         <line class="chart-baseline" x1="0" x2="@Width" y1="@Height" y2="@Height" vector-effect="non-scaling-stroke"></line>
-                        @foreach (var shape in Shapes)
+                        @if (AllZero)
                         {
-                            @if (shape.Area is { } area)
+                            <line class="@($"chart-zero-line chart-tone-{ZeroTone}")" x1="0" x2="@Width" y1="@(Height - 1)" y2="@(Height - 1)" vector-effect="non-scaling-stroke"></line>
+                        }
+                        else
+                        {
+                            @foreach (var shape in Shapes)
                             {
-                                <path class="@($"chart-area chart-tone-{shape.Tone}")" d="@area"></path>
+                                @if (shape.Area is { } area)
+                                {
+                                    <path class="@($"chart-area chart-tone-{shape.Tone}")" d="@area"></path>
+                                }
+                                <path class="@($"{(shape.Line ? "chart-line" : "chart-bar")} chart-tone-{shape.Tone}")" d="@shape.Path" vector-effect="non-scaling-stroke"></path>
                             }
-                            <path class="@($"{(shape.Line ? "chart-line" : "chart-bar")} chart-tone-{shape.Tone}")" d="@shape.Path" vector-effect="non-scaling-stroke"></path>
                         }
                     </svg>
                     <input type="range" class="chart-picker" min="0" max="@(Labels.Count - 1)" value="@(Labels.Count - 1)"
@@ -78,6 +91,10 @@
                         <span class="@($"chart-swatch chart-tone-{item.Tone}")"></span>
                         <span>@item.Name</span>
                         <strong data-series="@item.Name" data-readings="@item.Values">@item.Last</strong>
+                        @if (ShowLegendTotals && item.TotalDisplay is { Length: > 0 } totalDisplay)
+                        {
+                            <span class="ts-chart-legend-total">@totalDisplay</span>
+                        }
                     </li>
                 }
             </ul>
@@ -131,8 +148,20 @@
     [Parameter]
     public RenderFragment? HeaderMeta { get; set; }
 
+    [Parameter]
+    public bool Hero { get; set; }
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public bool ShowLegendTotals { get; set; }
+
     private sealed record Shape(string Tone, string Path, bool Line, string? Area = null);
-    private sealed record LegendEntry(string Name, string Tone, string Values, string Last);
+    private sealed record LegendEntry(string Name, string Tone, string Values, string Last, string? TotalDisplay);
     private sealed record AxisTick(string Label, string Position);
 
     private readonly List<Shape> Shapes = [];
@@ -142,9 +171,12 @@
     private readonly List<string> GridLines = [];
     private double Max { get; set; }
     private bool AllZero { get; set; }
+    private string ZeroTone { get; set; } = DashboardTones.Accent;
     private string Reading { get; set; } = string.Empty;
     private string ViewBox => $"0 0 {Width} {Height}";
     private string HeightStyle => $"height: {Height.ToString(CultureInfo.InvariantCulture)}px";
+    private string FigureClass =>
+        $"chart ts-chart{(Hero ? " ts-chart-hero" : string.Empty)}{(Compact ? " ts-chart-compact" : string.Empty)}{(AllZero ? " ts-chart-is-zero" : string.Empty)}";
 
     protected override void OnParametersSet()
     {
@@ -154,22 +186,28 @@
         Ticks.Clear();
         GridLines.Clear();
         AllZero = false;
+        ZeroTone = DashboardTones.Accent;
         if (Labels.Count == 0 || Series.Count == 0)
         {
             return;
         }
 
+        ZeroTone = SafeTone(Series[0].Tone);
         var stacked = Kind is StackedBarChart;
         var line = Kind is LineChart;
         var totals = stacked ? new double[Labels.Count] : null;
         var maximum = 0d;
-        var values = new string[Labels.Count];
-        foreach (var series in Series)
+        var seriesSums = new double[Series.Count];
+        var seriesValues = new string[Series.Count][];
+        for (var s = 0; s < Series.Count; s++)
         {
-            var tone = SafeTone(series.Tone);
+            var series = Series[s];
+            var values = new string[Labels.Count];
+            var sum = 0d;
             for (var i = 0; i < values.Length; i++)
             {
                 var value = Value(series, i);
+                sum += value;
                 if (totals is not null)
                 {
                     totals[i] += value;
@@ -181,13 +219,45 @@
                     : FormatValue is { } format ? format(value) : DashboardFormat.Count((long)Math.Round(value));
             }
 
-            Legend.Add(new LegendEntry(series.Name, tone, string.Join('|', values), values[^1]));
+            seriesSums[s] = sum;
+            seriesValues[s] = values;
+        }
+
+        var grandTotal = 0d;
+        for (var s = 0; s < seriesSums.Length; s++)
+        {
+            grandTotal += seriesSums[s];
+        }
+
+        for (var s = 0; s < Series.Count; s++)
+        {
+            var series = Series[s];
+            var tone = SafeTone(series.Tone);
+            var values = seriesValues[s];
+            string? totalDisplay = null;
+            if (ShowLegendTotals)
+            {
+                var formattedSum = FormatValue is { } format
+                    ? format(seriesSums[s])
+                    : DashboardFormat.Compact((long)Math.Round(seriesSums[s]));
+                if (!line && Series.Count > 1 && grandTotal > 0d)
+                {
+                    var share = Math.Clamp(seriesSums[s] * 100d / grandTotal, 0d, 100d);
+                    totalDisplay = $"{formattedSum} · {share.ToString("0.#", CultureInfo.InvariantCulture)}%";
+                }
+                else
+                {
+                    totalDisplay = $"{formattedSum} total";
+                }
+            }
+
+            Legend.Add(new LegendEntry(series.Name, tone, string.Join('|', values), values[^1], totalDisplay));
         }
 
         AllZero = maximum <= 0d;
         Reading = (Times ?? Labels)[^1] + ", " + string.Join(", ", Legend.Select(static item => $"{item.Name} {item.Last}"));
-        Max = NiceMax(maximum);
-        var intervals = FormatValue is not null || Max % 4 == 0 ? 4 : (int)Math.Min(5, Max);
+        Max = AllZero ? 4d : NiceMax(maximum);
+        var intervals = Compact ? 2 : (FormatValue is not null || Max % 4 == 0 ? 4 : (int)Math.Min(5, Max));
         var usableHeight = Math.Max(1d, Height - TopInset);
         string? previousTick = null;
         for (var i = 0; i <= intervals; i++)
@@ -208,11 +278,16 @@
             }
         }
 
-        var tickCount = Math.Min(Labels.Count, 5);
+        var tickCount = Math.Min(Labels.Count, Compact ? 3 : 5);
         for (var i = 0; i < tickCount; i++)
         {
             var index = (int)Math.Round((double)i * (Labels.Count - 1) / Math.Max(1, tickCount - 1));
             Axis.Add(new AxisTick(Labels[index], $"left: {N((index + .5) * 100d / Labels.Count)}%"));
+        }
+
+        if (AllZero)
+        {
+            return;
         }
 
         if (totals is not null)

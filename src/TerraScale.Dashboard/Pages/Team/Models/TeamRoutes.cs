@@ -1,14 +1,23 @@
+using TerraScale.Dashboard.Pages.Audit.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Team.Models;
+
+public sealed record RoleCapabilityRow(
+    string Capability,
+    string Detail,
+    string Owner,
+    string Admin,
+    string Member,
+    string Viewer);
 
 public static class TeamRoutes
 {
     public const string Key = DashboardTabs.Team;
     public const string InviteFormId = "team-invite-form";
-    public const string ActionQuery = "action";
-    public const string AuditCursorQuery = "auditCursor";
-    public const int AuditPageSize = 50;
+    public const string ActionQuery = AuditRoutes.ActionQuery;
+    public const string AuditCursorQuery = AuditRoutes.AuditCursorQuery;
+    public const int AuditPageSize = AuditRoutes.AuditPageSize;
     public const int MaxEmailLength = 254;
     public const string AcceptInviteRoute = "/invites/accept";
     public const string RemoveAction = "members/remove";
@@ -16,9 +25,21 @@ public static class TeamRoutes
     public const string TokenField = "token";
     public const int MaxTokenLength = 128;
 
+    public const string AccessFull = "full";
+    public const string AccessRead = "read";
+    public const string AccessNone = "none";
+
     public static readonly string FilterAction = DashboardTabs.PageUrl(Key, null);
 
     public static readonly string FilterFragmentRoute = DashboardTabs.FragmentUrl(Key, null);
+
+    public static readonly IReadOnlyList<string> AllRoles =
+    [
+        ProjectRoles.Owner,
+        ProjectRoles.Admin,
+        ProjectRoles.Member,
+        ProjectRoles.Viewer,
+    ];
 
     public static readonly IReadOnlyList<(string Role, string Description)> RoleDescriptions =
     [
@@ -28,27 +49,26 @@ public static class TeamRoutes
         (ProjectRoles.Viewer, "Reads databases, documents, files, analytics and the member list, and can leave the project. Cannot change anything else."),
     ];
 
+    public static readonly IReadOnlyList<RoleCapabilityRow> RoleMatrix =
+    [
+        new("Databases & Documents", "Create databases, schemas, indexes and read or write documents", AccessFull, AccessFull, AccessFull, AccessRead),
+        new("Files & Buckets", "Create buckets and upload, download or delete stored files", AccessFull, AccessFull, AccessFull, AccessRead),
+        new("API Keys & OAuth", "Create, rotate and revoke scoped API keys and OAuth applications", AccessFull, AccessFull, AccessNone, AccessNone),
+        new("Webhooks & Backups", "Configure event webhooks, create snapshots and restore backups", AccessFull, AccessFull, AccessNone, AccessNone),
+        new("Team & Invites", "Invite teammates, assign roles and revoke pending invitations", AccessFull, AccessFull, AccessRead, AccessRead),
+        new("Audit Log", "Inspect chronological project security events and export logs", AccessRead, AccessRead, AccessNone, AccessNone),
+        new("Project Settings", "Rename or delete the project, promote admins and manage billing", AccessFull, AccessRead, AccessNone, AccessNone),
+    ];
+
     public static readonly IReadOnlyList<string> OwnerAssignableRoles = [ProjectRoles.Admin, ProjectRoles.Member, ProjectRoles.Viewer];
 
     public static readonly IReadOnlyList<string> AdminAssignableRoles = [ProjectRoles.Member, ProjectRoles.Viewer];
 
-    public static readonly IReadOnlyList<(string Group, IReadOnlyList<string> Actions)> AuditActionGroups =
-    [
-        ("Members & invites", ["member.invited", "member.joined", "member.role_updated", "member.removed", "invite.revoked"]),
-        ("Keys & OAuth", ["api_key.created", "api_key.rotated", "api_key.revoked", "oauth_client.created", "oauth_client.updated", "oauth_client.secret_rotated", "oauth_client.deleted"]),
-        ("Project & features", ["project.updated", "feature.set", "feature.deleted"]),
-        ("Databases & schema", ["database.created", "database.deleted", "database.evicted", "database.hydrated", "collection.created", "collection.deleted", "field.added", "field.dropped", "relation.added", "relation.dropped", "index.created", "index.dropped"]),
-        ("Storage & backups", ["bucket.created", "bucket.deleted", "backup.created", "backup.downloaded", "backup.restored", "backup.deleted"]),
-        ("Webhooks", ["webhook.created", "webhook.deleted", "webhook.secret_rotated", "webhook.updated", "webhook.disabled_on_member_removal", "webhook.disabled_on_verification"]),
-        ("Apps", ["app.deployed", "app.invoked", "app.rolled_back", "app.deleted"]),
-        ("App domains", ["app_domain.created", "app_domain.verified", "app_domain.deleted"]),
-        ("Containers", ["container.deploy_requested", "container.rollback_requested"]),
-    ];
+    public static IReadOnlyList<(string Group, IReadOnlyList<string> Actions)> AuditActionGroups => AuditRoutes.AuditActionGroups;
 
-    public static readonly IReadOnlyList<string> AuditActionOptions =
-        [.. AuditActionGroups.SelectMany(static group => group.Actions)];
+    public static IReadOnlyList<string> AuditActionOptions => AuditRoutes.AuditActionOptions;
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "audit_logs", "projects" };
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "projects" };
 
     private static readonly Dictionary<string, string> CredentialKinds = new(StringComparer.Ordinal)
     {
@@ -63,6 +83,14 @@ public static class TeamRoutes
         [ProjectRoles.Owner] = DashboardTones.Accent,
         [ProjectRoles.Admin] = DashboardTones.Info,
         [ProjectRoles.Member] = DashboardTones.Ok,
+    };
+
+    private static readonly Dictionary<string, string> RoleScopes = new(StringComparer.Ordinal)
+    {
+        [ProjectRoles.Owner] = "Full project",
+        [ProjectRoles.Admin] = "Keys & members",
+        [ProjectRoles.Member] = "Databases & files",
+        [ProjectRoles.Viewer] = "Read-only",
     };
 
     public static bool Relevant(DashboardLiveEvent live)
@@ -89,24 +117,27 @@ public static class TeamRoutes
 
     public static string RoleTone(string role) => RoleTones.TryGetValue(role, out var tone) ? tone : DashboardTones.Muted;
 
-    public static string ActionOf(WorkspaceView view)
+    public static string RoleScopeSummary(string role) => RoleScopes.TryGetValue(role, out var summary) ? summary : "Custom";
+
+    public static string AccessFor(RoleCapabilityRow row, string role)
     {
-        ArgumentNullException.ThrowIfNull(view);
-        var requested = view[ActionQuery];
-        return AuditActionOptions.Contains(requested, StringComparer.Ordinal) ? requested : string.Empty;
+        ArgumentNullException.ThrowIfNull(row);
+        return role switch
+        {
+            ProjectRoles.Owner => row.Owner,
+            ProjectRoles.Admin => row.Admin,
+            ProjectRoles.Member => row.Member,
+            ProjectRoles.Viewer => row.Viewer,
+            _ => AccessNone,
+        };
     }
 
-    public static string CursorOf(WorkspaceView view)
-    {
-        ArgumentNullException.ThrowIfNull(view);
-        return view[AuditCursorQuery];
-    }
+    public static string ActionOf(WorkspaceView view) => AuditRoutes.ActionOf(view);
 
-    public static string RemoveActionUrl(string projectId, WorkspaceView view) =>
-        WorkspaceExpressions.WithQuery(
-            DashboardTabs.ActionUrl(Key, RemoveAction, projectId),
-            (ActionQuery, ActionOf(view)),
-            (AuditCursorQuery, CursorOf(view)));
+    public static string CursorOf(WorkspaceView view) => AuditRoutes.CursorOf(view);
+
+    public static string RemoveActionUrl(string projectId) =>
+        DashboardTabs.ActionUrl(Key, RemoveAction, projectId);
 
     public static string CredentialKindLabel(string kind) => CredentialKinds.TryGetValue(kind, out var label) ? label : kind;
 

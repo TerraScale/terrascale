@@ -1,5 +1,3 @@
-using TerraScale.Dashboard.Runtime;
-
 namespace TerraScale.Dashboard.Pages.Team.Models;
 
 public sealed record TeamTabModel(
@@ -11,24 +9,27 @@ public sealed record TeamTabModel(
     IReadOnlyList<ProjectMemberInfo> Members,
     IReadOnlyList<ProjectInviteInfo> Invites,
     DashboardError? MembersError,
-    IReadOnlyList<AuditLogEntry> Audit,
-    DashboardError? AuditError,
-    string ActionFilter,
-    string AuditCursor,
-    string? AuditNextCursor,
     string LiveLabel)
 {
     public bool IsOwner => string.Equals(CallerRole, ProjectRoles.Owner, StringComparison.Ordinal);
 
     public bool CanManage => IsOwner || string.Equals(CallerRole, ProjectRoles.Admin, StringComparison.Ordinal);
 
-    public int AdminCount => Members.Count(static member => member.Role == ProjectRoles.Admin);
+    public int OwnerCount => Members.Count(static member => string.Equals(member.Role, ProjectRoles.Owner, StringComparison.Ordinal));
+
+    public int AdminCount => Members.Count(static member => string.Equals(member.Role, ProjectRoles.Admin, StringComparison.Ordinal));
+
+    public int MemberCount => Members.Count(static member => string.Equals(member.Role, ProjectRoles.Member, StringComparison.Ordinal));
+
+    public int ViewerCount => Members.Count(static member => string.Equals(member.Role, ProjectRoles.Viewer, StringComparison.Ordinal));
 
     public IReadOnlyList<string> AssignableRoles => IsOwner ? TeamRoutes.OwnerAssignableRoles : TeamRoutes.AdminAssignableRoles;
 
     public static string ProjectsUrl => DashboardTabs.PageUrl(DashboardTabs.ProjectsKey, null);
 
     public string BillingUrl => DashboardTabs.PageUrl("billing", ProjectId);
+
+    public string AuditLogUrl => DashboardTabs.PageUrl(DashboardTabs.Audit, ProjectId);
 
     public string InviteUrl => ActionUrl("members/invite");
 
@@ -38,22 +39,16 @@ public sealed record TeamTabModel(
 
     public string RevokeInviteUrl => ActionUrl("invites/revoke");
 
-    public bool IsFirstAuditPage => AuditCursor.Length == 0;
+    private string ActionUrl(string action) => DashboardTabs.ActionUrl(TeamRoutes.Key, action, ProjectId);
 
-    public bool AuditLinkExpired => !IsFirstAuditPage && Audit.Count == 0 && AuditError is null or { StatusCode: StatusCodes.Status400BadRequest };
-
-    public string ClearAuditPageUrl => DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId) + "#team-audit";
-
-    public string ClearAuditFragmentUrl => DashboardTabs.FragmentUrl(TeamRoutes.Key, ProjectId);
-
-    public string AuditPageUrl(string? cursor) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor)) + "#team-audit";
-
-    public string AuditFragmentUrl(string? cursor) =>
-        WorkspaceExpressions.WithQuery(ClearAuditFragmentUrl, (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
-
-    private string ActionUrl(string action) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(TeamRoutes.Key, action, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, AuditCursor));
+    public int RoleCount(string role) => role switch
+    {
+        ProjectRoles.Owner => OwnerCount,
+        ProjectRoles.Admin => AdminCount,
+        ProjectRoles.Member => MemberCount,
+        ProjectRoles.Viewer => ViewerCount,
+        _ => Members.Count,
+    };
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([TeamRoutes.Key, ProjectId, action, .. keys]);

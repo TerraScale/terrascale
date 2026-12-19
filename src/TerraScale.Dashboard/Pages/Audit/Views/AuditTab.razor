@@ -1,0 +1,394 @@
+<ConsolePage data-tab="audit" data-project="@Model.ProjectId" data-signals__ifmissing="@DefaultSignals" data-signals="@ExplicitCategorySignals">
+    <PageHeader Id="audit-header" Eyebrow="Access" Title="Audit log" Count="@AuditCount" Noun="@AuditNoun" Description="@HeaderDescription">
+        <Actions>
+            <StatusPill Label="Live" Detail="@Model.LiveLabel" Tone="@DashboardTones.Ok" ShowDot="true" Class="ts-audit-live-pill" />
+            @if (Model.Error is not { NeedsAdminRole: true } && Model.Entries.Count > 0)
+            {
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="audit-export-json" data-on:click="@ExportJsonExpression">
+                    @UiIcons.Svg("FileJson", 14)
+                    <span>Export JSON</span>
+                </button>
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="audit-export-csv" data-on:click="@ExportCsvExpression">
+                    @UiIcons.Svg("FileSpreadsheet", 14)
+                    <span>Export CSV</span>
+                </button>
+            }
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.TeamUrl" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Users", 14)
+                <span>Team</span>
+            </a>
+        </Actions>
+    </PageHeader>
+
+    @if (Model.Error is { NeedsAdminRole: true })
+    {
+        <AdminRoleNotice Id="audit-admin-only" What="Audit log" />
+    }
+    else
+    {
+        <div class="ts-audit-toolbar" id="audit-toolbar">
+            <div class="ts-audit-toolbar-left">
+                <div class="ts-audit-search" role="search">
+                    <span class="ts-audit-search-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                    <input id="audit-search-input"
+                           class="ts-input input ts-audit-search-input"
+                           type="search"
+                           placeholder="Filter actor, action, target…"
+                           aria-label="Filter audit events"
+                           autocomplete="off"
+                           spellcheck="false"
+                           data-bind="@QuerySignal"
+                           data-on:keydown="@ClearQueryOnEscape"
+                           data-ignore-morph />
+                    <button type="button"
+                            class="ts-audit-search-clear"
+                            style="display: none"
+                            aria-label="Clear search"
+                            data-show="@($"${QuerySignal}.trim().length > 0")"
+                            data-on:click="@ClearQueryClick">
+                        @UiIcons.Svg("X", 14)
+                    </button>
+                </div>
+
+                <div class="ts-audit-cat-group" role="group" aria-label="Filter by category">
+                    @foreach (var (key, label) in AuditRoutes.Categories)
+                    {
+                        var count = Model.CategoryCount(key);
+                        var isActive = $"${CategorySignal} === {DashboardJson.JsString(key)}";
+                        <button type="button"
+                                class="@(key == Model.CategoryFilter ? $"ts-filter-chip is-cat-{key} is-active" : $"ts-filter-chip is-cat-{key}")"
+                                aria-pressed="@(key == Model.CategoryFilter ? "true" : "false")"
+                                data-class:is-active="@isActive"
+                                data-attr:aria-pressed="@($"{isActive} ? 'true' : 'false'")"
+                                data-on:click="@($"${CategorySignal} = {DashboardJson.JsString(key)}")">
+                            @if (key != AuditRoutes.CategoryAll)
+                            {
+                                <span class="ts-chip-dot is-@key" aria-hidden="true"></span>
+                            }
+                            <span>@label</span>
+                            <span class="ts-chip-count tabular-nums">@DashboardFormat.Count(count)</span>
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <form class="ts-audit-action-form" method="get" action="@AuditRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
+                <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
+                <label class="sr-only" for="audit-action-select">Filter by action</label>
+                <select id="audit-action-select" class="ts-select select input-sm ts-audit-action-select" name="@AuditRoutes.ActionQuery">
+                    <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
+                    @foreach (var (groupName, actions) in AuditRoutes.AuditActionGroups)
+                    {
+                        <optgroup label="@groupName">
+                            @foreach (var action in actions)
+                            {
+                                <option value="@action" selected="@(action == Model.ActionFilter)">@action</option>
+                            }
+                        </optgroup>
+                    }
+                </select>
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Filter</button>
+                @if (Model.ActionFilter.Length > 0)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ClearPageUrl" data-on:click="@DashboardNav.InTab(Model.ClearFragmentUrl)">Clear</a>
+                }
+            </form>
+        </div>
+
+        @if (!Model.LinkExpired && Model.Error is not null)
+        {
+            <ErrorBanner Error="@Model.Error" Id="audit-error" />
+        }
+
+        @if (Model.Entries.Count == 0)
+        {
+            <EmptyState Id="audit-empty"
+                        Title="@(Model.LinkExpired ? "This page link is no longer valid" : "No audit entries")"
+                        Message="@(Model.LinkExpired ? "The entries this page started from are no longer available. Open the newest entries instead." : Model.ActionFilter.Length > 0 ? $"No events recorded for {Model.ActionFilter} yet." : "Changes to members, API keys, OAuth clients, databases, buckets, backups, and webhooks appear here.")"
+                        Icon="ScrollText">
+                @if (Model.LinkExpired)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl(null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(null))">Newest entries</a>
+                }
+                else if (Model.ActionFilter.Length > 0)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.ClearPageUrl" data-on:click="@DashboardNav.InTab(Model.ClearFragmentUrl)">Show all actions</a>
+                }
+            </EmptyState>
+        }
+        else
+        {
+            <div class="ts-audit-timeline" id="audit-timeline">
+                <div class="ts-audit-no-matches" role="status" style="display: none" data-show="@NoMatchesExpression">
+                    <span class="muted">No events on this page match your current filter.</span>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ResetClientFilters">Reset filters</button>
+                </div>
+
+                @foreach (var group in Model.DayGroups)
+                {
+                    <section class="ts-audit-day" data-audit-day="@group.Key" data-show="@DayShowExpression">
+                        <header class="ts-audit-day-header">
+                            <span class="ts-audit-day-anchor" aria-hidden="true"></span>
+                            <h2 class="ts-audit-day-title">@group.Label</h2>
+                            <CountBadge Count="@CollectionCounts.Known(group.Entries.Count, true)" Noun="@AuditNoun" />
+                        </header>
+                        <ol class="ts-audit-rail">
+                            @foreach (var item in group.Entries)
+                            {
+                                var entry = item.Entry;
+                                <li class="ts-audit-item"
+                                    data-audit-entry
+                                    data-audit-id="@entry.Id"
+                                    data-action="@entry.Action"
+                                    data-categories="@item.Categories"
+                                    data-filter-text="@item.FilterText"
+                                    data-audit-time="@item.TimeFullUtc"
+                                    data-audit-iso="@entry.CreatedAt.ToString("O", CultureInfo.InvariantCulture)"
+                                    data-audit-actor="@item.ActorDisplay"
+                                    data-audit-actor-email="@(item.ActorEmail ?? string.Empty)"
+                                    data-audit-actor-type="@entry.ActorType"
+                                    data-audit-actor-id="@entry.ActorId"
+                                    data-audit-target-type="@entry.TargetType"
+                                    data-audit-target-id="@entry.TargetId"
+                                    data-audit-sentence="@item.Sentence"
+                                    data-audit-tone="@item.NodeTone"
+                                    data-audit-badge-tone="@item.BadgeTone"
+                                    data-audit-ip="@(entry.IpAddress ?? string.Empty)"
+                                    data-audit-meta="@item.MetadataJson"
+                                    data-show="@ItemShowExpression">
+                                    <span class="ts-audit-node is-@item.NodeTone" aria-hidden="true">@UiIcons.Svg(item.NodeIcon, 14)</span>
+                                    <div class="ts-audit-row">
+                                        <div class="ts-audit-main">
+                                            <p class="ts-audit-sentence">
+                                                <strong class="ts-audit-actor">@item.ActorDisplay</strong>
+                                                <span class="ts-audit-verb">@item.Verb</span>
+                                                <span class="ts-audit-target-kind">@item.TargetTypeLabel</span>
+                                                @if (entry.TargetId.Length > 0)
+                                                {
+                                                    <code class="ts-audit-target-pill mono" title="@entry.TargetId">@ShortId(entry.TargetId)</code>
+                                                }
+                                            </p>
+                                            <div class="ts-audit-meta">
+                                                <Badge Tone="@item.BadgeTone" Mono="true" Text="@entry.Action" />
+                                                <span class="ts-audit-meta-sep" aria-hidden="true">·</span>
+                                                <span class="ts-audit-actor-type mono muted">@entry.ActorType</span>
+                                                @if (entry.IpAddress is { Length: > 0 } ip)
+                                                {
+                                                    <span class="ts-audit-meta-sep" aria-hidden="true">·</span>
+                                                    <span class="mono muted">@ip</span>
+                                                }
+                                            </div>
+                                        </div>
+                                        <div class="ts-audit-aside">
+                                            <time class="ts-audit-time mono tabular-nums muted" datetime="@entry.CreatedAt.ToString("O", CultureInfo.InvariantCulture)" title="@item.TimeFullUtc">@item.TimeShort</time>
+                                            <button type="button"
+                                                    class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm ts-audit-inspect-btn"
+                                                    data-on:click="@InspectClickExpression"
+                                                    aria-label="@($"Inspect event {entry.Action}")">
+                                                <span>Inspect</span>
+                                                @UiIcons.Svg("ChevronRight", 13)
+                                            </button>
+                                        </div>
+                                    </div>
+                                </li>
+                            }
+                        </ol>
+                    </section>
+                }
+            </div>
+
+            @if (!Model.LinkExpired && (!Model.IsFirstPage || Model.NextCursor is { Length: > 0 }))
+            {
+                <PaginationBar Id="audit-pager"
+                               AriaLabel="Audit log pagination"
+                               Summary="@(Model.IsFirstPage ? "Showing newest entries" : "Showing older entries")"
+                               PrevHref="@(!Model.IsFirstPage ? Model.PageUrl(null) : null)"
+                               PrevLabel="Newest"
+                               PrevOnClick="@(!Model.IsFirstPage ? DashboardNav.InTab(Model.FragmentUrl(null)) : null)"
+                               NextHref="@(Model.NextCursor is { Length: > 0 } nextHref ? Model.PageUrl(nextHref) : null)"
+                               NextLabel="Older entries"
+                               NextOnClick="@(Model.NextCursor is { Length: > 0 } nextClick ? DashboardNav.InTab(Model.FragmentUrl(nextClick)) : null)" />
+            }
+
+            <dialog class="ts-slideover ts-dialog-has-context ts-audit-inspector" id="audit-event-inspector" aria-labelledby="audit-inspector-title">
+                <div class="ts-slideover-panel">
+                    <header class="ts-slideover-header">
+                        <span class="ts-slideover-icon ts-audit-inspector-icon is-info" data-inspector-icon aria-hidden="true">@UiIcons.Svg("ScrollText", 18)</span>
+                        <div class="ts-slideover-heading">
+                            <div class="ts-slideover-title-row">
+                                <h2 class="ts-slideover-title" id="audit-inspector-title" data-inspector-sentence>Event details</h2>
+                                <span class="badge badge-info mono" data-inspector-action></span>
+                            </div>
+                            <p class="ts-slideover-desc mono tabular-nums" data-inspector-time></p>
+                        </div>
+                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-slideover-close aria-label="Close event inspector">
+                            @UiIcons.Svg("X", 16)
+                        </button>
+                    </header>
+                    <div class="ts-dialog-split">
+                        <div class="ts-slideover-body">
+                            <dl class="ts-audit-detail-grid">
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Action</dt>
+                                    <dd><code class="mono" data-inspector-field="action"></code></dd>
+                                </div>
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Time (UTC)</dt>
+                                    <dd class="mono tabular-nums" data-inspector-field="time"></dd>
+                                </div>
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Actor</dt>
+                                    <dd class="ts-stack-xs">
+                                        <strong data-inspector-field="actor"></strong>
+                                        <span class="muted mono" data-inspector-field="actorEmail" hidden></span>
+                                    </dd>
+                                </div>
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Actor type</dt>
+                                    <dd class="ts-row">
+                                        <span class="badge badge-muted mono" data-inspector-field="actorType"></span>
+                                        <code class="muted mono ts-break" data-inspector-field="actorId"></code>
+                                    </dd>
+                                </div>
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Target type</dt>
+                                    <dd class="mono" data-inspector-field="targetType"></dd>
+                                </div>
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Target ID</dt>
+                                    <dd class="ts-audit-copy-row">
+                                        <code class="mono ts-break" data-inspector-field="targetId"></code>
+                                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy-value="" data-inspector-copy="targetId" aria-label="Copy target ID">
+                                            @UiIcons.Svg("Copy", 13)
+                                            <span data-copy-label>Copy</span>
+                                        </button>
+                                    </dd>
+                                </div>
+                                <div class="ts-audit-detail-row">
+                                    <dt class="ts-label">Event ID</dt>
+                                    <dd class="ts-audit-copy-row">
+                                        <code class="mono ts-break" data-inspector-field="eventId"></code>
+                                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy-value="" data-inspector-copy="eventId" aria-label="Copy event ID">
+                                            @UiIcons.Svg("Copy", 13)
+                                            <span data-copy-label>Copy</span>
+                                        </button>
+                                    </dd>
+                                </div>
+                                <div class="ts-audit-detail-row" data-inspector-ip-row hidden>
+                                    <dt class="ts-label">IP address</dt>
+                                    <dd><code class="mono" data-inspector-field="ip"></code></dd>
+                                </div>
+                                <div class="ts-audit-detail-row" data-inspector-meta-row hidden>
+                                    <dt class="ts-label">Metadata</dt>
+                                    <dd><pre class="ts-audit-meta-pre mono" data-inspector-field="meta"></pre></dd>
+                                </div>
+                            </dl>
+                        </div>
+                        <aside class="ts-dialog-context" aria-label="Event payload">
+                            <div class="ts-row-between">
+                                <h3 class="ts-dialog-context-title">Event payload (JSON)</h3>
+                                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm copy-btn" data-copy-value="" data-inspector-copy="json" aria-label="Copy JSON payload">
+                                    @UiIcons.Svg("Copy", 13)
+                                    <span data-copy-label>Copy JSON</span>
+                                </button>
+                            </div>
+                            <div class="ts-dialog-context-body">
+                                <pre class="ts-audit-json-pre mono" data-inspector-json></pre>
+                                <p class="ts-hint">Audit entries are append-only security records timestamped in UTC.</p>
+                            </div>
+                        </aside>
+                    </div>
+                    <footer class="ts-slideover-footer">
+                        <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-slideover-close>Close</button>
+                    </footer>
+                </div>
+            </dialog>
+        }
+    }
+</ConsolePage>
+
+@code {
+    private const string QuerySignal = "_auditQuery";
+    private const string CategorySignal = "_auditCategory";
+
+    private static readonly CountNoun AuditNoun = new("event", "events");
+
+    private static readonly string FilterSubmit = DashboardNav.InTabForm(AuditRoutes.FilterFragmentRoute);
+
+    private static readonly string ClearQueryOnEscape = $"evt.key === 'Escape' && (${QuerySignal} = '')";
+
+    private static readonly string ClearQueryClick = $"${QuerySignal} = ''; el.parentElement.querySelector('input')?.focus()";
+
+    private static readonly string ResetClientFilters = $"${QuerySignal} = ''; ${CategorySignal} = 'all'";
+
+    private static readonly string ItemShowExpression =
+        $"(!${QuerySignal}.trim() || (el.dataset.filterText || '').includes(${QuerySignal}.trim().toLowerCase())) "
+        + $"&& (${CategorySignal} === 'all' || (el.dataset.categories || '').split(' ').includes(${CategorySignal}))";
+
+    private static readonly string DayShowExpression =
+        $"(() => {{ const q = ${QuerySignal}.trim().toLowerCase(); const c = ${CategorySignal}; "
+        + "return [...el.querySelectorAll('[data-audit-entry]')].some(r => (!q || (r.dataset.filterText || '').includes(q)) && (c === 'all' || (r.dataset.categories || '').split(' ').includes(c))); })()";
+
+    private static readonly string NoMatchesExpression =
+        $"(() => {{ const q = ${QuerySignal}.trim().toLowerCase(); const c = ${CategorySignal}; "
+        + "return (q.length > 0 || c !== 'all') && ![...document.querySelectorAll('#audit-timeline [data-audit-entry]')].some(r => (!q || (r.dataset.filterText || '').includes(q)) && (c === 'all' || (r.dataset.categories || '').split(' ').includes(c))); })()";
+
+    private const string InspectClickExpression =
+        "(() => { const row = el.closest('[data-audit-entry]'); const dlg = document.getElementById('audit-event-inspector'); if (!row || !dlg) return; "
+        + "const d = row.dataset; const set = (sel, val) => { const n = dlg.querySelector(sel); if (n) n.textContent = val || '—'; }; "
+        + "set('[data-inspector-sentence]', d.auditSentence || d.action); set('[data-inspector-time]', d.auditTime); "
+        + "set('[data-inspector-field=\"action\"]', d.action); set('[data-inspector-field=\"time\"]', d.auditTime); "
+        + "set('[data-inspector-field=\"actor\"]', d.auditActor); set('[data-inspector-field=\"actorType\"]', d.auditActorType); "
+        + "set('[data-inspector-field=\"actorId\"]', d.auditActorId); set('[data-inspector-field=\"targetType\"]', d.auditTargetType); "
+        + "set('[data-inspector-field=\"targetId\"]', d.auditTargetId); set('[data-inspector-field=\"eventId\"]', d.auditId); "
+        + "const emailEl = dlg.querySelector('[data-inspector-field=\"actorEmail\"]'); if (emailEl) { emailEl.textContent = d.auditActorEmail || ''; emailEl.hidden = !d.auditActorEmail; } "
+        + "const badge = dlg.querySelector('[data-inspector-action]'); if (badge) { badge.textContent = d.action || ''; badge.className = 'badge mono badge-' + (d.auditBadgeTone || 'info'); } "
+        + "const iconBox = dlg.querySelector('[data-inspector-icon]'); if (iconBox) { iconBox.className = 'ts-slideover-icon ts-audit-inspector-icon is-' + (d.auditTone || 'info'); } "
+        + "const ipRow = dlg.querySelector('[data-inspector-ip-row]'); if (ipRow) { ipRow.hidden = !d.auditIp; set('[data-inspector-field=\"ip\"]', d.auditIp); } "
+        + "let metaObj = null; try { metaObj = d.auditMeta ? JSON.parse(d.auditMeta) : null; } catch {} "
+        + "const metaRow = dlg.querySelector('[data-inspector-meta-row]'); if (metaRow) { metaRow.hidden = !metaObj; if (metaObj) set('[data-inspector-field=\"meta\"]', JSON.stringify(metaObj, null, 2)); } "
+        + "const payload = JSON.stringify({ id: d.auditId || '', projectId: document.querySelector('[data-tab=\"audit\"]')?.dataset.project || '', createdAt: d.auditIso || '', action: d.action || '', actor: { id: d.auditActorId || '', type: d.auditActorType || '', label: d.auditActor || '' }, target: { type: d.auditTargetType || '', id: d.auditTargetId || '' }, ipAddress: d.auditIp || null, metadata: metaObj }, null, 2); "
+        + "set('[data-inspector-json]', payload); "
+        + "const setCopy = (k, v) => { const b = dlg.querySelector('[data-inspector-copy=\"' + k + '\"]'); if (b) { b.dataset.copyValue = v || ''; b.setAttribute('data-copy-value', v || ''); } }; "
+        + "setCopy('targetId', d.auditTargetId); setCopy('eventId', d.auditId); setCopy('json', payload); "
+        + "if (!dlg.open) dlg.showModal(); dlg.querySelector('[data-slideover-close]')?.focus(); })()";
+
+    private const string ExportJsonExpression =
+        "(() => { const items = [...document.querySelectorAll('#audit-timeline [data-audit-entry]')].filter(n => n.style.display !== 'none').map(n => ({ id: n.dataset.auditId || '', createdAt: n.dataset.auditIso || '', action: n.dataset.action || '', actor: n.dataset.auditActor || '', actorType: n.dataset.auditActorType || '', actorId: n.dataset.auditActorId || '', targetType: n.dataset.auditTargetType || '', targetId: n.dataset.auditTargetId || '', ipAddress: n.dataset.auditIp || null, metadata: n.dataset.auditMeta ? JSON.parse(n.dataset.auditMeta) : null })); "
+        + "const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json;charset=utf-8' }); "
+        + "const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; "
+        + "a.download = 'terrascale-audit-' + (document.querySelector('[data-tab=\"audit\"]')?.dataset.project || 'log') + '.json'; "
+        + "document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); })()";
+
+    private const string ExportCsvExpression =
+        "(() => { const esc = v => '\"' + String(v ?? '').replace(/\"/g, '\"\"') + '\"'; "
+        + "const cols = ['id', 'createdAt', 'action', 'actor', 'actorType', 'actorId', 'targetType', 'targetId', 'ipAddress']; "
+        + "const rows = [...document.querySelectorAll('#audit-timeline [data-audit-entry]')].filter(n => n.style.display !== 'none').map(n => [n.dataset.auditId, n.dataset.auditIso, n.dataset.action, n.dataset.auditActor, n.dataset.auditActorType, n.dataset.auditActorId, n.dataset.auditTargetType, n.dataset.auditTargetId, n.dataset.auditIp].map(esc).join(',')); "
+        + "const blob = new Blob([[cols.join(','), ...rows].join('\\r\\n')], { type: 'text/csv;charset=utf-8' }); "
+        + "const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; "
+        + "a.download = 'terrascale-audit-' + (document.querySelector('[data-tab=\"audit\"]')?.dataset.project || 'log') + '.csv'; "
+        + "document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); })()";
+
+    [Parameter, EditorRequired]
+    public AuditTabModel Model { get; set; } = default!;
+
+    private string DefaultSignals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        [QuerySignal] = string.Empty,
+        [CategorySignal] = Model.CategoryFilter,
+    });
+
+    private string? ExplicitCategorySignals => Model.CategoryFilter != AuditRoutes.CategoryAll
+        ? DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [CategorySignal] = Model.CategoryFilter })
+        : null;
+
+    private string HeaderDescription => Model.ProjectName.Length > 0
+        ? $"Chronological security timeline for {Model.ProjectName}, newest first, {AuditRoutes.AuditPageSize} per page."
+        : $"Chronological security timeline for this project, newest first, {AuditRoutes.AuditPageSize} per page.";
+
+    private CollectionCount AuditCount => Model.Error is null && !Model.LinkExpired && Model.IsFirstPage
+        ? CollectionCounts.Page(Model.Entries.Count, Model.NextCursor is { Length: > 0 })
+        : CollectionCounts.Unknown;
+
+    private static string ShortId(string id) => id.Length > 24 ? $"{id[..16]}…{id[^6..]}" : id;
+}

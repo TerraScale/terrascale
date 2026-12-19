@@ -4,8 +4,23 @@
     <header class="files-header">
         <div class="files-location">
             <nav class="files-path" aria-label="Object path">
+                @if (Detail.Prefix.Length > 0)
+                {
+                    <a class="files-bucket-current" href="@Model.SelectUrl(Detail.Name)" title="@($"Go to {Detail.Name} root")"
+                       data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">
+                        @UiIcons.Svg("HardDrive", 18)
+                        <span class="truncate">@Detail.Name</span>
+                    </a>
+                }
+                else
+                {
+                    <span class="files-bucket-current">
+                        @UiIcons.Svg("HardDrive", 18)
+                        <span class="truncate">@Detail.Name</span>
+                    </span>
+                }
                 <label class="files-switch-bucket">
-                    @UiIcons.Svg("HardDrive", 20)
+                    @UiIcons.Svg("HardDrive", 18)
                     <span class="truncate">@Detail.Name</span>
                     @UiIcons.Svg("ChevronDown", 15)
                     <select aria-label="Switch bucket" data-on:change="@DashboardNav.SelectedPage">
@@ -15,20 +30,19 @@
                         }
                     </select>
                 </label>
+                <button type="button" class="files-copy-id files-bucket-id-pill mono" data-copy-value="@BucketId" title="@($"Copy bucket ID · {BucketId}")" aria-label="Copy bucket ID">
+                    <span>ID @ShortId(BucketId)</span>
+                    @UiIcons.Svg("Copy", 13)
+                    <span class="sr-only" data-copy-label>Copy bucket ID</span>
+                </button>
                 @if (Detail.Prefix.Length > 0)
                 {
                     <a class="ts-btn ts-btn-ghost ts-btn-icon" href="@Model.SelectUrl(Detail.Name)" title="Bucket root" aria-label="Bucket root"
-                       data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@UiIcons.Svg("ArrowUp", 16)</a>
-                }
-                else
-                {
-                    <button type="button" class="files-copy-id mono" data-copy-value="@BucketId" title="@($"Copy bucket ID · {BucketId}")" aria-label="Copy bucket ID">
-                        ID @ShortId(BucketId) @UiIcons.Svg("Copy", 14)<span class="sr-only" data-copy-label>Copy bucket ID</span>
-                    </button>
+                       data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@UiIcons.Svg("ArrowUp", 15)</a>
                 }
                 @foreach (var crumb in FilesRoutes.Breadcrumbs(Detail.Prefix))
                 {
-                    @UiIcons.Svg("ChevronRight", 15)
+                    @UiIcons.Svg("ChevronRight", 14)
                     <a class="ts-object-key" href="@Model.PrefixUrl(Detail.Name, crumb.Prefix)"
                        aria-current="@(crumb.Prefix == Detail.Prefix ? "page" : null)"
                        data-on:click="@DashboardNav.InTab(Model.PrefixFragmentUrl(Detail.Name, crumb.Prefix))">@crumb.Label</a>
@@ -76,13 +90,13 @@
             @if (Detail.Objects.Count > 0)
             {
                 <div class="files-modes" role="group" aria-label="Browse files">
-                    <button type="button" data-mode="folders" aria-pressed="true">@UiIcons.Svg("Folder", 16) Folders</button>
-                    <button type="button" data-mode="keys" aria-pressed="false">@UiIcons.Svg("Layers", 16) Object keys</button>
+                    <button type="button" data-mode="folders" aria-pressed="true">@UiIcons.Svg("Folder", 15) Folders</button>
+                    <button type="button" data-mode="keys" aria-pressed="false">@UiIcons.Svg("Layers", 15) Object keys</button>
                 </div>
                 <label class="files-search">
-                    @UiIcons.Svg("Search", 16)
-                    <input type="search" placeholder="@(Detail.IsComplete ? "Search by key, ID or hash" : "Search this page by key, ID or hash")"
-                           aria-label="Search loaded files by key, object ID or SHA-256" aria-controls="objects-table" autocomplete="off" spellcheck="false" />
+                    @UiIcons.Svg("Search", 15)
+                    <input type="search" placeholder="@(Detail.IsComplete ? "Search by key, type, ID or SHA-256" : "Search this page by key, type, ID or SHA-256")"
+                           aria-label="Search loaded files by key, content type, object ID or SHA-256" aria-controls="objects-table" autocomplete="off" spellcheck="false" />
                     <kbd>/</kbd>
                 </label>
             }
@@ -95,6 +109,7 @@
                             <select class="ts-select" data-file-type>
                                 <option value="">All files</option>
                                 <option>Images</option>
+                                <option>Code</option>
                                 <option>Data</option>
                                 <option>Other</option>
                             </select>
@@ -131,25 +146,44 @@
     {
         <div class="files-workspace">
             <div class="files-list">
-                <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files"
-                           EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
-                    <EmptyActions>
-                        @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
-                        {
-                            <a class="ts-btn ts-btn-secondary" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Show all files</a>
-                        }
-                    </EmptyActions>
-                    <Header>
-                        <th>@SortButton("key", "Name")</th>
-                        <th class="files-id">Object ID</th>
-                        <th class="files-size">@SortButton("sizeBytes", "Size")</th>
-                        <th class="files-date">@SortButton("updatedAt", "Updated")</th>
-                        <th class="files-controls"><span class="sr-only">Actions</span></th>
-                    </Header>
-                    <Row Context="obj">
-                        <FileRow Model="@Model" Detail="@Detail" Obj="@obj" />
-                    </Row>
-                </DataTable>
+                @if (IsEmptyBucketDropzone)
+                {
+                    <div id="objects-table" class="files-empty-canvas">
+                        <button type="button" class="files-empty-dropzone" data-empty-dropzone data-slideover-open="@UploadDrawer" aria-haspopup="dialog" aria-controls="@UploadDrawer">
+                            <span class="files-empty-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 24)</span>
+                            <strong class="files-empty-drop-title">Drop files into <span class="mono">@Detail.Name</span></strong>
+                            <span class="files-empty-drop-desc">@EmptyDropDescription</span>
+                            <span class="files-empty-drop-actions">
+                                <span class="ts-btn ts-btn-primary ts-btn-sm">@UiIcons.Svg("Upload", 15)<span>Upload file</span></span>
+                                <span class="files-empty-drop-hint mono">Drag &amp; drop here · Paste ⌘V in dialog</span>
+                            </span>
+                        </button>
+                    </div>
+                }
+                else
+                {
+                    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files"
+                               EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
+                        <EmptyActions>
+                            @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
+                            {
+                                <a class="ts-btn ts-btn-secondary" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Show all files</a>
+                            }
+                        </EmptyActions>
+                        <Header>
+                            <th class="files-col-name">@SortButton("key", "Name / Key")</th>
+                            <th class="files-type">Type</th>
+                            <th class="files-size">@SortButton("sizeBytes", "Size")</th>
+                            <th class="files-id">Object ID</th>
+                            <th class="files-sha">SHA-256</th>
+                            <th class="files-date">@SortButton("updatedAt", "Updated")</th>
+                            <th class="files-controls"><span class="sr-only">Actions</span></th>
+                        </Header>
+                        <Row Context="obj">
+                            <FileRow Model="@Model" Detail="@Detail" Obj="@obj" />
+                        </Row>
+                    </DataTable>
+                }
                 @if (Detail.Objects.Count > 0)
                 {
                     <div class="files-no-results" hidden>
@@ -159,7 +193,7 @@
                         <span role="status" title="@($"{Detail.PageBytes:N0} bytes")">@Detail.PageSummary</span>
                         @if (UploadDrawer is not null)
                         {
-                            <button type="button" class="ts-btn ts-btn-ghost" data-slideover-open="@UploadDrawer">@UiIcons.Svg("UploadCloud", 16) Drop to upload</button>
+                            <button type="button" class="ts-btn ts-btn-ghost" data-slideover-open="@UploadDrawer">@UiIcons.Svg("UploadCloud", 15) Drop to upload</button>
                         }
                     </div>
                 }
@@ -194,6 +228,12 @@
     private bool InvalidFilter => Detail.Error?.StatusCode == StatusCodes.Status400BadRequest;
 
     private string? UploadDrawer => Model.CanWrite && !InvalidFilter ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null;
+
+    private bool IsEmptyBucketDropzone => Detail.Objects.Count == 0 && Detail.Prefix.Length == 0 && Detail.IsFirstPage && UploadDrawer is not null;
+
+    private string EmptyDropDescription => Model.MaxUploadBytes > 0
+        ? $"Drop any file onto this bucket or click to upload. Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per object with SHA-256 verification."
+        : "Drop any file onto this bucket or click to upload with SHA-256 verification.";
 
     internal static string ShortId(string value) => value.Length > 10 ? $"{value[..5]}…{value[^4..]}" : value;
 

@@ -68,51 +68,77 @@
         </div>
     </MetricSummaryBar>
 
-    @if (Traffic.HasTraffic && Traffic.Charts is { } charts)
+    @if (Traffic.Charts is { } charts)
     {
-        <ts-chart-group class="ts-overview-charts" id="overview-charts">
+        <ts-chart-group class="ts-overview-charts ts-charts-hero-layout" id="overview-charts">
             <SvgChart Id="overview-requests-chart"
-                      Title="Requests"
+                      Title="Request volume"
+                      Icon="Activity"
+                      Hero="true"
+                      ShowLegendTotals="true"
                       Summary="@($"{DashboardFormat.Count(Traffic.Requests)} requests · {Traffic.Interval.ToLowerInvariant()}")"
                       Kind="@(new StackedBarChart())"
-                      Height="200"
+                      Height="208"
                       Labels="@charts.Labels"
                       Times="@charts.Times"
                       Series="@charts.Requests"
-                      ZeroSeriesMessage="@($"No requests in the {Traffic.RangeLabel}")">
+                      ZeroSeriesMessage="@($"0 requests in the {Traffic.RangeLabel} · Waiting for traffic")">
                 <HeaderMeta>
                     @if (charts.PeakRequests > 0)
                     {
                         <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} · {charts.PeakTime}")" />
                     }
                 </HeaderMeta>
+                <EmptyActions>
+                    @foreach (var wider in Traffic.WiderRanges)
+                    {
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Traffic.RangeUrl(wider)" data-on:click="@DashboardNav.InTab(Traffic.TrafficUrl(wider), refine: true)">@($"Try {wider}")</a>
+                    }
+                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DashboardTabs.ConnectAnchor" data-on:click__prevent="@OverviewRoutes.OpenConnect">Connect an app</a>
+                </EmptyActions>
             </SvgChart>
-            <SvgChart Id="overview-latency-chart"
-                      Title="Latency"
-                      Summary="@Traffic.LatencyBreakdown"
-                      Kind="@(new LineChart())"
-                      Height="200"
-                      Labels="@charts.Labels"
-                      Times="@charts.Times"
-                      Series="@charts.Latency"
-                      FormatValue="@AnalyticsRoutes.Milliseconds"
-                      ZeroSeriesMessage="No timed requests in this range" />
+            <div class="ts-charts-sparks-grid">
+                <SvgChart Id="overview-latency-chart"
+                          Title="Latency"
+                          Icon="Gauge"
+                          Compact="true"
+                          Summary="@Traffic.LatencyBreakdown"
+                          Kind="@(new LineChart())"
+                          FillArea="true"
+                          Height="124"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Latency"
+                          FormatValue="@AnalyticsRoutes.Milliseconds"
+                          ZeroSeriesMessage="No timed requests in this window" />
+                <SvgChart Id="overview-bandwidth-chart"
+                          Title="Bandwidth"
+                          Icon="ArrowUpDown"
+                          Compact="true"
+                          Summary="@Traffic.BandwidthSummary"
+                          Kind="@(new LineChart())"
+                          FillArea="true"
+                          Height="124"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Bandwidth"
+                          FormatValue="@FormatBytes"
+                          ZeroSeriesMessage="0 B transferred in this window" />
+                <SvgChart Id="overview-errors-chart"
+                          Title="Errors"
+                          Icon="ShieldCheck"
+                          Compact="true"
+                          ShowLegendTotals="true"
+                          Summary="@Traffic.ErrorsChartSummary"
+                          Kind="@(new BarChart())"
+                          Height="124"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@charts.Errors"
+                          ZeroSeriesMessage="@(Traffic.HasTraffic ? "0 errors · 100% healthy" : $"0 errors in the {Traffic.RangeLabel}")" />
+            </div>
         </ts-chart-group>
-        <p class="ts-hint" id="overview-chart-hint">Hover, tap or focus a chart and use the arrow keys to read each @Traffic.IntervalUnit. Gaps in latency mark intervals with no requests. @OverviewTraffic.Lag</p>
-    }
-    else if (Traffic.Loaded && !Traffic.HasTraffic)
-    {
-        <EmptyState Id="overview-traffic-empty"
-                    Title="@($"No requests in the {Traffic.RangeLabel}")"
-                    Message="No traffic was measured in this window, so there is no error rate or latency to report. This does not indicate an outage. Requests from the last minute may not appear yet."
-                    Icon="LineChart"
-                    Compact="true">
-            @foreach (var wider in Traffic.WiderRanges)
-            {
-                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Traffic.RangeUrl(wider)" data-on:click="@DashboardNav.InTab(Traffic.TrafficUrl(wider), refine: true)">@($"Last {wider}")</a>
-            }
-            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardTabs.ConnectAnchor" data-on:click__prevent="@OverviewRoutes.OpenConnect">Connect an app</a>
-        </EmptyState>
+        <p class="ts-hint" id="overview-chart-hint">Hover, tap, or focus any chart and use arrow keys to read each @Traffic.IntervalUnit across all 4 charts. Gaps in latency mark intervals with no requests. @OverviewTraffic.Lag</p>
     }
 
     @if (Traffic.Loaded)
@@ -197,4 +223,6 @@
         OverviewHealth.ServerErrors => "server-errors",
         _ => "serving",
     };
+
+    private static string FormatBytes(double value) => DashboardFormat.Bytes((long)Math.Round(value));
 }

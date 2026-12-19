@@ -1,18 +1,26 @@
-<svg class="ts-db-spark" viewBox="@($"0 0 {Width} {Height}")" preserveAspectRatio="none" role="img" aria-label="@Label">
+<svg class="@SvgClass" viewBox="@($"0 0 {Width} {Height}")" preserveAspectRatio="none" role="img" aria-label="@Label">
+    <defs>
+        <linearGradient id="@GradientId" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="var(--spark-color)" stop-opacity="0.34" />
+            <stop offset="100%" stop-color="var(--spark-color)" stop-opacity="0.02" />
+        </linearGradient>
+    </defs>
+    <line class="ts-db-spark-baseline" x1="1" x2="@(Width - 1)" y1="@F(BaselineY)" y2="@F(BaselineY)" vector-effect="non-scaling-stroke" />
+    <path class="ts-db-spark-ticks" d="@TicksPath" vector-effect="non-scaling-stroke" />
     @if (Line.Length > 0)
     {
-        <path class="ts-db-spark-area" d="@Area" />
+        <path class="ts-db-spark-area" d="@Area" fill="@($"url(#{GradientId})")" />
         <path class="ts-db-spark-line" d="@Line" vector-effect="non-scaling-stroke" />
+        <circle class="ts-db-spark-dot" cx="@LastX" cy="@LastY" r="@(Compact ? "2.1" : "2.8")" />
     }
     else
     {
-        <line class="ts-db-spark-flat" x1="0" x2="@Width" y1="@(Height - 1)" y2="@(Height - 1)" vector-effect="non-scaling-stroke" />
+        <circle class="ts-db-spark-idle-dot" cx="@F(Width - 2.5)" cy="@F(BaselineY)" r="@(Compact ? "1.6" : "2.2")" />
     }
 </svg>
 
 @code {
-    private const int Width = 200;
-    private const int Height = 44;
+    private readonly string GradientId = $"ts-spark-{Guid.NewGuid().ToString("N")[..8]}";
 
     [Parameter, EditorRequired]
     public IReadOnlyList<double> Values { get; set; } = [];
@@ -20,30 +28,112 @@
     [Parameter]
     public string Label { get; set; } = "Requests trend";
 
+    [Parameter]
+    public string Tone { get; set; } = "sky";
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public double? ScaleMax { get; set; }
+
+    private int Width => Compact ? 96 : 200;
+
+    private int Height => Compact ? 26 : 44;
+
+    private double TopPad => Compact ? 3.5 : 5.0;
+
+    private double BaselineY => Height - (Compact ? 4.0 : 5.0);
+
     private string Line { get; set; } = string.Empty;
 
     private string Area { get; set; } = string.Empty;
+
+    private string TicksPath { get; set; } = string.Empty;
+
+    private string LastX { get; set; } = "0";
+
+    private string LastY { get; set; } = "0";
+
+    private string NormalizedTone => Tone.ToLowerInvariant() switch
+    {
+        "emerald" or "ok" => "emerald",
+        "coral" or "danger" => "coral",
+        "amber" or "warn" => "amber",
+        "accent" or "cobalt" => "accent",
+        _ => "sky",
+    };
+
+    private string SvgClass => Compact
+        ? $"ts-db-spark ts-db-spark-compact is-{NormalizedTone}"
+        : $"ts-db-spark is-{NormalizedTone}";
 
     protected override void OnParametersSet()
     {
         Line = string.Empty;
         Area = string.Empty;
+        TicksPath = BuildTicks();
+
         var max = Values.Count > 1 ? Values.Max() : 0d;
         if (max <= 0d)
         {
             return;
         }
 
-        var step = (double)Width / (Values.Count - 1);
-        var points = new string[Values.Count];
-        for (var i = 0; i < Values.Count; i++)
+        var ceiling = ScaleMax is > 0d and var explicitMax && explicitMax >= max ? explicitMax : max;
+        var count = Values.Count;
+        var xs = new double[count];
+        var ys = new double[count];
+        var usableWidth = Width - 4.0;
+        var usableHeight = BaselineY - TopPad - 1.5;
+
+        for (var i = 0; i < count; i++)
         {
-            var x = (i * step).ToString("0.##", CultureInfo.InvariantCulture);
-            var y = (Height - 2 - (Values[i] / max * (Height - 6))).ToString("0.##", CultureInfo.InvariantCulture);
-            points[i] = $"{x},{y}";
+            xs[i] = 2.0 + (i * usableWidth / (count - 1));
+            var ratio = Math.Clamp(Values[i] / ceiling, 0d, 1d);
+            ys[i] = BaselineY - 1.5 - (ratio * usableHeight);
         }
 
-        Line = "M" + string.Join(" L", points);
-        Area = $"{Line} L{Width},{Height} L0,{Height} Z";
+        var segments = new List<string>(count + 1)
+        {
+            $"M{F(xs[0])},{F(ys[0])}",
+        };
+
+        if (count == 2)
+        {
+            segments.Add($"L{F(xs[1])},{F(ys[1])}");
+        }
+        else
+        {
+            for (var i = 1; i < count - 1; i++)
+            {
+                var midX = (xs[i] + xs[i + 1]) / 2.0;
+                var midY = (ys[i] + ys[i + 1]) / 2.0;
+                segments.Add($"Q{F(xs[i])},{F(ys[i])} {F(midX)},{F(midY)}");
+            }
+
+            segments.Add($"L{F(xs[^1])},{F(ys[^1])}");
+        }
+
+        Line = string.Join(' ', segments);
+        Area = $"{Line} L{F(xs[^1])},{F(BaselineY)} L{F(xs[0])},{F(BaselineY)} Z";
+        LastX = F(xs[^1]);
+        LastY = F(ys[^1]);
     }
+
+    private string BuildTicks()
+    {
+        var tickTop = BaselineY;
+        var tickBottom = Height - 1.0;
+        var parts = new string[5];
+        for (var i = 0; i < 5; i++)
+        {
+            var x = 1.5 + (i * (Width - 3.0) / 4.0);
+            parts[i] = $"M{F(x)},{F(tickTop)} L{F(x)},{F(tickBottom)}";
+        }
+
+        return string.Join(' ', parts);
+    }
+
+    private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 }

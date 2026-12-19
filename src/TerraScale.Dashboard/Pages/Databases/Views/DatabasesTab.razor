@@ -75,11 +75,15 @@
             {
                 <section class="ts-card ts-card-flush ts-db-table" aria-label="@(Model.IsPlatform ? "Shared databases" : "Standard databases")">
                     <DatabaseDirectoryToolbar Model="@Model" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)"
-                                              Placeholder="@SearchPlaceholder" SearchLabel="@SearchPlaceholder.TrimEnd('…')" />
+                                              Placeholder="@SearchPlaceholder" SearchLabel="@SearchPlaceholder.TrimEnd('…')">
+                        @if (page.Rows.Count > 0)
+                        {
+                            <DirectoryPageFilters Page="@(page)" />
+                        }
+                    </DatabaseDirectoryToolbar>
                     <ErrorBanner Error="@(page.Error)" Id="databases-directory-error" RetryUrl="@Model.DirectoryUrl(DatabasesViews.Standard)" />
                     @if (page.Rows.Count > 0)
                     {
-                        <DirectoryPageFilters Page="@(page)" />
                         <DatabaseDirectoryTable Model="@Model" Page="@(page)" />
                         <p class="ts-db-filters-empty muted" style="display: none" role="status" data-show="@DatabasesFilter.NoMatches">No databases on this page match these filters.</p>
                     }

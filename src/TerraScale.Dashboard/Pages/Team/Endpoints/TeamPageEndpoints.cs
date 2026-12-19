@@ -22,12 +22,13 @@ internal static class TeamRenderer
             return;
         }
 
-        var model = await viewModel.LoadAsync(scope, projectId, TeamRoutes.ActionOf(view), TeamRoutes.CursorOf(view), trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, projectId, trigger, cancellationToken);
         var section = view["section"] switch
         {
             "invites" => "invites",
-            "audit" => "audit",
-            _ => model.ActionFilter.Length > 0 || !model.IsFirstAuditPage ? "audit" : "team",
+            "roles" => "roles",
+            "members" => "members",
+            _ => null,
         };
         await scope.PatchTabAsync<TeamTab>(
             writer,

@@ -169,8 +169,9 @@ public sealed class DatabaseAccess(
         }
 
         var rule = ProjectAccessPolicy.For(context);
-        return rule.KeyScope == ApiKeyScopes.Write
-            || (rule.KeyScope == ApiKeyScopes.Admin && rule.Route.StartsWith("/databases/{database}/collections", StringComparison.Ordinal));
+        return (rule.KeyScope & ApiKeyScopes.DbWrite) == ApiKeyScopes.DbWrite
+            || ((rule.KeyScope & ApiKeyScopes.DbAdmin) == ApiKeyScopes.DbAdmin
+                && rule.Route.StartsWith("/databases/{database}/collections", StringComparison.Ordinal));
     }
 
     public ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadAsync(HttpContext context, CancellationToken cancellationToken)

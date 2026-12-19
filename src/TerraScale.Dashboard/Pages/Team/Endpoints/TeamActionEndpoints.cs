@@ -68,7 +68,7 @@ public sealed class PreviewRemoveMemberActionEndpoint(DashboardTabScopes scopes)
             projectId,
             scope.User.Id,
             new RemoveMemberPreviewInput(form["userId"], form["email"]),
-            TeamRoutes.RemoveActionUrl(projectId, view),
+            TeamRoutes.RemoveActionUrl(projectId),
             cancellationToken);
         return outcome switch
         {

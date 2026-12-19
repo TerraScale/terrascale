@@ -14,6 +14,7 @@ public static class DashboardTabs
     public const string ConnectAnchor = "#overview-connect";
     public const string Auth = "auth";
     public const string Team = "team";
+    public const string Audit = "audit";
     public const string TargetId = "ts-tab";
     public const string TargetSelector = "#ts-tab";
     public const string ToastId = "ts-toast";
@@ -71,7 +72,8 @@ public static class DashboardTabs
         new("webhooks", "Webhooks", DataSection, "RadioTower", "Signed event deliveries to your endpoints when data changes.", true, InNav: false, Parent: DatabasesKey),
         new(Auth, "Auth", AccessSection, "ShieldCheck", "Sign-in methods, hosted login page, OAuth apps, sessions, feature gates and audit.", true),
         new("keys", "API keys", AccessSection, "KeyRound", "Project API keys for SDKs and MCP clients.", true),
-        new(Team, "Team & Audit", AccessSection, "Users", "Project members, roles, invites and the audit log.", true),
+        new(Team, "Team", AccessSection, "Users", "Project members, roles, invites and access controls.", true),
+        new(Audit, "Audit log", AccessSection, "ScrollText", "Chronological security timeline of project changes, actors and targets.", true),
         new(MetricsKey, "Metrics", ObserveSection, "LineChart", "Request volume, latency and error rates per project.", true),
         new("health", "Service status", ObserveSection, "Activity", "Current service availability and last check.", false, InNav: false),
         new("billing", "Billing & Usage", AccountSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),

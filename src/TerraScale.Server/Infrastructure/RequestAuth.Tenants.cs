@@ -83,7 +83,7 @@ public sealed partial class RequestAuth
 
     private static TenantCallerOutcome AdmitTenantKey(ProjectInfo project, DatabaseInfo database, AuthenticatedApiKey key) =>
         !project.IsPlatform && string.Equals(key.ProjectId, project.Id, StringComparison.Ordinal)
-        && (key.Scopes & ApiKeyScopes.Admin) == ApiKeyScopes.Admin
+        && (key.Scopes & ApiKeyScopes.TenancyManage) == ApiKeyScopes.TenancyManage
             ? new TenantCallerAdmitted()
             : TenantDatabaseHidden(database.Name);
 

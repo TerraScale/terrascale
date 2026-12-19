@@ -1,27 +1,219 @@
 (function () {
-  const date = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const utcFmt = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'UTC',
+  });
+
+  const maxHashBytes = 128 * 1024 * 1024;
+  const defaultShaText = 'Choose, drop, or paste a file to compute SHA-256 locally.';
 
   function bytes(value) {
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
     let index = 0;
-    while (value >= 1024 && index < units.length - 1) {
-      value /= 1024;
+    let amount = Number(value) || 0;
+    while (amount >= 1024 && index < units.length - 1) {
+      amount /= 1024;
       index++;
     }
-    return Number(value.toFixed(1)) + ' ' + units[index];
+    return Number(amount.toFixed(1)) + ' ' + units[index];
   }
 
-  function fileType(contentType) {
-    if (contentType.startsWith('image/')) return 'Images';
-    return /json|csv|tab-separated/.test(contentType) ? 'Data' : 'Other';
+  function utcStamp(value) {
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return utcFmt.format(parsed) + ' UTC';
+  }
+
+  function formatPercent(ratio) {
+    return Number(Math.max(0, ratio * 100).toFixed(1)) + '%';
+  }
+
+  function fileKind(contentType, name) {
+    const lowerType = (contentType || '').toLowerCase();
+    const lowerName = (name || '').toLowerCase();
+    if (lowerType.includes('svg') || lowerName.endsWith('.svg')) return 'code';
+    if (lowerType.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif)$/.test(lowerName)) return 'image';
+    if (lowerType.startsWith('video/') || lowerType.startsWith('audio/')) return 'media';
+    if (/json|javascript|xml|yaml/.test(lowerType) || /\.(json|js|ts|cs|py|go|rs|xml|ya?ml|md|toml|html|css)$/.test(lowerName)) return 'code';
+    if (/csv|tab-separated/.test(lowerType) || /\.(csv|tsv|parquet|ndjson|db)$/.test(lowerName)) return 'data';
+    if (/zip|gzip|zstd/.test(lowerType) || /\.(zip|gz|tar|tgz|zst)$/.test(lowerName)) return 'archive';
+    return 'doc';
+  }
+
+  function fileType(contentType, key) {
+    const kind = fileKind(contentType, key);
+    if (kind === 'image') return 'Images';
+    if (kind === 'code') return 'Code';
+    if (kind === 'data') return 'Data';
+    return 'Other';
   }
 
   function setActions(container, file) {
-    const values = { ...file.info, etag: '"' + file.info.sha256 + '"', url: new URL(file.row.dataset.url, location.origin).href };
+    const values = {
+      ...file.info,
+      etag: '"' + file.info.sha256 + '"',
+      url: new URL(file.row.dataset.url, location.origin).href,
+    };
     for (const button of container.querySelectorAll('[data-field]')) {
       button.dataset.copyValue = values[button.dataset.field];
     }
-    container.querySelector('a[download]').href = file.row.dataset.download;
+    const download = container.querySelector('a[download]');
+    if (download) download.href = file.row.dataset.download;
+  }
+
+  async function sha256Hex(file) {
+    const buffer = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function fallbackExtension(mime) {
+    const map = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+      'image/svg+xml': 'svg',
+      'application/json': 'json',
+      'text/plain': 'txt',
+      'text/csv': 'csv',
+      'application/pdf': 'pdf',
+    };
+    return map[mime] || 'bin';
+  }
+
+  function updateUploadQuota(form, file) {
+    const quota = form.querySelector('.files-ctx-quota');
+    if (!quota) return;
+    const used = Number(quota.dataset.quotaUsed || 0);
+    const limit = Number(quota.dataset.quotaLimit || 0);
+    const pctEl = quota.querySelector('[data-quota-pct]');
+    const barEl = quota.querySelector('[data-quota-bar]');
+    const deltaEl = quota.querySelector('[data-quota-delta]');
+    const deltaLabel = quota.querySelector('[data-quota-delta-label]');
+
+    if (!file) {
+      if (deltaEl) {
+        deltaEl.style.width = '0%';
+        deltaEl.classList.remove('warn', 'danger');
+      }
+      if (deltaLabel) {
+        deltaLabel.hidden = true;
+        deltaLabel.textContent = '';
+      }
+      if (limit > 0) {
+        const baseRatio = used / limit;
+        if (pctEl) pctEl.textContent = formatPercent(baseRatio);
+        if (barEl) barEl.setAttribute('aria-valuenow', Math.min(100, baseRatio * 100).toFixed(1));
+      }
+      return;
+    }
+
+    const projected = used + file.size;
+    if (deltaLabel) {
+      deltaLabel.textContent = '+' + bytes(file.size) + ' → ' + bytes(projected);
+      deltaLabel.hidden = false;
+    }
+    if (limit > 0) {
+      const basePct = Math.min(100, Math.max(0, (used / limit) * 100));
+      const projectedRatio = projected / limit;
+      const deltaPct = Math.min(Math.max(0, 100 - basePct), Math.max(0, (file.size / limit) * 100));
+      if (deltaEl) {
+        deltaEl.style.width = (deltaPct > 0 ? Math.max(deltaPct, 0.8) : 0).toFixed(2) + '%';
+        deltaEl.classList.toggle('danger', projectedRatio >= 1);
+        deltaEl.classList.toggle('warn', projectedRatio >= 0.8 && projectedRatio < 1);
+      }
+      if (pctEl) pctEl.textContent = formatPercent(projectedRatio);
+      if (barEl) barEl.setAttribute('aria-valuenow', Math.min(100, projectedRatio * 100).toFixed(1));
+    }
+  }
+
+  function updateUploadDialog(form, file) {
+    if (!form) return;
+    const zone = form.querySelector('.ts-files-dropzone');
+    const selected = form.querySelector('[data-upload-selected]');
+    const shaEl = form.querySelector('[data-upload-sha]');
+    const shaState = form.querySelector('[data-upload-sha-state]');
+    const token = (form._shaToken || 0) + 1;
+    form._shaToken = token;
+
+    updateUploadQuota(form, file);
+
+    if (!file) {
+      zone?.removeAttribute('data-has-file');
+      if (selected) selected.hidden = true;
+      if (shaState) {
+        shaState.textContent = 'Idle';
+        delete shaState.dataset.state;
+      }
+      if (shaEl) shaEl.textContent = defaultShaText;
+      return;
+    }
+
+    const mime = file.type || 'application/octet-stream';
+    const kind = fileKind(mime, file.name);
+    zone?.setAttribute('data-has-file', 'true');
+    if (selected) {
+      selected.hidden = false;
+      const icon = selected.querySelector('[data-selected-icon]');
+      if (icon) icon.dataset.kind = kind;
+      const nameEl = selected.querySelector('[data-selected-name]');
+      if (nameEl) {
+        nameEl.textContent = file.name;
+        nameEl.title = file.name;
+      }
+      const typeEl = selected.querySelector('[data-selected-type]');
+      if (typeEl) {
+        typeEl.textContent = mime;
+        typeEl.dataset.kind = kind;
+      }
+      const sizeEl = selected.querySelector('[data-selected-size]');
+      if (sizeEl) sizeEl.textContent = bytes(file.size) + ' · ' + file.size.toLocaleString() + ' bytes';
+    }
+
+    if (!shaEl || !shaState) return;
+    if (!globalThis.crypto?.subtle) {
+      shaState.textContent = 'Unavailable';
+      shaState.dataset.state = 'muted';
+      shaEl.textContent = 'Requires HTTPS or localhost for client-side digest.';
+      return;
+    }
+    if (file.size > maxHashBytes) {
+      shaState.textContent = 'Large file';
+      shaState.dataset.state = 'muted';
+      shaEl.textContent = 'Skipped local preview above 128 MiB; verified on server.';
+      return;
+    }
+
+    shaState.textContent = 'Hashing…';
+    shaState.dataset.state = 'busy';
+    shaEl.textContent = 'Computing SHA-256…';
+    sha256Hex(file).then(
+      hex => {
+        if (form._shaToken !== token) return;
+        shaState.textContent = 'Verified';
+        shaState.dataset.state = 'ok';
+        shaEl.textContent = hex;
+      },
+      () => {
+        if (form._shaToken !== token) return;
+        shaState.textContent = 'Unavailable';
+        shaState.dataset.state = 'muted';
+        shaEl.textContent = 'Unable to read file bytes locally.';
+      }
+    );
+  }
+
+  function clearReplaceSlot(form) {
+    const slot = form?.querySelector('[data-replace-slot]');
+    if (slot) {
+      slot.hidden = true;
+      slot.replaceChildren();
+    }
   }
 
   class FileBrowser extends HTMLElement {
@@ -31,6 +223,7 @@
     tab = 'details';
     expanded = new Set();
     selected = null;
+    userClosed = false;
     query = '';
     type = '';
 
@@ -88,25 +281,41 @@
         this.context = context;
         this.expanded.clear();
         this.selected = null;
+        this.userClosed = false;
         this.query = '';
         this.type = '';
         this.tab = 'details';
         this.querySelector('.files-prefix-toggle')?.removeAttribute('open');
       }
       if (!this.body) return;
-      this.search.value = this.query;
-      this.querySelector('[data-file-type]').value = this.type;
+      if (this.search) this.search.value = this.query;
+      const typeSelect = this.querySelector('[data-file-type]');
+      if (typeSelect) typeSelect.value = this.type;
       this.files = Array.from(this.body.querySelectorAll('[data-object]'), row => {
         const info = JSON.parse(row.dataset.object);
         const mediaType = info.contentType.split(';', 1)[0].trim().toLowerCase();
-        return { row, info, mediaType, type: fileType(mediaType), text: [info.key, info.id, info.sha256, info.contentType].join(' ').toLowerCase() };
+        const urlButton = row.querySelector('[data-resolve-url]');
+        if (urlButton && row.dataset.url) urlButton.dataset.copyValue = new URL(row.dataset.url, location.origin).href;
+        return {
+          row,
+          info,
+          mediaType,
+          type: fileType(mediaType, info.key),
+          text: [info.key, info.id, info.sha256, info.contentType].join(' ').toLowerCase(),
+        };
       });
       if (!this.current()) {
         this.previewRequest?.abort();
         this.selected = null;
       }
       this.renderRows();
-      if (this.selected) this.inspect(this.current(), false);
+      const wide = (this.clientWidth || innerWidth) >= 866;
+      if (!this.selected && !this.userClosed && wide && this.files.length > 0) {
+        const first = this.files.find(file => !file.row.hidden);
+        if (first) this.inspect(first, false);
+      } else if (this.selected) {
+        this.inspect(this.current(), false);
+      }
     }
 
     current() {
@@ -136,7 +345,9 @@
         label.textContent = count + (count === 1 ? ' file' : ' files');
       }
       row.querySelector('.files-size').textContent = bytes(folder.info.sizeBytes);
-      row.querySelector('.files-date').textContent = date.format(new Date(folder.info.updatedAt));
+      const dateCell = row.querySelector('.files-date');
+      dateCell.textContent = utcStamp(folder.info.updatedAt);
+      dateCell.title = new Date(folder.info.updatedAt).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
       if (this.dataset.partial) row.title = 'Totals on this page. Open the folder to browse its full prefix.';
       return row;
     }
@@ -174,8 +385,10 @@
       const matches = this.files.filter(file => (!this.type || file.type === this.type) && file.text.includes(query));
       const flat = this.mode === 'keys' || !!query;
       this.classList.toggle('files-flat', flat);
-      this.querySelector('[data-sort=key] span').textContent = flat ? 'Object key' : 'Name';
-      this.querySelector('[data-file-sort]').value = this.sort;
+      const keyLabel = this.querySelector('[data-sort=key] span');
+      if (keyLabel) keyLabel.textContent = flat ? 'Object key' : 'Name / Key';
+      const sortSelect = this.querySelector('[data-file-sort]');
+      if (sortSelect) sortSelect.value = this.sort;
       const field = this.sort.replace(/^-/, '');
       const descending = this.sort.startsWith('-');
       const compare = (a, b) => {
@@ -200,11 +413,15 @@
         if (row !== next) this.body.insertBefore(row, next);
         next = row.nextElementSibling;
       }
-      this.inspector.hidden = !visible.has(this.current()?.row);
-      this.querySelector('.files-no-results').hidden = matches.length > 0;
-      const count = matches.length;
-      this.querySelector('.files-summary [role=status]').textContent =
-        count + (count === 1 ? ' file' : ' files') + (this.dataset.partial ? ' on this page' : '') + ' · ' + bytes(matches.reduce((n, f) => n + f.info.sizeBytes, 0));
+      if (this.inspector) this.inspector.hidden = !visible.has(this.current()?.row);
+      const noResults = this.querySelector('.files-no-results');
+      if (noResults) noResults.hidden = matches.length > 0;
+      const status = this.querySelector('.files-summary [role=status]');
+      if (status) {
+        const count = matches.length;
+        status.textContent =
+          count + (count === 1 ? ' file' : ' files') + (this.dataset.partial ? ' on this page' : '') + ' · ' + bytes(matches.reduce((n, f) => n + f.info.sizeBytes, 0));
+      }
     }
 
     openMenu(file, button) {
@@ -222,7 +439,7 @@
       if (!this.body) return;
       const button = event.target.closest('button, a');
       const row = event.target.closest('tr');
-      const inMenu = this.menu.contains(event.target);
+      const inMenu = this.menu?.contains(event.target);
       const file = inMenu ? this.menuFile : this.files.find(f => f.row === row);
       if (inMenu && button) this.menu.hidePopover();
       if (!button) {
@@ -234,9 +451,11 @@
       if (button.hasAttribute('data-inspect')) return this.inspect(file);
       if (button.hasAttribute('data-file-delete')) return file.row.querySelector('form')?.requestSubmit();
       if (button.hasAttribute('data-file-replace')) {
-        const input = document.getElementById(this.dataset.uploadDrawer).querySelector('[name=key]');
-        input.value = file.info.key;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const input = document.getElementById(this.dataset.uploadDrawer)?.querySelector('[name=key]');
+        if (input) {
+          input.value = file.info.key;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         return;
       }
       if (button.hasAttribute('data-close-file')) return this.closeInspector();
@@ -271,12 +490,15 @@
       this.previewRequest?.abort();
       const button = this.current()?.row.querySelector('[data-inspect]');
       this.selected = null;
-      this.inspector.hidden = true;
+      this.userClosed = true;
+      if (this.inspector) this.inspector.hidden = true;
       button?.setAttribute('aria-pressed', 'false');
       button?.focus();
     }
 
     inspect(file, focus = true) {
+      if (!file || !this.inspector) return;
+      if (focus) this.userClosed = false;
       const { info } = file;
       this.current()?.row.querySelector('[data-inspect]').setAttribute('aria-pressed', 'false');
       this.selected = info.id;
@@ -287,12 +509,16 @@
       const key = panel.querySelector('[data-key]');
       key.textContent = info.key;
       panel.querySelector('[data-id]').textContent = info.id;
-      panel.querySelector('[data-mime]').textContent = info.contentType;
+      const sizeEl = panel.querySelector('[data-size]');
+      if (sizeEl) sizeEl.textContent = bytes(info.sizeBytes);
       panel.querySelector('[data-bytes]').textContent = info.sizeBytes.toLocaleString() + ' bytes';
+      panel.querySelector('[data-mime]').textContent = info.contentType;
+      const etagEl = panel.querySelector('[data-etag]');
+      if (etagEl) etagEl.textContent = '"' + info.sha256 + '"';
       panel.querySelector('[data-time]').textContent = new Date(info.updatedAt).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
       const sha = panel.querySelector('[data-sha]');
       sha.title = info.sha256;
-      sha.textContent = info.sha256.slice(0, 13) + '…' + info.sha256.slice(-10);
+      sha.textContent = info.sha256;
       this.showTab(file);
       const preview = panel.querySelector('.files-preview');
       const identity = info.id + ':' + info.sha256 + ':' + info.contentType;
@@ -310,6 +536,7 @@
     }
 
     showTab(file) {
+      if (!file || !this.inspector) return;
       const panel = this.inspector;
       for (const button of panel.querySelectorAll('[data-info]')) button.setAttribute('aria-pressed', button.dataset.info === this.tab);
       panel.querySelector('dl').hidden = this.tab !== 'details';
@@ -324,7 +551,7 @@
         snippet.textContent = [
           "curl --fail --silent --show-error '" + target.href.replaceAll("'", '%27') + "'",
           '  -H "Authorization: Bearer $TS_KEY"',
-          "  --output '" + name + "'"
+          "  --output '" + name + "'",
         ].join(' ' + String.fromCharCode(92) + '\n');
       }
     }
@@ -373,6 +600,87 @@
   }
 
   customElements.define('ts-file-browser', FileBrowser);
+
+  document.addEventListener('change', event => {
+    const input = event.target;
+    if (!input || input.type !== 'file') return;
+    if (!input.closest('.ts-files-dropzone')) return;
+    updateUploadDialog(input.form, input.files?.[0] || null);
+  });
+
+  document.addEventListener('click', event => {
+    const clearButton = event.target.closest('[data-upload-clear]');
+    if (!clearButton) return;
+    const form = clearButton.closest('form');
+    const input = form?.querySelector('.ts-files-dropzone input[type="file"]');
+    if (!input) return;
+    input.value = '';
+    input.setCustomValidity('');
+    clearReplaceSlot(form);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.focus();
+  });
+
+  document.addEventListener('reset', event => {
+    const form = event.target;
+    if (!form?.matches?.('form') || !form.querySelector('.ts-files-dropzone')) return;
+    clearReplaceSlot(form);
+    updateUploadDialog(form, null);
+  });
+
+  document.addEventListener('dragover', event => {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    const zone = event.target.closest('.ts-files-dropzone, .files-empty-dropzone');
+    if (zone) zone.setAttribute('data-drop-active', 'true');
+  });
+
+  document.addEventListener('dragleave', event => {
+    const zone = event.target.closest('[data-drop-active]');
+    if (zone && !zone.contains(event.relatedTarget)) zone.removeAttribute('data-drop-active');
+  });
+
+  function clearDropActive() {
+    for (const zone of document.querySelectorAll('[data-drop-active]')) zone.removeAttribute('data-drop-active');
+  }
+
+  document.addEventListener('drop', clearDropActive);
+  document.addEventListener('dragend', clearDropActive);
+
+  document.addEventListener('paste', event => {
+    const dialog = document.querySelector('dialog.ts-slideover[open]');
+    const zone = dialog?.querySelector('.ts-files-dropzone');
+    if (!zone) return;
+    const data = event.clipboardData;
+    if (!data) return;
+    let file = data.files && data.files.length > 0 ? data.files[0] : null;
+    if (!file && data.items) {
+      for (const item of data.items) {
+        if (item.kind === 'file') {
+          file = item.getAsFile();
+          if (file) break;
+        }
+      }
+    }
+    if (!file) return;
+    const input = zone.querySelector('input[type="file"]');
+    if (!input) return;
+    event.preventDefault();
+    const namedFile = file.name
+      ? file
+      : new File([file], 'pasted-' + Date.now() + '.' + fallbackExtension(file.type), { type: file.type || 'application/octet-stream' });
+    try {
+      const transfer = new DataTransfer();
+      transfer.items.add(namedFile);
+      input.files = transfer.files;
+    } catch {
+      return;
+    }
+    clearReplaceSlot(input.form);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    zone.setAttribute('data-pasted', 'true');
+    setTimeout(() => zone.removeAttribute('data-pasted'), 700);
+  });
+
   document.addEventListener('keydown', event => {
     if (event.key !== '/' && event.key !== 'Escape') return;
     const browser = document.querySelector('ts-file-browser');
@@ -382,6 +690,6 @@
     if (event.key === '/') {
       event.preventDefault();
       browser.search.focus();
-    } else if (event.key === 'Escape' && !browser.inspector.hidden) browser.closeInspector();
+    } else if (event.key === 'Escape' && browser.inspector && !browser.inspector.hidden) browser.closeInspector();
   });
 })();

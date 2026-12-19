@@ -2,6 +2,9 @@
                FormId="@FilesRoutes.UploadFormId(Model.ProjectId, Detail.Name)"
                Title="Upload file"
                Description="@($"Upload to {Detail.Name}/{Folder}")"
+               Icon="UploadCloud"
+               Badge="@Detail.Name"
+               ContextTitle="Upload details"
                TriggerLabel="Upload file"
                TriggerIcon="Upload"
                TriggerShortcut="U"
@@ -10,34 +13,116 @@
                SubmitLabel="Upload file"
                Encoding="multipart/form-data"
                SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
-    <input type="hidden" name="bucket" value="@Detail.Name" />
-    <input type="hidden" name="prefix" value="@Detail.Prefix" />
-    <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-    <label data-ignore-morph class="ts-files-drop" data-max-bytes="@Model.MaxUploadBytes">
-        <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
-        <strong>Drop a file here or choose a file</strong>
-        <span class="muted" id="@DropMetaId" data-drop-meta data-default-meta="@DropHint">@DropHint</span>
-        <input type="file"
-               name="file"
-               required
-               data-max-bytes="@Model.MaxUploadBytes"
-               aria-label="Choose file to upload"
-               aria-describedby="@DropMetaId"
-               data-on:change="@ClearReplaceExpression" />
-    </label>
-    <FormField Label="Custom path (optional)"
-               For="@KeyInputId"
-               Hint="@UploadHint">
-        <input data-ignore-morph class="ts-input input mono"
-               id="@KeyInputId"
-               name="key"
-               placeholder="@KeyPlaceholder"
-               maxlength="@FilesRoutes.MaxKeyLength"
-               autocomplete="off"
-               spellcheck="false"
-               data-on:input="@ClearReplaceExpression" />
-    </FormField>
-    <div id="@FilesRoutes.ReplaceSlotId" data-replace-slot="true" data-ignore-morph hidden></div>
+    <ChildContent>
+        <input type="hidden" name="bucket" value="@Detail.Name" />
+        <input type="hidden" name="prefix" value="@Detail.Prefix" />
+        <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
+        <label data-ignore-morph class="ts-files-drop ts-files-dropzone" data-max-bytes="@Model.MaxUploadBytes">
+            <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 22)</span>
+            <strong class="ts-files-drop-title">Drop a file here to upload</strong>
+            <span class="ts-files-drop-controls">
+                <span class="ts-btn ts-btn-secondary ts-btn-sm ts-files-choose-btn" aria-hidden="true">@UiIcons.Svg("FolderOpen", 14)<span>Choose file</span></span>
+                <span class="ts-files-paste-hint">@UiIcons.Svg("ClipboardPaste", 14)<span>Paste</span><kbd>⌘V</kbd></span>
+            </span>
+            <span class="muted ts-files-drop-meta" id="@DropMetaId" data-drop-meta data-default-meta="@DropHint">@DropHint</span>
+            <input type="file"
+                   name="file"
+                   required
+                   data-max-bytes="@Model.MaxUploadBytes"
+                   aria-label="Choose file to upload"
+                   aria-describedby="@DropMetaId"
+                   data-on:change="@ClearReplaceExpression" />
+        </label>
+        <div class="ts-files-selected" data-upload-selected data-ignore-morph hidden>
+            <span class="ts-files-selected-icon" data-selected-icon data-kind="doc" aria-hidden="true">
+                <span data-icon="image">@UiIcons.Svg("Image", 18)</span>
+                <span data-icon="media">@UiIcons.Svg("Play", 18)</span>
+                <span data-icon="code">@UiIcons.Svg("FileCode", 18)</span>
+                <span data-icon="data">@UiIcons.Svg("Table", 18)</span>
+                <span data-icon="archive">@UiIcons.Svg("Archive", 18)</span>
+                <span data-icon="doc">@UiIcons.Svg("FileText", 18)</span>
+            </span>
+            <div class="ts-files-selected-info">
+                <strong class="ts-files-selected-name mono truncate" data-selected-name></strong>
+                <div class="ts-files-selected-meta">
+                    <span class="files-type-pill mono" data-selected-type></span>
+                    <span class="muted mono tabular-nums" data-selected-size></span>
+                </div>
+            </div>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-files-selected-clear" data-upload-clear aria-label="Clear selected file" title="Clear selected file">
+                @UiIcons.Svg("X", 15)
+            </button>
+        </div>
+        <FormField Label="Custom path (optional)"
+                   For="@KeyInputId"
+                   Hint="@UploadHint">
+            <input data-ignore-morph class="ts-input input mono"
+                   id="@KeyInputId"
+                   name="key"
+                   placeholder="@KeyPlaceholder"
+                   maxlength="@FilesRoutes.MaxKeyLength"
+                   autocomplete="off"
+                   spellcheck="false"
+                   data-on:input="@ClearReplaceExpression" />
+        </FormField>
+        <div id="@FilesRoutes.ReplaceSlotId" data-replace-slot="true" data-ignore-morph hidden></div>
+    </ChildContent>
+    <ContextPanel>
+        <div class="files-ctx-block">
+            <span class="files-ctx-label">Target bucket</span>
+            <div class="files-ctx-pill mono">
+                @UiIcons.Svg("HardDrive", 14)
+                <span class="truncate">@Detail.Name</span>
+            </div>
+        </div>
+        <div class="files-ctx-block">
+            <span class="files-ctx-label">Active folder prefix</span>
+            <code class="files-ctx-code mono" data-upload-prefix data-default-prefix="@FolderDisplay">@FolderDisplay</code>
+        </div>
+        <div class="files-ctx-block" data-upload-sha-block data-ignore-morph>
+            <div class="files-ctx-row">
+                <span class="files-ctx-label">SHA-256 preview</span>
+                <span class="files-ctx-status mono" data-upload-sha-state>Idle</span>
+            </div>
+            <code class="files-ctx-sha mono" data-upload-sha>Choose, drop, or paste a file to compute SHA-256 locally.</code>
+        </div>
+        <div class="files-ctx-block">
+            <span class="files-ctx-label">Upload limit</span>
+            <span class="files-ctx-value mono tabular-nums">@MaxUploadSummary</span>
+            <span class="files-ctx-note">Existing keys prompt for confirmation before replacing.</span>
+        </div>
+        @if (Model.Usage is { } usage)
+        {
+            <div class="files-ctx-block files-ctx-quota"
+                 data-quota-used="@usage.StorageBytes"
+                 data-quota-limit="@usage.Limits.MaxStorageBytes">
+                <div class="files-ctx-row">
+                    <span class="files-ctx-label">Project storage</span>
+                    @if (usage.Limits.MaxStorageBytes > 0)
+                    {
+                        <span class="files-ctx-pct mono tabular-nums" data-quota-pct>@DashboardFormat.Percent(Model.StorageQuotaRatio ?? 0d)</span>
+                    }
+                </div>
+                <div class="files-ctx-quota-vals mono tabular-nums">
+                    <strong data-quota-val>@DashboardFormat.Bytes(usage.StorageBytes)</strong>
+                    @if (usage.Limits.MaxStorageBytes > 0)
+                    {
+                        <span class="muted">of @DashboardFormat.Bytes(usage.Limits.MaxStorageBytes)</span>
+                    }
+                </div>
+                @if (usage.Limits.MaxStorageBytes > 0)
+                {
+                    var storageRatio = Model.StorageQuotaRatio ?? 0d;
+                    var basePct = Math.Clamp(storageRatio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+                    <div class="ts-sharebar files-quota-bar" role="progressbar" aria-label="Project storage quota impact" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@basePct" data-quota-bar>
+                        <div class="@($"ts-sharebar-fill {QuotaTone(storageRatio)}")" style="@($"width: {basePct}%")" data-quota-base></div>
+                        <div class="ts-sharebar-fill files-quota-delta" style="width: 0%" data-quota-delta></div>
+                    </div>
+                }
+                <span class="files-ctx-note mono tabular-nums" data-quota-delta-label hidden></span>
+            </div>
+        }
+    </ContextPanel>
 </SlideOverForm>
 
 @code {
@@ -58,7 +143,13 @@
         ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)}. You’ll confirm before replacing a file."
         : "You’ll confirm before replacing a file.";
 
+    private string MaxUploadSummary => Model.MaxUploadBytes > 0
+        ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per file"
+        : "Project storage quota applies";
+
     private string Folder => Detail.Prefix.Length == 0 ? string.Empty : $"{Detail.Prefix.TrimEnd('/')}/";
+
+    private string FolderDisplay => Detail.Prefix.Length > 0 ? $"/{Folder}" : "/ (bucket root)";
 
     private string KeyPlaceholder => Detail.Prefix.Length > 0
         ? $"{Folder}summary.pdf"
@@ -67,4 +158,7 @@
     private string UploadHint => Detail.Prefix.Length > 0
         ? "Leave blank to keep the file name in this folder. Custom paths start at the bucket root."
         : "Leave blank to use the file name, or enter a full object key with folders.";
+
+    private static string QuotaTone(double ratio) =>
+        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;
 }

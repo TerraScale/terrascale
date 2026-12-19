@@ -1,10 +1,10 @@
 @layer surface {
-  .sidebar-menu { gap: 8px; padding: 10px; }
+  .sidebar-menu { gap: 8px; padding: 10px 8px; }
   .sidebar-nav { gap: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .sidebar-group { display: flex; flex-direction: column; gap: 1px; }
-  .sidebar-group + .sidebar-group { margin-top: 12px; }
+  .sidebar-group + .sidebar-group { margin-top: 10px; }
   .sidebar-section { min-height: 22px; margin: 0 0 2px; }
-  .nav-item { min-height: 32px; padding: 5px 10px; }
+  .nav-item { min-height: 32px; padding: 5px 9px; font-size: 0.84rem; }
 
   .sidebar-dev { display: flex; flex-direction: column; }
   .sidebar-dev > summary { list-style: none; cursor: pointer; }
@@ -59,8 +59,8 @@
     transition: background-color var(--ts-m-in) var(--ts-ease);
   }
   .ts-user-trigger:hover, .ts-user-menu[open] > .ts-user-trigger { background: var(--ts-hover); }
-  .ts-user-trigger-topbar { justify-content: center; width: 36px; height: 36px; padding: 0; border-radius: var(--ts-r-pill); }
-  .ts-user-trigger-topbar .ts-avatar { width: 30px; height: 30px; }
+  .ts-user-trigger-topbar { justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: var(--ts-r-pill); }
+  .ts-user-trigger-topbar .ts-avatar { width: 28px; height: 28px; }
   .ts-user-menu[open] > .ts-user-trigger-topbar .ts-avatar { box-shadow: 0 0 0 2px var(--ts-accent); }
   .ts-user-trigger-sidebar { min-height: 44px; padding: 6px 8px; }
   .ts-user-trigger-meta {
@@ -90,10 +90,10 @@
   .ts-user-theme .ts-segmented-item { min-height: 28px; padding: 0 8px; }
   .ts-user-logout { display: flex; margin: 0; }
 
-  .ts-project-picker { max-width: 300px; }
+  .ts-project-picker { max-width: 240px; }
   .ts-project-empty { gap: 6px; }
   .ts-picker-trigger {
-    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 280px; height: 34px; padding: 0 8px 0 5px;
+    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 240px; height: 32px; padding: 0 8px 0 5px;
     border: 1px solid var(--ts-line); border-radius: var(--ts-r-md); background: var(--ts-surface); color: var(--ts-ink);
     transition: background-color var(--ts-m-in) var(--ts-ease), border-color var(--ts-m-in) var(--ts-ease);
   }
@@ -257,8 +257,9 @@
   .live-region-loading > .live-region-body { opacity: 1; }
 
   .workspace-body:has(.auth-section-layout) { padding-top: 0; }
+  .workspace-body:has(.auth-section-layout) > .ts-page-container { max-width: none; }
   .workspace-alerts:not(:has(*)) { display: none; }
-  .workspace-body:has(.auth-section-layout) .workspace-alerts:has(*) { padding-top: 20px; }
+  .workspace-body:has(.auth-section-layout) .workspace-alerts:has(*) { padding-top: 18px; }
 
   .ts-panel-tabs { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
   .ts-panel-tabs-body { min-width: 0; }
@@ -272,6 +273,7 @@
   }
 
   @media (max-width: 1023px) {
+    .nav-item { min-height: 44px; }
     .ts-user-menu[data-placement="sidebar"] .ts-user-panel { right: 0; left: 0; }
     .sidebar-dev-links .nav-item { min-height: 44px; }
   }
@@ -290,6 +292,12 @@
     .ts-user-trigger-topbar { width: 44px; height: 44px; }
     .ts-user-panel { position: fixed; top: 60px; right: 12px; width: min(300px, calc(100vw - 24px)); }
     .ts-picker-item { min-height: 48px; }
+  }
+
+  @media (pointer: coarse) {
+    .nav-item { min-height: 44px; }
+    .ts-picker-trigger { height: 44px; }
+    .ts-user-trigger-topbar { width: 44px; height: 44px; }
   }
 
   @media (prefers-reduced-motion: reduce) {

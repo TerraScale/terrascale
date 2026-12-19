@@ -1,3 +1,4 @@
+@using System.Globalization
 @using TerraScale.Dashboard.Pages.Auth.Models
 @inject DashboardOptions Options
 @inject TimeProvider Clock
@@ -25,7 +26,6 @@
     {
         <PageHeader Eyebrow="Access" Title="API keys" Description="@KeysDescription" Id="keys-header" />
         <AdminRoleNotice Id="keys-admin-only" What="API keys" />
-        <QuickConnectPanel ProjectId="@Model.ProjectId" />
     }
     else
     {
@@ -33,6 +33,7 @@
         var activeKeysCount = Model.ActiveApiKeysCount(now);
         var expiredKeysCount = Model.ExpiredApiKeysCount(now);
         var expiringSoonCount = Model.ExpiringSoonApiKeysCount(now);
+        var adminKeysCount = Model.ApiKeys.Count(KeysRoutes.IsElevated);
         var lastUsedAt = Model.LastUsedApiKeyAt;
 
         <PageHeader Eyebrow="Access" Title="API keys" Count="@CollectionCounts.Known(Model.ApiKeys.Count, Model.ApiKeysError is null || Model.ApiKeys.Count > 0)" Noun="@KeyNoun" Description="@KeysDescription" Id="keys-header">
@@ -40,252 +41,336 @@
                 <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@AuthSections.Page(Model.ProjectId, AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth apps @UiIcons.Svg("ArrowUpRight", 14)</a>
                 <SlideOverForm Id="@KeysRoutes.ApiKeyFormId"
                                Title="Create API key"
-                               Description="Generate a scoped server key. The secret is shown once after creation."
+                               Description="Scope access to the exact resources this service needs."
+                               Icon="KeyRound"
+                               Badge="Shown once"
+                               ContextTitle="Effective permissions"
+                               DialogClass="ts-keys-dialog"
                                TriggerLabel="Create API key"
                                TriggerIcon="Plus"
                                TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.CreateApiKeyUrl"
                                SubmitLabel="Create API key"
+                               BusyLabel="Creating…"
                                SubmitExpression="@KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)">
-                    <FormField Label="Key name" For="keys-api-name" Required="true" Hint="Use a descriptive name for the service or environment.">
-                        <input id="keys-api-name" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxApiKeyNameLength" placeholder="production-backend" autocomplete="off" required />
-                    </FormField>
-                    <FormField Label="Expiry" For="keys-api-expiry" Hint="Expired keys stop authenticating automatically.">
-                        <select id="keys-api-expiry" class="ts-select select" name="expiresInDays">
-                            @foreach (var (value, label) in KeysRoutes.ExpiryOptions)
-                            {
-                                <option value="@value">@label</option>
-                            }
-                        </select>
-                    </FormField>
-                    <div class="ts-stack-sm" data-scope-picker data-on:change="@SyncPresets">
-                        <div class="ts-segmented" role="group" aria-label="Scope presets">
-                            <button type="button" class="ts-segmented-item" data-preserve-attr="aria-pressed" data-scopes="read write admin" aria-pressed="false" data-on:click="@ApplyPreset">Full access</button>
-                            <button type="button" class="ts-segmented-item" data-preserve-attr="aria-pressed" data-scopes="read write" aria-pressed="true" data-on:click="@ApplyPreset">Read and write</button>
-                            <button type="button" class="ts-segmented-item" data-preserve-attr="aria-pressed" data-scopes="read" aria-pressed="false" data-on:click="@ApplyPreset">Read only</button>
+                    <ChildContent>
+                        <div class="ts-keys-form-body" data-scope-picker data-on:change="@KeysRoutes.SyncDialogScript">
+                            <FormField Label="Key name" For="keys-api-name" Required="true" Hint="Use a descriptive service or environment name.">
+                                <input id="keys-api-name" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxApiKeyNameLength" placeholder="production-backend" autocomplete="off" required />
+                            </FormField>
+                            <FormField Label="Expiry" For="keys-api-expiry" Hint="Expired keys stop authenticating automatically.">
+                                <div class="ts-keys-expiry" role="group" aria-label="Expiry">
+                                    @foreach (var option in KeysRoutes.ExpiryChipOptions)
+                                    {
+                                        var selected = string.Equals(option.Value, KeysRoutes.DefaultExpiryDays, StringComparison.Ordinal);
+                                        <button type="button" class="ts-keys-expiry-chip" data-expiry="@option.Value" data-preserve-attr="aria-pressed" aria-pressed="@(selected ? "true" : "false")" data-on:click="@KeysRoutes.SelectExpiryScript">@option.ShortLabel</button>
+                                    }
+                                </div>
+                                <select id="keys-api-expiry" class="sr-only" name="expiresInDays" tabindex="-1">
+                                    @foreach (var option in KeysRoutes.ExpiryChipOptions)
+                                    {
+                                        <option value="@option.Value" selected="@(string.Equals(option.Value, KeysRoutes.DefaultExpiryDays, StringComparison.Ordinal))">@option.Label</option>
+                                    }
+                                </select>
+                            </FormField>
+                            <div class="ts-keys-section">
+                                <div class="ts-keys-section-head">
+                                    <span class="ts-label">Quick presets</span>
+                                    <span class="ts-keys-section-hint">Select a template, then fine-tune below</span>
+                                </div>
+                                <div class="ts-keys-presets" role="group" aria-label="Permission presets">
+                                    @foreach (var preset in KeysRoutes.ScopePresets)
+                                    {
+                                        var isDefault = string.Equals(preset.Id, KeysRoutes.DefaultPresetId, StringComparison.Ordinal);
+                                        <button type="button" class="@($"ts-keys-preset is-{preset.Accent}")" data-preserve-attr="aria-pressed" data-scopes="@preset.Scopes" aria-pressed="@(isDefault ? "true" : "false")" data-on:click="@KeysRoutes.ApplyPresetScript">@preset.Label</button>
+                                    }
+                                </div>
+                            </div>
+                            <div class="ts-keys-section" id="keys-api-scopes">
+                                <div class="ts-keys-section-head">
+                                    <span class="ts-label">Resource permissions</span>
+                                    <span class="ts-keys-section-hint">Toggle granular scopes per domain</span>
+                                </div>
+                                <div class="ts-keys-matrix">
+                                    @foreach (var domain in KeysRoutes.ScopeDomains)
+                                    {
+                                        var activeInDomain = domain.Scopes.Count(static s => KeysRoutes.IsDefaultScope(s.Value));
+                                        var dangerInDomain = domain.Scopes.Any(static s => s.Danger && KeysRoutes.IsDefaultScope(s.Value));
+                                        var countClass = dangerInDomain
+                                            ? "ts-keys-domain-count tabular-nums has-active has-danger"
+                                            : activeInDomain > 0
+                                                ? "ts-keys-domain-count tabular-nums has-active"
+                                                : "ts-keys-domain-count tabular-nums";
+                                        <details class="ts-keys-domain" open data-preserve-attr="open" data-domain="@domain.Id">
+                                            <summary class="ts-keys-domain-head">
+                                                <span class="ts-keys-domain-icon" aria-hidden="true">@UiIcons.Svg(domain.Icon, 14)</span>
+                                                <span class="ts-keys-domain-name">@domain.Name</span>
+                                                <span class="@countClass" data-domain-count>@activeInDomain/@domain.Scopes.Count</span>
+                                                <span class="ts-keys-domain-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 14)</span>
+                                            </summary>
+                                            <div class="ts-keys-domain-pills">
+                                                @foreach (var scope in domain.Scopes)
+                                                {
+                                                    <label class="@(scope.Danger ? "ts-keys-pill is-danger" : $"ts-keys-pill is-{scope.Tone}")">
+                                                        <input type="checkbox" class="ts-keys-pill-input" name="scopes" value="@scope.Value" data-danger="@(scope.Danger ? "true" : "false")" checked="@KeysRoutes.IsDefaultScope(scope.Value)" />
+                                                        <span class="ts-keys-pill-check" aria-hidden="true">@UiIcons.Svg("Check", 11)</span>
+                                                        <span class="ts-keys-pill-text">@scope.Label</span>
+                                                        <code class="ts-keys-pill-code">@scope.Value</code>
+                                                    </label>
+                                                }
+                                            </div>
+                                        </details>
+                                    }
+                                </div>
+                                <p class="ts-field-error" id="keys-api-scopes-error" data-scope-error role="alert" hidden></p>
+                            </div>
                         </div>
-                        <ScopePillGroup Name="scopes"
-                                        Legend="Scopes"
-                                        Id="keys-api-scopes"
-                                        Options="@KeysRoutes.ApiKeyScopePillOptions"
-                                        SelectedValues="@KeysRoutes.DefaultApiKeyScopes"
-                                        Hint="Choose only the permissions this service needs. You can combine scopes." />
-                        <p class="ts-field-error" id="keys-api-scopes-error" data-scope-error role="alert" hidden></p>
-                        <div class="ts-callout ts-callout-warn" data-admin-hint hidden>
-                            Admin can delete databases, collections and buckets, and manage webhooks.
+                    </ChildContent>
+                    <ContextPanel>
+                        <div class="ts-keys-summary" data-keys-summary data-ignore-morph>
+                            <div class="ts-keys-summary-stats">
+                                <div class="ts-keys-summary-stat">
+                                    <strong class="tabular-nums" data-summary-count>@KeysRoutes.DefaultApiKeyScopes.Count</strong>
+                                    <span>of @KeysRoutes.GranularApiKeyScopes.Count scopes</span>
+                                </div>
+                                <span class="ts-keys-summary-expiry">@UiIcons.Svg("Clock", 13) <span data-summary-expiry>@KeysRoutes.DefaultExpiryLabel</span></span>
+                            </div>
+                            <div class="ts-keys-caution" data-summary-caution hidden>
+                                <span class="ts-keys-caution-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 15)</span>
+                                <div class="ts-keys-caution-copy">
+                                    <strong>Elevated permissions active</strong>
+                                    <span data-summary-caution-detail>Includes admin, deploy, or destructive scopes. Keep this key strictly server-side.</span>
+                                </div>
+                            </div>
+                            <p class="ts-keys-summary-empty" data-summary-empty hidden>No permissions selected. Choose a preset or toggle scopes on the left.</p>
+                            <div class="ts-keys-summary-groups">
+                                @foreach (var domain in KeysRoutes.ScopeDomains)
+                                {
+                                    var domainActive = domain.Scopes.Any(static s => KeysRoutes.IsDefaultScope(s.Value));
+                                    <div class="ts-keys-summary-group" data-summary-domain="@domain.Id" hidden="@(!domainActive)">
+                                        <div class="ts-keys-summary-group-head">
+                                            <span class="ts-keys-summary-group-icon" aria-hidden="true">@UiIcons.Svg(domain.Icon, 13)</span>
+                                            <span>@domain.Name</span>
+                                        </div>
+                                        <div class="ts-keys-summary-chips">
+                                            @foreach (var scope in domain.Scopes)
+                                            {
+                                                var isOn = KeysRoutes.IsDefaultScope(scope.Value);
+                                                <span class="@($"ts-keys-summary-chip is-{(scope.Danger ? "amber" : scope.Tone)}")" data-summary-scope="@scope.Value" hidden="@(!isOn)">@scope.Value</span>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                            <div class="ts-keys-summary-note">
+                                @UiIcons.Svg("ShieldCheck", 14)
+                                <span>Hashed at rest. Copy the secret immediately after creation.</span>
+                            </div>
                         </div>
-                    </div>
+                    </ContextPanel>
                 </SlideOverForm>
             </Actions>
         </PageHeader>
 
-        @if (Model.ApiKeysError is null)
+        @if (Model.ApiKeysError is not null)
         {
-        <MetricSummaryBar Id="keys-metrics" AriaLabel="API key summary">
-            <div class="ts-metric-item" id="keys-stat-active">
-                <span class="stat-label">@UiIcons.Svg("KeyRound", 14) Active keys</span>
-                <strong class="stat-value">@DashboardFormat.Count(activeKeysCount)</strong>
-                <span class="stat-sub">@(expiredKeysCount > 0 ? $"{DashboardFormat.Count(expiredKeysCount)} expired of {DashboardFormat.Count(Model.ApiKeys.Count)}" : $"{DashboardFormat.Count(Model.ApiKeys.Count)} in this project")</span>
-            </div>
-            <div class="ts-metric-item" id="keys-stat-expiring">
-                <span class="stat-label">@UiIcons.Svg("Clock", 14) Expiring soon</span>
-                <strong class="stat-value">@DashboardFormat.Count(expiringSoonCount)</strong>
-                <span class="stat-sub">Within 14 days</span>
-            </div>
-            <div class="ts-metric-item" id="keys-stat-last-used">
-                <span class="stat-label">@UiIcons.Svg("Activity", 14) Last used</span>
-                <strong class="stat-value">@(lastUsedAt is { } recent ? Relative(recent, now) : "Never")</strong>
-                <span class="stat-sub">@($"{DashboardFormat.Count(Model.UsedApiKeysCount)} of {DashboardFormat.Count(Model.ApiKeys.Count)} keys used")</span>
-            </div>
-        </MetricSummaryBar>
+            <ErrorBanner Error="@Model.ApiKeysError" />
         }
 
-        <section class="ts-stack keys-list" id="keys-api" aria-labelledby="keys-api-title">
-            <h3 class="sr-only" id="keys-api-title">Project API keys</h3>
-            @if (Model.ApiKeysError is not null)
+        @if (Model.ApiKeys.Count == 0 && Model.ApiKeysError is null)
+        {
+            <section class="ts-card ts-keys-empty" id="keys-api-table" aria-labelledby="keys-empty-title">
+                <div class="ts-keys-empty-head">
+                    <span class="ts-keys-empty-icon" aria-hidden="true">@UiIcons.Svg("KeyRound", 20)</span>
+                    <h2 class="ts-keys-empty-title" id="keys-empty-title">No API keys yet</h2>
+                    <p class="ts-keys-empty-sub">Start with a least-privilege template or configure granular permissions across databases, functions, files, and telemetry.</p>
+                </div>
+                <div class="ts-keys-starters">
+                    @foreach (var starter in KeysRoutes.EmptyStateStarters)
+                    {
+                        <button type="button" class="@($"ts-keys-starter is-{starter.Accent}")" data-slideover-open="@KeysRoutes.ApiKeyFormId" data-scopes="@starter.Scopes" data-on:click="@KeysRoutes.OpenWithPresetScript" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">
+                            <div class="ts-keys-starter-top">
+                                <span class="@($"ts-keys-starter-icon is-{starter.Accent}")" aria-hidden="true">@UiIcons.Svg(starter.Icon, 16)</span>
+                                <span class="ts-keys-starter-arrow" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 15)</span>
+                            </div>
+                            <strong class="ts-keys-starter-title">@starter.Label</strong>
+                            <span class="ts-keys-starter-desc">@starter.Summary</span>
+                            <div class="ts-keys-starter-chips">
+                                @foreach (var chip in starter.PreviewScopes)
+                                {
+                                    <span class="ts-keys-starter-chip">@chip</span>
+                                }
+                            </div>
+                        </button>
+                    }
+                </div>
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">
+                    @UiIcons.Svg("SlidersHorizontal", 15) <span>Configure custom scopes</span>
+                </button>
+            </section>
+        }
+        else if (Model.ApiKeys.Count > 0)
+        {
+            @if (Model.ApiKeysError is null)
             {
-                <ErrorBanner Error="@Model.ApiKeysError" />
-            }
-            @if (Model.ApiKeys.Count > 0)
-            {
-                <div class="keys-toolbar">
-                    <TableFilter Signal="@KeysFilter" TableId="keys-api-table" Placeholder="Filter by name, prefix or scope" Label="Filter API keys" Id="keys-filter" Total="@Model.ApiKeys.Count" Noun="@KeyNoun" />
+                <div class="ts-keys-health" id="keys-health" role="status" aria-label="API key health summary">
+                    <span class="ts-keys-hpill is-ok"><span class="ts-keys-dot" aria-hidden="true"></span><strong class="tabular-nums">@DashboardFormat.Count(activeKeysCount)</strong><span>Active</span></span>
+                    <span class="@(expiringSoonCount > 0 ? "ts-keys-hpill is-warn" : "ts-keys-hpill is-muted")" title="Expiring within 14 days"><span class="ts-keys-dot" aria-hidden="true"></span><strong class="tabular-nums">@DashboardFormat.Count(expiringSoonCount)</strong><span>Expiring</span></span>
+                    @if (expiredKeysCount > 0)
+                    {
+                        <span class="ts-keys-hpill is-danger"><span class="ts-keys-dot" aria-hidden="true"></span><strong class="tabular-nums">@DashboardFormat.Count(expiredKeysCount)</strong><span>Expired</span></span>
+                    }
+                    <span class="ts-keys-hpill is-info"><span class="ts-keys-dot" aria-hidden="true"></span><span>Last used</span><strong class="tabular-nums">@(lastUsedAt is { } recent ? Relative(recent, now) : "Never")</strong></span>
                 </div>
             }
-            @if (Model.ApiKeysError is null || Model.ApiKeys.Count > 0)
-            {
-            <div class="ts-card ts-card-flush keys-table-frame">
-            <DataTable TItem="ApiKeyInfo"
-                       Items="@Model.ApiKeys"
-                       Id="keys-api-table"
-                       Flush="true"
-                       Class="keys-table"
-                       Caption="API keys"
-                       EmptyTitle="No API keys yet"
-                       EmptyMessage="Create a key to call TerraScale from your servers or MCP clients."
-                       EmptyIcon="KeyRound">
-                <EmptyActions>
-                    <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">
-                        @UiIcons.Svg("Plus", 16)
-                        <span>Create API key</span>
-                    </button>
-                </EmptyActions>
-                <Header>
-                    <th scope="col">Name</th>
-                    <th scope="col">Key</th>
-                    <th scope="col">Access</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">Expires</th>
-                    <th scope="col" class="keys-col-optional">Last used</th>
-                    <th scope="col" class="keys-col-optional keys-col-wide">Created</th>
-                    <th scope="col"><span class="sr-only">Actions</span></th>
-                </Header>
-                <Row Context="key">
-                    @{
-                        var isExpired = key.ExpiresAt is { } expCheck && expCheck <= now;
-                        var isExpiringSoon = key.ExpiresAt is { } expSoon && expSoon > now && expSoon <= now.AddDays(14);
-                        var tier = AccessTierLabel(key);
-                        var keyLabel = $"{key.Name} ({key.Prefix})";
-                    }
-                    <tr id="@($"api-key-{Model.ProjectId}-{key.Id}")" class="@(isExpired ? "keys-row is-expired" : "keys-row")" data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
-                        <td class="keys-name">
-                            <span class="ts-row" style="gap: 6px">
-                                <strong title="@key.Name">@key.Name</strong>
-                                <NewBadge CreatedAt="@key.CreatedAt" Now="@now" />
-                            </span>
-                        </td>
-                        <td><CopyPill Value="@key.Prefix" Display="@key.Prefix" Label="@($"key prefix for {key.Name}")" /></td>
-                        <td>
-                            <Badge Tone="@(HasAdmin(key) ? DashboardTones.Warn : DashboardTones.Muted)" Text="@tier" Title="@($"Scopes: {ScopesShort(key)}")" Class="keys-access" />
-                        </td>
-                        <td>
-                            @if (isExpired)
-                            {
-                                <StatusPill Label="Expired" Tone="@DashboardTones.Danger" />
-                            }
-                            else if (isExpiringSoon)
-                            {
-                                <StatusPill Label="Expiring" Tone="@DashboardTones.Warn" Title="Expires within 14 days" />
-                            }
-                            else
-                            {
-                                <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
-                            }
-                        </td>
-                        <td class="ts-nowrap tabular-nums">
-                            @if (key.ExpiresAt is { } expiresAt)
-                            {
-                                <time datetime="@expiresAt.ToString("O")" title="@DashboardFormat.Date(expiresAt)">@Relative(expiresAt, now)</time>
-                            }
-                            else
-                            {
-                                <span class="muted">Never</span>
-                            }
-                        </td>
-                        <td class="ts-nowrap tabular-nums keys-col-optional">
-                            @if (key.LastUsedAt is { } usedAt)
-                            {
-                                <time datetime="@usedAt.ToString("O")" title="@DashboardFormat.Date(usedAt)">@Relative(usedAt, now)</time>
-                            }
-                            else
-                            {
-                                <span class="muted">Never</span>
-                            }
-                        </td>
-                        <td class="ts-nowrap tabular-nums muted keys-col-optional keys-col-wide"><time datetime="@key.CreatedAt.ToString("O")" title="@DashboardFormat.Date(key.CreatedAt)">@key.CreatedAt.ToString("MMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture)</time></td>
-                        <td class="ts-nowrap">
-                            <div class="ts-row-actions keys-actions">
-                                @if (isExpired)
-                                {
-                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">Create new key</button>
-                                }
-                                else
-                                {
-                                    <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{keyLabel}' and the current secret stops working immediately. Rotation keeps the same scopes and expiry.", "Rotate this API key?", "Rotate key", danger: false)">
-                                        <input type="hidden" name="keyId" value="@key.Id" />
-                                        <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {keyLabel}")">Rotate</SubmitButton>
-                                    </form>
-                                }
-                                <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{keyLabel}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
-                                    <input type="hidden" name="keyId" value="@key.Id" />
-                                    <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {keyLabel}")">Revoke</SubmitButton>
-                                </form>
-                            </div>
-                        </td>
-                    </tr>
-                </Row>
-            </DataTable>
-            </div>
-            }
-        </section>
 
-        <div class="ts-stack-lg" id="keys-connect">
-            <QuickConnectPanel ProjectId="@Model.ProjectId" />
-            <section class="ts-stack" id="keys-mcp">
-                <SectionHeader Level="3" Title="MCP client configuration" Eyebrow="AI editors" Description="Add TerraScale to your AI editor with one of the keys above." />
-                <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Model.ProjectId" />
+            <section class="ts-stack keys-list" id="keys-api" aria-labelledby="keys-api-title" data-signals__ifmissing="@FilterSignals">
+                <h3 class="sr-only" id="keys-api-title">Project API keys</h3>
+                <div class="ts-keys-bar">
+                    <div class="ts-keys-filters" role="group" aria-label="Filter by status or access">
+                        <button type="button" class="ts-keys-filter-chip" aria-pressed="true" data-attr:aria-pressed="$_keysStatus === 'all' ? 'true' : 'false'" data-on:click="$_keysStatus = 'all'"><span>All</span><span class="ts-keys-filter-n">@DashboardFormat.Count(Model.ApiKeys.Count)</span></button>
+                        <button type="button" class="ts-keys-filter-chip is-ok" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'active' ? 'true' : 'false'" data-on:click="$_keysStatus = 'active'"><span>Active</span><span class="ts-keys-filter-n">@DashboardFormat.Count(activeKeysCount)</span></button>
+                        <button type="button" class="ts-keys-filter-chip is-warn" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'expiring' ? 'true' : 'false'" data-on:click="$_keysStatus = 'expiring'"><span>Expiring</span><span class="ts-keys-filter-n">@DashboardFormat.Count(expiringSoonCount)</span></button>
+                        <button type="button" class="ts-keys-filter-chip is-warn" aria-pressed="false" data-attr:aria-pressed="$_keysStatus === 'admin' ? 'true' : 'false'" data-on:click="$_keysStatus = 'admin'"><span>Admin</span><span class="ts-keys-filter-n">@DashboardFormat.Count(adminKeysCount)</span></button>
+                    </div>
+                    <div class="table-filter-field ts-table-filter-field ts-keys-search" id="keys-filter" role="search">
+                        <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search name, prefix, or scope" autocomplete="off" spellcheck="false" aria-label="Filter API keys" aria-controls="keys-api-table" data-bind="@KeysFilter" data-on:keydown="@ClearSearchOnEscape" data-ignore-morph />
+                        <button type="button" class="ts-table-filter-clear" style="display: none" aria-label="Clear search" data-show="@($"${KeysFilter}.trim().length > 0")" data-on:click="@ClearSearchExpression">@UiIcons.Svg("X", 14)</button>
+                    </div>
+                </div>
+                <div class="ts-card ts-card-flush keys-table-frame">
+                    <DataTable TItem="ApiKeyInfo" Items="@Model.ApiKeys" Id="keys-api-table" Flush="true" Compact="true" Class="keys-table" Caption="API keys">
+                        <Header>
+                            <th scope="col">Name</th>
+                            <th scope="col">Key</th>
+                            <th scope="col">Permissions</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Expires</th>
+                            <th scope="col" class="keys-col-optional">Last used</th>
+                            <th scope="col" class="keys-col-optional keys-col-wide">Created</th>
+                            <th scope="col"><span class="sr-only">Actions</span></th>
+                        </Header>
+                        <Row Context="key">
+                            @{
+                                var isExpired = key.ExpiresAt is { } expCheck && expCheck <= now;
+                                var isExpiringSoon = key.ExpiresAt is { } expSoon && expSoon > now && expSoon <= now.AddDays(14);
+                                var access = KeysRoutes.DescribeAccess(key);
+                                var keyLabel = $"{key.Name} ({key.Prefix})";
+                            }
+                            <tr id="@($"api-key-{Model.ProjectId}-{key.Id}")" class="@(isExpired ? "keys-row is-expired" : "keys-row")" data-key-id="@key.Id" data-filter-text="@KeysRoutes.FilterSearchText(key, access)" data-status-tags="@RowStatusTags(isExpired, isExpiringSoon, access.IsElevated)" data-show="@KeysRowShow">
+                                <td class="keys-name">
+                                    <span class="ts-row" style="gap: 6px">
+                                        <strong title="@key.Name">@key.Name</strong>
+                                        <NewBadge CreatedAt="@key.CreatedAt" Now="@now" />
+                                    </span>
+                                </td>
+                                <td><CopyPill Value="@key.Prefix" Display="@key.Prefix" Label="@($"key prefix for {key.Name}")" /></td>
+                                <td>
+                                    <span class="@($"ts-keys-scope-badge is-{access.Tone}")" title="@($"Scopes: {access.Detail}")">
+                                        <span class="ts-keys-scope-dot" aria-hidden="true"></span>
+                                        <span>@access.Label</span>
+                                    </span>
+                                </td>
+                                <td>
+                                    @if (isExpired)
+                                    {
+                                        <StatusPill Label="Expired" Tone="@DashboardTones.Danger" />
+                                    }
+                                    else if (isExpiringSoon)
+                                    {
+                                        <StatusPill Label="Expiring" Tone="@DashboardTones.Warn" Title="Expires within 14 days" />
+                                    }
+                                    else
+                                    {
+                                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                                    }
+                                </td>
+                                <td class="ts-nowrap tabular-nums">
+                                    @if (key.ExpiresAt is { } expiresAt)
+                                    {
+                                        <time datetime="@expiresAt.ToString("O")" title="@DashboardFormat.Date(expiresAt)">@Relative(expiresAt, now)</time>
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">Never</span>
+                                    }
+                                </td>
+                                <td class="ts-nowrap tabular-nums keys-col-optional">
+                                    @if (key.LastUsedAt is { } usedAt)
+                                    {
+                                        <time datetime="@usedAt.ToString("O")" title="@DashboardFormat.Date(usedAt)">@Relative(usedAt, now)</time>
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">Never</span>
+                                    }
+                                </td>
+                                <td class="ts-nowrap tabular-nums muted keys-col-optional keys-col-wide"><time datetime="@key.CreatedAt.ToString("O")" title="@DashboardFormat.Date(key.CreatedAt)">@key.CreatedAt.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time></td>
+                                <td class="ts-nowrap">
+                                    <div class="ts-row-actions keys-actions">
+                                        @if (isExpired)
+                                        {
+                                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-slideover-open="@KeysRoutes.ApiKeyFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.ApiKeyFormId">Create new</button>
+                                        }
+                                        else
+                                        {
+                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{keyLabel}' and the current secret stops working immediately. Rotation keeps the same scopes and expiry.", "Rotate this API key?", "Rotate key", danger: false)">
+                                                <input type="hidden" name="keyId" value="@key.Id" />
+                                                <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {keyLabel}")">Rotate</SubmitButton>
+                                            </form>
+                                        }
+                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{keyLabel}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
+                                            <input type="hidden" name="keyId" value="@key.Id" />
+                                            <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {keyLabel}")">Revoke</SubmitButton>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                        </Row>
+                    </DataTable>
+                    <div class="ts-keys-no-matches" style="display: none" role="status" data-show="@KeysNoMatches">
+                        <span class="muted">No API keys match the active filters.</span>
+                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="$_keysFilter = ''; $_keysStatus = 'all'">Reset filters</button>
+                    </div>
+                </div>
             </section>
-        </div>
+        }
     }
 </ConsolePage>
 
 @code {
     private const string KeysFilter = "_keysFilter";
 
-    private const string KeysDescription = "Scoped keys for SDKs, the REST API and MCP clients. Secrets are shown once, when a key is created or rotated.";
+    private const string KeysDescription = "Scoped credentials for servers, edge functions, and automation. Secrets are shown once when created or rotated.";
+
+    private const string FilterSignals = "{_keysFilter: '', _keysStatus: 'all'}";
+
+    private const string ClearSearchOnEscape = "evt.key === 'Escape' && ($_keysFilter = '')";
+
+    private const string ClearSearchExpression = "$_keysFilter = ''; el.parentElement.querySelector('input').focus()";
+
+    private const string KeysRowShow =
+        "(!$_keysFilter.trim() || (el.dataset.filterText || '').includes($_keysFilter.trim().toLowerCase())) "
+        + "&& ($_keysStatus === 'all' || (el.dataset.statusTags || '').split(' ').includes($_keysStatus))";
+
+    private const string KeysNoMatches =
+        "($_keysFilter.trim().length > 0 || $_keysStatus !== 'all') "
+        + "&& ![...document.querySelectorAll('#keys-api-table tbody tr')].some(row => "
+        + "(!$_keysFilter.trim() || (row.dataset.filterText || '').includes($_keysFilter.trim().toLowerCase())) "
+        + "&& ($_keysStatus === 'all' || (row.dataset.statusTags || '').split(' ').includes($_keysStatus)))";
 
     private static readonly CountNoun KeyNoun = new("key", "keys");
-
-    private const string ApplyPreset =
-        "const picker = el.closest('[data-scope-picker]'); const scopes = el.dataset.scopes.split(' '); "
-        + "picker.querySelectorAll('input[name=scopes]').forEach(box => box.checked = scopes.includes(box.value)); "
-        + "picker.dispatchEvent(new Event('change'))";
-
-    private const string SyncPresets =
-        "const selected = [...el.querySelectorAll('input[name=scopes]:checked')].map(box => box.value); "
-        + "const joined = selected.join(' '); "
-        + "el.querySelectorAll('[data-scopes]').forEach(chip => chip.setAttribute('aria-pressed', String(chip.dataset.scopes === joined))); "
-        + "const err = el.querySelector('[data-scope-error]'); if (err && selected.length > 0) { err.textContent = ''; err.hidden = true; } "
-        + "const hint = el.querySelector('[data-admin-hint]'); if (hint) { hint.hidden = !selected.includes('admin'); }";
-
-    private static readonly string KeysFilterShow = DashboardFilter.Show(KeysFilter);
 
     [Parameter, EditorRequired]
     public KeysTabModel Model { get; set; } = default!;
 
-    private static string AccessTierLabel(ApiKeyInfo key)
+    private static string RowStatusTags(bool isExpired, bool isExpiringSoon, bool isElevated)
     {
-        if (key.Scopes is not { Count: > 0 } scopes)
-        {
-            return "Full access";
-        }
-
-        var selected = scopes.Select(static scope => scope.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (selected.IsSupersetOf(KeysRoutes.ApiKeyScopeOptions))
-        {
-            return "Full access";
-        }
-
-        if (selected.SetEquals([ApiKeyScopes.Read, ApiKeyScopes.Write]))
-        {
-            return "Read and write";
-        }
-
-        if (selected.SetEquals([ApiKeyScopes.Read]))
-        {
-            return "Read only";
-        }
-
-        return "Custom scopes";
+        var state = isExpired ? "expired" : isExpiringSoon ? "active expiring" : "active";
+        return isElevated ? $"{state} admin" : state;
     }
-
-    private static bool HasAdmin(ApiKeyInfo key) =>
-        key.Scopes is not { Count: > 0 } scopes
-        || scopes.Any(static scope => string.Equals(scope.Trim(), ApiKeyScopes.Admin, StringComparison.OrdinalIgnoreCase));
-
-    private static string ScopesShort(ApiKeyInfo key) =>
-        key.Scopes is { Count: > 0 } scopes ? string.Join(", ", scopes) : "all scopes";
 
     private static string Relative(DateTimeOffset at, DateTimeOffset now)
     {

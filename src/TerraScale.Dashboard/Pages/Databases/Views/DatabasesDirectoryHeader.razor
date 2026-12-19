@@ -1,28 +1,49 @@
 <div class="ts-db-directory-head">
     <PageHeader Eyebrow="Data" Title="@(Model.IsPlatform ? "Console databases" : "Databases")" Description="@Subtitle" Id="databases-header">
         <Actions>
-            @if (Model.View == DatabasesViews.Standard)
+            @if (ShowHeaderActions)
             {
-                <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" data-shortcut="N" aria-keyshortcuts="n" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
-                    @UiIcons.Svg("Plus", 15)
-                    <span>New database</span>
-                    <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
-                </button>
+                <div class="ts-db-head-actions">
+                    @if (ShowQuota)
+                    {
+                        <div class="ts-db-head-quota" id="databases-capacity" role="group" aria-label="Project capacity" title="@Meta">
+                            <span class="ts-db-head-quota-icon" aria-hidden="true">@UiIcons.Svg("Database", 14)</span>
+                            <span class="ts-db-head-quota-nums mono tabular-nums">
+                                <strong>@DashboardFormat.Count(Model.Capacity.Databases)</strong>
+                                @if (Model.Capacity.DatabaseLimit is { } limit)
+                                {
+                                    <span class="muted">/ @DashboardFormat.Count(limit)</span>
+                                }
+                                else
+                                {
+                                    <span class="muted">databases</span>
+                                }
+                            </span>
+                            @if (Model.Capacity.DatabaseRatio is { } ratio)
+                            {
+                                <span class="ts-db-mini-bar" role="progressbar" aria-label="Databases used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ClampedPercent(ratio)">
+                                    <span class="@($"ts-db-mini-bar-fill is-{QuotaTone(ratio)}")" style="@($"width: {ClampedPercent(ratio)}%")"></span>
+                                </span>
+                            }
+                        </div>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm ts-db-storage-link" href="@DashboardTabs.PageUrl("billing", Model.ProjectId)" data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("HardDrive", 14)
+                            <span>Storage usage</span>
+                            @UiIcons.Svg("ArrowUpRight", 13)
+                        </a>
+                    }
+                    @if (Model.View == DatabasesViews.Standard)
+                    {
+                        <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" data-shortcut="N" aria-keyshortcuts="n" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
+                            @UiIcons.Svg("Plus", 15)
+                            <span>New database</span>
+                            <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
+                        </button>
+                    }
+                </div>
             }
         </Actions>
     </PageHeader>
-
-    @if (Model.Capacity.Known && Model.View != DatabasesViews.Schemas)
-    {
-        <div class="ts-db-capacity-row" id="databases-capacity" role="group" aria-label="Project capacity">
-            <UsageMeter Label="Databases"
-                        Value="@DashboardFormat.Count(Model.Capacity.Databases)"
-                        Limit="@(Model.Capacity.DatabaseLimit is { } limit ? DashboardFormat.Count(limit) : null)"
-                        Ratio="@Model.Capacity.DatabaseRatio"
-                        Meta="@Meta" />
-            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("billing", Model.ProjectId)" data-on:click="@DashboardNav.Page">View storage usage</a>
-        </div>
-    }
 
     <SubTabBar AriaLabel="Database views" Id="databases-views" Class="ts-db-tabs">
         @foreach (var tab in Model.Tabs)
@@ -35,6 +56,10 @@
 @code {
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
+
+    private bool ShowQuota => Model.Capacity.Known && Model.View != DatabasesViews.Schemas;
+
+    private bool ShowHeaderActions => ShowQuota || Model.View == DatabasesViews.Standard;
 
     private string Subtitle => (Model.IsPlatform, Model.View) switch
     {
@@ -52,6 +77,12 @@
     private string Meta => Model.IsPlatform && Model.PersonalTitle is { } personal && Model.Capacity.Standard is { } shared
         ? $"{DashboardFormat.Count(shared)} shared · {personal}"
         : Model.Capacity.Breakdown;
+
+    private static string ClampedPercent(double ratio) =>
+        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string QuotaTone(double ratio) =>
+        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Accent;
 
     private static string Join(IReadOnlyList<string> items) => items.Count switch
     {

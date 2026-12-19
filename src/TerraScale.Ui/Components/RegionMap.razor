@@ -7,26 +7,23 @@
     else if (Placed.Count > 0)
     {
         <div class="ts-region-stage">
-            <img class="ts-region-art" src="@StaticAssets["assets/world-map.svg"]" alt="" width="1190" height="600" />
-            @if (Arcs.Count > 0)
-            {
-                <svg class="ts-region-arcs" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-                    <defs>
-                        <linearGradient id="@ArcGradientId" x1="0%" y1="0%" x2="100%" y2="0%">
-                            <stop offset="0%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
-                            <stop offset="50%" stop-color="var(--ts-accent)" stop-opacity="0.96" />
-                            <stop offset="100%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
-                        </linearGradient>
-                    </defs>
-                    @foreach (var arc in Arcs)
-                    {
-                        <g class="ts-region-arc-group" data-arc-from="@arc.From" data-arc-to="@arc.To">
-                            <path class="ts-region-arc-glow" d="@arc.Path" vector-effect="non-scaling-stroke" />
-                            <path class="ts-region-arc" d="@arc.Path" stroke="@($"url(#{ArcGradientId})")" vector-effect="non-scaling-stroke" />
-                        </g>
-                    }
-                </svg>
-            }
+            <img class="ts-region-art" src="@StaticAssets[Hex ? "assets/world-map-hex.svg" : "assets/world-map.svg"]" alt="" width="1190" height="600" />
+            <svg class="ts-region-arcs" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" data-arc-gradient="@ArcGradientId" aria-hidden="true">
+                <defs>
+                    <linearGradient id="@ArcGradientId" x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
+                        <stop offset="50%" stop-color="var(--ts-accent)" stop-opacity="0.96" />
+                        <stop offset="100%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
+                    </linearGradient>
+                </defs>
+                @foreach (var arc in Arcs)
+                {
+                    <g class="ts-region-arc-group" data-arc-from="@arc.From" data-arc-to="@arc.To">
+                        <path class="ts-region-arc-glow" d="@arc.Path" vector-effect="non-scaling-stroke" />
+                        <path class="ts-region-arc" d="@arc.Path" stroke="@($"url(#{ArcGradientId})")" vector-effect="non-scaling-stroke" />
+                    </g>
+                }
+            </svg>
             <div class="ts-region-echo" aria-hidden="true">
                 <div class="ts-region-waves"><span></span><span></span></div>
             </div>
@@ -34,9 +31,16 @@
             {
                 var meta = item.Meta;
                 <button type="button" class="@($"ts-region-pin{(item.Active ? " active is-active" : string.Empty)}")" value="@meta.Code" data-region="@meta.Code"
+                        data-map-x="@F(meta.MapX)" data-map-y="@F(meta.MapY)"
+                        data-region-name="@meta.Name" data-region-country="@meta.Country"
+                        data-region-flag="@(meta.FlagPath is { Length: > 0 } flagSrc ? StaticAssets[flagSrc] : null)"
                         style="left: @F(meta.MapX * 100 / 119)%; top: @F(meta.MapY * 100 / 60)%"
                         aria-label="@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")" title="@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")"
                         aria-pressed="@(Picker ? (item.Active ? "true" : "false") : null)">
+                    @if (Hex)
+                    {
+                        <span class="ts-region-hex" aria-hidden="true"></span>
+                    }
                     @if (DisplayPinLabels)
                     {
                         <span class="ts-region-label mono">
@@ -135,6 +139,9 @@
     public bool Compact { get; set; }
 
     [Parameter]
+    public bool Hex { get; set; }
+
+    [Parameter]
     public bool ShowCards { get; set; } = true;
 
     [Parameter]
@@ -155,7 +162,7 @@
     private bool DisplayPinLabels => ShowPinLabels ?? !ShowCards;
 
     private string MapClass =>
-        $"ts-region-map{(Bleed ? " ts-region-map-bleed" : string.Empty)}{(Compact ? " ts-region-map-compact" : string.Empty)}";
+        $"ts-region-map{(Bleed ? " ts-region-map-bleed" : string.Empty)}{(Compact ? " ts-region-map-compact" : string.Empty)}{(Hex ? " ts-region-map-hex" : string.Empty)}";
 
     protected override void OnParametersSet()
     {

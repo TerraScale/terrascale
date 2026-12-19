@@ -10,6 +10,9 @@ using TerraScale.Dashboard.Pages.Analytics.Views;
 using TerraScale.Dashboard.Pages.Apps.Models;
 using TerraScale.Dashboard.Pages.Apps.ViewModels;
 using TerraScale.Dashboard.Pages.Apps.Views;
+using TerraScale.Dashboard.Pages.Audit.Models;
+using TerraScale.Dashboard.Pages.Audit.ViewModels;
+using TerraScale.Dashboard.Pages.Audit.Views;
 using TerraScale.Dashboard.Pages.Auth.Models;
 using TerraScale.Dashboard.Pages.Auth.ViewModels;
 using TerraScale.Dashboard.Pages.Auth.Views;
@@ -62,6 +65,7 @@ public sealed class WorkspaceTabRenderer(
     TimeProvider timeProvider,
     AccountViewModel accountViewModel,
     AnalyticsViewModel analyticsViewModel,
+    AuditViewModel auditViewModel,
     BillingViewModel billingViewModel,
     DatabasesViewModel databasesViewModel,
     ExplorerViewModel explorerViewModel,
@@ -262,20 +266,35 @@ public sealed class WorkspaceTabRenderer(
                     var model = await teamViewModel.LoadAsync(
                         scope,
                         scope.RequireProjectId,
-                        TeamRoutes.ActionOf(view),
-                        TeamRoutes.CursorOf(view),
                         null,
                         cancellationToken);
                     var section = view["section"] switch
                     {
                         "invites" => "invites",
-                        "audit" => "audit",
-                        _ => model.ActionFilter.Length > 0 || !model.IsFirstAuditPage ? "audit" : "team",
+                        "roles" => "roles",
+                        "members" => "members",
+                        _ => null,
                     };
                     var html = await razor.RenderAsync<TeamTab>(
                         DashboardResponses.Parameters(
                             (nameof(TeamTab.Model), model),
                             (nameof(TeamTab.Section), section)),
+                        cancellationToken);
+                    return (html, null);
+                }
+
+            case AuditRoutes.Key:
+                {
+                    var model = await auditViewModel.LoadAsync(
+                        scope,
+                        scope.RequireProjectId,
+                        AuditRoutes.ActionOf(view),
+                        AuditRoutes.CategoryOf(view),
+                        AuditRoutes.CursorOf(view),
+                        null,
+                        cancellationToken);
+                    var html = await razor.RenderAsync<AuditTab>(
+                        DashboardResponses.Parameters((nameof(AuditTab.Model), model)),
                         cancellationToken);
                     return (html, null);
                 }

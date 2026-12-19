@@ -1,9 +1,10 @@
-<div class="ts-db-filters" role="group" aria-label="Filter this page" data-signals="@DatabasesFilter.Signals">
-    <span class="muted">Filter this page</span>
+<div class="ts-db-inline-filters" role="group" aria-label="Filter this page" data-signals="@DatabasesFilter.Signals">
+    <span class="ts-db-filter-divider" aria-hidden="true"></span>
+    <span class="ts-db-filter-icon" aria-hidden="true">@UiIcons.Svg("Filter", 14)</span>
     @if (Tiers.Count > 0)
     {
-        <select class="ts-select select" aria-label="Filter by storage tier" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TierSignal">
-            <option value="">All tiers</option>
+        <select class="ts-select select ts-db-filter-select" aria-label="Filter by storage tier" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TierSignal">
+            <option value="">All status</option>
             @foreach (var tier in Tiers)
             {
                 <option value="@tier">@StorageText.Tier(tier)</option>
@@ -12,24 +13,27 @@
     }
     @if (RegionCodes.Count > 1)
     {
-        <select class="ts-select select" aria-label="Filter by region" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.RegionSignal">
+        <select class="ts-select select ts-db-filter-select" aria-label="Filter by region" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.RegionSignal">
             <option value="">All regions</option>
             @foreach (var regionCode in RegionCodes)
             {
                 var meta = RegionCatalog.Resolve(regionCode);
-                <option value="@regionCode">@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</option>
+                <option value="@regionCode">@($"{meta.Code.ToUpperInvariant()} · {meta.Name}")</option>
             }
         </select>
     }
-    <select class="ts-select select" aria-label="Filter by activity" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.ActivitySignal">
+    <select class="ts-select select ts-db-filter-select" aria-label="Filter by activity" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.ActivitySignal">
         <option value="">Any activity</option>
         <option value="@DatabasesFilter.Active">Active in 24h</option>
         <option value="@DatabasesFilter.Idle">Idle in 24h</option>
         <option value="@DatabasesFilter.Errors">With errors</option>
     </select>
-    <span class="ts-db-filters-meta" style="display: none" data-show="@DatabasesFilter.Any">
+    <span class="ts-db-inline-filters-meta" style="display: none" data-show="@DatabasesFilter.Any">
         <span class="muted tabular-nums" role="status" data-text="@DatabasesFilter.Count"></span>
-        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="@DatabasesFilter.Clear">Clear filters</button>
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="@DatabasesFilter.Clear">
+            @UiIcons.Svg("X", 13)
+            <span>Clear</span>
+        </button>
     </span>
 </div>
 

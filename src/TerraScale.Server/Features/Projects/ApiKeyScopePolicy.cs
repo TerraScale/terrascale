@@ -11,8 +11,48 @@ public static class ApiKeyScopePolicy
     public const string ReadScope = "read";
     public const string WriteScope = "write";
     public const string AdminScope = "admin";
+    public const string DbReadScope = "db:read";
+    public const string DbWriteScope = "db:write";
+    public const string DbAdminScope = "db:admin";
+    public const string BackupsManageScope = "backups:manage";
+    public const string FnReadScope = "fn:read";
+    public const string FnInvokeScope = "fn:invoke";
+    public const string FnDeployScope = "fn:deploy";
+    public const string FnLogsScope = "fn:logs";
+    public const string FilesReadScope = "files:read";
+    public const string FilesWriteScope = "files:write";
+    public const string FilesAdminScope = "files:admin";
+    public const string LiveSubscribeScope = "live:subscribe";
+    public const string WebhooksManageScope = "webhooks:manage";
+    public const string TenancyManageScope = "tenancy:manage";
+    public const string MetricsReadScope = "metrics:read";
+    public const string AuditReadScope = "audit:read";
 
-    private const int MaxRequestedScopes = 16;
+    private const int MaxRequestedScopes = 32;
+
+    private const string ValidScopeNames =
+        "read, write, admin, db:read, db:write, db:admin, backups:manage, fn:read, fn:invoke, fn:deploy, fn:logs, "
+        + "files:read, files:write, files:admin, live:subscribe, webhooks:manage, tenancy:manage, metrics:read, audit:read";
+
+    private static readonly (ApiKeyScopes Scope, string Name)[] GranularScopes =
+    [
+        (ApiKeyScopes.DbRead, DbReadScope),
+        (ApiKeyScopes.DbWrite, DbWriteScope),
+        (ApiKeyScopes.DbAdmin, DbAdminScope),
+        (ApiKeyScopes.Backups, BackupsManageScope),
+        (ApiKeyScopes.AppsRead, FnReadScope),
+        (ApiKeyScopes.AppsInvoke, FnInvokeScope),
+        (ApiKeyScopes.AppsDeploy, FnDeployScope),
+        (ApiKeyScopes.AppsLogs, FnLogsScope),
+        (ApiKeyScopes.FilesRead, FilesReadScope),
+        (ApiKeyScopes.FilesWrite, FilesWriteScope),
+        (ApiKeyScopes.FilesAdmin, FilesAdminScope),
+        (ApiKeyScopes.LiveRead, LiveSubscribeScope),
+        (ApiKeyScopes.WebhooksManage, WebhooksManageScope),
+        (ApiKeyScopes.TenancyManage, TenancyManageScope),
+        (ApiKeyScopes.MetricsRead, MetricsReadScope),
+        (ApiKeyScopes.AuditRead, AuditReadScope),
+    ];
 
     private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit"];
 
@@ -25,7 +65,7 @@ public static class ApiKeyScopePolicy
 
         if (requested.Count is 0 or > MaxRequestedScopes)
         {
-            return new ApiKeyScopesInvalid($"scopes must list between 1 and {MaxRequestedScopes} values from read, write, admin.");
+            return new ApiKeyScopesInvalid($"scopes must list between 1 and {MaxRequestedScopes} values from {ValidScopeNames}.");
         }
 
         var scopes = ApiKeyScopes.None;
@@ -34,7 +74,7 @@ public static class ApiKeyScopePolicy
             var scope = FromName(requested[i]);
             if (scope == ApiKeyScopes.None)
             {
-                return new ApiKeyScopesInvalid("scopes may only contain read, write or admin.");
+                return new ApiKeyScopesInvalid($"scopes may only contain values from {ValidScopeNames}.");
             }
 
             scopes |= scope;
@@ -63,20 +103,35 @@ public static class ApiKeyScopePolicy
 
     public static IReadOnlyList<string> ToNames(ApiKeyScopes scopes)
     {
-        var names = new List<string>(3);
-        if (scopes.HasFlag(ApiKeyScopes.Read))
+        var names = new List<string>(16);
+        var remaining = scopes;
+        if ((remaining & ApiKeyScopes.Read) == ApiKeyScopes.Read)
         {
             names.Add(ReadScope);
+            remaining &= ~ApiKeyScopes.Read;
         }
 
-        if (scopes.HasFlag(ApiKeyScopes.Write))
+        if ((remaining & ApiKeyScopes.Write) == ApiKeyScopes.Write)
         {
             names.Add(WriteScope);
+            remaining &= ~ApiKeyScopes.Write;
         }
 
-        if (scopes.HasFlag(ApiKeyScopes.Admin))
+        if ((remaining & ApiKeyScopes.Admin) == ApiKeyScopes.Admin)
         {
             names.Add(AdminScope);
+            remaining &= ~ApiKeyScopes.Admin;
+        }
+
+        if (remaining != ApiKeyScopes.None)
+        {
+            foreach (var (scope, name) in GranularScopes)
+            {
+                if ((remaining & scope) == scope)
+                {
+                    names.Add(name);
+                }
+            }
         }
 
         return names;
@@ -115,6 +170,22 @@ public static class ApiKeyScopePolicy
         ReadScope => ApiKeyScopes.Read,
         WriteScope => ApiKeyScopes.Write,
         AdminScope => ApiKeyScopes.Admin,
+        DbReadScope => ApiKeyScopes.DbRead,
+        DbWriteScope => ApiKeyScopes.DbWrite,
+        DbAdminScope => ApiKeyScopes.DbAdmin,
+        BackupsManageScope => ApiKeyScopes.Backups,
+        FnReadScope => ApiKeyScopes.AppsRead,
+        FnInvokeScope => ApiKeyScopes.AppsInvoke,
+        FnDeployScope => ApiKeyScopes.AppsDeploy,
+        FnLogsScope => ApiKeyScopes.AppsLogs,
+        FilesReadScope => ApiKeyScopes.FilesRead,
+        FilesWriteScope => ApiKeyScopes.FilesWrite,
+        FilesAdminScope => ApiKeyScopes.FilesAdmin,
+        LiveSubscribeScope => ApiKeyScopes.LiveRead,
+        WebhooksManageScope => ApiKeyScopes.WebhooksManage,
+        TenancyManageScope => ApiKeyScopes.TenancyManage,
+        MetricsReadScope => ApiKeyScopes.MetricsRead,
+        AuditReadScope => ApiKeyScopes.AuditRead,
         _ => ApiKeyScopes.None,
     };
 }

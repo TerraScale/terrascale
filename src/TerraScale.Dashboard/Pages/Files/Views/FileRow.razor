@@ -2,32 +2,45 @@
     var kind = FileKind(Obj.ContentType, Obj.Key);
     var start = Obj.Key.LastIndexOf('/') + 1;
     var shortId = BucketObjectsPanel.ShortId(Obj.Id);
+    var shortSha = ShortSha(Obj.Sha256);
+    var mediaType = MediaType(Obj.ContentType);
 }
 <tr id="@Model.Busy("object", Detail.Name, Obj.Key)" data-object-key="@Obj.Key" data-object="@System.Text.Json.JsonSerializer.Serialize(Obj, WorkspaceJson.Pretty)"
     data-download="@Model.DownloadUrl(Detail.Name, Obj.Key)" data-url="@Model.PublicDownloadUrl(Detail.Name, Obj.Key)">
-    <td>
+    <td class="files-col-name">
         <button type="button" class="files-entry" data-inspect aria-pressed="false" aria-controls="file-inspector" title="@Obj.Key">
-            <span class="files-kind" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 18)</span>
+            <span class="files-kind" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 16)</span>
             <span class="files-name">
                 <span class="files-key-prefix">@Obj.Key[..start]</span>@Obj.Key[start..]
-                <span class="files-meta files-compact">@DashboardFormat.Bytes(Obj.SizeBytes) · @shortId</span>
+                <span class="files-meta files-compact mono">@mediaType · @DashboardFormat.Bytes(Obj.SizeBytes) · @shortId</span>
             </span>
         </button>
     </td>
+    <td class="files-type">
+        <span class="files-type-pill mono" data-kind="@kind.Kind" title="@Obj.ContentType">@mediaType</span>
+    </td>
+    <td class="files-size mono tabular-nums" title="@($"{Obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(Obj.SizeBytes)</td>
     <td class="files-id">
-        <button type="button" class="files-copy-id mono" data-copy-value="@Obj.Id" title="@($"Copy object ID · {Obj.Id}")" aria-label="@($"Copy object ID for {Obj.Key}")">
-            @shortId @UiIcons.Svg("Copy", 14)<span data-copy-label class="sr-only">Copy object ID</span>
+        <button type="button" class="files-copy-id files-cell-pill mono" data-copy-value="@Obj.Id" title="@($"Copy object ID · {Obj.Id}")" aria-label="@($"Copy object ID for {Obj.Key}")">
+            <span>@shortId</span>@UiIcons.Svg("Copy", 13)<span data-copy-label class="sr-only">Copy object ID</span>
         </button>
     </td>
-    <td class="files-size" title="@($"{Obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(Obj.SizeBytes)</td>
-    <td class="files-date" title="@DashboardFormat.Date(Obj.UpdatedAt)">@Obj.UpdatedAt.UtcDateTime.ToString("MMM d", CultureInfo.InvariantCulture)</td>
+    <td class="files-sha">
+        <button type="button" class="files-copy-id files-cell-pill mono" data-copy-value="@Obj.Sha256" title="@($"Copy SHA-256 · {Obj.Sha256}")" aria-label="@($"Copy SHA-256 for {Obj.Key}")">
+            <span>@shortSha</span>@UiIcons.Svg("Copy", 13)<span data-copy-label class="sr-only">Copy SHA-256</span>
+        </button>
+    </td>
+    <td class="files-date mono tabular-nums" title="@DashboardFormat.Date(Obj.UpdatedAt)">@Obj.UpdatedAt.UtcDateTime.ToString("MMM dd, HH:mm", CultureInfo.InvariantCulture) UTC</td>
     <td class="files-controls">
         <div class="files-actions">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-value="@Model.PublicDownloadUrl(Detail.Name, Obj.Key)" data-resolve-url title="Copy URL" aria-label="@($"Copy URL for {Obj.Key}")">
+                @UiIcons.Svg("Link", 15)<span data-copy-label class="sr-only">Copy URL</span>
+            </button>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-value="@Obj.Key" title="Copy object key" aria-label="@($"Copy key for {Obj.Key}")">
-                @UiIcons.Svg("Copy", 16)<span data-copy-label class="sr-only">Copy object key</span>
+                @UiIcons.Svg("Copy", 15)<span data-copy-label class="sr-only">Copy object key</span>
             </button>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-file-menu aria-haspopup="true" aria-controls="file-actions"
-                    title="File actions" aria-label="@($"Actions for {Obj.Key}")">@UiIcons.Svg("MoreHorizontal", 18)</button>
+                    title="File actions" aria-label="@($"Actions for {Obj.Key}")">@UiIcons.Svg("MoreHorizontal", 16)</button>
             @if (Model.CanWrite)
             {
                 <form action="@Model.ActionUrl("objects/delete")" method="post" hidden
@@ -52,6 +65,15 @@
 
     [Parameter, EditorRequired]
     public ObjectInfo Obj { get; set; } = default!;
+
+    private static string ShortSha(string value) => value.Length > 8 ? $"{value[..8]}…" : value;
+
+    private static string MediaType(string contentType)
+    {
+        var semi = contentType.IndexOf(';');
+        var raw = semi >= 0 ? contentType[..semi].Trim() : contentType.Trim();
+        return raw.Length > 0 ? raw : FilesRoutes.DefaultContentType;
+    }
 
     private static (string Kind, string Icon) FileKind(string contentType, string key)
     {
@@ -83,21 +105,30 @@
             || lowerKey.EndsWith(".xml", StringComparison.Ordinal)
             || lowerKey.EndsWith(".yaml", StringComparison.Ordinal)
             || lowerKey.EndsWith(".yml", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".md", StringComparison.Ordinal))
+            || lowerKey.EndsWith(".md", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".toml", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".html", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".css", StringComparison.Ordinal))
         {
             return ("code", "FileCode");
         }
 
         if (lowerType.Contains("csv", StringComparison.Ordinal)
+            || lowerType.Contains("tab-separated", StringComparison.Ordinal)
             || lowerKey.EndsWith(".csv", StringComparison.Ordinal)
             || lowerKey.EndsWith(".tsv", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".sqlite", StringComparison.Ordinal))
+            || lowerKey.EndsWith(".parquet", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".ndjson", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".db", StringComparison.Ordinal))
         {
             return ("data", "Table");
         }
 
         if (lowerType.Contains("zip", StringComparison.Ordinal)
             || lowerType.Contains("gzip", StringComparison.Ordinal)
+            || lowerType.Contains("zstd", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".zip", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".gz", StringComparison.Ordinal)
             || lowerKey.EndsWith(".tar", StringComparison.Ordinal)
             || lowerKey.EndsWith(".tgz", StringComparison.Ordinal)
             || lowerKey.EndsWith(".zst", StringComparison.Ordinal))
@@ -105,6 +136,6 @@
             return ("archive", "Archive");
         }
 
-        return ("file", "FileText");
+        return ("doc", "FileText");
     }
 }

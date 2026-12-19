@@ -153,8 +153,8 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     equal(actions(expectJson(await http.get(`/audit?action=member.joined`, { token: owner.key }), 200, "filtered audit"), "filtered"), ["member.joined"], "action filter");
     const tab = await http.get(`/app/_/tabs/team?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${owner.userToken}` } });
     expectStatus(tab, 200, "team tab");
-    ok(tab.text.includes("team-members-table") && tab.text.includes("section=audit"), "members link to the audit log");
-    const auditTab = await http.get(`/app/_/tabs/team?projectId=${owner.projectId}&section=audit`, { headers: { cookie: `ts_session=${owner.userToken}` } });
+    ok(tab.text.includes("team-members-table") && tab.text.includes("/app/audit"), "team tab renders members table and links to the audit log");
+    const auditTab = await http.get(`/app/_/tabs/audit?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${owner.userToken}` } });
     expectStatus(auditTab, 200, "audit tab");
     ok(auditTab.text.includes("api_key.created"), "audit tab renders key creation");
   });

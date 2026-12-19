@@ -47,7 +47,7 @@ public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore bill
                 string.Equals(user.UserId, project.OwnerId, StringComparison.Ordinal),
             AuthenticatedUser => ProjectRoles.Parse(project.Role) >= ProjectRole.Admin,
             AuthenticatedApiKey key when !PlatformIdentity.IsPlatformProject(project.Id) =>
-                key.Scopes.HasFlag(ApiKeyScopes.Admin),
+                key.Scopes.HasFlag(ApiKeyScopes.DbAdmin),
             AuthenticatedApiKey => false,
             UnauthorizedCaller => false,
         };
