@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
     <AssemblyName>ts</AssemblyName>
     <RootNamespace>TerraScale.Cli</RootNamespace>
     <PackAsTool>true</PackAsTool>

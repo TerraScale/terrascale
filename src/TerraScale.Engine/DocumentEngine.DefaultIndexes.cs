@@ -153,7 +153,7 @@ public sealed partial class DocumentEngine
         SqliteUniqueViolation u => new StorageFailure(u.Detail),
         SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
         SqliteConstraintViolation c => new StorageFailure(c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
@@ -354,31 +354,37 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<SqliteWriteOutcome> ApplyDefaultIndexCreateAsync(SqliteConnection conn, DefaultIndex index, CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
-        var written = await WriteDefaultIndexesAsync(conn, tx, [index], rebuild: true, cancellationToken).ConfigureAwait(false);
-        return written switch
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            int => await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => u,
-            SqliteForeignKeyViolation fk => fk,
-            SqliteConstraintViolation c => c,
-            SqliteBusy b => b,
-            SqliteStorageFailure f => f,
-        };
+            return refused.Kind is StorageContended ? new SqliteBusy(refused.Detail) : new SqliteStorageFailure(refused.Detail);
+        }
+
+        await using var tx = opened;
+        var written = await WriteDefaultIndexesAsync(conn, tx, [index], rebuild: true, cancellationToken).ConfigureAwait(false);
+        if (written is not int)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return written;
+        }
+
+        return await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<SqliteWriteOutcome> ApplyDefaultIndexDropAsync(SqliteConnection conn, string name, CancellationToken cancellationToken)
     {
-        await using var tx = conn.BeginTransaction();
-        var written = await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(name), [], cancellationToken).ConfigureAwait(false);
-        return written switch
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
         {
-            int => await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false),
-            SqliteUniqueViolation u => u,
-            SqliteForeignKeyViolation fk => fk,
-            SqliteConstraintViolation c => c,
-            SqliteBusy b => b,
-            SqliteStorageFailure f => f,
-        };
+            return refused.Kind is StorageContended ? new SqliteBusy(refused.Detail) : new SqliteStorageFailure(refused.Detail);
+        }
+
+        await using var tx = opened;
+        var written = await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(name), [], cancellationToken).ConfigureAwait(false);
+        if (written is not int)
+        {
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return written;
+        }
+
+        return await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
     }
 }

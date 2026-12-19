@@ -31,7 +31,15 @@ public sealed class DeleteObjectEndpoint(
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        var key = DatabaseAccess.RouteValue(HttpContext, "key");
+        return ObjectKeys.ValidateRequest(HttpContext) switch
+        {
+            InvalidObjectKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+            ValidObjectKey key => await AuthorizeAndDeleteAsync(projectId, bucketName, key.Value, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> AuthorizeAndDeleteAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
+    {
         var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {

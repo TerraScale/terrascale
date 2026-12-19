@@ -17,6 +17,8 @@ final class TokenSource {
   Future<String?>? _current;
   Future<String?>? _refreshing;
   String? _last;
+  int _generation = 0;
+  int _lastGeneration = 0;
 
   String? get last => _last;
 
@@ -29,8 +31,9 @@ final class TokenSource {
     if (existing != null) {
       return existing;
     }
+    final generation = ++_generation;
     late final Future<String?> pending;
-    pending = _call(false).whenComplete(() {
+    pending = _call(false, generation).whenComplete(() {
       if (identical(_current, pending)) {
         _current = null;
       }
@@ -44,8 +47,9 @@ final class TokenSource {
     if (existing != null) {
       return existing;
     }
+    final generation = ++_generation;
     late final Future<String?> pending;
-    pending = _call(true).whenComplete(() {
+    pending = _call(true, generation).whenComplete(() {
       if (identical(_refreshing, pending)) {
         _refreshing = null;
       }
@@ -54,11 +58,14 @@ final class TokenSource {
     return pending;
   }
 
-  Future<String?> _call(bool refresh) async {
+  Future<String?> _call(bool refresh, int generation) async {
     try {
       final raw = await _provider(TokenRequest(refresh: refresh));
       final normalized = raw == null || raw.isEmpty ? null : raw;
-      _last = normalized;
+      if (generation >= _lastGeneration) {
+        _lastGeneration = generation;
+        _last = normalized;
+      }
       return normalized;
     } on TerraScaleError {
       rethrow;

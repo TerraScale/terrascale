@@ -40,7 +40,15 @@ public sealed class GetObjectEndpoint(
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        var key = DatabaseAccess.RouteValue(HttpContext, "key");
+        return ObjectKeys.ValidateRequest(HttpContext) switch
+        {
+            InvalidObjectKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+            ValidObjectKey key => await AuthorizeAndReadAsync(projectId, bucketName, key.Value, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> AuthorizeAndReadAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
+    {
         var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {

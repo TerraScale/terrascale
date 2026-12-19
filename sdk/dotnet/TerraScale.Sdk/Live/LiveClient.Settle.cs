@@ -20,9 +20,19 @@ public sealed partial class LiveClient
 
     internal void AwaitSettle(PendingMutation pending)
     {
+        bool closed;
         lock (_gate)
         {
-            _settling.Add(pending);
+            closed = _terminated || Volatile.Read(ref _disposeState) != 0;
+            if (!closed)
+            {
+                _settling.Add(pending);
+            }
+        }
+        if (closed)
+        {
+            pending.Settled.TrySetResult(false);
+            return;
         }
         EvaluateSettled();
     }
@@ -32,6 +42,14 @@ public sealed partial class LiveClient
         lock (_gate)
         {
             _settling.Remove(pending);
+        }
+    }
+
+    private static void AbortSettling(List<PendingMutation> settling)
+    {
+        foreach (var pending in settling)
+        {
+            pending.Settled.TrySetResult(false);
         }
     }
 

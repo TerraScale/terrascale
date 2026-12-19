@@ -13,7 +13,7 @@ use crate::models::{
     AggregateRequest, AggregateResponse, BulkInsertResponse, BulkWriteResponse, CollectionDefinition, DeletedResponse,
     IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest, QueryResponse, SearchRequest, SortSpec, StoredDocument,
 };
-use crate::path::scoped_path;
+use crate::path::{encode_component_into, validate_segment};
 use crate::query::QueryBuilder;
 use crate::realtime::{ChangeSubscription, SubscribeOptions};
 use crate::schema::{CollectionSchema, FieldSpec, RelationSpec};
@@ -117,11 +117,51 @@ fn expected_version(value: Option<&str>) -> SdkResult<Option<String>> {
     Ok(value.map(str::to_owned))
 }
 
+fn encode_db_prefix(project_id: Option<&str>, database: &str) -> SdkResult<String> {
+    let project = project_id.filter(|p| !p.is_empty());
+    let capacity = project.map_or(0, |p| p.len() + 10) + database.len() + 11;
+    let mut out = String::with_capacity(capacity);
+    if let Some(project) = project {
+        validate_segment(project)?;
+        out.push_str("/projects/");
+        encode_component_into(&mut out, project);
+    }
+    validate_segment(database)?;
+    out.push_str("/databases/");
+    encode_component_into(&mut out, database);
+    Ok(out)
+}
+
+fn encode_col_prefix(db_prefix: &SdkResult<String>, name: &str) -> SdkResult<String> {
+    let base = db_prefix.as_ref().map_err(Clone::clone)?;
+    validate_segment(name)?;
+    let mut out = String::with_capacity(base.len() + name.len() + 13);
+    out.push_str(base);
+    out.push_str("/collections/");
+    encode_component_into(&mut out, name);
+    Ok(out)
+}
+
+fn append_segments(prefix: &SdkResult<String>, rest: &[&str]) -> SdkResult<String> {
+    let base = prefix.as_ref().map_err(Clone::clone)?;
+    let extra: usize = rest.iter().map(|s| s.len() + 1).sum();
+    let mut out = String::with_capacity(base.len() + extra);
+    out.push_str(base);
+    for segment in rest {
+        validate_segment(segment)?;
+        out.push('/');
+        encode_component_into(&mut out, segment);
+    }
+    Ok(out)
+}
+
 pub(crate) struct CollectionCtx {
     pub transport: Transport,
     pub project_id: Option<String>,
     pub database: String,
     pub name: String,
+    db_prefix: SdkResult<String>,
+    col_prefix: SdkResult<String>,
 }
 
 pub struct Collection<T = Value> {
@@ -147,7 +187,12 @@ impl<T> fmt::Debug for Collection<T> {
 
 impl<T> Collection<T> {
     pub(crate) fn new(transport: Transport, project_id: Option<String>, database: String, name: String) -> Self {
-        Self { ctx: Arc::new(CollectionCtx { transport, project_id, database, name }), _marker: PhantomData }
+        let db_prefix = encode_db_prefix(project_id.as_deref(), &database);
+        let col_prefix = encode_col_prefix(&db_prefix, &name);
+        Self {
+            ctx: Arc::new(CollectionCtx { transport, project_id, database, name, db_prefix, col_prefix }),
+            _marker: PhantomData,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -176,19 +221,11 @@ impl<T> Collection<T> {
 
 
     fn database_path(&self, rest: &[&str]) -> SdkResult<String> {
-        let mut segments = Vec::with_capacity(rest.len() + 2);
-        segments.push("databases");
-        segments.push(self.ctx.database.as_str());
-        segments.extend_from_slice(rest);
-        scoped_path(self.ctx.project_id.as_deref(), &segments)
+        append_segments(&self.ctx.db_prefix, rest)
     }
 
     pub(crate) fn path(&self, rest: &[&str]) -> SdkResult<String> {
-        let mut segments = Vec::with_capacity(rest.len() + 2);
-        segments.push("collections");
-        segments.push(self.ctx.name.as_str());
-        segments.extend_from_slice(rest);
-        self.database_path(&segments)
+        append_segments(&self.ctx.col_prefix, rest)
     }
 
     pub fn query(&self) -> QueryBuilder<T> {
@@ -303,7 +340,7 @@ impl<T> Collection<T> {
 
 impl<T> Collection<T>
 where
-    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+    T: DeserializeOwned,
 {
     pub async fn insert<D: Serialize + ?Sized>(&self, data: &D, options: Option<&RequestOptions>) -> SdkResult<StoredDocument<T>> {
         let body = encode_object(data, "Document")?;

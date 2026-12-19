@@ -147,7 +147,17 @@ internal sealed partial class ImageRepository
 
             if (tag)
             {
-                AtomicWrite(Tag(reference), System.Text.Encoding.ASCII.GetBytes(digest));
+                var tagPath = Tag(reference);
+                if (!addTag && File.Exists(tagPath))
+                {
+                    var previous = File.ReadAllText(tagPath).Trim();
+                    if (!string.Equals(previous, digest, StringComparison.Ordinal) && IsDigest(previous) && File.Exists(Manifest(previous)))
+                    {
+                        File.SetLastWriteTimeUtc(Manifest(previous), now.UtcDateTime);
+                    }
+                }
+
+                AtomicWrite(tagPath, System.Text.Encoding.ASCII.GetBytes(digest));
                 if (addTag)
                 {
                     objects++;

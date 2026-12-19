@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -6,6 +9,8 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 {
     private const long StaleAfterSeconds = 120;
     private const long MinuteCacheWindowMs = 250;
+    private static readonly int ShardCount = Math.Min(16, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1, Environment.ProcessorCount)));
+    private static readonly int ShardMask = ShardCount - 1;
 
     private readonly bool _isSystemTime = ReferenceEquals(timeProvider, TimeProvider.System);
     private readonly ConcurrentDictionary<MetricBucketKey, Bucket> _buckets = new();
@@ -22,22 +27,27 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private Action<string>[] _listeners = [];
     private long _bucketCount;
     private long _droppedRecords;
-    private long _recordedRequests;
+    private readonly PaddedCounter[] _recordedRequestsShards = new PaddedCounter[ShardCount];
     private long _cachedMinuteTick = long.MinValue;
     private long _cachedMinuteEpoch;
     private BillingMonth? _period;
 
     public bool HasPendingBillable => Volatile.Read(ref _pendingBillingCount) > 0;
-
     public int MaxInflightBuckets => config.MaxInflightBuckets;
-
     public string Region => config.Region;
-
     public long ActiveBuckets => Interlocked.Read(ref _bucketCount);
-
     public long DroppedRecords => Interlocked.Read(ref _droppedRecords);
+    public long RecordedRequests => SumRecordedRequests();
 
-    public long RecordedRequests => Interlocked.Read(ref _recordedRequests);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CurrentShard() => Thread.GetCurrentProcessorId() & ShardMask;
+
+    private long SumRecordedRequests()
+    {
+        var total = 0L;
+        for (var i = 0; i < _recordedRequestsShards.Length; i++) { total += Interlocked.Read(ref _recordedRequestsShards[i].Value); }
+        return total;
+    }
 
     public void Record(
         string projectId,
@@ -81,52 +91,50 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     {
         var timed = key.EndpointGroup != EndpointGroups.Realtime;
         var elapsed = Math.Max(0, latencyUs);
+        var shardIndex = CurrentShard();
         while (Resolve(key) is { } bucket)
         {
+            if (Volatile.Read(ref bucket.Retired) != 0) { continue; }
+            ref var shard = ref bucket.Shards[shardIndex];
+            Interlocked.Increment(ref shard.InFlight);
             if (Volatile.Read(ref bucket.Retired) != 0)
             {
-                continue;
-            }
-
-            Interlocked.Increment(ref bucket.InFlight);
-            if (Volatile.Read(ref bucket.Retired) != 0)
-            {
-                Interlocked.Decrement(ref bucket.InFlight);
+                Interlocked.Decrement(ref shard.InFlight);
                 continue;
             }
 
             try
             {
-                Interlocked.Add(ref bucket.Requests, requests);
-                if (statusCode is >= 200 and < 300) { Interlocked.Add(ref bucket.Status2xx, requests); }
-                else if (statusCode is >= 400 and < 500) { Interlocked.Add(ref bucket.Status4xx, requests); }
-                else if (statusCode >= 500) { Interlocked.Add(ref bucket.Status5xx, requests); }
-                if (bytesIn > 0) { Interlocked.Add(ref bucket.BytesIn, bytesIn); }
-                if (bytesOut > 0) { Interlocked.Add(ref bucket.BytesOut, bytesOut); }
+                Interlocked.Add(ref shard.Requests, requests);
+                if (statusCode is >= 200 and < 300) { Interlocked.Add(ref shard.Status2xx, requests); }
+                else if (statusCode is >= 400 and < 500) { Interlocked.Add(ref shard.Status4xx, requests); }
+                else if (statusCode >= 500) { Interlocked.Add(ref shard.Status5xx, requests); }
+                if (bytesIn > 0) { Interlocked.Add(ref shard.BytesIn, bytesIn); }
+                if (bytesOut > 0) { Interlocked.Add(ref shard.BytesOut, bytesOut); }
                 if (timed)
                 {
                     if (elapsed > 0)
                     {
-                        Interlocked.Add(ref bucket.LatencySumUs, elapsed);
-                        UpdateMax(ref bucket.MaxLatencyUs, elapsed);
+                        Interlocked.Add(ref shard.LatencySumUs, elapsed);
+                        UpdateMax(ref shard.MaxLatencyUs, elapsed);
                     }
 
-                    Interlocked.Increment(ref bucket.Histogram[LatencyHistogram.IndexFor(elapsed)]);
+                    Interlocked.Increment(ref bucket.Histogram[(shardIndex * MetricTotals.HistogramBuckets) + LatencyHistogram.IndexFor(elapsed)]);
                 }
 
                 EnqueuePendingBucket(bucket);
             }
             finally
             {
-                Interlocked.Decrement(ref bucket.InFlight);
+                Interlocked.Decrement(ref shard.InFlight);
             }
 
-            CountBillable(bucket.Billing, usage);
-            Interlocked.Add(ref _recordedRequests, requests);
+            CountBillable(bucket.Billing, usage, shardIndex);
+            Interlocked.Add(ref _recordedRequestsShards[shardIndex].Value, requests);
             return;
         }
 
-        CountBillable(BillingFor(key), usage);
+        CountBillable(BillingFor(key), usage, shardIndex);
         Interlocked.Add(ref _droppedRecords, requests);
     }
 
@@ -138,54 +146,53 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     private void Merge(MetricDelta delta, bool restoring)
     {
+        var shardIndex = CurrentShard();
+        var histOffset = shardIndex * MetricTotals.HistogramBuckets;
         while (Resolve(delta.Key) is { } bucket)
         {
+            if (Volatile.Read(ref bucket.Retired) != 0) { continue; }
+            ref var shard = ref bucket.Shards[shardIndex];
+            Interlocked.Increment(ref shard.InFlight);
             if (Volatile.Read(ref bucket.Retired) != 0)
             {
-                continue;
-            }
-
-            Interlocked.Increment(ref bucket.InFlight);
-            if (Volatile.Read(ref bucket.Retired) != 0)
-            {
-                Interlocked.Decrement(ref bucket.InFlight);
+                Interlocked.Decrement(ref shard.InFlight);
                 continue;
             }
 
             try
             {
                 var totals = delta.Totals;
-                if (totals.Requests != 0) { Interlocked.Add(ref bucket.Requests, totals.Requests); }
-                if (totals.Status2xx != 0) { Interlocked.Add(ref bucket.Status2xx, totals.Status2xx); }
-                if (totals.Status4xx != 0) { Interlocked.Add(ref bucket.Status4xx, totals.Status4xx); }
-                if (totals.Status5xx != 0) { Interlocked.Add(ref bucket.Status5xx, totals.Status5xx); }
-                if (totals.BytesIn != 0) { Interlocked.Add(ref bucket.BytesIn, totals.BytesIn); }
-                if (totals.BytesOut != 0) { Interlocked.Add(ref bucket.BytesOut, totals.BytesOut); }
-                if (totals.LatencySumUs != 0) { Interlocked.Add(ref bucket.LatencySumUs, totals.LatencySumUs); }
-                if (totals.MaxLatencyUs > 0) { UpdateMax(ref bucket.MaxLatencyUs, totals.MaxLatencyUs); }
+                if (totals.Requests != 0) { Interlocked.Add(ref shard.Requests, totals.Requests); }
+                if (totals.Status2xx != 0) { Interlocked.Add(ref shard.Status2xx, totals.Status2xx); }
+                if (totals.Status4xx != 0) { Interlocked.Add(ref shard.Status4xx, totals.Status4xx); }
+                if (totals.Status5xx != 0) { Interlocked.Add(ref shard.Status5xx, totals.Status5xx); }
+                if (totals.BytesIn != 0) { Interlocked.Add(ref shard.BytesIn, totals.BytesIn); }
+                if (totals.BytesOut != 0) { Interlocked.Add(ref shard.BytesOut, totals.BytesOut); }
+                if (totals.LatencySumUs != 0) { Interlocked.Add(ref shard.LatencySumUs, totals.LatencySumUs); }
+                if (totals.MaxLatencyUs > 0) { UpdateMax(ref shard.MaxLatencyUs, totals.MaxLatencyUs); }
                 for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
                 {
                     var count = totals.Histogram[i];
-                    if (count != 0) { Interlocked.Add(ref bucket.Histogram[i], count); }
+                    if (count != 0) { Interlocked.Add(ref bucket.Histogram[histOffset + i], count); }
                 }
 
                 EnqueuePendingBucket(bucket);
             }
             finally
             {
-                Interlocked.Decrement(ref bucket.InFlight);
+                Interlocked.Decrement(ref shard.InFlight);
             }
 
             if (!restoring)
             {
-                CountBillable(bucket.Billing, UsageOf(delta));
-                Interlocked.Add(ref _recordedRequests, delta.Totals.Requests);
+                CountBillable(bucket.Billing, UsageOf(delta), shardIndex);
+                Interlocked.Add(ref _recordedRequestsShards[shardIndex].Value, delta.Totals.Requests);
             }
 
             return;
         }
 
-        if (!restoring) { CountBillable(BillingFor(delta.Key), UsageOf(delta)); }
+        if (!restoring) { CountBillable(BillingFor(delta.Key), UsageOf(delta), shardIndex); }
         Interlocked.Add(ref _droppedRecords, delta.Totals.Requests);
     }
 
@@ -272,10 +279,11 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     public void RestoreBillable(IReadOnlyList<BillableDelta> deltas)
     {
         ArgumentNullException.ThrowIfNull(deltas);
+        var shardIndex = CurrentShard();
         for (var i = 0; i < deltas.Count; i++)
         {
             var key = new BillableKey(deltas[i].ProjectId, deltas[i].Period);
-            CountBillable(_billable.GetOrAdd(key, static k => new BillableCounter(k)), deltas[i].Usage);
+            CountBillable(_billable.GetOrAdd(key, static k => new BillableCounter(k)), deltas[i].Usage, shardIndex);
         }
     }
 
@@ -283,10 +291,10 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         ? _billable.GetOrAdd(new BillableKey(key.ProjectId, PeriodOf(key.MinuteEpoch)), static k => new BillableCounter(k))
         : null;
 
-    private void CountBillable(BillableCounter? counter, OriginUsage usage)
+    private void CountBillable(BillableCounter? counter, OriginUsage usage, int shardIndex)
     {
         if (counter is null || usage == default) { return; }
-        counter.Add(usage);
+        counter.Add(usage, shardIndex);
         if (Volatile.Read(ref counter.Queued) == 0 && Interlocked.Exchange(ref counter.Queued, 1) == 0)
         {
             lock (_pendingGate)
@@ -371,7 +379,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         {
             if (key.MinuteEpoch >= cutoff
                 || Volatile.Read(ref bucket.Queued) != 0
-                || Volatile.Read(ref bucket.InFlight) != 0
+                || bucket.HasInFlight()
                 || !bucket.IsEmpty())
             {
                 continue;
@@ -382,7 +390,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
                 continue;
             }
 
-            if (Volatile.Read(ref bucket.InFlight) == 0
+            if (!bucket.HasInFlight()
                 && Volatile.Read(ref bucket.Queued) == 0
                 && bucket.IsEmpty()
                 && _buckets.TryRemove(new KeyValuePair<MetricBucketKey, Bucket>(key, bucket)))
@@ -486,51 +494,30 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             }
         }
 
-        if (selected is null)
-        {
-            return;
-        }
-
+        if (selected is null) { return; }
         for (var i = 0; i < selected.Count; i++)
         {
             var bucket = selected[i];
             var key = bucket.Key;
-            if (key.MinuteEpoch < fromEpoch || key.MinuteEpoch >= toEpoch)
-            {
-                continue;
-            }
-
+            if (key.MinuteEpoch < fromEpoch || key.MinuteEpoch >= toEpoch) { continue; }
             var (requests, errors) = bucket.SnapshotTraffic();
-            if (requests == 0 && errors == 0)
-            {
-                continue;
-            }
-
+            if (requests == 0 && errors == 0) { continue; }
             var existing = totals.GetValueOrDefault(key.Database);
-            totals[key.Database] = new DatabaseTrafficSummary(
-                existing.Requests + requests,
-                existing.Errors + errors);
+            totals[key.Database] = new DatabaseTrafficSummary(existing.Requests + requests, existing.Errors + errors);
         }
     }
 
     public IDisposable SubscribeProjectMetrics(Action<string> onFlush)
     {
         ArgumentNullException.ThrowIfNull(onFlush);
-        lock (_listenerLock)
-        {
-            _listeners = [.. _listeners, onFlush];
-        }
-
+        lock (_listenerLock) { _listeners = [.. _listeners, onFlush]; }
         return new ListenerSubscription(this, onFlush);
     }
 
     public void NoteRemoteRollups(IEnumerable<string> projectIds)
     {
         ArgumentNullException.ThrowIfNull(projectIds);
-        foreach (var projectId in projectIds)
-        {
-            _remoteRollups.TryAdd(projectId, 0);
-        }
+        foreach (var projectId in projectIds) { _remoteRollups.TryAdd(projectId, 0); }
     }
 
     public IReadOnlyCollection<string> TakeRemoteRollups()
@@ -538,10 +525,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         var taken = new List<string>();
         foreach (var (projectId, _) in _remoteRollups)
         {
-            if (_remoteRollups.TryRemove(projectId, out _))
-            {
-                taken.Add(projectId);
-            }
+            if (_remoteRollups.TryRemove(projectId, out _)) { taken.Add(projectId); }
         }
 
         return taken;
@@ -551,17 +535,10 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     {
         ArgumentNullException.ThrowIfNull(projectIds);
         var listeners = Volatile.Read(ref _listeners);
-        if (listeners.Length == 0)
-        {
-            return;
-        }
-
+        if (listeners.Length == 0) { return; }
         foreach (var projectId in projectIds)
         {
-            for (var i = 0; i < listeners.Length; i++)
-            {
-                listeners[i](projectId);
-            }
+            for (var i = 0; i < listeners.Length; i++) { listeners[i](projectId); }
         }
     }
 
@@ -600,116 +577,127 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
     }
 
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct PaddedCounter
+    {
+        [FieldOffset(0)] public long Value;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct BucketShard
+    {
+        [FieldOffset(0)] public long Requests;
+        [FieldOffset(8)] public long Status2xx;
+        [FieldOffset(16)] public long Status4xx;
+        [FieldOffset(24)] public long Status5xx;
+        [FieldOffset(32)] public long BytesIn;
+        [FieldOffset(40)] public long BytesOut;
+        [FieldOffset(48)] public long LatencySumUs;
+        [FieldOffset(56)] public long MaxLatencyUs;
+        [FieldOffset(64)] public int InFlight;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct BillableShard
+    {
+        [FieldOffset(0)] public long Requests;
+        [FieldOffset(8)] public long RowsRead;
+        [FieldOffset(16)] public long RowsWritten;
+        [FieldOffset(24)] public long Frames;
+        [FieldOffset(32)] public long BytesIn;
+        [FieldOffset(40)] public long BytesOut;
+    }
+
     private sealed record BillingMonth(long From, long To, string Period);
 
     private sealed class Bucket(MetricBucketKey key, BillableCounter? billing)
     {
         public readonly MetricBucketKey Key = key;
         public readonly BillableCounter? Billing = billing;
-        public readonly long[] Histogram = new long[MetricTotals.HistogramBuckets];
-        public long Requests;
-        public long Status2xx;
-        public long Status4xx;
-        public long Status5xx;
-        public long BytesIn;
-        public long BytesOut;
-        public long LatencySumUs;
-        public long MaxLatencyUs;
-        public int InFlight;
+        public readonly BucketShard[] Shards = new BucketShard[ShardCount];
+        public readonly long[] Histogram = new long[ShardCount * MetricTotals.HistogramBuckets];
         public int Queued;
         public int Retired;
 
-        public bool IsEmpty()
+        public bool HasInFlight()
         {
-            if (Volatile.Read(ref Requests) != 0
-                || Volatile.Read(ref BytesIn) != 0
-                || Volatile.Read(ref BytesOut) != 0
-                || Volatile.Read(ref LatencySumUs) != 0)
+            for (var i = 0; i < Shards.Length; i++)
             {
-                return false;
+                if (Volatile.Read(ref Shards[i].InFlight) != 0) { return true; }
             }
 
-            for (var i = 0; i < Histogram.Length; i++)
+            return false;
+        }
+
+        public bool IsEmpty()
+        {
+            for (var i = 0; i < Shards.Length; i++)
             {
-                if (Volatile.Read(ref Histogram[i]) != 0)
+                ref var shard = ref Shards[i];
+                if (Volatile.Read(ref shard.Requests) != 0
+                    || Volatile.Read(ref shard.BytesIn) != 0
+                    || Volatile.Read(ref shard.BytesOut) != 0
+                    || Volatile.Read(ref shard.LatencySumUs) != 0)
                 {
                     return false;
                 }
             }
 
+            for (var i = 0; i < Histogram.Length; i++)
+            {
+                if (Volatile.Read(ref Histogram[i]) != 0) { return false; }
+            }
+
             return true;
         }
 
-        public MetricTotals? DrainTotals()
-        {
-            var req = Interlocked.Exchange(ref Requests, 0);
-            var s2 = Interlocked.Exchange(ref Status2xx, 0);
-            var s4 = Interlocked.Exchange(ref Status4xx, 0);
-            var s5 = Interlocked.Exchange(ref Status5xx, 0);
-            var bin = Interlocked.Exchange(ref BytesIn, 0);
-            var bout = Interlocked.Exchange(ref BytesOut, 0);
-            var lat = Interlocked.Exchange(ref LatencySumUs, 0);
-            var max = Interlocked.Exchange(ref MaxLatencyUs, 0);
-            var hasHist = false;
-            Span<long> hist = stackalloc long[MetricTotals.HistogramBuckets];
-            for (var i = 0; i < hist.Length; i++)
-            {
-                var v = Interlocked.Exchange(ref Histogram[i], 0);
-                hist[i] = v;
-                hasHist |= v != 0;
-            }
+        public MetricTotals? DrainTotals() => CollectTotals(drain: true);
 
-            if (req == 0 && bin == 0 && bout == 0 && lat == 0 && !hasHist)
-            {
-                return null;
-            }
-
-            var totals = new MetricTotals
-            {
-                Requests = req,
-                Status2xx = s2,
-                Status4xx = s4,
-                Status5xx = s5,
-                BytesIn = bin,
-                BytesOut = bout,
-                LatencySumUs = lat,
-                MaxLatencyUs = max,
-            };
-            hist.CopyTo(totals.Histogram);
-            return totals;
-        }
+        public MetricTotals? SnapshotTotals() => CollectTotals(drain: false);
 
         public (long Requests, long Errors) SnapshotTraffic()
         {
-            var requests = Volatile.Read(ref Requests);
-            var errors = Volatile.Read(ref Status4xx) + Volatile.Read(ref Status5xx);
+            long requests = 0, errors = 0;
+            for (var i = 0; i < Shards.Length; i++)
+            {
+                ref var shard = ref Shards[i];
+                requests += Volatile.Read(ref shard.Requests);
+                errors += Volatile.Read(ref shard.Status4xx) + Volatile.Read(ref shard.Status5xx);
+            }
+
             return (requests, errors);
         }
 
-        public MetricTotals? SnapshotTotals()
+        private MetricTotals? CollectTotals(bool drain)
         {
-            var req = Volatile.Read(ref Requests);
-            var s2 = Volatile.Read(ref Status2xx);
-            var s4 = Volatile.Read(ref Status4xx);
-            var s5 = Volatile.Read(ref Status5xx);
-            var bin = Volatile.Read(ref BytesIn);
-            var bout = Volatile.Read(ref BytesOut);
-            var lat = Volatile.Read(ref LatencySumUs);
-            var max = Volatile.Read(ref MaxLatencyUs);
+            long req = 0, s2 = 0, s4 = 0, s5 = 0, bin = 0, bout = 0, lat = 0, max = 0;
             var hasHist = false;
             Span<long> hist = stackalloc long[MetricTotals.HistogramBuckets];
-            for (var i = 0; i < hist.Length; i++)
+            for (var s = 0; s < Shards.Length; s++)
             {
-                var v = Volatile.Read(ref Histogram[i]);
-                hist[i] = v;
-                hasHist |= v != 0;
+                ref var shard = ref Shards[s];
+                req += drain ? Interlocked.Exchange(ref shard.Requests, 0) : Volatile.Read(ref shard.Requests);
+                s2 += drain ? Interlocked.Exchange(ref shard.Status2xx, 0) : Volatile.Read(ref shard.Status2xx);
+                s4 += drain ? Interlocked.Exchange(ref shard.Status4xx, 0) : Volatile.Read(ref shard.Status4xx);
+                s5 += drain ? Interlocked.Exchange(ref shard.Status5xx, 0) : Volatile.Read(ref shard.Status5xx);
+                bin += drain ? Interlocked.Exchange(ref shard.BytesIn, 0) : Volatile.Read(ref shard.BytesIn);
+                bout += drain ? Interlocked.Exchange(ref shard.BytesOut, 0) : Volatile.Read(ref shard.BytesOut);
+                lat += drain ? Interlocked.Exchange(ref shard.LatencySumUs, 0) : Volatile.Read(ref shard.LatencySumUs);
+                var shardMax = drain ? Interlocked.Exchange(ref shard.MaxLatencyUs, 0) : Volatile.Read(ref shard.MaxLatencyUs);
+                if (shardMax > max) { max = shardMax; }
+                var offset = s * MetricTotals.HistogramBuckets;
+                for (var i = 0; i < hist.Length; i++)
+                {
+                    var v = drain ? Interlocked.Exchange(ref Histogram[offset + i], 0) : Volatile.Read(ref Histogram[offset + i]);
+                    if (v != 0)
+                    {
+                        hist[i] += v;
+                        hasHist = true;
+                    }
+                }
             }
 
-            if (req == 0 && bin == 0 && bout == 0 && lat == 0 && !hasHist)
-            {
-                return null;
-            }
-
+            if (req == 0 && bin == 0 && bout == 0 && lat == 0 && !hasHist) { return null; }
             var totals = new MetricTotals
             {
                 Requests = req,
@@ -729,31 +717,36 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private sealed class BillableCounter(BillableKey key)
     {
         public readonly BillableKey Key = key;
-        public long Requests;
-        public long RowsRead;
-        public long RowsWritten;
-        public long Frames;
-        public long BytesIn;
-        public long BytesOut;
+        private readonly BillableShard[] _shards = new BillableShard[ShardCount];
         public int Queued;
 
-        public void Add(OriginUsage usage)
+        public void Add(OriginUsage usage, int shardIndex)
         {
-            if (usage.Requests != 0) { Interlocked.Add(ref Requests, usage.Requests); }
-            if (usage.RowsRead != 0) { Interlocked.Add(ref RowsRead, usage.RowsRead); }
-            if (usage.RowsWritten != 0) { Interlocked.Add(ref RowsWritten, usage.RowsWritten); }
-            if (usage.Frames != 0) { Interlocked.Add(ref Frames, usage.Frames); }
-            if (usage.BytesIn != 0) { Interlocked.Add(ref BytesIn, usage.BytesIn); }
-            if (usage.BytesOut != 0) { Interlocked.Add(ref BytesOut, usage.BytesOut); }
+            ref var shard = ref _shards[shardIndex];
+            if (usage.Requests != 0) { Interlocked.Add(ref shard.Requests, usage.Requests); }
+            if (usage.RowsRead != 0) { Interlocked.Add(ref shard.RowsRead, usage.RowsRead); }
+            if (usage.RowsWritten != 0) { Interlocked.Add(ref shard.RowsWritten, usage.RowsWritten); }
+            if (usage.Frames != 0) { Interlocked.Add(ref shard.Frames, usage.Frames); }
+            if (usage.BytesIn != 0) { Interlocked.Add(ref shard.BytesIn, usage.BytesIn); }
+            if (usage.BytesOut != 0) { Interlocked.Add(ref shard.BytesOut, usage.BytesOut); }
         }
 
-        public OriginUsage Drain() => new(
-            Interlocked.Exchange(ref Requests, 0),
-            Interlocked.Exchange(ref RowsRead, 0),
-            Interlocked.Exchange(ref RowsWritten, 0),
-            Interlocked.Exchange(ref Frames, 0),
-            Interlocked.Exchange(ref BytesIn, 0),
-            Interlocked.Exchange(ref BytesOut, 0));
+        public OriginUsage Drain()
+        {
+            long req = 0, rowsRead = 0, rowsWritten = 0, frames = 0, bytesIn = 0, bytesOut = 0;
+            for (var i = 0; i < _shards.Length; i++)
+            {
+                ref var shard = ref _shards[i];
+                req += Interlocked.Exchange(ref shard.Requests, 0);
+                rowsRead += Interlocked.Exchange(ref shard.RowsRead, 0);
+                rowsWritten += Interlocked.Exchange(ref shard.RowsWritten, 0);
+                frames += Interlocked.Exchange(ref shard.Frames, 0);
+                bytesIn += Interlocked.Exchange(ref shard.BytesIn, 0);
+                bytesOut += Interlocked.Exchange(ref shard.BytesOut, 0);
+            }
+
+            return new OriginUsage(req, rowsRead, rowsWritten, frames, bytesIn, bytesOut);
+        }
     }
 
     private sealed class ListenerSubscription(MetricsAggregator owner, Action<string> listener) : IDisposable

@@ -131,7 +131,7 @@ class CollectionHandle<T> internal constructor(
             method = "DELETE",
             path = appendPathSegment(documentsPath(), id),
             query = query,
-            idempotent = expected == null,
+            idempotent = false,
             options = options?.request,
             deserializer = DeletedResponse.serializer(),
         )

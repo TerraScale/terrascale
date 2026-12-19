@@ -15,6 +15,8 @@ actor TokenSource {
     private var currentTask: Task<String?, Error>?
     private var refreshTask: Task<String?, Error>?
     private var lastValue: String?
+    private var generation: UInt64 = 0
+    private var lastGeneration: UInt64 = 0
 
     init(provider: @escaping TokenProvider) {
         self.provider = provider
@@ -31,39 +33,48 @@ actor TokenSource {
         if let currentTask {
             return try await currentTask.value
         }
+        generation &+= 1
+        let callGeneration = generation
         let provider = self.provider
         let task = Task<String?, Error> {
-            try await Self.invoke(provider: provider, refresh: false)
+            let value = try await Self.invoke(provider: provider, refresh: false)
+            await self.record(value: value, generation: callGeneration)
+            return value
         }
         currentTask = task
-        do {
-            let value = try await task.value
-            lastValue = value
-            currentTask = nil
-            return value
-        } catch {
-            currentTask = nil
-            throw error
+        defer {
+            if currentTask == task {
+                currentTask = nil
+            }
         }
+        return try await task.value
     }
 
     func refresh() async throws -> String? {
         if let refreshTask {
             return try await refreshTask.value
         }
+        generation &+= 1
+        let callGeneration = generation
         let provider = self.provider
         let task = Task<String?, Error> {
-            try await Self.invoke(provider: provider, refresh: true)
+            let value = try await Self.invoke(provider: provider, refresh: true)
+            await self.record(value: value, generation: callGeneration)
+            return value
         }
         refreshTask = task
-        do {
-            let value = try await task.value
+        defer {
+            if refreshTask == task {
+                refreshTask = nil
+            }
+        }
+        return try await task.value
+    }
+
+    private func record(value: String?, generation callGeneration: UInt64) {
+        if callGeneration >= lastGeneration {
+            lastGeneration = callGeneration
             lastValue = value
-            refreshTask = nil
-            return value
-        } catch {
-            refreshTask = nil
-            throw error
         }
     }
 

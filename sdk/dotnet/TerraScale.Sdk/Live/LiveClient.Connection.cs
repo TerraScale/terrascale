@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace TerraScale.Sdk;
 
@@ -29,6 +30,8 @@ public sealed partial class LiveClient
     private bool _oversized;
 
     private bool _applied;
+
+    private LiveWire.AggregateReuser? _reuseAggregate;
 
     public void Reconnect()
     {
@@ -237,7 +240,7 @@ public sealed partial class LiveClient
         var type = received.EventType;
         if (string.Equals(type, LiveWire.LiveEvent, StringComparison.Ordinal))
         {
-            return LiveWire.ParseFrame(received.DataUtf8) switch
+            return LiveWire.ParseFrame(received.DataUtf8, _reuseAggregate ??= TryReuseAggregate) switch
             {
                 LiveFrame frame => ApplyFrame(frame),
                 LiveWireInvalid invalid => ProtocolFailure(invalid.Message),
@@ -441,9 +444,28 @@ public sealed partial class LiveClient
         return new LiveDecision(null, plan.Generation, Stop: false);
     }
 
+    private IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? TryReuseAggregate(string queryName, ReadOnlySpan<byte> rawAggregate)
+    {
+        LiveQueryCore? target = null;
+        lock (_gate)
+        {
+            for (var i = 0; i < _queries.Count; i++)
+            {
+                var candidate = _queries[i];
+                if (string.Equals(candidate.Name, queryName, StringComparison.Ordinal))
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        return target?.TryReuseAggregate(rawAggregate);
+    }
+
     private LiveDecision Terminate(LiveError error)
     {
         List<LiveQueryCore> cores;
+        List<PendingMutation> settling;
         lock (_gate)
         {
             _terminated = true;
@@ -451,11 +473,14 @@ public sealed partial class LiveClient
             _status = LiveStatus.Closed;
             cores = [.. _queries];
             _queries.Clear();
+            settling = [.. _settling];
+            _settling.Clear();
         }
         foreach (var core in cores)
         {
             core.Close(error);
         }
+        AbortSettling(settling);
         return LiveDecision.Exit;
     }
 

@@ -478,6 +478,9 @@ func (b *QueryBuilder[T]) runPage(ctx context.Context) (*QueryResponse[T], error
 }
 
 func (b *QueryBuilder[T]) StreamPages(ctx context.Context) iter.Seq2[*QueryResponse[T], error] {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return func(yield func(*QueryResponse[T], error) bool) {
 		first := true
 		fetch := func(ctx context.Context, cursor string) (*QueryResponse[T], error) {
@@ -500,6 +503,9 @@ func (b *QueryBuilder[T]) StreamPages(ctx context.Context) iter.Seq2[*QueryRespo
 }
 
 func (b *QueryBuilder[T]) StreamItems(ctx context.Context) iter.Seq2[*StoredDocument[T], error] {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return func(yield func(*StoredDocument[T], error) bool) {
 		for page, err := range b.StreamPages(ctx) {
 			if err != nil {

@@ -55,6 +55,7 @@ public sealed class DocumentCodecGenerator : IIncrementalGenerator
     {
         ["DatabaseClient"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Collection"),
         ["LiveClient"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Query", "Document", "Search"),
+        ["QueueClient"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Queue"),
         ["TransactionBuilder"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Create", "Update", "Upsert"),
     }.ToImmutableDictionary(StringComparer.Ordinal);
 
@@ -154,7 +155,7 @@ public sealed class DocumentCodecGenerator : IIncrementalGenerator
         return name switch
         {
             GenericNameSyntax generic => generic.TypeArgumentList.Arguments.Count == 1 && generic.Identifier.ValueText
-                is "Collection" or "Query" or "Document" or "Search" or "Create" or "Update" or "Upsert",
+                is "Collection" or "Query" or "Document" or "Search" or "Queue" or "Create" or "Update" or "Upsert",
             IdentifierNameSyntax identifier => IsInferredTarget(identifier.Identifier.ValueText, invocation.ArgumentList.Arguments.Count),
             _ => false,
         };

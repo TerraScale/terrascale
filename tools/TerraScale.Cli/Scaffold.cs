@@ -40,7 +40,12 @@ internal static class Scaffold
         var created = new Stack<FileSystemInfo>();
         try
         {
+            var existed = Directory.Exists(directory);
             var root = Directory.CreateDirectory(directory);
+            if (!existed)
+            {
+                created.Push(root);
+            }
             if (root.EnumerateFileSystemInfos().Any())
             {
                 Console.Error.WriteLine($"The directory '{root.FullName}' is not empty. Choose a new or empty directory.");
@@ -97,6 +102,12 @@ internal static class Scaffold
     internal static async Task<int> UpdateSdkAsync(string directory, CancellationToken ct)
     {
         var root = Path.GetFullPath(directory);
+        if (!Directory.Exists(root))
+        {
+            Console.Error.WriteLine($"App folder not found: '{root}'.");
+            return 1;
+        }
+
         if (!Directory.EnumerateFiles(root, "*.csproj").Any())
         {
             Console.Error.WriteLine($"No app project found in '{root}'. Run ts sdk update in an app created with ts new.");

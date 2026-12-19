@@ -16,7 +16,7 @@ public static class AppRequestReader
     private const string Api = "/api/";
 
     internal static bool ApiPath(string path) => path.StartsWith(Api, StringComparison.Ordinal)
-        || path.Length > 1 && path.IndexOf('/', 1) is > 1 and var separator
+        || path.Length > 1 && path[1] != '_' && path.IndexOf('/', 1) is > 1 and var separator
         && path.AsSpan(separator).StartsWith(Api, StringComparison.Ordinal);
 
     public static async ValueTask<AppRequestResult> ReadAsync(HttpRequest request, CancellationToken ct)

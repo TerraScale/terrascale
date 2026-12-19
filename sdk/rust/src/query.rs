@@ -1,8 +1,8 @@
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::collection::Collection;
 use crate::enums::{FilterOp, SortDirection};
@@ -201,13 +201,14 @@ impl<T> QueryBuilder<T>
 where
     T: DeserializeOwned + Send + Sync + 'static,
 {
-    pub fn watch(&self, options: LiveSessionOptions) -> SdkResult<LiveQuery<T>> {
+    pub fn watch(&self, mut options: LiveSessionOptions) -> SdkResult<LiveQuery<T>> {
         let collection = self
             .collection
             .as_ref()
             .ok_or_else(|| SdkError::validation_error("Detached query builders describe a query and cannot be watched directly."))?;
         let database = collection.live_database();
         database.path(&["live"])?;
+        options.debounce = Duration::ZERO;
         let session = database.live(options);
         let query = session.own(session.query_from::<T, T>(collection.name(), self, None));
         let error = query.get().error.clone();
@@ -223,7 +224,7 @@ where
 
 impl<T> QueryBuilder<T>
 where
-    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+    T: DeserializeOwned,
 {
     fn executor(&self) -> SdkResult<&Collection<T>> {
         self.collection
@@ -240,7 +241,12 @@ where
         let page = single.run(options).await?;
         Ok(page.items.into_iter().next())
     }
+}
 
+impl<T> QueryBuilder<T>
+where
+    T: DeserializeOwned + Send + 'static,
+{
     pub fn stream_pages(&self, options: Option<RequestOptions>) -> impl Stream<Item = SdkResult<QueryResponse<T>>> + Send + 'static {
         let base = self.clone();
         let initial = base.request.cursor.clone();

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -39,8 +40,13 @@ public sealed class EdgeReadToken
 
     private const int MaxTokenLength = 4096;
     private const int MaxEdgeAuthLength = 256;
+    private const int StackBufferLimit = 512;
+
+    private static ReadOnlySpan<byte> EdgeAuthDomainPrefixUtf8 => "edge-auth:v0"u8;
 
     private static readonly SearchValues<char> LineBreakChars = SearchValues.Create("\r\n");
+
+    private static readonly SearchValues<char> RawTargetCutChars = SearchValues.Create("?#");
 
     private readonly ServerConfig _config;
     private readonly TimeProvider _timeProvider;
@@ -58,6 +64,19 @@ public sealed class EdgeReadToken
     public bool IsConfigured => _signingKey is { Length: > 0 };
 
     internal TimeProvider TimeProvider => _timeProvider;
+
+    internal static string RawRequestPath(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var rawTarget = context.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        if (rawTarget is { Length: > 0 } && rawTarget[0] == '/')
+        {
+            var cut = rawTarget.AsSpan().IndexOfAny(RawTargetCutChars);
+            return cut >= 0 ? rawTarget[..cut] : rawTarget;
+        }
+
+        return context.Request.Path.ToUriComponent();
+    }
 
     public EdgeReadTokenIssueOutcome Issue(
         string projectId,
@@ -139,20 +158,9 @@ public sealed class EdgeReadToken
             return new EdgeReadTokenInvalid("invalid_signature", "Edge read token signature is invalid.");
         }
 
-        var payloadBytes = new byte[payloadByteLength];
-        if (!Base64Url.TryDecodeFromChars(encodedPayload, payloadBytes, out var payloadWritten))
+        if (!TryDeserializeClaims(encodedPayload, payloadByteLength, out var claims, out var payloadError))
         {
-            return new EdgeReadTokenInvalid("malformed_token", "Edge read token payload encoding is invalid.");
-        }
-
-        EdgeReadTokenClaims? claims;
-        try
-        {
-            claims = JsonSerializer.Deserialize<EdgeReadTokenClaims>(payloadBytes.AsSpan(0, payloadWritten), ServerJson.Options);
-        }
-        catch (JsonException)
-        {
-            return new EdgeReadTokenInvalid("malformed_token", "Edge read token payload is not valid JSON.");
+            return payloadError;
         }
 
         if (claims is null
@@ -311,10 +319,60 @@ public sealed class EdgeReadToken
         return true;
     }
 
+    private static bool TryDeserializeClaims(
+        ReadOnlySpan<char> encodedPayload,
+        int payloadByteLength,
+        out EdgeReadTokenClaims? claims,
+        out EdgeReadTokenInvalid error)
+    {
+        if (payloadByteLength <= StackBufferLimit)
+        {
+            Span<byte> stackBuffer = stackalloc byte[payloadByteLength];
+            return TryDecodeAndDeserializeClaims(encodedPayload, stackBuffer, out claims, out error);
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(payloadByteLength);
+        try
+        {
+            return TryDecodeAndDeserializeClaims(encodedPayload, rented.AsSpan(0, payloadByteLength), out claims, out error);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static bool TryDecodeAndDeserializeClaims(
+        ReadOnlySpan<char> encodedPayload,
+        Span<byte> buffer,
+        out EdgeReadTokenClaims? claims,
+        out EdgeReadTokenInvalid error)
+    {
+        if (!Base64Url.TryDecodeFromChars(encodedPayload, buffer, out var payloadWritten))
+        {
+            claims = null;
+            error = new EdgeReadTokenInvalid("malformed_token", "Edge read token payload encoding is invalid.");
+            return false;
+        }
+
+        try
+        {
+            claims = JsonSerializer.Deserialize<EdgeReadTokenClaims>(buffer[..payloadWritten], ServerJson.Options);
+            error = default;
+            return true;
+        }
+        catch (JsonException)
+        {
+            claims = null;
+            error = new EdgeReadTokenInvalid("malformed_token", "Edge read token payload is not valid JSON.");
+            return false;
+        }
+    }
+
     private static void ComputeTokenMac(ReadOnlySpan<byte> key, ReadOnlySpan<char> signingInput, Span<byte> destination)
     {
         var maxBytes = Encoding.UTF8.GetMaxByteCount(signingInput.Length);
-        if (maxBytes <= 512)
+        if (maxBytes <= StackBufferLimit)
         {
             Span<byte> buffer = stackalloc byte[maxBytes];
             var written = Encoding.UTF8.GetBytes(signingInput, buffer);
@@ -341,7 +399,46 @@ public sealed class EdgeReadToken
         ReadOnlySpan<char> timestampText,
         Span<byte> destination)
     {
-        var signingInput = $"{EdgeAuthDomainPrefix}\n{projectId}\n{path}\n{timestampText}";
-        ComputeTokenMac(key, signingInput, destination);
+        var maxBytes = EdgeAuthDomainPrefixUtf8.Length
+            + 3
+            + Encoding.UTF8.GetMaxByteCount(projectId.Length)
+            + Encoding.UTF8.GetMaxByteCount(path.Length)
+            + Encoding.UTF8.GetMaxByteCount(timestampText.Length);
+        if (maxBytes <= StackBufferLimit)
+        {
+            Span<byte> buffer = stackalloc byte[maxBytes];
+            var written = WriteEdgeAuthPayload(buffer, projectId, path, timestampText);
+            HMACSHA256.HashData(key, buffer[..written], destination);
+            return;
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+        try
+        {
+            var written = WriteEdgeAuthPayload(rented, projectId, path, timestampText);
+            HMACSHA256.HashData(key, rented.AsSpan(0, written), destination);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static int WriteEdgeAuthPayload(
+        Span<byte> buffer,
+        string projectId,
+        string path,
+        ReadOnlySpan<char> timestampText)
+    {
+        var pos = 0;
+        EdgeAuthDomainPrefixUtf8.CopyTo(buffer);
+        pos += EdgeAuthDomainPrefixUtf8.Length;
+        buffer[pos++] = (byte)'\n';
+        pos += Encoding.UTF8.GetBytes(projectId, buffer[pos..]);
+        buffer[pos++] = (byte)'\n';
+        pos += Encoding.UTF8.GetBytes(path, buffer[pos..]);
+        buffer[pos++] = (byte)'\n';
+        pos += Encoding.UTF8.GetBytes(timestampText, buffer[pos..]);
+        return pos;
     }
 }

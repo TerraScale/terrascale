@@ -23,7 +23,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                 engine.AddLocalCommitListener(OnCommitted),
                 engine.AddRemoteApplyListener(OnCommitted),
                 engine.AddDatabaseOpenedListener(opened => _catalogs.Invalidate(opened.DatabaseKey)),
-                engine.AddDatabaseDeletedListener(deleted => _catalogs.Invalidate(deleted.DatabaseKey)),
+                engine.AddDatabaseDeletedListener(OnDeleted),
                 engine.AddDatabaseRestoredListener(OnRestored),
             ];
         }
@@ -86,6 +86,15 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         [ReadCacheHeaders.DatabaseTag(projectId, database), ReadCacheHeaders.AllDocumentsTag(projectId, database, collection),
             ReadCacheHeaders.DocumentTag(projectId, database, collection, id)];
 
+    private void OnDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
+    {
+        _catalogs.Invalidate(deleted.DatabaseKey);
+        if (TieredStorageService.TryParseDatabaseKey(deleted.DatabaseKey, out var projectId, out var database))
+        {
+            purgeQueue.EnqueueDatabase(projectId, database);
+        }
+    }
+
     private void OnRestored(DatabaseRestoredEvent restored)
     {
         _catalogs.Invalidate(restored.DatabaseKey);
@@ -102,39 +111,78 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
             return;
         }
 
-        string? lastPurged = null;
+        var projectId = string.Empty;
+        var database = string.Empty;
+        var canPurge = false;
+        if (config.CloudflarePurgeEnabled
+            && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var parsedProject, out var parsedDatabase))
+        {
+            projectId = parsedProject;
+            database = parsedDatabase;
+            canPurge = true;
+        }
+        string? lastDeletePurged = null;
+        string? lastInvalidatedPurged = null;
         for (var i = 0; i < batch.Entries.Count; i++)
         {
             var entry = batch.Entries[i];
-            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+            if (entry.Kind == OpLogKinds.DocumentInsert)
             {
-                continue;
-            }
-
-            if (entry.Kind == CommittedOpBatch.CollectionInvalidated)
-            {
-                if (config.CloudflarePurgeEnabled && entry.Collection != lastPurged
-                    && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var displacedProject, out var displacedDatabase))
+                if (canPurge && entry.Collection is { Length: > 0 })
                 {
-                    purgeQueue.EnqueueCollection(displacedProject, displacedDatabase, entry.Collection);
-                    purgeQueue.EnqueueTag(DeleteTag(displacedProject, displacedDatabase, entry.Collection));
-                    lastPurged = entry.Collection;
+                    purgeQueue.EnqueueCreatedDocument(projectId, database, entry.Collection);
                 }
 
                 continue;
             }
 
-            if (entry.Kind != OpLogKinds.DocumentDelete)
+            if (entry.Kind is OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
             {
-                _catalogs.Invalidate(batch.DatabaseKey);
+                if (canPurge && entry.Collection is { Length: > 0 })
+                {
+                    purgeQueue.EnqueueDocument(projectId, database, entry.Collection, entry.DocId);
+                }
+
+                continue;
             }
 
-            if (config.CloudflarePurgeEnabled && entry.Collection != lastPurged
-                && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or OpLogKinds.CollectionDropField or OpLogKinds.CollectionAddField
-                && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var database))
+            if (entry.Kind == CommittedOpBatch.CollectionInvalidated)
             {
+                if (canPurge && entry.Collection is { Length: > 0 } && entry.Collection != lastInvalidatedPurged)
+                {
+                    purgeQueue.EnqueueCollection(projectId, database, entry.Collection);
+                    purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
+                    lastInvalidatedPurged = entry.Collection;
+                }
+
+                continue;
+            }
+
+            if (entry.Kind == OpLogKinds.DocumentDelete)
+            {
+                if (canPurge && entry.Collection is { Length: > 0 })
+                {
+                    purgeQueue.EnqueueDocument(projectId, database, entry.Collection, entry.DocId);
+                    if (entry.Collection != lastDeletePurged)
+                    {
+                        purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
+                        lastDeletePurged = entry.Collection;
+                    }
+                }
+
+                continue;
+            }
+
+            _catalogs.Invalidate(batch.DatabaseKey);
+
+            if (canPurge
+                && entry.Collection is { Length: > 0 }
+                && entry.Kind is OpLogKinds.CollectionDrop or OpLogKinds.CollectionDropField or OpLogKinds.CollectionAddField
+                && entry.Collection != lastDeletePurged)
+            {
+                purgeQueue.EnqueueCollection(projectId, database, entry.Collection);
                 purgeQueue.EnqueueTag(DeleteTag(projectId, database, entry.Collection));
-                lastPurged = entry.Collection;
+                lastDeletePurged = entry.Collection;
             }
         }
     }

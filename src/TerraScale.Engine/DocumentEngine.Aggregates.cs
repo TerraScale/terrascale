@@ -34,10 +34,39 @@ public sealed partial class DocumentEngine
         if (list.Capacity <= MaxRetainedAggSlicesCapacity) { _aggSlices = list; }
     }
 
-    public async ValueTask<CountDocumentsOutcome> CountDocumentsAsync(
+    private static readonly AggregateRequest EmptyCountAggregateRequest = new();
+
+    public ValueTask<CountDocumentsOutcome> CountDocumentsAsync(
         string databaseKey, string collectionName, FilterNode? where = null, CancellationToken cancellationToken = default)
     {
-        var counted = await AggregateAsync(databaseKey, collectionName, new AggregateRequest(Where: where), cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<CountDocumentsOutcome>(new EngineValidationFailure("Aggregate request and collection are required.")); }
+        if (!cancellationToken.IsCancellationRequested && TryRentFastRawHandle(databaseKey, out var rawHot))
+        {
+            using (rawHot)
+            {
+                if (rawHot.Slot.Catalog is { } fastCatalog && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
+                {
+                    var ended = false;
+                    try
+                    {
+                        var result = ExecuteCountSync(rawHot.Handle, rawHot.State, collectionName, where, fastCatalog, cancellationToken);
+                        ended = true;
+                        if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<CountDocumentsOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
+                        if (result is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<CountDocumentsOutcome>(cancellationToken); }
+                        return ValueTask.FromResult(result);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<CountDocumentsOutcome>(cancellationToken); }
+                    finally { if (!ended) { _ = EndFastDeadline(rawHot.State); } }
+                }
+            }
+        }
+        return CountDocumentsSlowAsync(databaseKey, collectionName, where, cancellationToken);
+    }
+
+    private async ValueTask<CountDocumentsOutcome> CountDocumentsSlowAsync(
+        string databaseKey, string collectionName, FilterNode? where, CancellationToken cancellationToken)
+    {
+        var counted = await AggregateAsync(databaseKey, collectionName, where is null ? EmptyCountAggregateRequest : new AggregateRequest(Where: where), cancellationToken).ConfigureAwait(false);
         return counted switch
         {
             AggregateResponse { Rows: [var row] } when row.TryGetValue("count", out var count) && count.TryGetInt64(out var total) => total,
@@ -47,6 +76,58 @@ public sealed partial class DocumentEngine
             EngineValidationFailure v => v,
             StorageFailure failure => failure,
         };
+    }
+
+    private static CountDocumentsOutcome ExecuteCountSync(
+        sqlite3 db, RawHandleState state, string collectionName, FilterNode? where, CompiledSchemaCatalog catalog, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
+        if (where is null) { return ExecuteSimpleCountScalar(db, state, compiled.CountAllSql, 0, default, default, default, default, cancellationToken); }
+        if (compiled.TryMatchSimpleAggregate(new AggregateRequest(Where: where), out var simplePlan, out var filterCount, out var v0, out var v1, out var v2, out var v3))
+        {
+            return ExecuteSimpleCountScalar(db, state, simplePlan.Sql, filterCount, v0, v1, v2, v3, cancellationToken);
+        }
+        var whereOutcome = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+        if (whereOutcome is QueryCompileError whereErr) { return new EngineValidationFailure(whereErr.Message); }
+        var compiledWhere = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
+        var sql = $"SELECT COUNT(*) FROM {compiled.QuotedTable} t0 WHERE {compiledWhere.Sql};";
+        return TryExecuteScalarInt64NamedRaw(db, state, sql, compiledWhere.Parameters, out var total, out var err) ? total : err;
+    }
+
+    private static CountDocumentsOutcome ExecuteSimpleCountScalar(
+        sqlite3 db, RawHandleState state, string sql, int filterCount,
+        SimpleScalarValue v0, SimpleScalarValue v1, SimpleScalarValue v2, SimpleScalarValue v3, CancellationToken cancellationToken)
+    {
+        var useFastStep = !state.HasProgressHandler;
+        if (state.IsExclusiveHot)
+        {
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr)
+            { return bErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
+            var resetDone = false;
+            try { return StepCountScalar(db, stmt, pStmt, filterCount, v0, v1, v2, v3, useFastStep, cancellationToken, out resetDone); }
+            finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
+        }
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr)
+        { return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
+        var healthy = false; var wasReset = false;
+        try { var outcome = StepCountScalar(db, lease.Stmt!, lease.StmtPtr, filterCount, v0, v1, v2, v3, useFastStep, cancellationToken, out wasReset); healthy = wasReset; return outcome; }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private static CountDocumentsOutcome StepCountScalar(
+        sqlite3 db, sqlite3_stmt stmt, nint pStmt, int filterCount,
+        SimpleScalarValue v0, SimpleScalarValue v1, SimpleScalarValue v2, SimpleScalarValue v3, bool useFastStep, CancellationToken cancellationToken, out bool resetDone)
+    {
+        resetDone = false;
+        Span<byte> bindScratch = stackalloc byte[512];
+        if (filterCount > 0) { BindSimpleFilter(stmt, pStmt, filterCount, v0, v1, v2, v3, bindScratch); }
+        var rc = pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt);
+        if (rc == raw.SQLITE_ROW) { var total = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, 0) : raw.sqlite3_column_int64(stmt, 0); resetDone = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK; return total; }
+        if (rc == raw.SQLITE_DONE) { resetDone = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK; return 0L; }
+        if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
+        var mapped = SqliteRaw.MapError(db, rc);
+        return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
     }
 
     public ValueTask<AggregateDocumentsOutcome> AggregateAsync(
@@ -400,10 +481,7 @@ public sealed partial class DocumentEngine
             if (rowCount > 0) { EnsureAggSpan(destination, ref dst, ref pos, 2); dst[pos++] = (byte)','; }
             else { EnsureAggSpan(destination, ref dst, ref pos, 1); }
             dst[pos++] = (byte)'{';
-            var ok = pStmt != 0
-                ? TryWriteAggregateRowDirectNative(pStmt, keyPrefixes, isBool, destination, ref dst, ref pos)
-                : TryWriteAggregateRowDirectManaged(stmt, keyPrefixes, isBool, destination, ref dst, ref pos);
-            if (!ok) { return AggregateOverflow(); }
+            if (!TryWriteAggregateRowDirect(stmt, pStmt, keyPrefixes, isBool, destination, ref dst, ref pos)) { return AggregateOverflow(); }
             EnsureAggSpan(destination, ref dst, ref pos, 1);
             dst[pos++] = (byte)'}';
             rowCount++;
@@ -450,39 +528,24 @@ public sealed partial class DocumentEngine
         if (state is { IsExclusiveHot: true })
         {
             if (SqliteRaw.BorrowExclusiveStatement(db, state, plan.Sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr)
-            {
-                return bErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr));
-            }
+            { return bErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
             var resetDone = false;
-            try
-            {
-                Span<byte> bindScratch = stackalloc byte[512];
-                if (filterCount > 0) { BindSimpleFilter(stmt, pStmt, filterCount, v0, v1, v2, v3, bindScratch); }
-                return ReadSimpleAggregateRowsSlab(db, stmt, pStmt, useFastStep, plan, cancellationToken, out resetDone);
-            }
+            try { Span<byte> bindScratch = stackalloc byte[512]; if (filterCount > 0) { BindSimpleFilter(stmt, pStmt, filterCount, v0, v1, v2, v3, bindScratch); } return ReadSimpleAggregateRowsSlab(db, stmt, pStmt, useFastStep, plan, cancellationToken, out resetDone); }
             finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, plan.Sql); } }
         }
-
         if (SqliteRaw.RentStatement(db, state, plan.Sql, out var lease, skipClearBindings: true) is { } prepErr)
-        {
-            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
-        }
-
-        var healthy = false;
-        var wasReset = false;
+        { return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
+        var healthy = false; var wasReset = false;
         try
         {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            var added = false;
+            var stmt = lease.Stmt!; var pStmt = lease.StmtPtr; var added = false;
             try
             {
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
                 Span<byte> bindScratch = stackalloc byte[512];
                 if (filterCount > 0) { BindSimpleFilter(stmt, pStmt, filterCount, v0, v1, v2, v3, bindScratch); }
                 var outcome = ReadSimpleAggregateRowsSlab(db, stmt, pStmt, useFastStep, plan, cancellationToken, out wasReset);
-                healthy = wasReset;
-                return outcome;
+                healthy = wasReset; return outcome;
             }
             finally { if (added) { stmt.DangerousRelease(); } }
         }
@@ -513,10 +576,7 @@ public sealed partial class DocumentEngine
                 var sliceStart = buffer.WrittenCount + pos;
                 EnsureAggSpan(buffer, ref dst, ref pos, 1);
                 dst[pos++] = (byte)'{';
-                var ok = pStmt != 0
-                    ? TryWriteAggregateRowDirectNative(pStmt, keyPrefixes, isBool, buffer, ref dst, ref pos)
-                    : TryWriteAggregateRowDirectManaged(stmt, keyPrefixes, isBool, buffer, ref dst, ref pos);
-                if (!ok) { return AggregateOverflow(); }
+                if (!TryWriteAggregateRowDirect(stmt, pStmt, keyPrefixes, isBool, buffer, ref dst, ref pos)) { return AggregateOverflow(); }
                 EnsureAggSpan(buffer, ref dst, ref pos, 1);
                 dst[pos++] = (byte)'}';
                 slices.Add((sliceStart, (buffer.WrittenCount + pos) - sliceStart));
@@ -547,87 +607,44 @@ public sealed partial class DocumentEngine
         finally { ReleaseAggSlices(slices); EngineJson.ReleaseBuffer(buffer); }
     }
 
-    private static bool TryWriteAggregateRowDirectNative(
-        nint pStmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos)
+    private static bool TryWriteAggregateRowDirect(
+        sqlite3_stmt stmt, nint pStmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos)
     {
         for (var i = 0; i < keyPrefixes.Length; i++)
         {
             var prefix = keyPrefixes[i];
-            switch (NativeSqlite.ColumnType(pStmt, i))
+            var colType = pStmt != 0 ? NativeSqlite.ColumnType(pStmt, i) : raw.sqlite3_column_type(stmt, i);
+            if (colType == raw.SQLITE_NULL)
             {
-                case raw.SQLITE_NULL:
-                    EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 4);
-                    CopyAggBytes(dst, ref pos, prefix);
-                    CopyAggBytes(dst, ref pos, "null"u8);
-                    break;
-                case raw.SQLITE_INTEGER:
-                {
-                    var v = NativeSqlite.ColumnInt64(pStmt, i);
-                    if (isBool[i])
-                    {
-                        ReadOnlySpan<byte> lit = v != 0 ? "true"u8 : "false"u8;
-                        EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + lit.Length);
-                        CopyAggBytes(dst, ref pos, prefix);
-                        CopyAggBytes(dst, ref pos, lit);
-                    }
-                    else
-                    {
-                        EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 21);
-                        CopyAggBytes(dst, ref pos, prefix);
-                        if (!Utf8Formatter.TryFormat(v, dst.Slice(pos), out var n)) { throw new UnreachableException(); }
-                        pos += n;
-                    }
-                    break;
-                }
-                case raw.SQLITE_FLOAT:
-                    if (!TryWriteAggDouble(destination, ref dst, ref pos, prefix, NativeSqlite.ColumnDouble(pStmt, i))) { return false; }
-                    break;
-                default:
-                    WriteAggUtf8String(destination, ref dst, ref pos, prefix, NativeSqlite.ColumnBlobSpan(pStmt, i));
-                    break;
+                EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 4);
+                CopyAggBytes(dst, ref pos, prefix); CopyAggBytes(dst, ref pos, "null"u8);
             }
-        }
-        return true;
-    }
-
-    private static bool TryWriteAggregateRowDirectManaged(
-        sqlite3_stmt stmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos)
-    {
-        for (var i = 0; i < keyPrefixes.Length; i++)
-        {
-            var prefix = keyPrefixes[i];
-            switch (raw.sqlite3_column_type(stmt, i))
+            else if (colType == raw.SQLITE_INTEGER)
             {
-                case raw.SQLITE_NULL:
-                    EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 4);
-                    CopyAggBytes(dst, ref pos, prefix);
-                    CopyAggBytes(dst, ref pos, "null"u8);
-                    break;
-                case raw.SQLITE_INTEGER:
+                var v = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, i) : raw.sqlite3_column_int64(stmt, i);
+                if (isBool[i])
                 {
-                    var v = raw.sqlite3_column_int64(stmt, i);
-                    if (isBool[i])
-                    {
-                        ReadOnlySpan<byte> lit = v != 0 ? "true"u8 : "false"u8;
-                        EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + lit.Length);
-                        CopyAggBytes(dst, ref pos, prefix);
-                        CopyAggBytes(dst, ref pos, lit);
-                    }
-                    else
-                    {
-                        EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 21);
-                        CopyAggBytes(dst, ref pos, prefix);
-                        if (!Utf8Formatter.TryFormat(v, dst.Slice(pos), out var n)) { throw new UnreachableException(); }
-                        pos += n;
-                    }
-                    break;
+                    ReadOnlySpan<byte> lit = v != 0 ? "true"u8 : "false"u8;
+                    EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + lit.Length);
+                    CopyAggBytes(dst, ref pos, prefix); CopyAggBytes(dst, ref pos, lit);
                 }
-                case raw.SQLITE_FLOAT:
-                    if (!TryWriteAggDouble(destination, ref dst, ref pos, prefix, raw.sqlite3_column_double(stmt, i))) { return false; }
-                    break;
-                default:
-                    WriteAggUtf8String(destination, ref dst, ref pos, prefix, raw.sqlite3_column_blob(stmt, i));
-                    break;
+                else
+                {
+                    EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 21);
+                    CopyAggBytes(dst, ref pos, prefix);
+                    if (!Utf8Formatter.TryFormat(v, dst.Slice(pos), out var n)) { throw new UnreachableException(); }
+                    pos += n;
+                }
+            }
+            else if (colType == raw.SQLITE_FLOAT)
+            {
+                var d = pStmt != 0 ? NativeSqlite.ColumnDouble(pStmt, i) : raw.sqlite3_column_double(stmt, i);
+                if (!TryWriteAggDouble(destination, ref dst, ref pos, prefix, d)) { return false; }
+            }
+            else
+            {
+                var span = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, i) : raw.sqlite3_column_blob(stmt, i);
+                WriteAggUtf8String(destination, ref dst, ref pos, prefix, span);
             }
         }
         return true;
@@ -702,20 +719,15 @@ public sealed partial class DocumentEngine
         var prepErr = SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: compiled.Parameters.Count == 0);
         if (prepErr is { } err) { return err is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(err)); }
 
-        var healthy = false;
-        var wasReset = false;
-        var buffer = EngineJson.AcquireBuffer();
-        var writer = EngineJson.AcquireFastWriter(buffer);
+        var healthy = false; var wasReset = false;
+        var buffer = EngineJson.AcquireBuffer(); var writer = EngineJson.AcquireFastWriter(buffer);
         try
         {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            var added = false;
+            var stmt = lease.Stmt!; var pStmt = lease.StmtPtr; var added = false;
             try
             {
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
                 if (compiled.Parameters.Count > 0) { SqliteRaw.BindNamedParameters(stmt, pStmt, compiled.Parameters); }
-
                 var useFastStep = state is { HasProgressHandler: false };
                 var rows = new List<IReadOnlyDictionary<string, JsonElement>>(16);
                 int rc;
@@ -731,7 +743,6 @@ public sealed partial class DocumentEngine
                     if (row is null) { return AggregateOverflow(); }
                     rows.Add(row);
                 }
-
                 if (rc == raw.SQLITE_DONE && pStmt != 0) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
                 if (rc != raw.SQLITE_DONE)
                 {
@@ -740,18 +751,12 @@ public sealed partial class DocumentEngine
                     if (IsAggregateIntegerOverflow(rc, mapped)) { return AggregateOverflow(); }
                     return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
                 }
-
                 healthy = true;
                 return new AggregateResponse(rows);
             }
             finally { if (added) { stmt.DangerousRelease(); } }
         }
-        finally
-        {
-            EngineJson.ReleaseFastWriter(writer);
-            EngineJson.ReleaseBuffer(buffer);
-            lease.Return(healthy, alreadyReset: wasReset);
-        }
+        finally { EngineJson.ReleaseFastWriter(writer); EngineJson.ReleaseBuffer(buffer); lease.Return(healthy, alreadyReset: wasReset); }
     }
 
     private static RawJsonDocumentData? ReadAggregateRowRaw(

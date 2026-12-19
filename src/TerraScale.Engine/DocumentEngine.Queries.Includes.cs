@@ -78,9 +78,9 @@ public sealed partial class DocumentEngine
             {
                 return $"Include entry {i} must name a relation.";
             }
-            if (include.Limit is < 0 or > QueryLimits.MaxIncludeLimit)
+            if (include.Limit is < 1 or > QueryLimits.MaxIncludeLimit)
             {
-                return $"Include '{include.Relation}' limit must be between 0 and {QueryLimits.MaxIncludeLimit}.";
+                return $"Include '{include.Relation}' limit must be between 1 and {QueryLimits.MaxIncludeLimit}.";
             }
             if (ValidateIncludeLevel(include.Include, depth + 1, ref total) is { } nested)
             {
@@ -355,6 +355,8 @@ public sealed partial class DocumentEngine
         var rankOrdinal = targetCompiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(plan.TargetSchema);
         var collected = new List<FetchedRow>();
         var db = SqliteRaw.GetHandle(scope.Conn);
+        var state = SqliteAdapter.GetPooledHandleState(db);
+        var useFastStep = state is { HasProgressHandler: false };
         var isDirectPkLookup = !plan.Relation.Many && string.Equals(plan.Relation.TargetField, "id", StringComparison.Ordinal);
         var hasWhere = !string.Equals(plan.Where.Sql, "1 = 1", StringComparison.Ordinal);
 
@@ -407,62 +409,93 @@ public sealed partial class DocumentEngine
                     """;
             }
 
-            if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
+            if (SqliteRaw.RentStatement(db, state, sql, out var lease) is { } prepErr)
             {
                 return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
             }
 
             var batchRows = isDirectPkLookup || isSingleKeyDirect ? null : new List<FetchedRow>();
             var healthy = false;
+            var wasReset = false;
             try
             {
                 var stmt = lease.Stmt!;
-                SqliteRaw.BindNamedParameters(stmt, parameters);
-                int rc;
-                while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+                var pStmt = lease.StmtPtr;
+                var added = false;
+                try
                 {
-                    var doc = DocumentCodec.ReadRowRaw(plan.TargetSchema, stmt);
-                    var rank = raw.sqlite3_column_int64(stmt, rankOrdinal);
-                    var bytes = raw.sqlite3_column_int64(stmt, rankOrdinal + 1);
-                    var row = new FetchedRow(doc, rank, bytes);
-                    budget.Fetched += bytes + plan.DocumentCharge;
-                    if (budget.Fetched > QueryLimits.MaxIncludedBytes)
+                    if (pStmt == 0 && NativeSqlite.IsAvailable)
                     {
-                        healthy = true;
-                        return IncludeBudgetExceeded(budget.Fetched, atLeast: true);
+                        stmt.DangerousAddRef(ref added);
+                        pStmt = stmt.DangerousGetHandle();
                     }
 
-                    if (batchRows is not null)
+                    SqliteRaw.BindNamedParameters(stmt, pStmt, parameters);
+                    int rc;
+                    while ((rc = pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
                     {
-                        batchRows.Add(row);
+                        var doc = targetCompiled is not null
+                            ? DocumentCodec.ReadRowRaw(targetCompiled, stmt, pStmt)
+                            : DocumentCodec.ReadRowRaw(plan.TargetSchema, stmt);
+                        var rank = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, rankOrdinal) : raw.sqlite3_column_int64(stmt, rankOrdinal);
+                        var bytes = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, rankOrdinal + 1) : raw.sqlite3_column_int64(stmt, rankOrdinal + 1);
+                        var row = new FetchedRow(doc, rank, bytes);
+                        budget.Fetched += bytes + plan.DocumentCharge;
+                        if (budget.Fetched > QueryLimits.MaxIncludedBytes)
+                        {
+                            if (pStmt != 0)
+                            {
+                                wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                            }
+                            healthy = true;
+                            return IncludeBudgetExceeded(budget.Fetched, atLeast: true);
+                        }
+
+                        if (batchRows is not null)
+                        {
+                            batchRows.Add(row);
+                        }
+                        else
+                        {
+                            collected.Add(row);
+                        }
                     }
-                    else
+
+                    if (rc == raw.SQLITE_DONE && pStmt != 0)
                     {
-                        collected.Add(row);
+                        wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                    }
+
+                    if (rc != raw.SQLITE_DONE)
+                    {
+                        if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+
+                        var mapped = SqliteRaw.MapError(db, rc);
+                        return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+                    }
+
+                    healthy = true;
+                }
+                finally
+                {
+                    if (added)
+                    {
+                        stmt.DangerousRelease();
                     }
                 }
-
-                if (rc != raw.SQLITE_DONE)
-                {
-                    if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                    }
-
-                    var mapped = SqliteRaw.MapError(db, rc);
-                    return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
-                }
-
-                healthy = true;
             }
             finally
             {
-                lease.Return(healthy);
+                lease.Return(healthy, alreadyReset: wasReset);
             }
 
             if (batchRows is not null)
             {
-                collected.AddRange(batchRows.OrderBy(static row => row.Rank));
+                batchRows.Sort(static (a, b) => a.Rank.CompareTo(b.Rank));
+                collected.AddRange(batchRows);
             }
         }
 
@@ -575,11 +608,12 @@ public sealed partial class DocumentEngine
         };
         if (systemKey is not null)
         {
-            return new IncludeKey(systemKey, systemKey);
+            return new IncludeKey(string.Concat("s:", systemKey), systemKey);
         }
 
         JsonElement current;
-        if (!fieldPath.Contains('.'))
+        var dot = fieldPath.IndexOf('.', StringComparison.Ordinal);
+        if (dot < 0)
         {
             if (!doc.Data.TryGetValue(fieldPath, out current))
             {
@@ -588,35 +622,55 @@ public sealed partial class DocumentEngine
         }
         else
         {
-            var segments = fieldPath.Split('.');
-            if (!doc.Data.TryGetValue(segments[0], out current))
+            if (!doc.Data.TryGetValue(fieldPath[..dot], out current))
             {
                 return null;
             }
-            for (var i = 1; i < segments.Length; i++)
+            var remaining = fieldPath.AsSpan(dot + 1);
+            while (!remaining.IsEmpty)
             {
-                if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segments[i], out var next))
+                var nextDot = remaining.IndexOf('.');
+                var seg = nextDot < 0 ? remaining : remaining[..nextDot];
+                if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(seg, out var next))
                 {
                     return null;
                 }
                 current = next;
+                remaining = nextDot < 0 ? default : remaining[(nextDot + 1)..];
             }
         }
 
         if (current.ValueKind == JsonValueKind.String && current.GetString() is { } text)
         {
-            return new IncludeKey(text, text);
+            return new IncludeKey(string.Concat("s:", text), text);
         }
         if (current.ValueKind == JsonValueKind.Number)
         {
-            return current.TryGetInt64(out var whole)
-                ? new IncludeKey(current.GetRawText(), whole)
-                : new IncludeKey(current.GetRawText(), current.GetDouble());
+            if (current.TryGetInt64(out var whole))
+            {
+                return new IncludeKey(string.Create(CultureInfo.InvariantCulture, $"n:{whole}"), whole);
+            }
+
+            var real = current.GetDouble();
+            if (!double.IsFinite(real))
+            {
+                return null;
+            }
+            if (real == 0d)
+            {
+                real = 0d;
+            }
+            if (real >= -9223372036854775808d && real < 9223372036854775808d && Math.Truncate(real) == real)
+            {
+                var exactWhole = (long)real;
+                return new IncludeKey(string.Create(CultureInfo.InvariantCulture, $"n:{exactWhole}"), exactWhole);
+            }
+            return new IncludeKey(string.Create(CultureInfo.InvariantCulture, $"n:{real:G17}"), real);
         }
         if (current.ValueKind is JsonValueKind.True or JsonValueKind.False)
         {
             var flag = current.ValueKind == JsonValueKind.True;
-            return new IncludeKey(flag ? "1" : "0", flag ? 1L : 0L);
+            return new IncludeKey(flag ? "b:1" : "b:0", flag ? 1L : 0L);
         }
         return null;
     }

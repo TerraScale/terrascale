@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -17,6 +18,8 @@ from .safety import (
     MAX_SELECT_FIELDS,
     tool_error,
     tool_ok,
+    tool_write_ok,
+    validate_bulk_documents,
     validate_collection,
     validate_document_id,
     validate_document_object,
@@ -26,6 +29,8 @@ from .safety import (
     validate_search_query,
     validate_sort,
     validate_string_list,
+    validate_vector,
+    validate_vector_field,
     validate_where,
 )
 from .tenancy import register_tenancy_tools
@@ -64,6 +69,7 @@ class _RuntimeState:
         self.config = config
         self.client: AsyncTerraScaleClient | None = None
         self.resolved_project_id: str | None = config.project_id
+        self.collection_relations: dict[str, dict[str, str]] = {}
 
     def require_client(self) -> AsyncTerraScaleClient:
         if self.client is None:
@@ -82,6 +88,105 @@ class _RuntimeState:
             "TERRASCALE_PROJECT_ID (or --project-id) is required for project tenancy tools "
             "when the project ID cannot be inferred from the configured database."
         )
+
+    async def resolve_relation_target(self, database_name: str, collection: str, relation_name: str) -> str:
+        cached = self.collection_relations.get(collection)
+        if cached is not None and relation_name in cached:
+            return cached[relation_name]
+        definition = await self.require_client().db(database_name).collection(collection).describe()
+        relations = {rel.name: rel.target_collection for rel in definition.relations}
+        self.collection_relations[collection] = relations
+        target = relations.get(relation_name)
+        if not target:
+            raise ValueError(
+                f"Relation {relation_name!r} on collection {collection!r} is not permitted under allowed_collections."
+            )
+        return target
+
+
+async def _validate_relation_path(
+    state: _RuntimeState,
+    database_name: str,
+    collection: str,
+    relation_path: str,
+    allowed: frozenset[str],
+) -> str:
+    segments = relation_path.split(".")
+    if any(not seg.strip() for seg in segments):
+        raise ValueError(f"Relation path {relation_path!r} is invalid.")
+    current = collection
+    for segment in segments:
+        target = await state.resolve_relation_target(database_name, current, segment.strip())
+        if target not in allowed:
+            raise ValueError(
+                f"Relation {segment.strip()!r} targets collection {target!r}, which is not in the configured allowed collections."
+            )
+        current = target
+    return current
+
+
+async def _validate_where_relations(
+    state: _RuntimeState,
+    database_name: str,
+    collection: str,
+    node: Mapping[str, Any],
+    allowed: frozenset[str],
+) -> None:
+    resolved = resolve_filter(node)
+    if not isinstance(resolved, Mapping):
+        return
+    lower_map = {str(k).lower(): v for k, v in resolved.items()}
+    op = lower_map.get("op")
+    if isinstance(op, str) and op.lower() == "relation":
+        rel_name = lower_map.get("relationname")
+        if not isinstance(rel_name, str) or not rel_name.strip():
+            raise ValueError("Relation filter is missing a valid relation name under allowed_collections.")
+        target_col = await _validate_relation_path(state, database_name, collection, rel_name.strip(), allowed)
+        rel_filter = lower_map.get("relationfilter")
+        if isinstance(rel_filter, Mapping):
+            await _validate_where_relations(state, database_name, target_col, rel_filter, allowed)
+        return
+    children = lower_map.get("children")
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, Mapping):
+                await _validate_where_relations(state, database_name, collection, child, allowed)
+    for key, val in resolved.items():
+        if str(key).lower() == "$relation":
+            raise ValueError("Invalid $relation filter is not permitted under allowed_collections.")
+        if isinstance(val, Mapping) and any(str(sub_key).lower() == "$relation" for sub_key in val):
+            raise ValueError("Invalid $relation filter is not permitted under allowed_collections.")
+
+
+async def _enforce_allowed_relations(
+    state: _RuntimeState,
+    config: TerraScaleMcpConfig,
+    database_name: str,
+    collection: str,
+    *,
+    include: Sequence[str] | None = None,
+    where: Mapping[str, Any] | None = None,
+) -> None:
+    allowed = config.allowed_collections
+    if allowed is None:
+        return
+    if include:
+        for rel in include:
+            await _validate_relation_path(state, database_name, collection, rel, allowed)
+    if where is not None:
+        await _validate_where_relations(state, database_name, collection, where, allowed)
+
+
+def _document_receipt(collection: str, doc: Any) -> dict[str, Any]:
+    return {
+        "collection": collection,
+        "document": {
+            "id": doc.id,
+            "createdAt": doc.created_at,
+            "updatedAt": doc.updated_at,
+        },
+        "truncated": True,
+    }
 
 
 def _cache_summary(info: Any) -> dict[str, Any]:
@@ -118,9 +223,11 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
         finally:
             state.client = None
             state.resolved_project_id = config.project_id
+            state.collection_relations.clear()
             await client.aclose()
 
-    mode_label = "read-only" if config.read_only else "read-write"
+    write_label = "read-only" if config.read_only else "read-write"
+    mode_label = f"{write_label} + provisioning" if config.allow_provisioning else write_label
     if config.database is not None:
         instructions = (
             f"Scoped TerraScale MCP server for database '{config.database}' ({mode_label} mode). "
@@ -175,6 +282,7 @@ def _register_database_tools(
                 "localBytes": details.local_bytes,
                 "regions": details.regions,
                 "readOnly": config.read_only,
+                "allowProvisioning": config.allow_provisioning,
                 "allowedCollections": sorted(config.allowed_collections) if config.allowed_collections is not None else None,
                 "limits": {
                     "maxQueryLimit": config.max_query_limit,
@@ -218,8 +326,7 @@ def _register_database_tools(
         try:
             col_name = validate_collection(collection, config)
             handle = state.require_client().db(database_name).collection(col_name)
-            definition = await handle.describe()
-            indexes = await handle.list_indexes()
+            definition, indexes = await asyncio.gather(handle.describe(), handle.list_indexes())
             payload = {
                 "database": database_name,
                 "collection": definition.to_dict(),
@@ -247,6 +354,7 @@ def _register_database_tools(
             doc_id = validate_document_id(document_id)
             inc = validate_string_list(include, "include", MAX_INCLUDE_RELATIONS)
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
+            await _enforce_allowed_relations(state, config, database_name, col_name, include=inc)
             handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.get_with_cache(doc_id, include=inc, select=sel, options=_read_options(bypass_cache))
             payload = {
@@ -280,6 +388,7 @@ def _register_database_tools(
             validated_ids = [validate_document_id(item) for item in document_ids]
             inc = validate_string_list(include, "include", MAX_INCLUDE_RELATIONS)
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
+            await _enforce_allowed_relations(state, config, database_name, col_name, include=inc)
             handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.get_many_with_cache(
                 validated_ids,
@@ -326,6 +435,7 @@ def _register_database_tools(
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
             checked_limit = validate_limit(limit, min(20, config.max_query_limit), config.max_query_limit)
             checked_offset = validate_offset(offset)
+            await _enforce_allowed_relations(state, config, database_name, col_name, include=inc, where=checked_where)
             req: dict[str, Any] = {"limit": checked_limit, "includeTotal": bool(include_total)}
             if checked_where is not None:
                 req["where"] = resolve_filter(checked_where)
@@ -364,6 +474,7 @@ def _register_database_tools(
         try:
             col_name = validate_collection(collection, config)
             checked_where = validate_where(where)
+            await _enforce_allowed_relations(state, config, database_name, col_name, where=checked_where)
             handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.count_with_cache(checked_where, options=_read_options(bypass_cache))
             payload = {
@@ -400,6 +511,7 @@ def _register_database_tools(
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
             checked_limit = validate_limit(limit, min(20, config.max_query_limit), config.max_query_limit)
             checked_offset = validate_offset(offset)
+            await _enforce_allowed_relations(state, config, database_name, col_name, include=inc, where=checked_where)
             handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.search_with_cache(
                 checked_query,
@@ -421,6 +533,38 @@ def _register_database_tools(
             return tool_error(exc, config)
 
     @server.tool(
+        name="vector_search",
+        description="Run a bounded vector similarity search on an embedding field in a collection with optional where filter.",
+        annotations=_READ_ONLY_ANNOTATIONS,
+        structured_output=False,
+    )
+    async def vector_search(
+        collection: str,
+        field: str,
+        vector: list[float],
+        where: dict[str, Any] | None = None,
+        limit: int | None = None,
+    ) -> CallToolResult:
+        try:
+            col_name = validate_collection(collection, config)
+            checked_field = validate_vector_field(field)
+            checked_vector = validate_vector(vector)
+            checked_where = validate_where(where)
+            checked_limit = validate_limit(limit, min(10, config.max_query_limit), config.max_query_limit)
+            await _enforce_allowed_relations(state, config, database_name, col_name, where=checked_where)
+            handle = state.require_client().db(database_name).collection(col_name)
+            res = await handle.vector_search(
+                checked_field,
+                checked_vector,
+                where=checked_where,
+                limit=checked_limit,
+            )
+            payload = {"collection": col_name, "field": checked_field, **res.to_dict()}
+            return tool_ok(payload, config)
+        except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
+            return tool_error(exc, config)
+
+    @server.tool(
         name="aggregate_documents",
         description="Run a bounded aggregation (group_by and count/sum/avg/min/max metrics) over a collection.",
         annotations=_READ_ONLY_ANNOTATIONS,
@@ -437,6 +581,7 @@ def _register_database_tools(
             checked_where = validate_where(where)
             checked_group = validate_string_list(group_by, "group_by", MAX_AGGREGATE_GROUP_BY)
             checked_metrics = validate_metrics(metrics)
+            await _enforce_allowed_relations(state, config, database_name, col_name, where=checked_where)
             handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.aggregate(where=checked_where, group_by=checked_group, metrics=checked_metrics)
             payload = {"collection": col_name, **res.to_dict()}
@@ -463,7 +608,11 @@ def _register_database_tools(
                 payload_doc = validate_document_object(data, "data")
                 handle = state.require_client().db(database_name).collection(col_name)
                 created = await handle.insert(payload_doc)
-                return tool_ok({"collection": col_name, "document": created.to_dict()}, config)
+                return tool_write_ok(
+                    {"collection": col_name, "document": created.to_dict()},
+                    _document_receipt(col_name, created),
+                    config,
+                )
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
                 return tool_error(exc, config)
 
@@ -493,7 +642,11 @@ def _register_database_tools(
                     unset=checked_unset,
                     expected_updated_at=expected_updated_at,
                 )
-                return tool_ok({"collection": col_name, "document": updated.to_dict()}, config)
+                return tool_write_ok(
+                    {"collection": col_name, "document": updated.to_dict()},
+                    _document_receipt(col_name, updated),
+                    config,
+                )
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
                 return tool_error(exc, config)
 
@@ -516,7 +669,11 @@ def _register_database_tools(
                 payload_doc = validate_document_object(data, "data")
                 handle = state.require_client().db(database_name).collection(col_name)
                 stored = await handle.upsert(doc_id, payload_doc, expected_updated_at=expected_updated_at)
-                return tool_ok({"collection": col_name, "document": stored.to_dict()}, config)
+                return tool_write_ok(
+                    {"collection": col_name, "document": stored.to_dict()},
+                    _document_receipt(col_name, stored),
+                    config,
+                )
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
                 return tool_error(exc, config)
 
@@ -551,13 +708,23 @@ def _register_database_tools(
             try:
                 _require_writable()
                 col_name = validate_collection(collection, config)
-                if not isinstance(documents, list) or len(documents) == 0:
-                    raise ValueError(f"documents must contain between 1 and {config.max_bulk_write} objects.")
-                if len(documents) > config.max_bulk_write:
-                    raise ValueError(f"documents accepts at most {config.max_bulk_write} objects per call.")
-                checked = [validate_document_object(doc, "Each document") for doc in documents]
+                checked = validate_bulk_documents(documents, config.max_bulk_write)
                 handle = state.require_client().db(database_name).collection(col_name)
                 res = await handle.bulk_insert(checked)
-                return tool_ok({"collection": col_name, **res.to_dict()}, config)
+                return tool_write_ok(
+                    {"collection": col_name, **res.to_dict()},
+                    {
+                        "collection": col_name,
+                        "count": res.count,
+                        "ids": [item.id for item in res.items],
+                        "truncated": True,
+                    },
+                    config,
+                    minimal_payload={
+                        "collection": col_name,
+                        "count": res.count,
+                        "truncated": True,
+                    },
+                )
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
                 return tool_error(exc, config)

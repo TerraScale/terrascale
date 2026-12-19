@@ -249,6 +249,41 @@ public static class OutcomeExtensions
         }
     }
 
+    extension(VectorSearchOutcome outcome)
+    {
+        public bool IsSuccess => outcome.Failure is null;
+
+        public ApiFailure? Failure => outcome switch
+        {
+            VectorSearchResponse => null,
+            ApiFailure failure => failure,
+        };
+
+        public bool TryGet([NotNullWhen(true)] out VectorSearchResponse? value, out ApiFailure failure)
+        {
+            if (outcome is VectorSearchResponse success)
+            {
+                value = success;
+                failure = default;
+                return true;
+            }
+            value = default;
+            failure = outcome.Failure.GetValueOrDefault();
+            return false;
+        }
+
+        public TResult Match<TResult>(Func<VectorSearchResponse, TResult> onSuccess, Func<ApiFailure, TResult> onFailure)
+        {
+            ArgumentNullException.ThrowIfNull(onSuccess);
+            ArgumentNullException.ThrowIfNull(onFailure);
+            return outcome switch
+            {
+                VectorSearchResponse success => onSuccess(success),
+                ApiFailure failure => onFailure(failure),
+            };
+        }
+    }
+
     extension(AggregateDocumentsOutcome outcome)
     {
         public bool IsSuccess => outcome.Failure is null;

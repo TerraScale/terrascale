@@ -1,4 +1,4 @@
-<h1>Auth &amp; Billing</h1>
+<h1>Auth &amp; billing</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#api-keys">Create a key</a>
     <a href="#team-members">Invite teammates</a>
@@ -69,7 +69,7 @@
 <DocsHeadingAnchor Level="2" Id="account-lifecycle" Text="Account lifecycle" />
 <p>The account-management routes need the user's own session; email verification and password reset are anonymous. Open realtime streams authenticated with a revoked session end with a <DocsLink Href="/docs/realtime#stream-endings"><code>revoked</code></DocsLink> event.</p>
 <ApiParameterTable Caption="Account lifecycle routes" Headers="@MethodRouteBodyResponseHeaders">
-    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/auth/me</code></td><td><code>{ "name": "Ada Lovelace" }</code></td><td><code>UserInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="PATCH" /></td><td><code>/auth/me</code></td><td><code>{ "name": "Ada Lovelace" }</code></td><td><code>UserInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/auth/me/step-up</code></td><td></td><td><code>{ "passwordRequired": true, "codeRequired": false, "signInRequired": false, "recentSignInUntil": null }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/me/export</code></td><td><code>{ "password"?: "...", "code"?: "..." }</code></td><td><code>AccountExport</code> JSON without secrets or hashes</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/password</code></td><td><code>{ "currentPassword": "...", "newPassword": "..." }</code></td><td><code>{ "changed": true, "revokedSessions": 2 }</code></td></tr>
@@ -147,7 +147,7 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects</code></td><td><code>{ "name": "blog" }</code></td><td><code>201</code> <code>ProjectInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": ProjectInfo[], "nextCursor": "..." }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}</code></td><td></td><td><code>ProjectInfo</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}</code></td><td><code>{ "name": "journal" }</code></td><td><code>ProjectInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}</code></td><td><code>{ "name": "journal" }</code></td><td><code>ProjectInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
 </ApiParameterTable>
 <CodeSnippet Title="ProjectInfo response" Language="JSON" Code="@ProjectInfoSnippet" Id="auth-and-billing-code-05" />
@@ -203,7 +203,7 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/members/invite</code></td><td><code>{ "email": "...", "role": "viewer" }</code></td><td><code>admin</code> (<code>owner</code> to invite an admin)</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/invites/preview</code></td><td><code>{ "token": "ts_inv_..." }</code></td><td>The invited user's session</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/invites/accept</code></td><td><code>{ "token": "ts_inv_..." }</code></td><td>The invited user's session</td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td><code>{ "role": "admin" }</code></td><td><code>admin</code> (<code>owner</code> to grant or change admin)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td><code>{ "role": "admin" }</code></td><td><code>admin</code> (<code>owner</code> to grant or change admin)</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td></td><td>Any member removing themselves; otherwise <code>admin</code> (<code>owner</code> to remove an admin)</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/invites/{inviteId}</code></td><td></td><td><code>admin</code> (<code>owner</code> for an admin invite)</td></tr>
 </ApiParameterTable>
@@ -265,7 +265,7 @@
 <ApiParameterTable Caption="OAuth client management routes" Headers="@MethodRouteBodyResponseHeaders">
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/oauth/clients</code></td><td><code>{ "name", "redirectUris", "scopes"?, "isPublic"? }</code></td><td><code>201</code> <code>CreatedOAuthClientResponse</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/oauth/clients?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": OAuthClientInfo[], "nextCursor": "..." }</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td><code>{ "name"?, "redirectUris"? }</code></td><td><code>OAuthClientInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td><code>{ "name"?, "redirectUris"? }</code></td><td><code>OAuthClientInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}/rotate-secret</code></td><td></td><td><code>CreatedOAuthClientResponse</code> with a new <code>clientSecret</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
 </ApiParameterTable>

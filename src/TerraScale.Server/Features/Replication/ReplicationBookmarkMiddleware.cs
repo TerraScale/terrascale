@@ -343,7 +343,8 @@ public sealed class ReplicationBookmarkMiddleware(
             return ValueTask.FromResult<string?>(null);
         }
 
-        if (RequestAuth.ExtractToken(context) is { } bearer
+        if (ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context)
+            && RequestAuth.ExtractToken(context) is { } bearer
             && bearer.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal)
             && edgeReadToken.VerifyToken(bearer, null, EdgeReadToken.ReadScope) is EdgeReadTokenClaims claims)
         {
@@ -434,6 +435,11 @@ public sealed class ReplicationBookmarkMiddleware(
         var token = RequestAuth.ExtractToken(context);
         if (token is not null && token.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal))
         {
+            if (!ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context))
+            {
+                return WaitAdmission.Denied;
+            }
+
             var expectedProject = ResolveTargetProject(context.Request.Path);
             return edgeReadToken.VerifyToken(token, expectedProject, EdgeReadToken.ReadScope) is EdgeReadTokenClaims
                 ? new WaitAdmission(true, null, InvalidateCallerCache: false)

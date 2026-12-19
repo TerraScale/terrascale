@@ -18,8 +18,10 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         };
     public const int MaxLabelLength = 200;
 
+    private static readonly int SnapshotSlotCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+
     private readonly KeyedGatePool _databaseGates = new();
-    private readonly SemaphoreSlim _snapshotSlot = new(1, 1);
+    private readonly SemaphoreSlim _snapshotSlot = new(SnapshotSlotCount, SnapshotSlotCount);
 
     private static bool HasSnapshotSpace(string directory, long bytes) =>
         ReadinessProbe.FreeSpace(directory) is { } disk
@@ -86,6 +88,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
     {
         Directory.CreateDirectory(_config.WorkDirectory);
         SweepWorkDirectory();
+        SweepRestoreStagingFiles();
         var initialized = await _store.InitializeAsync(cancellationToken);
         var ready = initialized switch
         {
@@ -422,7 +425,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                     return new BackupCorrupt($"Backup object '{info.ObjectKey}' failed checksum verification.");
                 }
 
-                return BackupDownload.ForLocalFile(localPath, info.CompressedBytes, expectedSha, fileName);
+                return BackupDownload.ForLocalFile(localPath, info.CompressedBytes, expectedSha, fileName, preVerified: true);
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {

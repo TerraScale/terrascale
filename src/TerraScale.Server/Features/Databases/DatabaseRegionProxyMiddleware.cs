@@ -1,4 +1,5 @@
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
@@ -128,10 +129,13 @@ public sealed class DatabaseRegionProxyMiddleware(
     {
         if (await AuthorizeForWrongRegionAsync(context, projectId, db, cancellationToken) is { } denied)
         {
+            ClearLocalBillingState(context);
             ReadCacheHeaders.ApplyNoStore(context.Response);
             await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
             return;
         }
+
+        ClearLocalBillingState(context);
 
         var regions = db.Regions;
         if (HasHopHeader(context.Request))
@@ -249,14 +253,7 @@ public sealed class DatabaseRegionProxyMiddleware(
     private ValueTask<string?> ResolveShortProjectIdAsync(HttpContext context, CancellationToken cancellationToken)
     {
         if (edgeReadToken.IsConfigured
-            && context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
-            && edgeAuthValues.Count == 1
-            && edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], string.Empty, context.Request.Path.Value ?? string.Empty) is EdgeAuthVerified verified)
-        {
-            return ValueTask.FromResult<string?>(verified.ProjectId);
-        }
-
-        if (edgeReadToken.IsConfigured
+            && ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context)
             && RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer)
             && edgeReadToken.VerifyToken(bearer, null, EdgeReadToken.ReadScope) is EdgeReadTokenClaims claims)
         {
@@ -287,36 +284,37 @@ public sealed class DatabaseRegionProxyMiddleware(
         CancellationToken cancellationToken)
     {
         var tenantBound = db.Tenant is not null;
-        if (edgeReadToken.IsConfigured
-            && context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
-            && edgeAuthValues.Count > 0)
+        if (edgeReadToken.IsConfigured && ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context))
         {
-            if (edgeAuthValues.Count != 1)
+            if (context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
+                && edgeAuthValues.Count > 0)
             {
-                return new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("malformed_edge_auth", "Edge auth header is malformed."));
+                if (edgeAuthValues.Count != 1)
+                {
+                    return new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("malformed_edge_auth", "Edge auth header is malformed."));
+                }
+
+                return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, EdgeReadToken.RawRequestPath(context)) switch
+                {
+                    EdgeAuthVerified when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
+                    EdgeAuthVerified => null,
+                    EdgeAuthInvalid invalid => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(invalid.Code, invalid.Reason)),
+                };
             }
 
-            return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, context.Request.Path.Value ?? string.Empty) switch
+            if (RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
             {
-                EdgeAuthVerified when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
-                EdgeAuthVerified => null,
-                EdgeAuthInvalid invalid => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(invalid.Code, invalid.Reason)),
-            };
-        }
-
-        if (edgeReadToken.IsConfigured
-            && RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
-        {
-            return edgeReadToken.VerifyToken(bearer, projectId, EdgeReadToken.ReadScope) switch
-            {
-                EdgeReadTokenClaims when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
-                EdgeReadTokenClaims => null,
-                EdgeReadTokenInvalid invalid => new AccessDenied(
-                    invalid.Code is "project_mismatch" or "insufficient_scope"
-                        ? StatusCodes.Status403Forbidden
-                        : StatusCodes.Status401Unauthorized,
-                    new ApiError(invalid.Code, invalid.Reason)),
-            };
+                return edgeReadToken.VerifyToken(bearer, projectId, EdgeReadToken.ReadScope) switch
+                {
+                    EdgeReadTokenClaims when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
+                    EdgeReadTokenClaims => null,
+                    EdgeReadTokenInvalid invalid => new AccessDenied(
+                        invalid.Code is "project_mismatch" or "insufficient_scope"
+                            ? StatusCodes.Status403Forbidden
+                            : StatusCodes.Status401Unauthorized,
+                        new ApiError(invalid.Code, invalid.Reason)),
+                };
+            }
         }
 
         var access = await auth.DecideProjectAccessAsync(context, projectId, cancellationToken);
@@ -326,6 +324,20 @@ public sealed class DatabaseRegionProxyMiddleware(
             AuthorizedProjectAccess => null,
             AccessDenied denied => denied,
         };
+    }
+
+    private static void ClearLocalBillingState(HttpContext context)
+    {
+        RequestAuth.ClearAuthorizedProject(context);
+        var route = context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (context.Features.Get<OperationAllowance>() is { } allowance)
+        {
+            context.Features.Set<OperationAllowance>(null);
+            if (route is null || !route.IsBatchWrite)
+            {
+                allowance.Release(1);
+            }
+        }
     }
 
     private async ValueTask<AccessDenied?> AuthorizeTenantForWrongRegionAsync(

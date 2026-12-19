@@ -25,6 +25,7 @@ internal class PendingGroupWrite
     public readonly CompiledCollection? Compiled;
     public readonly PreparedDocument Prepared;
     public readonly bool HasPrepared;
+    public readonly bool FormatBookmark;
     public readonly CancellationToken CancellationToken;
     public readonly TaskCompletionSource<WriteDocumentOutcome?> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public string? CommittedOriginNode;
@@ -32,17 +33,17 @@ internal class PendingGroupWrite
     public long CommittedHlc;
     public string? CommittedFormattedBookmark;
 
-    public PendingGroupWrite(string collectionName, string? id, JsonElement payload, int schemaVersion, CompiledCollection compiled, PreparedDocument prepared, CancellationToken cancellationToken)
-    { IsUpdate = false; CollectionName = collectionName; Id = id; Payload = payload; SchemaVersion = schemaVersion; Compiled = compiled; Prepared = prepared; HasPrepared = true; CancellationToken = cancellationToken; }
+    public PendingGroupWrite(string collectionName, string? id, JsonElement payload, int schemaVersion, CompiledCollection compiled, PreparedDocument prepared, CancellationToken cancellationToken, bool formatBookmark = false)
+    { IsUpdate = false; CollectionName = collectionName; Id = id; Payload = payload; SchemaVersion = schemaVersion; Compiled = compiled; Prepared = prepared; HasPrepared = true; FormatBookmark = formatBookmark; CancellationToken = cancellationToken; }
 
-    protected PendingGroupWrite(string collectionName, string id, JsonElement payload, int schemaVersion, CompiledCollection compiled, CancellationToken cancellationToken)
-    { IsUpdate = true; CollectionName = collectionName; Id = id; Payload = payload; SchemaVersion = schemaVersion; Compiled = compiled; CancellationToken = cancellationToken; }
+    protected PendingGroupWrite(string collectionName, string id, JsonElement payload, int schemaVersion, CompiledCollection compiled, CancellationToken cancellationToken, bool formatBookmark = false)
+    { IsUpdate = true; CollectionName = collectionName; Id = id; Payload = payload; SchemaVersion = schemaVersion; Compiled = compiled; FormatBookmark = formatBookmark; CancellationToken = cancellationToken; }
 
     public bool TryClaimForExecution() => Interlocked.CompareExchange(ref _state, 1, 0) == 0;
     public void CancelToSlowPath() { if (Interlocked.CompareExchange(ref _state, 2, 0) == 0) { Completion.TrySetResult(null); } }
     public void AbortClaimedToSlowPath() => Completion.TrySetResult(null);
     public void CompleteCanceled() => Completion.TrySetCanceled(CancellationToken);
-    public void StampBookmark(string originNode, long seq, long hlc, string formattedBookmark)
+    public void StampBookmark(string originNode, long seq, long hlc, string? formattedBookmark)
     {
         CommittedOriginNode = originNode;
         CommittedSeq = seq;
@@ -308,7 +309,7 @@ public sealed partial class DocumentEngine
             return commit;
         }
 
-        BumpDatabaseWriteEpoch(databaseKey);
+        slot.BumpWriteEpoch();
         if (maxSeq > 0) { slot.UpdateOriginWatermark(nodeId, maxSeq, maxHlc); }
         deferredCommits.Add(entries, slot.RestoreEpoch);
         return rows;
@@ -320,23 +321,32 @@ public sealed partial class DocumentEngine
     public ValueTask<WriteDocumentOutcome> InsertDocumentUtf8Async(
         string databaseKey, string collectionName, ReadOnlyMemory<byte> payloadUtf8, string? explicitId = null, CancellationToken cancellationToken = default)
     {
-        var task = InsertDocumentUtf8WithBookmarkAsync(databaseKey, collectionName, payloadUtf8, explicitId, cancellationToken);
-        return task.IsCompletedSuccessfully ? ValueTask.FromResult(task.Result.Outcome) : UnwrapWriteOutcomeAsync(task);
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
+        if (TryInsertDocumentUtf8Fast(databaseKey, collectionName, payloadUtf8, explicitId, formatBookmark: false, cancellationToken, out var fastTask))
+        {
+            return fastTask.IsCompletedSuccessfully ? ValueTask.FromResult(fastTask.Result.Outcome) : UnwrapWriteOutcomeAsync(fastTask);
+        }
+        return UnwrapWriteOutcomeAsync(InsertDocumentUtf8FallbackWithBookmarkAsync(databaseKey, collectionName, payloadUtf8, explicitId, cancellationToken));
     }
 
     public ValueTask<WriteDocumentWithBookmark> InsertDocumentUtf8WithBookmarkAsync(
         string databaseKey, string collectionName, ReadOnlyMemory<byte> payloadUtf8, string? explicitId = null, CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentWithBookmark>(cancellationToken); }
-        return TryInsertDocumentUtf8Fast(databaseKey, collectionName, payloadUtf8, explicitId, cancellationToken, out var fastTask)
+        return TryInsertDocumentUtf8Fast(databaseKey, collectionName, payloadUtf8, explicitId, formatBookmark: true, cancellationToken, out var fastTask)
             ? fastTask : InsertDocumentUtf8FallbackWithBookmarkAsync(databaseKey, collectionName, payloadUtf8, explicitId, cancellationToken);
     }
 
     public ValueTask<WriteDocumentOutcome> UpdateDocumentUtf8Async(
         string databaseKey, string collectionName, string id, ReadOnlyMemory<byte> payloadUtf8, bool partial = true, CancellationToken cancellationToken = default)
     {
-        var task = UpdateDocumentUtf8WithBookmarkAsync(databaseKey, collectionName, id, payloadUtf8, partial, cancellationToken);
-        return task.IsCompletedSuccessfully ? ValueTask.FromResult(task.Result.Outcome) : UnwrapWriteOutcomeAsync(task);
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
+        if (partial && TryUpdateDocumentUtf8Fast(databaseKey, collectionName, id, payloadUtf8, formatBookmark: false, cancellationToken, out var fastTask))
+        {
+            return fastTask.IsCompletedSuccessfully ? ValueTask.FromResult(fastTask.Result.Outcome) : UnwrapWriteOutcomeAsync(fastTask);
+        }
+        return UnwrapWriteOutcomeAsync(UpdateDocumentUtf8FallbackWithBookmarkAsync(databaseKey, collectionName, id, payloadUtf8, partial, cancellationToken));
     }
 
     public ValueTask<WriteDocumentWithBookmark> UpdateDocumentUtf8WithBookmarkAsync(
@@ -344,7 +354,7 @@ public sealed partial class DocumentEngine
     {
         if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult(new WriteDocumentWithBookmark(new EngineValidationFailure("Invalid document id."), default, false)); }
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentWithBookmark>(cancellationToken); }
-        return partial && TryUpdateDocumentUtf8Fast(databaseKey, collectionName, id, payloadUtf8, cancellationToken, out var fastTask)
+        return partial && TryUpdateDocumentUtf8Fast(databaseKey, collectionName, id, payloadUtf8, formatBookmark: true, cancellationToken, out var fastTask)
             ? fastTask : UpdateDocumentUtf8FallbackWithBookmarkAsync(databaseKey, collectionName, id, payloadUtf8, partial, cancellationToken);
     }
 
@@ -371,7 +381,7 @@ public sealed partial class DocumentEngine
 
     private bool TryInsertDocumentUtf8Fast(
         string databaseKey, string collectionName, ReadOnlyMemory<byte> payloadUtf8, string? explicitId,
-        CancellationToken cancellationToken, out ValueTask<WriteDocumentWithBookmark> task)
+        bool formatBookmark, CancellationToken cancellationToken, out ValueTask<WriteDocumentWithBookmark> task)
     {
         var slot = _hot.TryEnterReader(databaseKey);
         if (slot is null) { task = default; return false; }
@@ -413,7 +423,7 @@ public sealed partial class DocumentEngine
                                         {
                                             var leaderOutcome = InsertPreparedAndCommitOrCoalesceRaw(
                                                 writer.Handle, writer.State, slot, databaseKey, fastCompiled, prepared,
-                                                epoch, opLogEnabled, scratch, ref deferredCommits, out var retryLeaderSlow, out var fatalRollback, out var leaderSeq, out var leaderHlc, out var leaderFormattedBookmark, cancellationToken);
+                                                epoch, opLogEnabled, formatBookmark, scratch, ref deferredCommits, out var retryLeaderSlow, out var fatalRollback, out var leaderSeq, out var leaderHlc, out var leaderFormattedBookmark, cancellationToken);
                                             if (CompleteLeaderOrRetry(writer.Handle, writer.State, slot, databaseKey, opLogEnabled, retryLeaderSlow, fatalRollback, ref faulted, scratch, ref deferredCommits))
                                             {
                                                 task = ValueTask.FromResult(leaderSeq > 0
@@ -443,7 +453,6 @@ public sealed partial class DocumentEngine
             if (!cancellationToken.IsCancellationRequested
                 && slot.State == HotState.Hot && slot.Catalog is { } hotCat
                 && hotCat.TryGetCollection(collectionName, out var fastCol) && fastCol.Schema.Mode != CollectionMode.Schemaless
-                && (!fastCol.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                 && (!IsDatabaseOpLogPersistenceEnabled(databaseKey) || TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out _))
                 && (explicitId is null || Identifiers.IsValidDocumentId(explicitId)))
             {
@@ -453,7 +462,7 @@ public sealed partial class DocumentEngine
                     if (preparedOutcome is DocumentValidationError invalid) { task = ValueTask.FromResult(new WriteDocumentWithBookmark(new EngineValidationFailure(invalid.Message), default, false)); return true; }
                     if (preparedOutcome is PreparedDocument prepared)
                     {
-                        pending = new PendingGroupWrite(collectionName, explicitId, default, schemaVersion, fastCol, prepared, cancellationToken);
+                        pending = new PendingGroupWrite(collectionName, explicitId, default, schemaVersion, fastCol, prepared, cancellationToken, formatBookmark);
                         slot.GroupWrites.Enqueue(pending);
                     }
                 }
@@ -472,7 +481,7 @@ public sealed partial class DocumentEngine
 
     private bool TryUpdateDocumentUtf8Fast(
         string databaseKey, string collectionName, string id, ReadOnlyMemory<byte> payloadUtf8,
-        CancellationToken cancellationToken, out ValueTask<WriteDocumentWithBookmark> task)
+        bool formatBookmark, CancellationToken cancellationToken, out ValueTask<WriteDocumentWithBookmark> task)
     {
         var slot = _hot.TryEnterReader(databaseKey);
         if (slot is null) { task = default; return false; }
@@ -496,7 +505,7 @@ public sealed partial class DocumentEngine
                         if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
                             && (!fastCompiled.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                             && TryCompileFastDirectPatchUtf8(fastCompiled, payloadUtf8, out var fastPatch)
-                            && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out var leaderSeq, out var leaderHlc, out var leaderFormattedBookmark))
+                            && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, formatBookmark, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out var leaderSeq, out var leaderHlc, out var leaderFormattedBookmark))
                         {
                             task = ValueTask.FromResult(leaderSeq > 0
                                 ? new WriteDocumentWithBookmark(leaderOutcome, new CausalBookmark(nodeId, leaderSeq, leaderHlc), true, leaderFormattedBookmark)
@@ -522,7 +531,7 @@ public sealed partial class DocumentEngine
                 && (!IsDatabaseOpLogPersistenceEnabled(databaseKey) || TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out _))
                 && TryCompileFastDirectPatchUtf8(fastCol, payloadUtf8, out var fastPatch))
             {
-                pending = new PendingGroupUpdate(collectionName, id, default, schemaVersion, fastCol, fastPatch, cancellationToken);
+                pending = new PendingGroupUpdate(collectionName, id, default, schemaVersion, fastCol, fastPatch, cancellationToken, formatBookmark);
                 slot.GroupWrites.Enqueue(pending);
             }
         }
@@ -603,7 +612,7 @@ public sealed partial class DocumentEngine
                     if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
                         && (!fastCompiled.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                         && TryCompileFastDirectPatch(fastCompiled, payload, out var fastPatch)
-                        && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out _, out _, out _))
+                        && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, formatBookmark: false, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out _, out _, out _))
                     { outcome = leaderOutcome; succeeded = true; return true; }
                 }
             }

@@ -583,18 +583,14 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, CompiledCollection compiled, long rowid)
+    private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, CompiledCollection compiled, long rowid) =>
+        ExecuteFtsDeleteRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, rowid);
+
+    private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid)
     {
-        if (SqliteRaw.RentStatement(db, compiled.FtsDeletePositionalSql, out var lease) is { } prepErr) { return prepErr; }
+        if (SqliteRaw.RentStatement(db, state, compiled.FtsDeletePositionalSql, out var lease) is { } prepErr) { return prepErr; }
         var healthy = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            raw.sqlite3_bind_int64(stmt, 1, rowid);
-            var err = SqliteRaw.StepDone(db, stmt);
-            healthy = err is null;
-            return err;
-        }
+        try { var stmt = lease.Stmt!; raw.sqlite3_bind_int64(stmt, 1, rowid); var err = SqliteRaw.StepDone(db, stmt); healthy = err is null; return err; }
         finally { lease.Return(healthy); }
     }
 
@@ -688,8 +684,9 @@ public sealed partial class DocumentEngine
             var children = await OpLogApplier.PrepareDeleteAsync(conn, tx, catalog.DeleteChildren, compiled.Schema.Name, id, deleteHlc, nodeId, refresh, cancellationToken).ConfigureAwait(false);
             if (MapDeleteFailure(children) is { } failure) { return failure; }
         }
+        if (ExecuteDeleteByIdRaw(db, compiled, id, out var changes) is { } deleteErr) { return MapDeleteError(deleteErr); }
+        if (changes == 0) { return new DocumentNotFound(compiled.Schema.Name, id); }
         if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, liveRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
-        if (ExecuteDeleteByIdRaw(db, compiled, id, out _) is { } deleteErr) { return MapDeleteError(deleteErr); }
 
         if (refresh is not null && MapDeleteFailure(await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false)) is { } refreshFailure) { return refreshFailure; }
         var deletedAt = NextWriteTimestamp(key, db);
@@ -728,55 +725,40 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> rawUtf8, int startIndex)
+    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> rawUtf8, int startIndex, bool skipExtraBind = false)
     {
         var schema = compiled.Schema;
         if (schema.Mode == CollectionMode.Schemaless) { NativeSqlite.BindText(pStmt, startIndex, prepared.FullDataJson); return; }
-
         var fieldCount = schema.Fields.Count;
-        if (prepared.TypedValues is { } typedValues)
-        {
-            for (var i = 0; i < fieldCount; i++) { BindTypedValueNative(pStmt, startIndex + i, in typedValues[i], rawUtf8); }
-        }
+        if (prepared.TypedValues is { } typedValues) { for (var i = 0; i < fieldCount; i++) { BindTypedValueNative(pStmt, startIndex + i, in typedValues[i], rawUtf8); } }
         else
         {
             var colValues = prepared.ColumnValues;
-            for (var i = 0; i < fieldCount; i++)
-            {
-                var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name);
-                NativeSqlite.BindValue(pStmt, startIndex + i, val);
-            }
+            for (var i = 0; i < fieldCount; i++) { NativeSqlite.BindValue(pStmt, startIndex + i, colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name)); }
         }
-
-        if (schema.Mode == CollectionMode.Hybrid) { NativeSqlite.BindText(pStmt, startIndex + fieldCount, prepared.ExtraJson); }
+        if (!skipExtraBind && schema.Mode == CollectionMode.Hybrid)
+        {
+            if (ReferenceEquals(prepared.ExtraJson, "{}") || prepared.ExtraJson == "{}") { NativeSqlite.BindUtf8Static(pStmt, startIndex + fieldCount, "{}"u8); }
+            else { NativeSqlite.BindText(pStmt, startIndex + fieldCount, prepared.ExtraJson); }
+        }
     }
 
     private static void BindPreparedColumns(sqlite3_stmt stmt, CompiledCollection compiled, PreparedDocument prepared, int startIndex)
     {
         var schema = compiled.Schema;
         if (schema.Mode == CollectionMode.Schemaless) { raw.sqlite3_bind_text(stmt, startIndex, prepared.FullDataJson); return; }
-
         var fieldCount = schema.Fields.Count;
-        if (prepared.TypedValues is { } typedValues)
-        {
-            var rawUtf8 = prepared.GetSourceUtf8Span();
-            for (var i = 0; i < fieldCount; i++) { BindTypedValue(stmt, startIndex + i, in typedValues[i], rawUtf8); }
-        }
+        if (prepared.TypedValues is { } typedValues) { var rawUtf8 = prepared.GetSourceUtf8Span(); for (var i = 0; i < fieldCount; i++) { BindTypedValue(stmt, startIndex + i, in typedValues[i], rawUtf8); } }
         else
         {
             var colValues = prepared.ColumnValues;
-            for (var i = 0; i < fieldCount; i++)
-            {
-                var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name);
-                SqliteRaw.BindValue(stmt, startIndex + i, val);
-            }
+            for (var i = 0; i < fieldCount; i++) { SqliteRaw.BindValue(stmt, startIndex + i, colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name)); }
         }
-
         if (schema.Mode == CollectionMode.Hybrid) { raw.sqlite3_bind_text(stmt, startIndex + fieldCount, prepared.ExtraJson); }
     }
 
     private static DeleteDocumentOutcome? MapDeleteFailure(SqliteWriteOutcome outcome) =>
-        outcome is int ? null : MapDeleteError(outcome);
+        outcome is int ? (DeleteDocumentOutcome?)null : MapDeleteError(outcome);
 
     private static DeleteDocumentOutcome MapDeleteError(SqliteWriteOutcome outcome) => outcome switch
     {

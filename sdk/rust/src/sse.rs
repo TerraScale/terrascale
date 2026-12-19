@@ -10,35 +10,58 @@ pub struct ServerSentEvent {
     pub retry: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EventRef<'a> {
+    pub id: Option<&'a str>,
+    pub event: &'a str,
+    pub data: &'a str,
+    pub retry: Option<u64>,
+}
+
+#[cfg(test)]
+impl EventRef<'_> {
+    pub(crate) fn to_event(self) -> ServerSentEvent {
+        ServerSentEvent {
+            id: self.id.map(str::to_owned),
+            event: self.event.to_owned(),
+            data: self.data.to_owned(),
+            retry: self.retry,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SseParser {
     limit: usize,
     buffer: BytesMut,
     started: bool,
     pending_cr: bool,
-    scanned: usize,
     id: Option<String>,
-    event: Option<String>,
+    event: String,
     has_data: bool,
     data: String,
     retry: Option<u64>,
     overflowed: bool,
 }
 
-fn decode(bytes: &[u8]) -> String {
+fn append_utf8(out: &mut String, bytes: &[u8]) {
     match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        Ok(text) => out.push_str(text),
+        Err(_) => out.push_str(&String::from_utf8_lossy(bytes)),
     }
 }
 
 fn assign(slot: &mut Option<String>, value: &[u8]) {
-    match (slot.as_mut(), std::str::from_utf8(value)) {
-        (Some(current), Ok(text)) => {
+    match slot.as_mut() {
+        Some(current) => {
             current.clear();
-            current.push_str(text);
+            append_utf8(current, value);
         }
-        _ => *slot = Some(decode(value)),
+        None => {
+            let mut created = String::with_capacity(value.len());
+            append_utf8(&mut created, value);
+            *slot = Some(created);
+        }
     }
 }
 
@@ -78,9 +101,8 @@ impl SseParser {
             buffer: BytesMut::new(),
             started: false,
             pending_cr: false,
-            scanned: 0,
             id: None,
-            event: None,
+            event: String::new(),
             has_data: false,
             data: String::new(),
             retry: None,
@@ -96,46 +118,139 @@ impl SseParser {
         self.overflowed
     }
 
+    #[cfg(test)]
     pub fn push(&mut self, chunk: &[u8], events: &mut Vec<ServerSentEvent>) {
-        if self.overflowed {
+        self.push_each(chunk, |event| events.push(event.to_event()));
+    }
+
+    pub(crate) fn push_each<F: FnMut(EventRef<'_>)>(&mut self, chunk: &[u8], mut on_event: F) {
+        if self.overflowed || chunk.is_empty() {
             return;
         }
         let mut input = chunk;
-        if input.is_empty() {
-            return;
-        }
         if self.pending_cr {
             self.pending_cr = false;
             if let Some(rest) = input.strip_prefix(b"\n") {
                 input = rest;
+                if input.is_empty() {
+                    return;
+                }
             }
         }
-        self.buffer.extend_from_slice(input);
         if !self.started {
-            if self.buffer.len() < BOM.len() && BOM.starts_with(&self.buffer) {
+            if self.buffer.is_empty() {
+                if input.len() < BOM.len() && BOM.starts_with(input) {
+                    self.buffer.extend_from_slice(input);
+                    return;
+                }
+                self.started = true;
+                if let Some(rest) = input.strip_prefix(BOM) {
+                    input = rest;
+                }
+            } else {
+                let need = BOM.len().saturating_sub(self.buffer.len());
+                let take = need.min(input.len());
+                self.buffer.extend_from_slice(input.get(..take).unwrap_or_default());
+                input = input.get(take..).unwrap_or_default();
+                if self.buffer.len() < BOM.len() && BOM.starts_with(&self.buffer) {
+                    return;
+                }
+                self.started = true;
+                if self.buffer.starts_with(BOM) {
+                    self.buffer.advance(BOM.len());
+                } else {
+                    self.scan_buffer(&mut on_event);
+                    if self.overflowed {
+                        return;
+                    }
+                    if self.pending_cr {
+                        if let Some(rest) = input.strip_prefix(b"\n") {
+                            self.pending_cr = false;
+                            input = rest;
+                        } else if !input.is_empty() {
+                            self.pending_cr = false;
+                        }
+                    }
+                }
+            }
+        }
+        if !self.buffer.is_empty() {
+            if input.is_empty() {
                 return;
             }
-            self.started = true;
-            if self.buffer.starts_with(BOM) {
-                self.buffer.advance(BOM.len());
+            match find_eol(input) {
+                None => {
+                    if self.buffer.len().saturating_add(input.len()).saturating_add(self.data.len()) > self.limit {
+                        self.fail_overflow();
+                        return;
+                    }
+                    self.buffer.extend_from_slice(input);
+                    return;
+                }
+                Some(offset) => {
+                    let mut next = offset + 1;
+                    if input.get(offset) == Some(&b'\r') {
+                        if next == input.len() {
+                            self.pending_cr = true;
+                        } else if input.get(next) == Some(&b'\n') {
+                            next += 1;
+                        }
+                    }
+                    let head = input.get(..offset).unwrap_or_default();
+                    let mut line_buf = std::mem::take(&mut self.buffer);
+                    line_buf.extend_from_slice(head);
+                    self.line(&line_buf, &mut on_event);
+                    line_buf.clear();
+                    if self.overflowed {
+                        return;
+                    }
+                    self.buffer = line_buf;
+                    input = input.get(next..).unwrap_or_default();
+                }
             }
         }
-        self.scan(events);
-        if self.buffer.len().saturating_add(self.data.len()) > self.limit {
-            self.fail_overflow();
+        let length = input.len();
+        let mut start = 0;
+        while let Some(offset) = input.get(start..).and_then(find_eol) {
+            let end = start + offset;
+            let mut next = end + 1;
+            if input.get(end) == Some(&b'\r') {
+                if next == length {
+                    self.pending_cr = true;
+                } else if input.get(next) == Some(&b'\n') {
+                    next += 1;
+                }
+            }
+            self.line(input.get(start..end).unwrap_or_default(), &mut on_event);
+            if self.overflowed {
+                return;
+            }
+            start = next;
+        }
+        if start < length {
+            let rem = input.get(start..).unwrap_or_default();
+            if rem.len().saturating_add(self.data.len()) > self.limit {
+                self.fail_overflow();
+                return;
+            }
+            self.buffer.extend_from_slice(rem);
         }
     }
 
     fn fail_overflow(&mut self) {
         self.overflowed = true;
-        self.scanned = 0;
         self.buffer.clear();
         self.data.clear();
         self.has_data = false;
-        self.event = None;
+        self.event.clear();
     }
 
+    #[cfg(test)]
     pub fn flush(&mut self, events: &mut Vec<ServerSentEvent>) {
+        self.flush_each(|event| events.push(event.to_event()));
+    }
+
+    pub(crate) fn flush_each<F: FnMut(EventRef<'_>)>(&mut self, mut on_event: F) {
         if self.overflowed {
             return;
         }
@@ -144,24 +259,25 @@ impl SseParser {
             if self.buffer.starts_with(BOM) {
                 self.buffer.advance(BOM.len());
             }
-            self.scan(events);
+            self.scan_buffer(&mut on_event);
+            if self.overflowed {
+                return;
+            }
         }
         if !self.buffer.is_empty() {
             let rest = self.buffer.split();
-            self.scanned = 0;
-            self.line(&rest, events);
+            self.line(&rest, &mut on_event);
         }
         self.pending_cr = false;
     }
 
-    fn scan(&mut self, events: &mut Vec<ServerSentEvent>) {
+    fn scan_buffer<F: FnMut(EventRef<'_>)>(&mut self, on_event: &mut F) {
         let mut buffer = std::mem::take(&mut self.buffer);
         let bytes = &buffer[..];
         let length = bytes.len();
         let mut start = 0;
-        let mut from = self.scanned.min(length);
-        while let Some(offset) = bytes.get(from..).and_then(find_eol) {
-            let end = from + offset;
+        while let Some(offset) = bytes.get(start..).and_then(find_eol) {
+            let end = start + offset;
             let mut next = end + 1;
             if bytes.get(end) == Some(&b'\r') {
                 if next == length {
@@ -170,22 +286,20 @@ impl SseParser {
                     next += 1;
                 }
             }
-            self.line(bytes.get(start..end).unwrap_or_default(), events);
+            self.line(bytes.get(start..end).unwrap_or_default(), on_event);
             if self.overflowed {
                 return;
             }
             start = next;
-            from = next;
         }
         let consumed = start.min(length);
-        self.scanned = length - consumed;
         buffer.advance(consumed);
         self.buffer = buffer;
     }
 
-    fn line(&mut self, line: &[u8], events: &mut Vec<ServerSentEvent>) {
+    fn line<F: FnMut(EventRef<'_>)>(&mut self, line: &[u8], on_event: &mut F) {
         let Some(&first) = line.first() else {
-            self.dispatch(events);
+            self.dispatch(on_event);
             return;
         };
         if first == b':' {
@@ -208,7 +322,10 @@ impl SseParser {
                     assign(&mut self.id, value);
                 }
             }
-            b"event" => assign(&mut self.event, value),
+            b"event" => {
+                self.event.clear();
+                append_utf8(&mut self.event, value);
+            }
             b"retry" => {
                 if let Some(retry) = parse_retry(value) {
                     self.retry = Some(retry);
@@ -232,26 +349,21 @@ impl SseParser {
         } else {
             self.has_data = true;
         }
-        match std::str::from_utf8(value) {
-            Ok(text) => self.data.push_str(text),
-            Err(_) => self.data.push_str(&String::from_utf8_lossy(value)),
-        }
+        append_utf8(&mut self.data, value);
     }
 
-    fn dispatch(&mut self, events: &mut Vec<ServerSentEvent>) {
+    fn dispatch<F: FnMut(EventRef<'_>)>(&mut self, on_event: &mut F) {
         if self.has_data {
-            let event = match self.event.take() {
-                Some(name) if !name.is_empty() => name,
-                _ => String::from("message"),
-            };
-            events.push(ServerSentEvent {
-                id: self.id.clone(),
+            let event = if self.event.is_empty() { "message" } else { self.event.as_str() };
+            on_event(EventRef {
+                id: self.id.as_deref(),
                 event,
-                data: std::mem::take(&mut self.data),
+                data: self.data.as_str(),
                 retry: self.retry,
             });
+            self.data.clear();
             self.has_data = false;
         }
-        self.event = None;
+        self.event.clear();
     }
 }

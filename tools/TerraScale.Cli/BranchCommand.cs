@@ -53,7 +53,7 @@ internal static class BranchCommand
         var action = args[1];
         if (action is not ("create" or "diff"))
         {
-            return Program.Error("Unknown branch command. Run ts branch help.");
+            return Program.Error("Unknown branch command. Run ts branch help.", args.Skip(2).Any(static arg => arg == "--json"), "unknown_command");
         }
 
         string? target = null;
@@ -61,49 +61,76 @@ internal static class BranchCommand
         var json = false;
         for (var i = 2; i < args.Length; i++)
         {
-            var flag = args[i];
-            if (!flag.StartsWith('-') && target is null)
+            var arg = args[i];
+            if (arg is "--help" or "-h")
             {
-                target = flag;
+                Console.WriteLine(Help);
+                return 0;
             }
-            else if (flag == "--json" && !json)
+
+            if (!arg.StartsWith('-') && target is null)
+            {
+                target = arg;
+                continue;
+            }
+
+            Program.SplitOption(arg, out var flag, out var inlineValue);
+            if (flag == "--json" && inlineValue is null && !json)
             {
                 json = true;
             }
-            else if (flag == "--from" && source is null && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+            else if (flag == "--from" && source is null)
             {
-                source = args[++i];
+                if (inlineValue is { Length: > 0 })
+                {
+                    source = inlineValue;
+                }
+                else if (inlineValue is null && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                {
+                    source = args[++i];
+                }
+                else
+                {
+                    return Program.Error($"Check argument '{arg}'. Run ts branch help.", args.Contains("--json", StringComparer.Ordinal));
+                }
             }
             else
             {
-                return Program.Error($"Check argument '{flag}'. Run ts branch help.");
+                return Program.Error($"Check argument '{arg}'. Run ts branch help.", args.Contains("--json", StringComparer.Ordinal));
             }
         }
 
         if (target is null || source is null)
         {
-            return Program.Error($"Run ts branch {action} TARGET --from SOURCE.");
+            return Program.Error($"Run ts branch {action} TARGET --from SOURCE.", json);
         }
 
         if (!Engine.Identifiers.IsValidName(target) || !Engine.Identifiers.IsValidName(source))
         {
-            return Program.Error("Use database names of lowercase letters, digits and underscores that start with a letter.");
+            return Program.Error("Use database names of lowercase letters, digits and underscores that start with a letter.", json);
         }
 
         if (string.Equals(target, source, StringComparison.Ordinal))
         {
-            return Program.Error("Choose a TARGET that differs from SOURCE.");
+            return Program.Error("Choose a TARGET that differs from SOURCE.", json);
         }
 
         if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.");
+            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.", json, "configuration");
         }
 
         using var client = new TerraScaleClient(endpoint, token);
-        return action == "create"
-            ? await CreateAsync(client, projectId, source, target, json, ct)
-            : await DiffAsync(client, projectId, source, target, json, ct);
+        try
+        {
+            return action == "create"
+                ? await CreateAsync(client, projectId, source, target, json, ct)
+                : await DiffAsync(client, projectId, source, target, json, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return Program.Error("Canceled.", json, "canceled", exitCode: 130);
+        }
     }
 
     private static async Task<int> DiffAsync(TerraScaleClient client, string projectId, string source, string target, bool json, CancellationToken ct) =>
@@ -146,9 +173,12 @@ internal static class BranchCommand
         {
             DatabaseDetails details => await client.Projects.GetDatabaseAsync(projectId, target, ct) switch
             {
-                DatabaseDetails => Program.Error(json
-                    ? Serialize($"Database '{target}' already exists. ts branch create only creates new databases and never changes an existing one.", "target_exists")
-                    : $"Database '{target}' already exists. ts branch create only creates new databases and never changes an existing one. Choose another name, or run ts branch diff {target} --from {source}."),
+                DatabaseDetails => Program.Error(
+                    json
+                        ? $"Database '{target}' already exists. ts branch create only creates new databases and never changes an existing one."
+                        : $"Database '{target}' already exists. ts branch create only creates new databases and never changes an existing one. Choose another name, or run ts branch diff {target} --from {source}.",
+                    json,
+                    "target_exists"),
                 ApiFailure failure when failure.Code == DatabaseNotFound => await CaptureAndCreateAsync(client, projectId, source, target, details.Regions, json, ct),
                 ApiFailure failure => Failure(failure, $"Could not check whether '{target}' exists", json),
             },
@@ -177,7 +207,7 @@ internal static class BranchCommand
                         ct),
                     ApiFailure failure => Failure(failure, CreateFailureContext(failure, source, target), json),
                 },
-                string cycle => Program.Error(json ? Serialize($"{cycle} Nothing was created.", "schema_cycle") : $"{cycle} Nothing was created."),
+                string cycle => Program.Error($"{cycle} Nothing was created.", json, "schema_cycle"),
             },
             ApiFailure failure => Failure(failure, $"Could not read the schema of '{source}'", json),
         };
@@ -233,7 +263,7 @@ internal static class BranchCommand
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return Partial(report with { Steps = [.. steps], Error = "Canceled.", Code = "canceled" }, json);
+            return Partial(report with { Steps = [.. steps], Error = "Canceled.", Code = "canceled" }, json, exitCode: 130);
         }
     }
 
@@ -262,12 +292,12 @@ internal static class BranchCommand
         return 0;
     }
 
-    private static int Partial(CreateReport report, bool json)
+    private static int Partial(CreateReport report, bool json, int exitCode = 1)
     {
         if (json)
         {
-            Console.WriteLine(JsonSerializer.Serialize(report, SchemaCommand.FileJson));
-            return 1;
+            Console.Error.WriteLine(JsonSerializer.Serialize(report, Program.CompactJson));
+            return exitCode;
         }
 
         Console.Error.WriteLine($"Branch '{report.Target}' is incomplete: {report.Error}");
@@ -289,7 +319,7 @@ internal static class BranchCommand
 
         Console.Error.WriteLine($"Database '{report.Target}' was created and kept for review; '{report.Source}' was not changed.");
         Console.Error.WriteLine($"Run ts branch diff {report.Target} --from {report.Source}, then delete '{report.Target}' in the console before retrying.");
-        return 1;
+        return exitCode;
     }
 
     private static string Describe(Step step) =>
@@ -298,12 +328,9 @@ internal static class BranchCommand
     private static string Regions(IReadOnlyList<string> regions) =>
         regions.Count == 0 ? "the default region" : string.Join(", ", regions);
 
-    private static string Serialize(string message, string code) =>
-        JsonSerializer.Serialize(new { error = message, code }, SchemaCommand.FileJson);
-
     private static int Failure(ApiFailure failure, string context, bool json)
     {
         var message = failure.Code == DatabaseNotFound ? $"{context}: the database does not exist." : $"{context}: {failure.Message}";
-        return Program.Error(json ? Serialize(message, failure.Code) : message);
+        return Program.Error(message, json, failure.Code, failure.RequestId);
     }
 }

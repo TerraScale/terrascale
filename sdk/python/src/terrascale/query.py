@@ -166,8 +166,13 @@ class _BaseQueryBuilder:
         spec = to_include_spec(spec_input)
         return self._with(include=(*self._state.include, spec))
 
-    def sort(self, field: str, direction: str = "asc") -> Self:
-        spec = to_sort_spec({"field": field, "direction": direction})
+    def sort(self, field: str, direction: str | None = None) -> Self:
+        if direction is None:
+            spec = to_sort_spec(field)
+        else:
+            trimmed = field.strip()
+            normalized_field = trimmed[1:] if trimmed.startswith(("-", "+")) else trimmed
+            spec = to_sort_spec({"field": normalized_field, "direction": direction})
         return self._with(sort=(*self._state.sort, spec))
 
     def select(self, *fields: str) -> Self:

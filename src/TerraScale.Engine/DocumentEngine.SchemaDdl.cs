@@ -203,6 +203,34 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         IReadOnlyList<(string Name, object? Value)> pathParam = [("@path", $"$.{field.Name}")];
+        if (field.Type is FieldType.Text or FieldType.Ref)
+        {
+            var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
+            var nulCheck = await SqliteAdapter.ScalarAsync(
+                conn,
+                tx,
+                $"SELECT EXISTS (SELECT 1 FROM {table} WHERE json_type(_extra, @path) = 'text' AND instr(CAST(json_extract(_extra, @path) AS BLOB), X'00') > 0);",
+                pathParam,
+                cancellationToken).ConfigureAwait(false);
+            switch (nulCheck)
+            {
+                case SqliteScalarValue sv when ToInt64(sv.Value) > 0:
+                    return new SchemaValidationError($"Existing document(s) store '{field.Name}' with a NUL character (U+0000); typed text fields cannot store it.");
+                case SqliteScalarValue:
+                    break;
+                case SqliteUniqueViolation u:
+                    return u;
+                case SqliteForeignKeyViolation fk:
+                    return fk;
+                case SqliteConstraintViolation c:
+                    return c;
+                case SqliteBusy b:
+                    return b;
+                case SqliteStorageFailure f:
+                    return f;
+            }
+        }
+
         var typeCheck = await SqliteAdapter.ScalarAsync(
             conn,
             tx,

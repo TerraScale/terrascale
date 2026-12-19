@@ -39,6 +39,10 @@ internal static class RemoteApps
         else
         {
             output.Write(response.Body);
+            if (!Console.IsOutputRedirected && response.Body.Length > 0 && !response.Body.EndsWith('\n'))
+            {
+                output.WriteLine();
+            }
         }
 
         return failed ? 1 : 0;
@@ -161,7 +165,9 @@ internal static class RemoteApps
         Console.WriteLine($"{label} {app.Name}");
         Console.WriteLine($"URL  {app.Url}");
         Console.WriteLine($"Active version  {app.Version}");
-        if (app.Releases[0].Database is { } database)
+        var activeRelease = app.Releases.FirstOrDefault(r => r.Version == app.Version)
+            ?? (app.Releases.Count > 0 ? app.Releases[0] : null);
+        if (activeRelease?.Database is { } database)
         {
             Console.WriteLine($"Database  {database.Name} ({(database.ReadOnly ? "read-only" : "read/write")})");
         }
@@ -171,7 +177,8 @@ internal static class RemoteApps
             foreach (var release in app.Releases)
             {
                 var active = release.Version == app.Version ? " (active)" : "";
-                Console.WriteLine($"  {release.Version}  {release.CreatedAt:u}  {release.Bytes} bytes{active}");
+                var dbSuffix = release.Database is { } db ? $"  db:{db.Name}{(db.ReadOnly ? " (read-only)" : "")}" : "";
+                Console.WriteLine($"  {release.Version}  {release.CreatedAt:u}  {release.Bytes} bytes{dbSuffix}{active}");
             }
         }
 
@@ -188,27 +195,31 @@ internal static class RemoteApps
     {
         var message = failure switch
         {
-            ValidationFailed when command == "deploy" => "Deploy rejected. Check the component, app name and expected version.",
-            ValidationFailed when command == "rollback" => "Rollback rejected. Run ts status to check available versions.",
-            ValidationFailed when command == "invoke" => "Invocation rejected. Check the function path, body and expected version.",
-            ValidationFailed => "Invalid request. Check the project ID and app name.",
-            Unauthorized => "Authentication failed. Check your token.",
-            Forbidden => "Access denied. Check your project permissions and token scope.",
-            PlanLimitExceeded => "Plan limit reached. Check your project limits.",
-            NotFound when command == "rollback" => "App or release not found. Run ts status to check available versions.",
-            NotFound => "Project or app not found. Check the project ID and app name.",
+            ValidationFailed v when command == "deploy" => Detail("Deploy rejected. Check the component, app name and expected version.", v.Message),
+            ValidationFailed v when command == "rollback" => Detail("Rollback rejected. Run ts status to check available versions.", v.Message),
+            ValidationFailed v when command == "invoke" => Detail("Invocation rejected. Check the function path, body and expected version.", v.Message),
+            ValidationFailed v => Detail("Invalid request. Check the project ID and app name.", v.Message),
+            Unauthorized u => Detail("Authentication failed. Check your token.", u.Message),
+            Forbidden { Code: "feature_disabled" } f => Detail("App hosting is disabled for this account or project.", f.Message),
+            Forbidden f => Detail("Access denied. Check your project permissions and token scope.", f.Message),
+            PlanLimitExceeded p => Detail("Plan limit reached. Check your project limits.", p.Message),
+            NotFound n when command == "rollback" => Detail("App or release not found. Run ts status to check available versions.", n.Message),
+            NotFound n => Detail("Project or app not found. Check the project ID and app name.", n.Message),
+            Conflict { Code: "no_previous_release" } => "This app has no previous release to roll back to.",
             Conflict { Code: "app_already_exists" } => "That app already exists. Choose a new name or update its active release.",
             Conflict { Code: "app_limit" } => "This project has reached its app limit.",
             Conflict { Code: "database_binding_changed" } => "Restore the release’s original database permissions or build a new version.",
-            Conflict => "The app changed. Run ts status and check the active version before retrying.",
+            Conflict c => Detail("The app changed. Run ts status and check the active version before retrying.", c.Message),
             PayloadTooLarge when command == "invoke" => "The function request is too large.",
-            PayloadTooLarge => $"Reduce the component size to {HostingLimits.MaxComponentBytes} bytes or less.",
-            RateLimited => "Rate limit reached. Wait before retrying.",
+            PayloadTooLarge => $"Reduce the component size to 1 MiB compressed ({HostingLimits.MaxComponentBytes} bytes uncompressed) or less.",
+            RateLimited r => r.RetryAfterSeconds is { } seconds
+                ? $"Rate limit reached. Wait {seconds}s before retrying."
+                : "Rate limit reached. Wait before retrying.",
             ServiceUnavailable { Code: "hosting_disabled" } => "App hosting is disabled. Check the endpoint or contact the server admin.",
-            ServiceUnavailable => "App hosting is unavailable. Try again later.",
-            ServerFailure => "Server error. Try again later.",
+            ServiceUnavailable s => Detail("App hosting is unavailable. Try again later.", s.Message),
+            ServerFailure s => Detail("Server error. Try again later.", s.Message),
             UnexpectedResponse => "Unexpected response. Check the TerraScale API endpoint.",
-            TransportFailure => "Connection failed. Check the endpoint and network.",
+            TransportFailure t => Detail("Connection failed. Check the endpoint and network.", t.Message),
             RequestTimedOut => "Request timed out. Check the connection.",
         };
 
@@ -219,12 +230,12 @@ internal static class RemoteApps
                 : "The change may have succeeded. Run ts status before retrying.";
         }
 
-        return Error(message, json);
+        return Program.Error(message, json, failure.Code, failure.RequestId);
     }
 
-    private static int Error(string message, bool json, int exitCode = 1)
-    {
-        Console.Error.WriteLine(json ? JsonSerializer.Serialize(new { error = message }, HostingJson.Options) : message);
-        return exitCode;
-    }
+    private static string Detail(string fallback, string? serverMessage) =>
+        !string.IsNullOrWhiteSpace(serverMessage) ? serverMessage : fallback;
+
+    private static int Error(string message, bool json, int exitCode = 1) =>
+        Program.Error(message, json, exitCode == 130 ? "canceled" : "error", exitCode: exitCode);
 }

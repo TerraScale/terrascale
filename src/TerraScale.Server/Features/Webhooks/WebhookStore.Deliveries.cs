@@ -18,10 +18,147 @@ public sealed partial class WebhookStore
 
     private static readonly string[] IdOnlySelect = ["id"];
 
+    private readonly Dictionary<string, HashSet<string>> _projectWebhookIds = new(StringComparer.Ordinal);
     private readonly Lock _syncGate = new();
     private long _syncSequence;
     private long _syncedSequence;
     private WebhookStorageFailure? _lastSyncFailure;
+    private TaskCompletionSource<WebhookStorageFailure?>? _runningBatch;
+    private TaskCompletionSource<WebhookStorageFailure?>? _nextBatch;
+
+    public void Invalidate(string projectId)
+    {
+        lock (_cacheGate)
+        {
+            _cacheVersion++;
+            if (_cache.TryGet(projectId, out var cached))
+            {
+                for (var i = 0; i < cached.Length; i++)
+                {
+                    RemoveCachedWebhookLocked(cached[i]);
+                }
+            }
+
+            _cache.Remove(projectId);
+            if (_projectWebhookIds.Remove(projectId, out var ids))
+            {
+                foreach (var id in ids)
+                {
+                    if (_byIdCache.TryGet(id, out var record))
+                    {
+                        RemoveCachedWebhookLocked(record);
+                    }
+                    else
+                    {
+                        _byIdCache.Remove(id);
+                    }
+                }
+            }
+        }
+    }
+
+    public void InvalidateAll()
+    {
+        lock (_cacheGate)
+        {
+            _cacheVersion++;
+            _cache.Clear();
+            _byIdCache.Clear();
+            _projectWebhookIds.Clear();
+            _revealedSecrets.Clear();
+        }
+    }
+
+    private WebhookRecordsOutcome CacheProject(string projectId, long version, IReadOnlyList<WebhookRecord> records)
+    {
+        WebhookRecord[] snapshot = [.. records];
+        lock (_cacheGate)
+        {
+            if (version == _cacheVersion)
+            {
+                _cache.Set(projectId, snapshot);
+                for (var i = 0; i < snapshot.Length; i++)
+                {
+                    TrackByIdLocked(snapshot[i]);
+                }
+            }
+        }
+
+        return snapshot;
+    }
+
+    private void CacheById(long version, WebhookRecord record)
+    {
+        lock (_cacheGate)
+        {
+            if (version == _cacheVersion)
+            {
+                TrackByIdLocked(record);
+            }
+        }
+    }
+
+    private void CacheAll(long version, IReadOnlyList<WebhookRecord> records)
+    {
+        var grouped = new Dictionary<string, List<WebhookRecord>>(StringComparer.Ordinal);
+        for (var i = 0; i < records.Count; i++)
+        {
+            var record = records[i];
+            if (!grouped.TryGetValue(record.ProjectId, out var list))
+            {
+                list = [];
+                grouped[record.ProjectId] = list;
+            }
+
+            list.Add(record);
+        }
+
+        lock (_cacheGate)
+        {
+            if (version != _cacheVersion)
+            {
+                return;
+            }
+
+            foreach (var (projectId, list) in grouped)
+            {
+                _cache.Set(projectId, [.. list]);
+            }
+
+            for (var i = 0; i < records.Count; i++)
+            {
+                TrackByIdLocked(records[i]);
+            }
+        }
+    }
+
+    private void TrackByIdLocked(WebhookRecord record)
+    {
+        if (_projectWebhookIds.Count > CacheCapacity && !_projectWebhookIds.ContainsKey(record.ProjectId))
+        {
+            _byIdCache.Clear();
+            _projectWebhookIds.Clear();
+        }
+
+        _byIdCache.Set(record.Id, record);
+        if (!_projectWebhookIds.TryGetValue(record.ProjectId, out var ids))
+        {
+            ids = new HashSet<string>(StringComparer.Ordinal);
+            _projectWebhookIds[record.ProjectId] = ids;
+        }
+
+        ids.Add(record.Id);
+    }
+
+    private void RemoveCachedWebhookLocked(WebhookRecord record)
+    {
+        _byIdCache.Remove(record.Id);
+        _revealedSecrets.TryRemove(record.SecretEnc, out _);
+        if (record.PreviousSecretEnc is { Length: > 0 } previous)
+        {
+            _revealedSecrets.TryRemove(previous, out _);
+        }
+    }
 
     public async ValueTask<WebhookDeliveryOutcome> InsertDeliveryAsync(NewWebhookDelivery delivery, CancellationToken cancellationToken)
     {
@@ -191,38 +328,106 @@ public sealed partial class WebhookStore
         return deleted;
     }
 
-    public WebhookStorageFailure? SyncDeliveriesToDisk()
+    public WebhookStorageFailure? SyncDeliveriesToDisk() =>
+        SyncDeliveriesToDiskAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    public Task<WebhookStorageFailure?> SyncDeliveriesToDiskAsync(CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WebhookStorageFailure?>(cancellationToken);
+        }
+
         var target = Interlocked.Increment(ref _syncSequence);
+        Task<WebhookStorageFailure?> pending;
         lock (_syncGate)
         {
             if (_syncedSequence >= target && _lastSyncFailure is null)
             {
-                return null;
+                return Task.FromResult<WebhookStorageFailure?>(null);
             }
 
-            var currentTarget = Volatile.Read(ref _syncSequence);
-            var failure = FlushWalToDisk();
-            _lastSyncFailure = failure;
-            if (failure is null)
+            if (_runningBatch is null)
             {
-                _syncedSequence = currentTarget;
+                _runningBatch = new TaskCompletionSource<WebhookStorageFailure?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                pending = _runningBatch.Task;
+                _ = Task.Run(DrainWalSyncLoop, CancellationToken.None);
             }
-
-            return failure;
+            else
+            {
+                _nextBatch ??= new TaskCompletionSource<WebhookStorageFailure?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                pending = _nextBatch.Task;
+            }
         }
+
+        return cancellationToken.CanBeCanceled ? pending.WaitAsync(cancellationToken) : pending;
     }
 
-    public Task<WebhookStorageFailure?> SyncDeliveriesToDiskAsync(CancellationToken cancellationToken) =>
-        Task.Run(SyncDeliveriesToDisk, cancellationToken);
+    private void DrainWalSyncLoop()
+    {
+        while (true)
+        {
+            TaskCompletionSource<WebhookStorageFailure?> current;
+            long target;
+            lock (_syncGate)
+            {
+                if (_runningBatch is null)
+                {
+                    return;
+                }
+
+                current = _runningBatch;
+                target = Volatile.Read(ref _syncSequence);
+            }
+
+            WebhookStorageFailure? failure = null;
+            Exception? unexpected = null;
+            try
+            {
+                failure = FlushWalToDisk();
+            }
+            catch (Exception ex)
+            {
+                unexpected = ex;
+            }
+
+            bool hasMore;
+            lock (_syncGate)
+            {
+                _lastSyncFailure = failure;
+                if (unexpected is null && failure is null)
+                {
+                    _syncedSequence = target;
+                }
+
+                _runningBatch = _nextBatch;
+                _nextBatch = null;
+                hasMore = _runningBatch is not null;
+            }
+
+            if (unexpected is not null)
+            {
+                current.TrySetException(unexpected);
+            }
+            else
+            {
+                current.TrySetResult(failure);
+            }
+
+            if (!hasMore)
+            {
+                return;
+            }
+        }
+    }
 
     private WebhookStorageFailure? FlushWalToDisk()
     {
         var wal = $"{engine.ResolveDatabasePath(SystemStore.SystemDb)}-wal";
         try
         {
-            using var stream = new FileStream(wal, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-            stream.Flush(flushToDisk: true);
+            using var handle = File.OpenHandle(wal, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            RandomAccess.FlushToDisk(handle);
             return null;
         }
         catch (FileNotFoundException)

@@ -1,6 +1,7 @@
+import { invalidHeadersError, invalidTokenError, isHeaderValue } from './http-errors.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
 import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
-import type { SdkResult } from './result.js';
+import { fail, type SdkResult } from './result.js';
 import type { CreatedOAuthClientResponse, CreateOAuthClientRequest, DeletedResponse, OAuthClientInfo } from './types.js';
 import type {
   ExchangeCodeRequest,
@@ -86,6 +87,7 @@ export class OAuthClientsClient {
   delete(projectId: string, clientId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
     return this.#transport.json<DeletedResponse>({
       method: 'DELETE',
+      idempotent: true,
       path: pathOf('projects', projectId, 'oauth', 'clients', clientId),
       options,
     });
@@ -140,9 +142,21 @@ export class OAuthClientsClient {
   }
 
   getUserInfo(accessToken?: string, options?: RequestOptions): Promise<SdkResult<OidcUserInfo>> {
-    const headers = new Headers(options?.headers);
+    let headers: Headers;
+    try {
+      headers = new Headers(options?.headers);
+    } catch {
+      return Promise.resolve(fail(invalidHeadersError(options?.headers)));
+    }
     if (accessToken !== undefined && accessToken !== '') {
-      headers.set('authorization', `Bearer ${accessToken}`);
+      if (!isHeaderValue(accessToken)) {
+        return Promise.resolve(fail(invalidTokenError(false)));
+      }
+      try {
+        headers.set('authorization', `Bearer ${accessToken}`);
+      } catch {
+        return Promise.resolve(fail(invalidTokenError(false)));
+      }
     }
     return this.#transport.json<OidcUserInfo>({ method: 'GET', path: '/oauth/userinfo', options: { ...options, headers } });
   }

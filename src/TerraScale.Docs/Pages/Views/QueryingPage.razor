@@ -226,7 +226,7 @@
 <p>For a plain count, <code>GET .../count</code> is shorter. To keep an aggregate up to date, run it as a <DocsLink Href="/docs/realtime#query-kinds">Live aggregate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="full-text-search" Text="Full-text search" />
-<p>Every collection has an FTS5 index. In <code>Schema</code> and <code>Hybrid</code> collections, set <code>searchable: true</code> on each declared field you want to search, including <code>Text</code> fields. TerraScale automatically indexes string values in undeclared <code>Hybrid</code> fields and in <code>Schemaless</code> documents, including strings inside arrays and objects. Results are ranked by BM25.</p>
+<p>Every collection has a full-text search index. In <code>Schema</code> and <code>Hybrid</code> collections, set <code>searchable: true</code> on each declared field you want to search, including <code>Text</code> fields. TerraScale automatically indexes string values in undeclared <code>Hybrid</code> fields and in <code>Schemaless</code> documents, including strings inside arrays and objects. Results are ranked by BM25.</p>
 <DocsCodeGroup Id="querying-cg-search" AriaLabel="Full-text search POST vs GET" Tabs="@SearchTabs" />
 <ApiParameterTable Caption="Full-text search options" Headers="@OptionNotesHeaders">
     <tr><td><code>query</code> (body), <code>q</code> or <code>query</code> (GET)</td><td>Search terms, up to 512 characters and 32 tokens</td></tr>

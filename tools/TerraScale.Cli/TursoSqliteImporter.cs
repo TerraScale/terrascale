@@ -10,6 +10,8 @@ internal static class TursoSqliteImporter
 {
     private static ReadOnlySpan<byte> SqliteHeader => "SQLite format 3\0"u8;
 
+    private static readonly string[] RowIdAliases = ["_rowid_", "rowid", "oid"];
+
     internal static async Task<MigrationStepOutcome> ImportAsync(
         MigrationOptions options,
         MigrationSink sink,
@@ -17,15 +19,15 @@ internal static class TursoSqliteImporter
     {
         if (Directory.Exists(options.InputPath))
         {
-            return new MigrationError($"Expected a Turso SQLite/libSQL database file, but '{options.InputPath}' is a directory.");
+            return new MigrationError($"Expected a Turso database export file, but '{options.InputPath}' is a directory.");
         }
 
         if (!File.Exists(options.InputPath))
         {
-            return new MigrationError($"Turso SQLite/libSQL file not found: '{options.InputPath}'.");
+            return new MigrationError($"Turso database export file not found: '{options.InputPath}'.");
         }
 
-        if (await ValidateSqliteHeaderAsync(options.InputPath, ct) is MigrationError headerErr)
+        if (await ValidateDatabaseHeaderAsync(options.InputPath, ct) is MigrationError headerErr)
         {
             return headerErr;
         }
@@ -49,7 +51,7 @@ internal static class TursoSqliteImporter
             var discovered = await ListTablesAsync(connection, ct);
             if (discovered.Count == 0)
             {
-                return new MigrationError($"SQLite/libSQL database '{options.InputPath}' contains no user tables to migrate.");
+                return new MigrationError($"Turso database export '{options.InputPath}' contains no user tables to migrate.");
             }
 
             return SelectTables(discovered, options) switch
@@ -60,7 +62,7 @@ internal static class TursoSqliteImporter
         }
         catch (SqliteException error)
         {
-            return new MigrationError($"SQLite/libSQL error reading '{options.InputPath}': {error.Message}");
+            return new MigrationError($"Error reading Turso database export '{options.InputPath}': {error.Message}");
         }
     }
 
@@ -72,9 +74,10 @@ internal static class TursoSqliteImporter
         CancellationToken ct)
     {
         var recordBuffer = new ArrayBufferWriter<byte>(4096);
+        using var writer = new Utf8JsonWriter(recordBuffer, new JsonWriterOptions { SkipValidation = false });
         foreach (var (tableName, collection) in selected)
         {
-            if (await ImportTableAsync(connection, tableName, collection, options, sink, recordBuffer, ct) is MigrationError tableErr)
+            if (await ImportTableAsync(connection, tableName, collection, options, sink, recordBuffer, writer, ct) is MigrationError tableErr)
             {
                 return tableErr;
             }
@@ -83,24 +86,24 @@ internal static class TursoSqliteImporter
         return await sink.FlushAsync(ct);
     }
 
-    private static async Task<MigrationStepOutcome> ValidateSqliteHeaderAsync(string path, CancellationToken ct)
+    private static async Task<MigrationStepOutcome> ValidateDatabaseHeaderAsync(string path, CancellationToken ct)
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64, useAsync: true);
         if (stream.Length == 0)
         {
-            return new MigrationError($"SQLite/libSQL file '{path}' is empty.");
+            return new MigrationError($"Turso database export file '{path}' is empty.");
         }
 
         if (stream.Length < SqliteHeader.Length)
         {
-            return new MigrationError($"File '{path}' is not a valid SQLite/libSQL database file.");
+            return new MigrationError($"File '{path}' is not a valid Turso database export file.");
         }
 
         var header = new byte[SqliteHeader.Length];
         await stream.ReadExactlyAsync(header, ct);
         return header.AsSpan().SequenceEqual(SqliteHeader)
             ? new MigrationSuccess()
-            : new MigrationError($"File '{path}' does not have a valid SQLite 3 header. Export a local SQLite/libSQL .db file before migrating.");
+            : new MigrationError($"File '{path}' does not have a valid database file header. Export a local Turso database file before migrating.");
     }
 
     private static async Task ExecutePragmaAsync(SqliteConnection connection, string sql, CancellationToken ct)
@@ -151,7 +154,7 @@ internal static class TursoSqliteImporter
             return candidates;
         }
 
-        var shadowTables = new HashSet<string>(StringComparer.Ordinal);
+        var shadowTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var vtab in virtualTables)
         {
             foreach (var suffix in VirtualTableShadowSuffixes)
@@ -215,6 +218,7 @@ internal static class TursoSqliteImporter
         MigrationOptions options,
         MigrationSink sink,
         ArrayBufferWriter<byte> recordBuffer,
+        Utf8JsonWriter writer,
         CancellationToken ct)
     {
         if (await sink.RegisterCollectionAsync(collection, tableName, ct) is MigrationError regErr)
@@ -236,7 +240,7 @@ internal static class TursoSqliteImporter
                 $"Column '{options.IdField}' requested by --id-field was not found in table '{tableName}'. Available columns: {available}.");
         }
 
-        var useRowId = idColumns.Count == 0 && await HasRowIdAsync(connection, tableName, ct);
+        var rowIdAlias = idColumns.Count == 0 ? await FindRowIdAliasAsync(connection, tableName, columns, ct) : null;
         var quotedTable = QuoteSqlIdentifier(tableName);
         var selectColumns = new StringBuilder();
         for (var i = 0; i < columns.Count; i++)
@@ -247,9 +251,9 @@ internal static class TursoSqliteImporter
             }
             selectColumns.Append(QuoteSqlIdentifier(columns[i].Name));
         }
-        if (useRowId)
+        if (rowIdAlias is not null)
         {
-            selectColumns.Append(", _rowid_ AS \"__ts_mig_rowid\"");
+            selectColumns.Append(", ").Append(rowIdAlias).Append(" AS \"__ts_mig_rowid\"");
         }
 
         await using var command = connection.CreateCommand();
@@ -293,7 +297,7 @@ internal static class TursoSqliteImporter
             {
                 return new MigrationError($"Null or empty value for --id-field '{options.IdField}' at {location}.");
             }
-            else if (useRowId && !reader.IsDBNull(columns.Count))
+            else if (rowIdAlias is not null && !reader.IsDBNull(columns.Count))
             {
                 docId = MigrationIdentity.RowIdFallbackId(reader.GetInt64(columns.Count));
                 normalized = false;
@@ -306,31 +310,33 @@ internal static class TursoSqliteImporter
 
             var blobCount = 0;
             recordBuffer.ResetWrittenCount();
-            await using (var writer = new Utf8JsonWriter(recordBuffer))
+            writer.Reset(recordBuffer);
+            writer.WriteStartObject();
+            for (var i = 0; i < columns.Count; i++)
             {
-                writer.WriteStartObject();
-                for (var i = 0; i < columns.Count; i++)
+                var colName = columns[i].Name;
+                if (string.Equals(colName, "id", StringComparison.Ordinal))
                 {
-                    var colName = columns[i].Name;
-                    if (string.Equals(colName, "id", StringComparison.Ordinal))
+                    if (!(idColumns.Count == 1 && idColumns[0] == i))
                     {
-                        continue;
+                        sink.RecordDroppedIdField(collection);
                     }
-
-                    writer.WritePropertyName(colName);
-                    if (WriteSqliteCell(reader, i, colName, location, writer, ref blobCount) is MigrationError cellErr)
-                    {
-                        return cellErr;
-                    }
-
-                    if (recordBuffer.WrittenCount + writer.BytesPending > MigrationLimits.MaxDocumentBytes)
-                    {
-                        return new MigrationError($"Row at {location} exceeds the {MigrationLimits.MaxDocumentBytes}-byte document limit.");
-                    }
+                    continue;
                 }
-                writer.WriteEndObject();
-                await writer.FlushAsync(ct);
+
+                writer.WritePropertyName(colName);
+                if (WriteSqliteCell(reader, i, colName, location, writer, ref blobCount) is MigrationError cellErr)
+                {
+                    return cellErr;
+                }
+
+                if (recordBuffer.WrittenCount + writer.BytesPending > MigrationLimits.MaxDocumentBytes)
+                {
+                    return new MigrationError($"Row at {location} exceeds the {MigrationLimits.MaxDocumentBytes}-byte document limit.");
+                }
             }
+            writer.WriteEndObject();
+            writer.Flush();
 
             sink.RecordEncodedBlobs(collection, blobCount);
             if (await sink.AddDocumentAsync(collection, docId, normalized, recordBuffer.WrittenMemory, location, ct) is MigrationError addErr)
@@ -404,19 +410,33 @@ internal static class TursoSqliteImporter
         return -1;
     }
 
-    private static async Task<bool> HasRowIdAsync(SqliteConnection connection, string tableName, CancellationToken ct)
+    private static async Task<string?> FindRowIdAliasAsync(
+        SqliteConnection connection,
+        string tableName,
+        List<SqliteColumn> columns,
+        CancellationToken ct)
     {
-        try
+        foreach (var alias in RowIdAliases)
         {
-            await using var command = connection.CreateCommand();
-            command.CommandText = $"SELECT _rowid_ FROM {QuoteSqlIdentifier(tableName)} LIMIT 0;";
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            return true;
+            if (columns.Any(c => string.Equals(c.Name, alias, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            try
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = $"SELECT {alias} FROM {QuoteSqlIdentifier(tableName)} LIMIT 0;";
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                return alias;
+            }
+            catch (SqliteException)
+            {
+                return null;
+            }
         }
-        catch (SqliteException)
-        {
-            return false;
-        }
+
+        return null;
     }
 
     private static KeyPartOutcome ReadKeyPart(SqliteDataReader reader, int ordinal, string columnName, string location)
@@ -525,7 +545,7 @@ internal static class TursoSqliteImporter
         {
             return new MigrationError($"Column '{columnName}' at {location} contains an unpaired UTF-16 surrogate.");
         }
-        if (Encoding.UTF8.GetByteCount(text) > MigrationLimits.MaxDocumentBytes)
+        if (text.Length > MigrationLimits.MaxDocumentBytes / 3 && Encoding.UTF8.GetByteCount(text) > MigrationLimits.MaxDocumentBytes)
         {
             return new MigrationError($"Column '{columnName}' at {location} exceeds the {MigrationLimits.MaxDocumentBytes}-byte document limit.");
         }

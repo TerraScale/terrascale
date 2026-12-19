@@ -8,7 +8,8 @@ public sealed class DeleteDatabaseEndpoint(
     DatabaseAccess dbAccess,
     SystemStore systemStore,
     AuditStore audit,
-    TenantDatabaseActivation activation) : EndpointWithoutRequest<IResult>
+    TenantDatabaseActivation activation,
+    CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -47,6 +48,7 @@ public sealed class DeleteDatabaseEndpoint(
 
     private async ValueTask<IResult> CompleteDeleteAsync(DatabaseInfo database)
     {
+        purgeQueue.EnqueueDatabase(database.ProjectId, database.Name);
         await activation.ForgetAsync(database, CancellationToken.None);
         await audit.RecordAsync(HttpContext, database.ProjectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database.Name);
         return Results.Json(new DeletedResponse(database.Name), ServerJson.Options);

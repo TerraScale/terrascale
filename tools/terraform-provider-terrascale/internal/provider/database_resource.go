@@ -74,6 +74,9 @@ func (r *databaseResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Optional:    true,
 				Computed:    true,
 				Description: "Owning TerraScale project ID. Defaults to provider project_id or TERRASCALE_PROJECT_ID. Immutable after creation.",
+				Validators: []validator.String{
+					projectIDValidator(),
+				},
 			},
 			"name": schema.StringAttribute{
 				Required:    true,
@@ -177,6 +180,13 @@ func (r *databaseResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 			return
 		}
 		plan.ProjectID = types.StringValue(r.data.defaultProjectID)
+	} else if !config.ProjectID.IsUnknown() && strings.TrimSpace(config.ProjectID.ValueString()) == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("project_id"),
+			"Invalid project_id",
+			"project_id must not be empty or whitespace when set. Omit project_id to inherit the provider default.",
+		)
+		return
 	}
 
 	if req.State.Raw.IsNull() {
@@ -235,6 +245,9 @@ func (r *databaseResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 		plan.Tier = types.StringUnknown()
 		plan.Hot = types.BoolUnknown()
 		plan.CollectionCount = types.Int64Unknown()
+		if config.Regions.IsNull() {
+			plan.Regions = types.SetUnknown(types.StringType)
+		}
 		resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 		return
 	}
@@ -289,17 +302,48 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	details, err := r.data.client.Projects().GetDatabase(ctx, created.ProjectID, created.Name)
-	if err != nil {
-		resp.Diagnostics.AddError("Created database but failed to read details", formatSDKError(err))
-		return
-	}
-
 	var state databaseResourceModel
 	state.DeletionProtection = plan.DeletionProtection
 	if state.DeletionProtection.IsNull() || state.DeletionProtection.IsUnknown() {
 		state.DeletionProtection = types.BoolValue(true)
 	}
+
+	createdProjectID := created.ProjectID
+	if createdProjectID == "" {
+		createdProjectID = projectID
+	}
+	createdName := created.Name
+	if createdName == "" {
+		createdName = name
+	}
+
+	details, err := r.data.client.Projects().GetDatabase(ctx, createdProjectID, createdName)
+	if err != nil {
+		state.ID = types.StringValue(databaseResourceID(createdProjectID, createdName))
+		state.DatabaseID = types.StringValue(created.ID)
+		state.ProjectID = types.StringValue(createdProjectID)
+		state.Name = types.StringValue(createdName)
+		state.CreatedAt = types.StringValue(created.CreatedAt)
+		state.Tier = types.StringNull()
+		state.Hot = types.BoolNull()
+		state.CollectionCount = types.Int64Null()
+		if len(created.Regions) > 0 {
+			regionsSet, regionDiags := regionsToSet(ctx, created.Regions)
+			if !regionDiags.HasError() {
+				state.Regions = regionsSet
+			} else {
+				state.Regions = types.SetNull(types.StringType)
+			}
+		} else if !plan.Regions.IsNull() && !plan.Regions.IsUnknown() {
+			state.Regions = plan.Regions
+		} else {
+			state.Regions = types.SetNull(types.StringType)
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+		resp.Diagnostics.AddError("Created database but failed to read details", formatSDKError(err))
+		return
+	}
+
 	resp.Diagnostics.Append(populateDatabaseState(ctx, &state, details)...)
 	if resp.Diagnostics.HasError() {
 		return

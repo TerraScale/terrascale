@@ -80,6 +80,8 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
             Store(item);
         }
 
+        PruneAliases();
+
         Scheduler.Batch(() =>
         {
             synced.Value = true;
@@ -103,7 +105,7 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
                     confirmedOrder.Remove(stable);
                 }
 
-                aliases.Remove(change.Key);
+                RemoveAliasesFor(stable);
             }
             else if (change.Value is { } value)
             {
@@ -179,11 +181,6 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
         {
             mutation.Settle(MutationState.Failed, error);
             lastError.Value = error;
-            if (mutation.Kind != MutationKind.Insert)
-            {
-                mutations.Remove(mutation);
-            }
-
             Rebuild();
         });
     }
@@ -208,11 +205,18 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
     public void Discard(Mutation<TKey, T> mutation)
     {
         ArgumentNullException.ThrowIfNull(mutation);
-        if (!mutations.Remove(mutation))
+        if (!mutations.Contains(mutation))
         {
             return;
         }
 
+        if (mutation.Kind == MutationKind.Insert && !confirmed.ContainsKey(mutation.Key))
+        {
+            DiscardForKey(mutation.Key);
+            return;
+        }
+
+        mutations.Remove(mutation);
         Scheduler.Batch(() =>
         {
             mutation.Settle(MutationState.Discarded, mutation.PeekError());
@@ -241,7 +245,7 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
         T? result;
         try
         {
-            result = await send(mutation, cancellationToken).ConfigureAwait(false);
+            result = await send(mutation, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -302,6 +306,7 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
             else if (mutation.Kind == MutationKind.Delete && confirmed.Remove(mutation.Key))
             {
                 confirmedOrder.Remove(mutation.Key);
+                RemoveAliasesFor(mutation.Key);
             }
 
             mutation.Settle(MutationState.Confirmed, null);
@@ -379,11 +384,40 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
                     values[mutation.Key] = new(mutation.Key, value, rowState, mutation.PeekError());
                     break;
                 case MutationKind.Update when values.TryGetValue(mutation.Key, out var current) && mutation.Change is { } change:
-                    values[mutation.Key] = current with { Value = change(current.Value), State = Max(current.State, rowState) };
+                    values[mutation.Key] = current with
+                    {
+                        Value = change(current.Value),
+                        State = Max(current.State, rowState),
+                        Error = mutation.PeekError() ?? current.Error,
+                    };
                     break;
                 case MutationKind.Delete:
-                    values.Remove(mutation.Key);
+                    if (state == MutationState.Failed)
+                    {
+                        if (values.TryGetValue(mutation.Key, out var existing))
+                        {
+                            values[mutation.Key] = existing with
+                            {
+                                State = Max(existing.State, RowState.Failed),
+                                Error = mutation.PeekError() ?? existing.Error,
+                            };
+                        }
+                    }
+                    else
+                    {
+                        values.Remove(mutation.Key);
+                    }
+
                     break;
+            }
+        }
+
+        var entries = new List<ReactiveList<TKey, T>.RowEntry>(values.Count);
+        for (var i = 0; i < order.Count; i++)
+        {
+            if (values.TryGetValue(order[i], out var entry))
+            {
+                entries.Add(entry);
             }
         }
 
@@ -391,8 +425,103 @@ public sealed class LiveCollection<TKey, T> : IReadOnlySignal<IReadOnlyList<Row<
         {
             pendingCount.Value = pending;
             failedCount.Value = failed;
-            Rows.Reconcile(order.Where(values.ContainsKey).Select(key => values[key]));
+            Rows.Reconcile(entries);
         });
+    }
+
+    private void DiscardForKey(TKey stable)
+    {
+        List<Mutation<TKey, T>>? removed = null;
+        for (var i = mutations.Count - 1; i >= 0; i--)
+        {
+            if (confirmed.Comparer.Equals(mutations[i].Key, stable))
+            {
+                (removed ??= []).Add(mutations[i]);
+                mutations.RemoveAt(i);
+            }
+        }
+
+        if (removed is null)
+        {
+            return;
+        }
+
+        Scheduler.Batch(() =>
+        {
+            foreach (var mutation in removed)
+            {
+                mutation.Settle(MutationState.Discarded, mutation.PeekError());
+            }
+
+            Rebuild();
+        });
+    }
+
+    private void PruneAliases()
+    {
+        if (aliases.Count == 0)
+        {
+            return;
+        }
+
+        List<TKey>? stale = null;
+        foreach (var pair in aliases)
+        {
+            if (!confirmed.ContainsKey(pair.Value) && !HasMutationFor(pair.Value))
+            {
+                (stale ??= []).Add(pair.Key);
+            }
+        }
+
+        if (stale is null)
+        {
+            return;
+        }
+
+        foreach (var key in stale)
+        {
+            aliases.Remove(key);
+        }
+    }
+
+    private void RemoveAliasesFor(TKey stableKey)
+    {
+        if (aliases.Count == 0)
+        {
+            return;
+        }
+
+        List<TKey>? stale = null;
+        foreach (var pair in aliases)
+        {
+            if (confirmed.Comparer.Equals(pair.Value, stableKey))
+            {
+                (stale ??= []).Add(pair.Key);
+            }
+        }
+
+        if (stale is null)
+        {
+            return;
+        }
+
+        foreach (var key in stale)
+        {
+            aliases.Remove(key);
+        }
+    }
+
+    private bool HasMutationFor(TKey stableKey)
+    {
+        for (var i = 0; i < mutations.Count; i++)
+        {
+            if (confirmed.Comparer.Equals(mutations[i].Key, stableKey))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static RowState Max(RowState a, RowState b) => (RowState)Math.Max((int)a, (int)b);

@@ -19,6 +19,7 @@ public sealed class MeEndpoint(RequestAuth auth, AuthStore authStore) : Endpoint
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
+        AuthHttp.NoStore(HttpContext);
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {

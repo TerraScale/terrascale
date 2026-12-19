@@ -39,13 +39,19 @@ public sealed class QueueClient
 
     public QueueClient ForTenant(string tenant) => new(Database, Options with { Tenant = tenant });
 
-    public QueueHandle<T> Queue<T>(string name) =>
-        new(this, name, TerraScaleCodecRegistry.Resolve<T>(Database.Transport.UserJsonOptions));
+    public QueueHandle<T> Queue<T>(string name)
+    {
+        var (typeInfo, codec) = TerraScaleCodecRegistry.ResolveWithCodec<T>(Database.Transport.UserJsonOptions);
+        return new(this, name, typeInfo, codec);
+    }
 
     public QueueHandle<T> Queue<T>(string name, JsonTypeInfo<T> payloadTypeInfo)
     {
         ArgumentNullException.ThrowIfNull(payloadTypeInfo);
-        return new(this, name, payloadTypeInfo);
+        var codec = TerraScaleCodecRegistry.TryGetCodec<T>(out var registered) && ReferenceEquals(registered.TypeInfo, payloadTypeInfo)
+            ? registered
+            : null;
+        return new(this, name, payloadTypeInfo, codec);
     }
 
     public async Task<EnsureQueueStoreOutcome> EnsureAsync(CancellationToken cancellationToken = default)

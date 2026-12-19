@@ -132,6 +132,20 @@ fn content_header(content_type: &str) -> SdkResult<HeaderValue> {
         .map_err(|e| SdkError::invalid_request(format!("Failed to prepare request: invalid content type: {e}")))
 }
 
+async fn with_deadline<T>(
+    deadline: Option<Instant>,
+    limit: Option<Duration>,
+    work: impl std::future::Future<Output = T>,
+) -> SdkResult<T> {
+    match deadline {
+        None => Ok(work.await),
+        Some(deadline) => match tokio::time::timeout_at(deadline, work).await {
+            Ok(value) => Ok(value),
+            Err(_) => Err(SdkError::timeout(limit.map_or(0, millis))),
+        },
+    }
+}
+
 impl Transport {
     pub(crate) fn new(config: TransportConfig) -> SdkResult<Self> {
         let backend = match (config.handler, config.client) {
@@ -244,9 +258,13 @@ impl Transport {
         }
     }
 
-    fn headers_for(&self, call: &Call<'_>, accept: &'static str) -> (HeaderMap, Option<Arc<TokenSource>>, bool) {
+    fn headers_for(&self, call: &Call<'_>, accept: &'static str, db_key: Option<&str>) -> (HeaderMap, Option<Arc<TokenSource>>, bool) {
         let shared = &*self.shared;
-        let mut headers = shared.default_headers.clone();
+        let mut headers = if shared.default_headers.is_empty() {
+            HeaderMap::with_capacity(4)
+        } else {
+            shared.default_headers.clone()
+        };
         if !shared.default_accept {
             headers.insert(ACCEPT, HeaderValue::from_static(accept));
         }
@@ -269,7 +287,7 @@ impl Transport {
             source = None;
         }
         if shared.forward_bookmarks && !shared.default_bookmark {
-            if let Some(raw) = self.bookmarks.get() {
+            if let Some(raw) = self.bookmarks.active_for(db_key) {
                 if let Ok(value) = HeaderValue::from_str(&raw) {
                     headers.insert(BOOKMARK_HEADER, value);
                 }
@@ -295,18 +313,13 @@ impl Transport {
     }
 
     fn prepare(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Prepared> {
-        let (mut headers, source, auth_overridden) = self.headers_for(&call, accept);
-        let default_base = if call.use_files_url { &self.shared.files_url } else { &self.shared.base_url };
         let db_key = if call.use_files_url { None } else { database_route_key(&call.path) };
-        let mut path_with_query = String::with_capacity(call.path.len() + 16);
-        path_with_query.push_str(&call.path);
-        append_query(&mut path_with_query, &call.query);
-        let mut url = String::with_capacity(default_base.len() + path_with_query.len());
-        url.push_str(default_base);
-        url.push_str(&path_with_query);
-        let primary_auth = headers.get(AUTHORIZATION).cloned();
-        let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
+        let (mut headers, source, auth_overridden) = self.headers_for(&call, accept, db_key.as_deref());
         let inferred_project = is_inferred_project_path(&call.path);
+        let mut path_with_query = call.path;
+        append_query(&mut path_with_query, &call.query);
+        let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
+        let primary_auth = if use_read_token { headers.get(AUTHORIZATION).cloned() } else { None };
         let read_token_epoch = self.read_tokens.epoch();
         let payload = match call.body {
             Body::None => Payload::Empty,
@@ -324,8 +337,8 @@ impl Transport {
         };
         Ok(Prepared {
             method: call.method,
-            url,
-            default_base: default_base.to_owned(),
+            url: String::new(),
+            use_files_url: call.use_files_url,
             path_with_query,
             db_key,
             headers,
@@ -341,8 +354,12 @@ impl Transport {
         })
     }
 
-    async fn dispatch(&self, prepared: &mut Prepared, progress: Option<&Arc<Progress>>) -> SdkResult<Reply> {
-        let headers = prepared.headers.clone();
+    async fn dispatch(&self, prepared: &mut Prepared, progress: Option<&Arc<Progress>>, take_headers: bool) -> SdkResult<Reply> {
+        let headers = if take_headers {
+            std::mem::take(&mut prepared.headers)
+        } else {
+            prepared.headers.clone()
+        };
         let response = match &self.shared.backend {
             Backend::Reqwest(client) => {
                 let mut builder = client.request(prepared.method.clone(), prepared.url.as_str()).headers(headers);
@@ -366,7 +383,8 @@ impl Transport {
                     Payload::Bytes(bytes) => bytes.clone(),
                     Payload::Stream(_) => return Err(SdkError::invalid_request("Custom HTTP handlers require buffered request bodies.")),
                 };
-                let request = HttpRequest { method: prepared.method.clone(), url: prepared.url.clone(), headers, body };
+                let url = if take_headers { std::mem::take(&mut prepared.url) } else { prepared.url.clone() };
+                let request = HttpRequest { method: prepared.method.clone(), url, headers, body };
                 Reply::Custom(contained(handler, request).await?)
             }
         };
@@ -374,7 +392,7 @@ impl Transport {
             progress.touch();
         }
         if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
-            self.bookmarks.observe(raw);
+            self.bookmarks.observe_for(prepared.db_key.as_deref(), raw);
         }
         if unsafe_method(&prepared.method) {
             if let Some(raw) = response.headers().get(AFFINITY_HEADER).and_then(|v| v.to_str().ok()) {
@@ -395,14 +413,24 @@ impl Transport {
         Ok(response)
     }
 
-    async fn attempt(&self, prepared: &mut Prepared, mode: Mode, progress: Option<&Arc<Progress>>) -> SdkResult<Finished> {
-        let reply = self.dispatch(prepared, progress).await?;
+    async fn attempt(
+        &self,
+        prepared: &mut Prepared,
+        mode: Mode,
+        progress: Option<&Arc<Progress>>,
+        take_headers: bool,
+    ) -> SdkResult<Finished> {
+        let reply = self.dispatch(prepared, progress, take_headers).await?;
         let status = reply.status();
         let accepted = status.is_success() || (mode == Mode::Stream && prepared.allow.contains(&status.as_u16()));
         if accepted && mode == Mode::Stream {
             return Ok(Finished::Reply(reply));
         }
-        let headers = reply.headers().clone();
+        let headers = if !accepted || mode == Mode::JsonWithHeaders {
+            reply.headers().clone()
+        } else {
+            HeaderMap::new()
+        };
         let bytes = match progress {
             Some(progress) => read_tracked(reply, progress).await?,
             None => reply.bytes().await?,
@@ -413,10 +441,10 @@ impl Transport {
         Ok(Finished::Body { status: status.as_u16(), headers, bytes })
     }
 
-    async fn bounded(&self, prepared: &mut Prepared, mode: Mode, plan: &Plan) -> SdkResult<Finished> {
+    async fn bounded(&self, prepared: &mut Prepared, mode: Mode, plan: &Plan, take_headers: bool) -> SdkResult<Finished> {
         let progress = plan.idle.map(|_| Progress::new());
         let work = async {
-            let attempt = self.attempt(prepared, mode, progress.as_ref());
+            let attempt = self.attempt(prepared, mode, progress.as_ref(), take_headers);
             match (progress.as_deref(), plan.idle) {
                 (Some(progress), Some(idle)) => {
                     match select(pin!(attempt), pin!(stalled(progress, idle))).await {
@@ -445,6 +473,7 @@ impl Transport {
         let mut refreshed = false;
         let mut read_token_exhausted = false;
         let mut pin_fallback = false;
+        let mut auth_replaced_by_read_token = false;
         loop {
             let pinned_origin = if !pin_fallback {
                 prepared.db_key.as_deref().and_then(|key| self.shared.region_hints.get(key))
@@ -456,71 +485,95 @@ impl Transport {
             } else {
                 None
             };
-            prepared.set_origin(pinned_origin.as_deref(), used_read_token.as_ref());
+            let default_base = if prepared.use_files_url { &self.shared.files_url } else { &self.shared.base_url };
+            prepared.set_origin(default_base, pinned_origin.as_deref(), used_read_token.as_ref());
+            let mut token_error: Option<SdkError> = None;
             let used = if let Some(ref entry) = used_read_token {
                 prepared.headers.insert(AUTHORIZATION, entry.header.clone());
+                auth_replaced_by_read_token = true;
                 None
             } else {
                 match prepared.source.clone() {
                     None => {
-                        if !prepared.auth_overridden {
+                        if auth_replaced_by_read_token && !prepared.auth_overridden {
                             prepared.restore_primary_auth();
+                            auth_replaced_by_read_token = false;
                         }
                         None
                     }
-                    Some(source) => {
-                        let token = match renewed.take() {
-                            Some(token) => Some(token),
-                            None => source.get().await?,
-                        };
-                        prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
-                        Some(token)
+                    Some(source) => match renewed.take() {
+                        Some(token) => {
+                            prepared.authorize(Some(token.as_ref()), self.shared.default_auth.as_ref())?;
+                            Some(Some(token))
+                        }
+                        None => match with_deadline(plan.deadline, plan.limit, source.get()).await {
+                            Ok(Ok(token)) => {
+                                prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
+                                Some(token)
+                            }
+                            Ok(Err(error)) => {
+                                token_error = Some(error.classify(plan.idempotent));
+                                None
+                            }
+                            Err(timeout) => return Err(timeout.classify(true)),
+                        },
+                    },
+                }
+            };
+            let (error, dispatched) = match token_error {
+                Some(error) => (error, false),
+                None => {
+                    if plan.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Err(SdkError::timeout(plan.limit.map_or(0, millis)).classify(true));
+                    }
+                    let may_retry = prepared.replayable()
+                        && (attempt < attempts
+                            || (pinned_origin.is_some() && !pin_fallback)
+                            || used_read_token.is_some()
+                            || (used.is_some() && prepared.source.is_some() && !refreshed));
+                    match self.bounded(&mut prepared, mode, &plan, !may_retry).await {
+                        Ok(finished) => return Ok((finished, plan)),
+                        Err(error) => (error.classify(plan.idempotent), true),
                     }
                 }
             };
-            if plan.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Err(SdkError::timeout(plan.limit.map_or(0, millis)).classify(true));
-            }
-            let error = match self.bounded(&mut prepared, mode, &plan).await {
-                Ok(finished) => return Ok((finished, plan)),
-                Err(error) => error.classify(plan.idempotent),
-            };
-            if let (Some(origin), Some(db_key)) = (pinned_origin.as_deref(), prepared.db_key.as_deref()) {
-                if is_pin_fallback_error(&error) {
-                    self.shared.region_hints.evict(db_key, origin);
-                    let safe_fallback = plan.idempotent || error.code == CONNECTION_FAILED;
-                    let within_deadline = plan.deadline.is_none_or(|deadline| Instant::now() < deadline);
-                    if prepared.replayable() && !pin_fallback && safe_fallback && within_deadline {
-                        pin_fallback = true;
+            if dispatched {
+                if let (Some(origin), Some(db_key)) = (pinned_origin.as_deref(), prepared.db_key.as_deref()) {
+                    if is_pin_fallback_error(&error) {
+                        self.shared.region_hints.evict(db_key, origin);
+                        let safe_fallback = plan.idempotent || error.code == CONNECTION_FAILED;
+                        let within_deadline = plan.deadline.is_none_or(|deadline| Instant::now() < deadline);
+                        if prepared.replayable() && !pin_fallback && safe_fallback && within_deadline {
+                            pin_fallback = true;
+                            continue;
+                        }
+                    }
+                }
+                if let Some(entry) = used_read_token {
+                    if error.status == Some(401) && prepared.replayable() {
+                        self.read_tokens.evict(&entry.project_id, &entry.raw);
+                        read_token_exhausted = true;
                         continue;
                     }
                 }
-            }
-            if let Some(entry) = used_read_token {
-                if error.status == Some(401) && prepared.replayable() {
-                    self.read_tokens.evict(&entry.project_id, &entry.raw);
-                    read_token_exhausted = true;
-                    continue;
-                }
-            }
-            if let (Some(rejected), Some(source)) = (&used, &prepared.source) {
-                if error.status == Some(401) && !refreshed && prepared.replayable() {
-                    refreshed = true;
-                    if let Some(next) = source.renewal(rejected.as_deref()).await {
-                        renewed = Some(next);
-                        continue;
+                if let (Some(rejected), Some(source)) = (&used, &prepared.source) {
+                    if error.status == Some(401) && !refreshed && prepared.replayable() {
+                        refreshed = true;
+                        match with_deadline(plan.deadline, plan.limit, source.renewal(rejected.as_deref())).await {
+                            Ok(Some(next)) => {
+                                renewed = Some(next);
+                                continue;
+                            }
+                            Ok(None) => {}
+                            Err(timeout) => return Err(timeout.classify(true)),
+                        }
                     }
                 }
             }
-            let fallback = pin_fallback && pinned_origin.is_some() && plan.idempotent && !error.never_retryable();
-            if attempt >= attempts || !(error.is_retryable() || fallback) {
+            if attempt >= attempts || !error.is_retryable() {
                 return Err(error);
             }
-            let delay = if fallback && error.retry_after_seconds.is_none() {
-                Duration::ZERO
-            } else if let Some(delay) = retry_delay(attempt, &error) {
-                delay
-            } else {
+            let Some(delay) = retry_delay(attempt, &error) else {
                 return Err(error);
             };
             let past_deadline = plan.deadline.is_some_and(|deadline| Instant::now().checked_add(delay).is_none_or(|at| at >= deadline));
@@ -555,7 +608,7 @@ impl Transport {
     }
 
     pub(crate) async fn json_with_headers<T: DeserializeOwned>(&self, call: Call<'_>) -> SdkResult<JsonWithHeaders<T>> {
-        match self.execute(call, JSON_MEDIA_TYPE, Mode::Json).await? {
+        match self.execute(call, JSON_MEDIA_TYPE, Mode::JsonWithHeaders).await? {
             (Finished::Body { status, headers, bytes }, _) => {
                 let data = parse_json_body(&bytes, status)?;
                 Ok(JsonWithHeaders { data, headers })
@@ -584,6 +637,7 @@ impl Transport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Json,
+    JsonWithHeaders,
     Stream,
 }
 
@@ -596,7 +650,7 @@ enum Payload {
 struct Prepared {
     method: Method,
     url: String,
-    default_base: String,
+    use_files_url: bool,
     path_with_query: String,
     db_key: Option<String>,
     headers: HeaderMap,
@@ -612,8 +666,8 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn set_origin(&mut self, origin: Option<&str>, token: Option<&CachedReadToken>) {
-        let base = origin.unwrap_or(&self.default_base);
+    fn set_origin(&mut self, default_base: &str, origin: Option<&str>, token: Option<&CachedReadToken>) {
+        let base = origin.unwrap_or(default_base);
         self.url.clear();
         self.url.reserve(base.len() + self.path_with_query.len());
         self.url.push_str(base);

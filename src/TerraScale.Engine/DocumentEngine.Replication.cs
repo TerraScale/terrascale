@@ -549,7 +549,7 @@ public sealed partial class DocumentEngine
         SqliteConnection conn,
         SqliteTransaction tx,
         string databaseKey,
-        IReadOnlyList<PendingOp> ops,
+        List<PendingOp> ops,
         CancellationToken cancellationToken)
     {
         if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))

@@ -40,26 +40,39 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 
     public void SetUtcNow(DateTimeOffset value)
     {
+        if (TrySetUtcNowClockOnly(value))
+        {
+            FireDue();
+        }
+    }
+
+    public void Advance(TimeSpan delta)
+    {
+        AdvanceClockOnly(delta);
+        FireDue();
+    }
+
+    internal bool TrySetUtcNowClockOnly(DateTimeOffset value)
+    {
         lock (_gate)
         {
             if (value > _now)
             {
                 _now = value.ToUniversalTime();
+                return true;
             }
-        }
 
-        FireDue();
+            return false;
+        }
     }
 
-    public void Advance(TimeSpan delta)
+    internal void AdvanceClockOnly(TimeSpan delta)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
         lock (_gate)
         {
             _now += delta;
         }
-
-        FireDue();
     }
 
     internal bool TryReschedule(ManualTimer timer, TimeSpan dueTime, TimeSpan period, out bool fireNow)
@@ -97,7 +110,7 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
         }
     }
 
-    private void FireDue()
+    internal void FireDue()
     {
         lock (_gate)
         {
@@ -211,6 +224,7 @@ public sealed class TrialClock
 {
     private static readonly long EpochTicks = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcDateTime.Ticks;
 
+    private readonly Lock _gate = new();
     private TimeSpan _offset;
 
     public TrialClock(ulong nowNs)
@@ -224,10 +238,16 @@ public sealed class TrialClock
 
     public void Sync(ulong nowNs)
     {
-        var target = FromNs(nowNs) + _offset;
-        if (target > Provider.GetUtcNow())
+        bool updated;
+        lock (_gate)
         {
-            Provider.SetUtcNow(target);
+            var target = FromNs(nowNs) + _offset;
+            updated = Provider.TrySetUtcNowClockOnly(target);
+        }
+
+        if (updated)
+        {
+            Provider.FireDue();
         }
     }
 
@@ -235,8 +255,13 @@ public sealed class TrialClock
     {
         ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
         var delta = TimeSpan.FromMilliseconds(milliseconds);
-        Provider.Advance(delta);
-        _offset += delta;
+        lock (_gate)
+        {
+            Provider.AdvanceClockOnly(delta);
+            _offset += delta;
+        }
+
+        Provider.FireDue();
     }
 
     public static DateTimeOffset FromNs(ulong nowNs) =>

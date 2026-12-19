@@ -306,7 +306,7 @@ public sealed partial class FileObjectService : IDisposable
             declaredLength,
             maxBytes,
             Metadata: null,
-            ComputeCrc32C: true,
+            ComputeCrc32C: IsRemoteEnabled,
             SkipSidecar: true);
 
         ObjectPutOutcome uploaded;

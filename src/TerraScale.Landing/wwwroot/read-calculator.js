@@ -56,23 +56,27 @@
     const extraHundredths=extraRate&&Number(bytes)>=0?Math.max(0,storageHundredths-includedHundredths):0
     const extendable=!!extraRate&&!!max
     if(Number(bytes)>=0&&storage*GIB>(extendable?Number(max):Number(bytes))){
-      const error=extendable
-        ?'Storage exceeds '+plan.text+'’s '+gib(max)+' total limit, including opt-in extra storage. Contact sales about Enterprise.'
-        :enterprise
-          ?'Storage exceeds Enterprise’s '+gib(bytes)+' limit. Contact sales for a custom quote.'
-          :'Storage exceeds this plan’s '+gib(bytes)+' limit. Reduce storage or choose a larger plan.'
-      return {plan,short:'Over limit',error}
+      if(extendable){
+        const before='Storage exceeds '+plan.text+'’s '+gib(max)+' total limit, including opt-in extra storage. ',after=' about Enterprise.'
+        return {plan,short:'Over limit',kind:'warn',sales:[before,after],error:before+'Contact sales'+after}
+      }
+      if(enterprise){
+        const before='Storage exceeds Enterprise’s '+gib(bytes)+' limit. ',after=' for a custom quote.'
+        return {plan,short:'Over limit',kind:'warn',sales:[before,after],error:before+'Contact sales'+after}
+      }
+      return {plan,short:'Over limit',kind:'warn',error:'Storage exceeds this plan’s '+gib(bytes)+' limit. Reduce storage or choose a larger plan.'}
     }
     if(extra&&!enterprise&&plan.value!=='pro'){
-      return {plan,short:'Over limit',error:'This plan has a fixed monthly limit on database operations. Upgrade to Pro for extra operations.'}
+      return {plan,short:'Over limit',kind:'warn',error:'This plan has a fixed monthly limit on database operations. Upgrade to Pro for extra operations.'}
     }
     if((enterprise&&!storageRate)||(extra&&!rate)){
-      return {plan,short:'—',error:'Usage rates unavailable. Check plan pricing before estimating.'}
+      return {plan,short:'—',kind:'error',error:'Usage rates unavailable. Check plan pricing before estimating.'}
     }
     const requestMicrocents=extra*Number(rate||0)
     const storageMicrocents=enterprise?storageHundredths*Number(storageRate||0)*10000:extraHundredths*Number(extraRate||0)*10000
     if(!enterprise&&requestMicrocents>PRO_CAP_MICROCENTS){
-      return {plan,short:'Over cap',error:'This exceeds the $1,000 monthly Pro operation cap. Extra storage cannot raise it. Contact sales about Enterprise.'}
+      const before='This exceeds the $1,000 monthly Pro operation cap. Extra storage cannot raise it. ',after=' about Enterprise.'
+      return {plan,short:'Over cap',kind:'warn',sales:[before,after],error:before+'Contact sales'+after}
     }
     const cents=Number(base)+Math.floor((requestMicrocents+storageMicrocents+500000)/1000000)
     const lines=[money(base)+' base']
@@ -285,36 +289,63 @@
     })
   }
   tiers.forEach(t=>t.addEventListener('animationend',e=>{if(e.animationName==='sheen')t.classList.remove('sheen')}))
+  function salesDetail(el,before,after){
+    el.textContent=''
+    el.append(before)
+    const link=document.createElement('a')
+    link.className='pl-sales-link'
+    link.href='mailto:support@terrascale.tech'
+    link.textContent='Contact sales'
+    el.append(link,after)
+  }
   function bill(result,best){
     const b=out('bill'),d=out('detail'),badge=out('mode')
+    b.classList.remove('is-none','is-info')
+    d.classList.remove('is-error','is-warn','is-info')
     if(result&&!result.error){
-      b.classList.remove('is-none')
       tween(b,result.cents,money)
       if(lastCents!==null&&lastCents!==result.cents&&!reduce.matches){b.classList.remove('is-glow');void b.offsetWidth;b.classList.add('is-glow')}
       lastCents=result.cents
       out('plan').textContent=result.plan.text
-      d.textContent=result.detail;d.classList.remove('is-error')
+      d.textContent=result.detail
+    }else if(!result&&PLANS.length){
+      b.classList.add('is-none','is-info')
+      settle(b,'Custom quote')
+      lastCents=null
+      out('plan').textContent=''
+      salesDetail(d,'No listed plan fits this usage. ',' for a custom quote.')
+      d.classList.add('is-info')
+    }else if(result){
+      b.classList.add('is-none')
+      settle(b,result.short)
+      lastCents=null
+      out('plan').textContent=result.plan.text
+      if(result.sales)salesDetail(d,result.sales[0],result.sales[1])
+      else d.textContent=result.error
+      d.classList.add(result.kind==='error'?'is-error':'is-warn')
     }else{
       b.classList.add('is-none')
-      settle(b,result?result.short:PLANS.length?'Custom quote':'—')
+      settle(b,'—')
       lastCents=null
-      out('plan').textContent=result?result.plan.text:''
-      d.textContent=result?result.error:PLANS.length?'No listed plan fits this usage. Contact sales for a quote.':'Plan pricing unavailable. Reload to try again.'
+      out('plan').textContent=''
+      d.textContent='Plan pricing unavailable. Reload to try again.'
       d.classList.add('is-error')
     }
     badge.hidden=!result||result!==best
-    const offer=!!best&&!!result&&result!==best
-    switcher.hidden=!offer
-    if(offer)switcher.textContent='Switch to '+best.plan.text+' · '+money(best.cents)+' a month'
+    const offerBest=!!best&&!!result&&result!==best
+    const offerCustom=!best&&!!result&&PLANS.length>0
+    switcher.hidden=!offerBest&&!offerCustom
+    if(offerBest)switcher.textContent='Switch to '+best.plan.text+' · '+money(best.cents)+' a month'
+    else if(offerCustom)switcher.textContent='Back to custom quote'
   }
   function update(){
     const invalid=fields.find(input=>!input.validity.valid)
     if(invalid){
       for(const k of ['misses','hits','total','share'])settle(out(k),'—')
-      const b=out('bill');b.classList.add('is-none');settle(b,'—')
+      const b=out('bill');b.classList.remove('is-info');b.classList.add('is-none');settle(b,'—')
       out('plan').textContent='';out('mode').hidden=true;switcher.hidden=true
       const label=invalid.labels&&invalid.labels[0]?invalid.labels[0].textContent.trim()+': ':''
-      const d=out('detail');d.textContent=label+invalid.validationMessage;d.classList.add('is-error')
+      const d=out('detail');d.textContent=label+invalid.validationMessage;d.classList.remove('is-warn','is-info');d.classList.add('is-error')
       let bestMoved=false
       picks.forEach(btn=>{if(btn.classList.contains('is-best')){btn.classList.remove('is-best');bestMoved=true}})
       select(manual,bestMoved)

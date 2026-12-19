@@ -3,9 +3,14 @@ using System.Text.Json;
 using TerraScale.PlatformMigration;
 using TerraScale.Server.Infrastructure;
 
-var parsed = CommandLine.Parse(args);
+var (parsed, parseError) = CommandLine.Parse(args);
 if (parsed is null)
 {
+    if (!string.IsNullOrEmpty(parseError))
+    {
+        await Console.Error.WriteLineAsync($"error: {parseError}");
+    }
+
     await Console.Error.WriteLineAsync(CommandLine.Usage);
     return 64;
 }
@@ -78,52 +83,121 @@ namespace TerraScale.PlatformMigration
 
         public static readonly JsonSerializerOptions Pretty = new(ServerJson.Options) { WriteIndented = true };
 
-        public static Arguments? Parse(string[] args)
+        private static readonly string[] MigrationFlags = ["data", "run", "node", "batch", "quiet-seconds"];
+        private static readonly string[] SeedFlags = ["data", "node", "users"];
+        private static readonly string[] MutateFlags = ["data", "node"];
+        private static readonly string[] TamperFlags = ["data", "run", "node"];
+
+        public static (Arguments? Parsed, string? Error) Parse(string[] args)
         {
-            if (args.Length == 0 || args.Length % 2 == 0)
+            if (args.Length == 0)
             {
-                return null;
+                return (null, null);
+            }
+
+            var command = args[0];
+            var (allowedFlags, requiresRun) = command switch
+            {
+                "plan" or "preflight" or "snapshot" or "backfill" or "catchup" or "fence" or "verify" or "cutover" or "rollback" or "release" or "status" or "layout" =>
+                    (Allowed: MigrationFlags, RequiresRun: true),
+                "seed" =>
+                    (Allowed: SeedFlags, RequiresRun: false),
+                "mutate" or "mutate-split" or "orphan-split" =>
+                    (Allowed: MutateFlags, RequiresRun: false),
+                "tamper" =>
+                    (Allowed: TamperFlags, RequiresRun: true),
+                _ => (Allowed: Array.Empty<string>(), RequiresRun: false),
+            };
+            if (allowedFlags.Length == 0)
+            {
+                return (null, $"unknown command '{command}'");
+            }
+
+            if (args.Length % 2 == 0)
+            {
+                return (null, "missing value for flag or unexpected positional argument");
             }
 
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             for (var index = 1; index < args.Length; index += 2)
             {
-                if (!args[index].StartsWith("--", StringComparison.Ordinal))
+                var token = args[index];
+                if (!token.StartsWith("--", StringComparison.Ordinal) || token.Length <= 2)
                 {
-                    return null;
+                    return (null, $"expected --flag, got '{token}'");
                 }
 
-                values[args[index][2..]] = args[index + 1];
+                var flag = token[2..];
+                if (Array.IndexOf(allowedFlags, flag) < 0)
+                {
+                    return (null, $"unknown flag '--{flag}' for command '{command}'");
+                }
+
+                if (!values.TryAdd(flag, args[index + 1]))
+                {
+                    return (null, $"duplicate flag '--{flag}'");
+                }
             }
 
             var data = values.GetValueOrDefault("data");
             var node = values.GetValueOrDefault("node");
             if (string.IsNullOrWhiteSpace(data) || string.IsNullOrWhiteSpace(node))
             {
-                return null;
+                return (null, "required flags --data and --node must be non-empty");
             }
 
             var run = values.GetValueOrDefault("run") ?? string.Empty;
-            if (run.Length == 0 && args[0] is not ("seed" or "mutate" or "mutate-split" or "orphan-split"))
+            if (requiresRun && string.IsNullOrWhiteSpace(run))
             {
-                return null;
+                return (null, $"required flag --run must be non-empty for command '{command}'");
             }
 
-            return new Arguments(
-                args[0],
-                data,
-                run,
-                node,
-                Number(values, "batch", PlatformMigrationOptions.DefaultBatchSize),
-                values.ContainsKey("quiet-seconds")
-                    ? TimeSpan.FromSeconds(Number(values, "quiet-seconds", 5))
-                    : PlatformMigrationOptions.DefaultQuietWindow,
-                Number(values, "users", 40));
+            if (!TryParseNumber(values, "batch", PlatformMigrationOptions.DefaultBatchSize, 1, out var batch, out var error)
+                || !TryParseNumber(values, "quiet-seconds", 5, 0, out var quietSeconds, out error)
+                || !TryParseNumber(values, "users", 40, 1, out var users, out error))
+            {
+                return (null, error);
+            }
+
+            return (
+                new Arguments(
+                    command,
+                    data,
+                    run,
+                    node,
+                    batch,
+                    values.ContainsKey("quiet-seconds")
+                        ? TimeSpan.FromSeconds(quietSeconds)
+                        : PlatformMigrationOptions.DefaultQuietWindow,
+                    users),
+                null);
         }
 
-        private static int Number(Dictionary<string, string> values, string name, int fallback) =>
-            values.TryGetValue(name, out var raw) && int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= 0
-                ? parsed
-                : fallback;
+        private static bool TryParseNumber(
+            Dictionary<string, string> values,
+            string name,
+            int fallback,
+            int minimum,
+            out int result,
+            out string? error)
+        {
+            if (!values.TryGetValue(name, out var raw))
+            {
+                result = fallback;
+                error = null;
+                return true;
+            }
+
+            if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) || parsed < minimum)
+            {
+                result = fallback;
+                error = $"invalid --{name} value '{raw}': expected integer >= {minimum}";
+                return false;
+            }
+
+            result = parsed;
+            error = null;
+            return true;
+        }
     }
 }

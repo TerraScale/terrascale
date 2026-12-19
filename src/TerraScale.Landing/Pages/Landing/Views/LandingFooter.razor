@@ -11,7 +11,7 @@
     <div class="wrap foot">
         <div class="grid foot-grid">
             <div class="foot-brand">
-                <a class="brand" href="#top"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" />TerraScale</a>
+                <BrandMark Href="#top" Class="brand" />
                 <p>Multi-region document database with built-in auth.</p>
                 <LiveRegion Id="@LandingViewModel.HealthTargetId"
                             PollUrl="@LandingViewModel.HealthPollRoute"
@@ -30,7 +30,7 @@
             <nav class="foot-col" aria-labelledby="f-account"><h3 id="f-account">Account</h3><a class="link" href="@DashboardUrls.AppHome">Open console</a><a class="link" href="@DashboardUrls.Login">Sign in</a><a class="link" href="@DashboardUrls.Register">Create free account</a></nav>
             <nav class="foot-col" aria-labelledby="f-company"><h3 id="f-company">Company</h3><a class="link" href="@DashboardUrls.Status">Status page</a><a class="link" href="@DashboardUrls.Security">Security</a><a class="link" href="@DashboardUrls.Privacy">Privacy</a><a class="link" href="@DashboardUrls.Terms">Terms</a></nav>
         </div>
-        <div class="legal"><span>&copy; @Clock.GetUtcNow().Year TerraScale</span><span>Product names and logos are trademarks of their owners.</span></div>
+        <div class="legal"><span>&copy; @Clock.GetUtcNow().Year TerraScale</span><ThemeToggle Variant="segmented" /><span>Product names and logos are trademarks of their owners.</span></div>
     </div>
 </footer>
 

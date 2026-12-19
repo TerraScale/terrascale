@@ -79,6 +79,9 @@ func (r *QueryResponse[T]) PageCursor() (string, bool) {
 }
 
 func StreamCursorPages[P CursorPage](ctx context.Context, initialCursor string, fetch func(ctx context.Context, cursor string) (P, error)) iter.Seq2[P, error] {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return func(yield func(P, error) bool) {
 		seen := make(map[string]struct{}, 8)
 		cursor := initialCursor

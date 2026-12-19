@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { runDirectoryAndCountBenchmarks } from "./directory-bench.ts";
 import {
+  DB_SPECS,
   inspectSeededQueryPlans,
   inspectSystemIndexes,
   seedDisposableScaleMetadata,
@@ -154,10 +155,11 @@ export async function runScaleTier(
       "publish secondary schema template v2",
     );
 
-    const defaultDbSpecs = [
-      { name: "app", environment: "production", service: "core", template: templateName, version: 1 },
-      { name: "analytics", environment: "staging", service: "events", template: templateName, version: 1 },
-    ].slice(0, config.dbsPerTenant);
+    const defaultDbSpecs = DB_SPECS.slice(0, config.dbsPerTenant).map((spec) => ({
+      ...spec,
+      template: templateName,
+      version: 1,
+    }));
 
     expectJson(
       await http.put(

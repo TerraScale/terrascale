@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type regionHintEntry struct {
 type regionHintCache struct {
 	baseRoot   string
 	regionURLs map[string]string
+	nonEmpty   atomic.Bool
 	mu         sync.Mutex
 	entries    map[string]*regionHintEntry
 	order      *list.List
@@ -54,8 +56,12 @@ func newRegionHintCache(baseRoot string, regionURLs map[string]string) *regionHi
 	}
 }
 
+func (c *regionHintCache) empty() bool {
+	return c == nil || !c.nonEmpty.Load()
+}
+
 func (c *regionHintCache) get(dbKey string, now time.Time) string {
-	if c == nil || dbKey == "" {
+	if c == nil || dbKey == "" || !c.nonEmpty.Load() {
 		return ""
 	}
 	c.mu.Lock()
@@ -72,6 +78,9 @@ func (c *regionHintCache) get(dbKey string, now time.Time) string {
 	}
 	delete(c.entries, dbKey)
 	c.order.Remove(entry.elem)
+	if len(c.entries) == 0 {
+		c.nonEmpty.Store(false)
+	}
 	return ""
 }
 
@@ -97,6 +106,7 @@ func (c *regionHintCache) observe(dbKey, rawHeader string, now time.Time) {
 		existing.origin = origin
 		existing.expiresAt = expiresAt
 		c.order.MoveToBack(existing.elem)
+		c.nonEmpty.Store(true)
 		return
 	}
 	if len(c.entries) >= regionHintMaxEntries {
@@ -114,6 +124,7 @@ func (c *regionHintCache) observe(dbKey, rawHeader string, now time.Time) {
 	entry := &regionHintEntry{key: dbKey, origin: origin, expiresAt: expiresAt}
 	entry.elem = c.order.PushBack(entry)
 	c.entries[dbKey] = entry
+	c.nonEmpty.Store(true)
 }
 
 func (c *regionHintCache) evict(dbKey, origin string) {
@@ -128,6 +139,9 @@ func (c *regionHintCache) evict(dbKey, origin string) {
 	if existing := c.entries[dbKey]; existing != nil && existing.origin == origin {
 		delete(c.entries, dbKey)
 		c.order.Remove(existing.elem)
+		if len(c.entries) == 0 {
+			c.nonEmpty.Store(false)
+		}
 	}
 }
 
@@ -140,6 +154,9 @@ func (c *regionHintCache) pruneLocked(now time.Time) {
 			delete(c.entries, entry.key)
 		}
 		el = next
+	}
+	if len(c.entries) == 0 {
+		c.nonEmpty.Store(false)
 	}
 }
 

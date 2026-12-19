@@ -95,5 +95,8 @@ pub use token::{TokenFuture, TokenProvider, TokenRequest};
 pub use transaction::TransactionBuilder;
 pub use transport::{RequestOptions, TimeoutSetting, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, NO_PROGRESS_TIMEOUT};
 pub use unset::merge_unset_patch;
-pub use webhook_sig::{verify_webhook_signature, VerifiedWebhookSignature, VerifyWebhookOptions, DEFAULT_WEBHOOK_TOLERANCE_SECONDS, WEBHOOK_SIGNATURE_HEADER};
+pub use webhook_sig::{
+    compute_webhook_signature, verify_webhook_signature, VerifiedWebhookSignature, VerifyWebhookOptions,
+    DEFAULT_WEBHOOK_TOLERANCE_SECONDS, WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,
+};
 pub use webhooks::{CreateWebhookRequest, ListDeliveriesOptions, UpdateWebhookRequest, Webhooks};

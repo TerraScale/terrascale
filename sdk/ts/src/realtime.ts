@@ -1,11 +1,12 @@
 import {
   DEFAULT_RECONNECT_DELAY_MS,
   MAX_RECONNECT_DELAY_MS,
-  readEventStream,
+  openEventChunks,
   reconnectDelay,
   reconnects,
   resolveEventLimit,
   resolveIdle,
+  type StreamEnd,
 } from './event-stream.js';
 import { invalidHeadersError, isHeaderValue } from './http-errors.js';
 import type { OpenResponse, RequestPath, Transport } from './http.js';
@@ -327,62 +328,82 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         }
         let failure: SdkError | null = null;
         let fatal = false;
-        const events = readEventStream(opened.data, signal, idleMs, 'event stream', limit);
-        try {
-          for (;;) {
-            const step = await events.next();
-            if (step.done) {
-              const end = step.value;
-              if (end.kind !== 'aborted') {
-                failure = end.error;
-                fatal = end.kind === 'fatal';
-              }
-              if (end.kind === 'oversized') {
-                strike = true;
-              }
-              break;
-            }
-            const sse = step.value;
-            delayMs = sse.retry === undefined ? delayMs : validDelay(sse.retry);
-            if (sse.id !== undefined && sse.id !== '') {
-              this.#lastEventId = sse.id;
-            }
-            const termination = toTermination(sse);
-            if (termination !== null) {
-              if (termination.lastEventId !== undefined) {
-                this.#lastEventId = termination.lastEventId;
-              }
-              failure = terminationError(termination);
-              fatal = termination.event !== 'shutdown';
-              break;
-            }
-            const change = toChangeEvent<T>(sse, this.#lastEventId);
-            if (change === null) {
-              continue;
-            }
-            if (change.eventType === 'overflow') {
-              if (resync) {
-                resynced = change;
-                this.#lastEventId = '';
+        const stream = openEventChunks(opened.data, signal, idleMs, 'event stream', limit);
+        if ('kind' in stream) {
+          if (stream.kind !== 'aborted') {
+            failure = stream.error;
+            fatal = stream.kind === 'fatal';
+          }
+          if (stream.kind === 'oversized') {
+            strike = true;
+          }
+        } else {
+          try {
+            let stopStream = false;
+            while (!stopStream) {
+              const step = await stream.nextChunk();
+              if (!Array.isArray(step)) {
+                const end = step as StreamEnd;
+                if (end.kind !== 'aborted') {
+                  failure = end.error;
+                  fatal = end.kind === 'fatal';
+                }
+                if (end.kind === 'oversized') {
+                  strike = true;
+                }
                 break;
               }
-              if (change.eventId !== '') {
-                this.#lastEventId = change.eventId;
+              for (let index = 0; index < step.length; index++) {
+                const sse = step[index] as ServerSentEvent;
+                delayMs = sse.retry === undefined ? delayMs : validDelay(sse.retry);
+                if (sse.id !== undefined && sse.id !== '') {
+                  this.#lastEventId = sse.id;
+                }
+                const termination = toTermination(sse);
+                if (termination !== null) {
+                  if (termination.lastEventId !== undefined) {
+                    this.#lastEventId = termination.lastEventId;
+                  }
+                  failure = terminationError(termination);
+                  fatal = termination.event !== 'shutdown';
+                  stopStream = true;
+                  break;
+                }
+                const change = toChangeEvent<T>(sse, this.#lastEventId);
+                if (change === null) {
+                  continue;
+                }
+                if (change.eventType === 'overflow') {
+                  if (resync) {
+                    resynced = change;
+                    this.#lastEventId = '';
+                    stopStream = true;
+                    break;
+                  }
+                  if (change.eventId !== '') {
+                    this.#lastEventId = change.eventId;
+                  }
+                  fatal = true;
+                  yield change;
+                  stopStream = true;
+                  break;
+                }
+                refreshed = false;
+                if (strike) {
+                  strike = false;
+                  attempts = 0;
+                  this.#error = null;
+                }
+                yield change;
+                if (signal.aborted) {
+                  stopStream = true;
+                  break;
+                }
               }
-              fatal = true;
-              yield change;
-              break;
             }
-            refreshed = false;
-            if (strike) {
-              strike = false;
-              attempts = 0;
-              this.#error = null;
-            }
-            yield change;
+          } finally {
+            await stream.close();
           }
-        } finally {
-          await events.return({ kind: 'aborted' });
         }
         if (signal.aborted) {
           break;

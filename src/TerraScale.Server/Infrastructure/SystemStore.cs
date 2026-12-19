@@ -34,6 +34,9 @@ public sealed partial class SystemStore(
     internal ValueTask<GateLease> AcquireDatabaseLifecycleGateAsync(string projectId, CancellationToken cancellationToken) =>
         _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
 
+    internal ValueTask<LedgerDenyOutcome> IsUserDeletedAsync(string userId, CancellationToken cancellationToken) =>
+        authLedger.IsUserDeletedAsync(userId, cancellationToken);
+
     public void Dispose()
     {
         _ownerProjectGates.Dispose();

@@ -212,7 +212,7 @@ public sealed class AppSubscription : IDisposable
     {
         FullMode = BoundedChannelFullMode.DropWrite,
         SingleReader = true,
-        SingleWriter = true,
+        SingleWriter = false,
         AllowSynchronousContinuations = false,
     });
     private const int MaxMissed = 16;

@@ -12,14 +12,15 @@ public sealed class EndpointOptions
 
         [![.NET](/assets/language-icons/dotnet.svg) .NET SDK `C# 15`](/docs/sdk-dotnet) [![TypeScript](/assets/language-icons/typescript.svg) TypeScript SDK `React`](/docs/sdk-typescript) [![Go](/assets/language-icons/go.svg) Go SDK `iter.Seq2`](/docs/sdk-go) [![Rust](/assets/language-icons/rust.svg) Rust SDK `Tokio`](/docs/sdk-rust)
 
-        [![São Paulo](/assets/flags/br.svg) `gru` São Paulo](/regions) [![Frankfurt](/assets/flags/de.svg) `fra` Frankfurt](/regions) [![San Francisco Bay Area](/assets/flags/us.svg) `sjc` Bay Area](/regions)
+        [![São Paulo](/assets/flags/br.svg) `GRU` São Paulo](/docs/architecture#selectable-database-regions) [![Frankfurt](/assets/flags/de.svg) `FRA` Frankfurt](/docs/architecture#selectable-database-regions) [![San Francisco Bay Area](/assets/flags/us.svg) `SJC` Bay Area](/docs/architecture#selectable-database-regions)
 
         ## Authentication
 
         Send `Authorization: Bearer <token>` on every protected request.
 
-        - **API keys** (`ts_...`) belong to a single project. Use them with the short routes such as `/databases/...`, `/buckets/...`, `/webhooks/...`, `/events`, `/analytics`, `/metrics/summary` and `/usage`; the project is inferred from the key.
-        - **User JWTs** (issued by `/auth/login`, `/auth/register` and `/oauth/token`) act for a user across all of their projects. Use them with the project-scoped routes under `/projects/{projectId}/...`.
+        - **API keys** (`ts_key_...`) belong to a single project. Use them with the short routes such as `/databases/...`, `/buckets/...`, `/webhooks/...`, `/events`, `/analytics`, `/metrics/summary`, `/usage` and `/audit`; the project is inferred from the key.
+        - **User session tokens** (`ts_sess_...`, issued by `/auth/login`, `/auth/register`, and social or passkey sign-in) act for a user across all of their projects. Use them with the project-scoped routes under `/projects/{projectId}/...` (browser sessions also authenticate via the `ts_session` cookie).
+        - **OAuth access tokens** (issued by `/oauth/token`) authenticate `/oauth/userinfo` only and cannot call `/projects/{projectId}/...` or short data routes.
 
         Every short route has a project-scoped twin with the same request and response contract.
 
@@ -106,9 +107,12 @@ public sealed class EndpointOptions
 
     private static List<OpenApiTag> DefaultTags() =>
     [
-        Tag("Auth", "Register, sign in, manage the signed-in user and their sessions. Sign-in issues the user JWTs used with project-scoped routes."),
+        Tag("Auth", "Register, sign in, manage the signed-in user and their sessions. Sign-in issues the user session tokens used with project-scoped routes."),
         Tag("Projects", "Create and manage projects and their API keys."),
+        Tag("Team", "Invite collaborators, manage project roles and preview or revoke member credentials."),
         Tag("Databases", "Create, inspect and delete document databases."),
+        Tag("Tenancy", "Configure tenant types, provision isolated tenant databases and resolve personal databases."),
+        Tag("Schema templates", "Publish immutable schema versions and roll them out across project or tenant databases."),
         Tag("Collections", "Define schema-full collections with fields, indexes and relations."),
         Tag("Documents", "Create, read, update, query, search, aggregate and bulk-edit documents."),
         Tag("Transactions", "Apply several document writes atomically."),
@@ -116,10 +120,15 @@ public sealed class EndpointOptions
         Tag("Files", "Create buckets and store, list, read and delete objects."),
         Tag("Storage", "Inspect a database's storage tier and evict it to or hydrate it from object storage."),
         Tag("Backups", "Create, list, download, restore and delete database backups."),
+        Tag("Apps", "Deploy, invoke, inspect logs and roll back WebAssembly hosted apps."),
+        Tag("App domains", "Bind custom hosts and path prefixes to hosted apps and verify DNS ownership."),
+        Tag("Containers", "Inspect approved container services, request releases or rollbacks and read usage."),
         Tag("Webhooks", "Subscribe to project events, then inspect, test and redeliver webhook deliveries."),
         Tag("Analytics", "Read project request analytics and metrics summaries."),
+        Tag("Audit", "Inspect security-relevant project audit events."),
         Tag("Billing", "Plans, subscriptions, checkout, the customer portal and usage."),
         Tag("OAuth", "OAuth 2.0 and OpenID Connect provider endpoints and per-project OAuth clients."),
+        Tag("Console preferences", "Persist per-user console navigation pins, recents and saved database views."),
         Tag("Discovery", "Discover this node, its region, live regions and service URLs."),
         Tag("Health", "Liveness and readiness probes."),
     ];

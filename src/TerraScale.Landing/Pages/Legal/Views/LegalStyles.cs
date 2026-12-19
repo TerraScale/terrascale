@@ -61,6 +61,7 @@ internal static class LegalStyles
         .ts-legal-main {
           padding: clamp(32px, 4vw, 56px) 0 clamp(56px, 6vw, 88px);
           background: var(--ts-bg);
+          scroll-margin-top: 76px;
         }
         .ts-legal-grid {
           display: grid;
@@ -71,11 +72,11 @@ internal static class LegalStyles
         .ts-legal-rail {
           grid-column: 1;
           position: sticky;
-          top: calc(var(--ts-header-h) + 28px);
+          top: 92px;
           display: flex;
           flex-direction: column;
           gap: 24px;
-          max-height: calc(100svh - var(--ts-header-h) - 48px);
+          max-height: calc(100svh - 112px);
           overflow-y: auto;
           padding-right: 4px;
         }
@@ -411,7 +412,7 @@ internal static class LegalStyles
           font-weight: var(--ts-w-medium);
           line-height: 1.25;
           letter-spacing: -0.02em;
-          scroll-margin-top: calc(var(--ts-header-h) + 28px);
+          scroll-margin-top: 92px;
         }
         .ts-legal-heading-num {
           color: var(--ts-muted);
@@ -445,6 +446,12 @@ internal static class LegalStyles
         }
         .ts-legal-table-card {
           margin: 4px 0;
+        }
+        .ts-legal-prose .ts-card > .ts-table-wrap {
+          margin: 0;
+          border: 0;
+          border-radius: 0;
+          background: transparent;
         }
         .ts-legal-table {
           width: 100%;
@@ -746,7 +753,7 @@ internal static class LegalStyles
           }
           .ts-legal-prose a[href^="http"]::after {
             content: " (" attr(href) ")";
-            font-size: 9.5pt;
+            font-size: 10pt;
             color: #444444;
           }
         }

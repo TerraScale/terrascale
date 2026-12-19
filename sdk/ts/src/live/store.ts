@@ -148,14 +148,8 @@ function shareAggregates<K extends string>(
   previous: readonly AggregateRow<K>[] | null,
   next: readonly unknown[],
 ): readonly AggregateRow<K>[] {
-  let count = 0;
-  for (let index = 0; index < next.length; index++) {
-    if (isPlainRecord(next[index])) {
-      count++;
-    }
-  }
-  const rows: AggregateRow<K>[] = new Array<AggregateRow<K>>(count);
-  let reused = previous !== null && previous.length === count;
+  let rows: AggregateRow<K>[] | null = null;
+  const prevLen = previous === null ? -1 : previous.length;
   let out = 0;
   for (let index = 0; index < next.length; index++) {
     const value = next[index];
@@ -163,28 +157,99 @@ function shareAggregates<K extends string>(
       continue;
     }
     const row = value as AggregateRow<K>;
-    const before = previous === null ? undefined : previous[out];
-    if (before !== undefined && sameRecord(before, row)) {
-      rows[out] = before;
-    } else {
-      rows[out] = row;
-      reused = false;
+    const before = previous !== null && out < prevLen ? previous[out] : undefined;
+    if (rows === null) {
+      if (before !== undefined && sameRecord(before, row)) {
+        out++;
+        continue;
+      }
+      rows = previous === null ? [] : previous.slice(0, out);
     }
+    rows.push(before !== undefined && sameRecord(before, row) ? before : row);
     out++;
   }
-  return reused && previous !== null ? previous : rows;
+  if (rows === null) {
+    if (previous !== null && out === prevLen) {
+      return previous;
+    }
+    return previous === null ? [] : previous.slice(0, out);
+  }
+  return rows;
 }
 
-class LazyIndex<T> {
-  readonly items: readonly LiveRow<T>[];
-  #map: Map<string, LiveRow<T>> | undefined;
+const MAX_INDEX_DEPTH = 16;
 
-  constructor(items: readonly LiveRow<T>[]) {
+class LazyIndex<T> implements ReadonlyMap<string, LiveRow<T>> {
+  readonly items: readonly LiveRow<T>[];
+  readonly depth: number;
+  #base: Map<string, LiveRow<T>> | undefined;
+  #parent: LazyIndex<T> | undefined;
+  #editId: string | undefined;
+  #editRow: LiveRow<T> | null | undefined;
+  #edits: Map<string, LiveRow<T> | null> | undefined;
+
+  constructor(
+    items: readonly LiveRow<T>[],
+    parent?: LazyIndex<T>,
+    depth = 0,
+    editId?: string,
+    editRow?: LiveRow<T> | null,
+    edits?: Map<string, LiveRow<T> | null>,
+  ) {
     this.items = items;
+    this.#parent = parent;
+    this.depth = depth;
+    this.#editId = editId;
+    this.#editRow = editRow;
+    this.#edits = edits;
   }
 
-  get map(): ReadonlyMap<string, LiveRow<T>> {
-    let map = this.#map;
+  get size(): number { return this.items.length; }
+  get [Symbol.toStringTag](): string { return 'Map'; }
+
+  extend(
+    items: readonly LiveRow<T>[],
+    editId: string | undefined,
+    editRow: LiveRow<T> | null | undefined,
+    edits: Map<string, LiveRow<T> | null> | undefined,
+  ): LazyIndex<T> {
+    return this.depth >= MAX_INDEX_DEPTH ? new LazyIndex<T>(items) : new LazyIndex<T>(items, this, this.depth + 1, editId, editRow, edits);
+  }
+
+  has(key: string): boolean { return this.#lookup(key) !== undefined; }
+  get(key: string): LiveRow<T> | undefined { return this.#lookup(key); }
+
+  forEach(callbackfn: (value: LiveRow<T>, key: string, map: ReadonlyMap<string, LiveRow<T>>) => void, thisArg?: unknown): void {
+    const items = this.items;
+    for (let index = 0; index < items.length; index++) {
+      const row = items[index] as LiveRow<T>;
+      callbackfn.call(thisArg, row, row.id, this);
+    }
+  }
+
+  entries() { return this.#materialize().entries(); }
+  keys() { return this.#materialize().keys(); }
+  values() { return this.#materialize().values(); }
+  [Symbol.iterator]() { return this.#materialize()[Symbol.iterator](); }
+
+  #lookup(key: string): LiveRow<T> | undefined {
+    let node: LazyIndex<T> | undefined = this;
+    while (node !== undefined) {
+      if (node.#base !== undefined) return node.#base.get(key);
+      if (node.#editId !== undefined) {
+        if (node.#editId === key) return node.#editRow === null ? undefined : node.#editRow;
+      } else if (node.#edits !== undefined) {
+        const hit = node.#edits.get(key);
+        if (hit !== undefined) return hit === null ? undefined : hit;
+      }
+      if (node.#parent === undefined) return node.#materialize().get(key);
+      node = node.#parent;
+    }
+    return undefined;
+  }
+
+  #materialize(): Map<string, LiveRow<T>> {
+    let map = this.#base;
     if (map === undefined) {
       map = new Map<string, LiveRow<T>>();
       const items = this.items;
@@ -192,7 +257,11 @@ class LazyIndex<T> {
         const row = items[index] as LiveRow<T>;
         map.set(row.id, row);
       }
-      this.#map = map;
+      this.#base = map;
+      this.#parent = undefined;
+      this.#editId = undefined;
+      this.#editRow = undefined;
+      this.#edits = undefined;
     }
     return map;
   }
@@ -206,18 +275,7 @@ function createSnapshot<T, K extends string>(
   error: SdkError | null,
   at: LiveWatermark | null,
 ): LiveSnapshot<T, K> {
-  return {
-    items: index.items,
-    get byId() {
-      return index.map;
-    },
-    total,
-    aggregateRows,
-    status,
-    error,
-    at,
-    pending: false,
-  };
+  return { items: index.items, byId: index, total, aggregateRows, status, error, at, pending: false };
 }
 
 function notify(listener: LiveListener): void {
@@ -253,6 +311,10 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   #serverDirty = false;
   #torn = false;
   #closed = false;
+  #editReset = false;
+  #editSingleId: string | undefined;
+  #editSingleRow: LiveRow<T> | null | undefined;
+  #editMulti: Map<string, LiveRow<T> | null> | undefined;
   #index: LazyIndex<T>;
   #snapshot: LiveSnapshot<T, K>;
 
@@ -377,6 +439,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       this.#items = [];
       this.#shared = false;
       this.#total = null;
+      this.#clearEdits(true);
     } else if (this.#torn) {
       return this.#resync();
     }
@@ -436,7 +499,12 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       return;
     }
     if (items !== this.#index.items) {
-      this.#index = new LazyIndex<T>(items);
+      this.#index = this.#editReset
+        ? new LazyIndex<T>(items)
+        : this.#index.extend(items, this.#editSingleId, this.#editSingleRow, this.#editMulti);
+      this.#clearEdits(false);
+    } else if (this.#editReset || this.#editSingleId !== undefined || this.#editMulti !== undefined) {
+      this.#clearEdits(false);
     }
     this.#snapshot = createSnapshot<T, K>(
       this.#index,
@@ -458,10 +526,37 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     }
   }
 
+  #clearEdits(reset: boolean): void {
+    this.#editReset = reset;
+    this.#editSingleId = undefined;
+    this.#editSingleRow = undefined;
+    this.#editMulti = undefined;
+  }
+
+  #recordEdit(id: string, row: LiveRow<T> | null): void {
+    if (this.#editReset) return;
+    if (this.#editMulti !== undefined) {
+      this.#editMulti.set(id, row);
+      return;
+    }
+    if (this.#editSingleId === undefined || this.#editSingleId === id) {
+      this.#editSingleId = id;
+      this.#editSingleRow = row;
+      return;
+    }
+    const multi = new Map<string, LiveRow<T> | null>();
+    multi.set(this.#editSingleId, this.#editSingleRow as LiveRow<T> | null);
+    multi.set(id, row);
+    this.#editMulti = multi;
+    this.#editSingleId = undefined;
+    this.#editSingleRow = undefined;
+  }
+
   #resync(): DeltaOutcome {
     this.#digest = undefined;
     this.#serverDirty = false;
     this.#torn = true;
+    this.#clearEdits(true);
     return 'resync';
   }
 
@@ -493,23 +588,60 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     if (!Array.isArray(value)) {
       return false;
     }
-    for (let index = 0; index < value.length; index++) {
-      const id: unknown = value[index];
+    const count = value.length;
+    if (count === 0) {
+      return true;
+    }
+    if (count === 1) {
+      const id: unknown = value[0];
       if (typeof id !== 'string') {
         return false;
       }
       const row = this.#rows.get(id);
       this.#hashes.delete(id);
       if (row === undefined) {
-        continue;
+        return true;
       }
       const position = this.#position(id, row);
       if (position >= 0) {
-        this.#writable().splice(position, 1);
+        const items = this.#writable();
+        items.splice(position, 1);
+        for (let index = position; index < items.length; index++) {
+          this.#positions.set((items[index] as LiveRow<T>).id, index);
+        }
       }
       this.#rows.delete(id);
       this.#positions.delete(id);
+      this.#recordEdit(id, null);
+      return true;
     }
+    let removed: Set<string> | undefined;
+    for (let index = 0; index < count; index++) {
+      const id: unknown = value[index];
+      if (typeof id !== 'string') {
+        return false;
+      }
+      this.#hashes.delete(id);
+      if (this.#rows.delete(id)) {
+        this.#positions.delete(id);
+        this.#recordEdit(id, null);
+        (removed ??= new Set<string>()).add(id);
+      }
+    }
+    if (removed === undefined) {
+      return true;
+    }
+    const source = this.#items;
+    const next: LiveRow<T>[] = [];
+    for (let index = 0; index < source.length; index++) {
+      const row = source[index] as LiveRow<T>;
+      if (!removed.has(row.id)) {
+        this.#positions.set(row.id, next.length);
+        next.push(row);
+      }
+    }
+    this.#items = next;
+    this.#shared = false;
     return true;
   }
 
@@ -541,6 +673,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
         }
         this.#writable()[position] = next;
         this.#rows.set(id, next);
+        this.#recordEdit(id, next);
       }
       this.#hashes.set(id, change[1]);
     }
@@ -569,8 +702,10 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
         const items = this.#writable();
         this.#positions.set(id, items.length);
         items.push(next);
+        this.#recordEdit(id, next);
       } else if (existing !== next) {
         this.#writable()[position] = next;
+        this.#recordEdit(id, next);
       }
       if (existing !== next) {
         this.#rows.set(id, next);
@@ -599,30 +734,39 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       if (row === undefined || from < 0) {
         return false;
       }
-      let anchorRow: LiveRow<T> | undefined;
-      if (afterId !== null) {
+      let to: number;
+      if (afterId === null) {
+        to = 0;
+      } else {
         if (afterId === id) {
           return false;
         }
-        anchorRow = this.#rows.get(afterId);
-        if (anchorRow === undefined || this.#position(afterId, anchorRow) < 0) {
+        const anchorRow = this.#rows.get(afterId);
+        const anchor = anchorRow === undefined ? -1 : this.#position(afterId, anchorRow);
+        if (anchorRow === undefined || anchor < 0) {
           return false;
         }
+        to = from < anchor ? anchor : anchor + 1;
       }
-      const items = this.#writable();
-      items.splice(from, 1);
-      this.#positions.delete(id);
-      if (afterId === null) {
-        items.unshift(row);
-        this.#positions.set(id, 0);
+      if (from === to) {
         continue;
       }
-      const anchor = this.#position(afterId, anchorRow as LiveRow<T>);
-      if (anchor < 0) {
-        return false;
+      const items = this.#writable();
+      if (from < to) {
+        for (let slot = from; slot < to; slot++) {
+          const shifted = items[slot + 1] as LiveRow<T>;
+          items[slot] = shifted;
+          this.#positions.set(shifted.id, slot);
+        }
+      } else {
+        for (let slot = from; slot > to; slot--) {
+          const shifted = items[slot - 1] as LiveRow<T>;
+          items[slot] = shifted;
+          this.#positions.set(shifted.id, slot);
+        }
       }
-      items.splice(anchor + 1, 0, row);
-      this.#positions.set(id, anchor + 1);
+      items[to] = row;
+      this.#positions.set(id, to);
     }
     return true;
   }

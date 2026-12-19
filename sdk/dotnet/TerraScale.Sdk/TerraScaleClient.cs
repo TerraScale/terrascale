@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
@@ -27,6 +28,8 @@ public sealed class TerraScaleClientOptions
     public string? Bookmark { get; init; }
 
     public bool ForwardBookmarks { get; init; } = true;
+
+    public TimeSpan BookmarkTtl { get; init; } = CausalBookmark.DefaultForwardTtl;
 
     public TimeSpan Timeout { get; init; } = SdkPolicy.DefaultTimeout;
 
@@ -235,7 +238,14 @@ public sealed class TerraScaleClient : IDisposable
         var client = options.HttpMessageHandler is { } handler
             ? new HttpClient(handler, options.DisposeHandler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan }
             : new HttpClient(
-                new SocketsHttpHandler { PooledConnectionLifetime = PooledConnectionLifetime, ConnectTimeout = options.ConnectTimeout, UseCookies = false },
+                new SocketsHttpHandler
+                {
+                    PooledConnectionLifetime = PooledConnectionLifetime,
+                    ConnectTimeout = options.ConnectTimeout,
+                    UseCookies = false,
+                    AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+                    EnableMultipleHttp2Connections = true,
+                },
                 disposeHandler: true)
             {
                 Timeout = System.Threading.Timeout.InfiniteTimeSpan,
@@ -261,7 +271,7 @@ public sealed class TerraScaleClient : IDisposable
             throw new ArgumentException("Set either Token or ApiKey, not two different values.", nameof(options));
         }
         var credential = options.Token is { Length: > 0 } ? options.Token : options.ApiKey;
-        var session = new SdkSession(credential, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null, new AffinityTracker(null));
+        var session = new SdkSession(credential, new BookmarkTracker(options.Bookmark, options.TimeProvider, options.BookmarkTtl), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null, new AffinityTracker(null));
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);

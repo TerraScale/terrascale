@@ -36,8 +36,10 @@ internal sealed partial class AppRoutes : BackgroundService
         _current = Load();
     }
 
-    internal bool IsPlatform(string host) =>
-        InZone(host, _platform) || host == "localhost" || IPAddress.TryParse(host, out _);
+    internal bool IsPlatform(ReadOnlySpan<char> host) =>
+        InZone(host, _platform)
+        || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || IPAddress.TryParse(host.Length >= 2 && host[0] == '[' && host[^1] == ']' ? host[1..^1] : host, out _);
 
     internal Mount? Resolve(string host, string path, out bool knownHost)
     {
@@ -166,8 +168,11 @@ internal sealed partial class AppRoutes : BackgroundService
                 && part.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
     }
 
-    private static bool InZone(string host, string zone) =>
-        host == zone || host.EndsWith("." + zone, StringComparison.Ordinal);
+    private static bool InZone(ReadOnlySpan<char> host, string zone) =>
+        host.Equals(zone, StringComparison.OrdinalIgnoreCase)
+        || (host.Length > zone.Length
+            && host[host.Length - zone.Length - 1] == '.'
+            && host.EndsWith(zone, StringComparison.OrdinalIgnoreCase));
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to refresh hosted application routes. Keeping the previous configuration.")]
     private static partial void LogRejected(ILogger logger, Exception exception);

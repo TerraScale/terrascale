@@ -3,7 +3,9 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using TerraScale.Hosting;
 
 namespace TerraScale.Cli;
 
@@ -18,7 +20,7 @@ internal static class RegistryCommand
     internal static int Help()
     {
         Console.WriteLine("""
-            ts registry push SERVICE OCI_LAYOUT_DIRECTORY [--tag TAG]
+            ts registry push SERVICE OCI_LAYOUT_DIRECTORY [--tag TAG] [--json]
             ts registry list SERVICE [--json]
 
             push uploads a single-platform OCI or Docker v2 image from an OCI layout
@@ -36,31 +38,74 @@ internal static class RegistryCommand
             return Help();
         }
 
-        string? service = null, directory = null, tag = "latest";
-        var json = false;
-        switch (args)
+        var action = args[1];
+        if (action is not ("push" or "list"))
         {
-            case ["registry", "push", var name, var path]:
-                (service, directory) = (name, path);
-                break;
-            case ["registry", "push", var name, var path, "--tag", var value]:
-                (service, directory, tag) = (name, path, value);
-                break;
-            case ["registry", "list", var name]:
-                service = name;
-                break;
-            case ["registry", "list", var name, "--json"]:
-                (service, json) = (name, true);
-                break;
+            return Program.Error("Check the arguments. Run ts registry help.", args.Contains("--json", StringComparer.Ordinal), "invalid_arguments");
         }
-        if (service is null || !ValidService(service) || !ValidTag(tag) || directory is { } d && string.IsNullOrWhiteSpace(d))
+
+        var positionals = new List<string>(2);
+        string? tag = null;
+        var json = false;
+        for (var i = 2; i < args.Length; i++)
         {
-            return Program.Error("Check the arguments. Run ts registry help.");
+            var arg = args[i];
+            if (arg is "--help" or "-h")
+            {
+                return Help();
+            }
+
+            if (!arg.StartsWith('-'))
+            {
+                positionals.Add(arg);
+                continue;
+            }
+
+            Program.SplitOption(arg, out var flag, out var inlineValue);
+            if (flag == "--json" && inlineValue is null && !json)
+            {
+                json = true;
+                continue;
+            }
+
+            if (action == "push" && flag == "--tag" && tag is null)
+            {
+                if (inlineValue is not null)
+                {
+                    if (inlineValue.Length == 0)
+                    {
+                        return Program.Error("Option '--tag' requires a value. Run ts registry help.", args.Contains("--json", StringComparer.Ordinal));
+                    }
+                    tag = inlineValue;
+                    continue;
+                }
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                {
+                    tag = args[++i];
+                    continue;
+                }
+            }
+
+            return Program.Error($"Check argument '{arg}'. Run ts registry help.", args.Contains("--json", StringComparer.Ordinal));
+        }
+
+        var expectedPositionals = action == "push" ? 2 : 1;
+        if (positionals.Count != expectedPositionals)
+        {
+            return Program.Error("Check the arguments. Run ts registry help.", json);
+        }
+
+        var service = positionals[0];
+        var directory = action == "push" ? positionals[1] : null;
+        var resolvedTag = tag ?? "latest";
+        if (!ValidService(service) || !ValidTag(resolvedTag) || directory is { } d && string.IsNullOrWhiteSpace(d))
+        {
+            return Program.Error("Check the arguments. Run ts registry help.", json);
         }
 
         if (!Program.TryReadRemote(out var endpoint, out var project, out var token, owner: true))
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_OWNER_TOKEN.");
+            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_OWNER_TOKEN.", json, "configuration");
         }
 
         using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
@@ -71,24 +116,24 @@ internal static class RegistryCommand
         try
         {
             return directory is not null
-                ? await PushAsync(session, project, service, directory, tag, ct)
+                ? await PushAsync(session, project, service, directory, resolvedTag, json, ct)
                 : await ListAsync(session, project, service, json, ct);
         }
         catch (RegistryException error)
         {
-            return Program.Error(error.Message);
+            return Program.Error(error.Message, json, error.Code);
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or FormatException or KeyNotFoundException)
         {
-            return Program.Error("Could not read the OCI layout or registry response. Check the files and try again.");
+            return Program.Error("Could not read the OCI layout or registry response. Check the files and try again.", json, "invalid_layout");
         }
         catch (HttpRequestException error)
         {
-            return Program.Error($"The registry request failed: {error.Message}");
+            return Program.Error($"The registry request failed: {error.Message}", json, "network_error");
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            return Program.Error("The registry request timed out.");
+            return Program.Error("The registry request timed out.", json, "timeout");
         }
     }
 
@@ -111,11 +156,12 @@ internal static class RegistryCommand
         var root = document.RootElement;
         if (json)
         {
-            using (var writer = new Utf8JsonWriter(Console.OpenStandardOutput()))
+            var buffer = new ArrayBufferWriter<byte>(512);
+            using (var writer = new Utf8JsonWriter(buffer))
             {
                 root.WriteTo(writer);
             }
-            Console.WriteLine();
+            Console.Out.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
             return 0;
         }
 
@@ -135,7 +181,7 @@ internal static class RegistryCommand
         return 0;
     }
 
-    private static async Task<int> PushAsync(Session session, string project, string service, string directory, string tag, CancellationToken ct)
+    private static async Task<int> PushAsync(Session session, string project, string service, string directory, string tag, bool json, CancellationToken ct)
     {
         using var summary = await SummaryAsync(session, project, service, ct);
         var destination = summary.RootElement.GetProperty("repository").GetString();
@@ -179,8 +225,20 @@ internal static class RegistryCommand
             throw new RegistryException($"The registry did not confirm the expected manifest {image.ManifestDigest}.");
         }
 
+        var reference = $"{destination}@{image.ManifestDigest}";
         Console.Error.WriteLine($"Pushed {tag}: {image.Blobs.Count - skipped} blobs uploaded ({Bytes(uploaded)}), {skipped} already present.");
-        Console.WriteLine($"{destination}@{image.ManifestDigest}");
+        Console.WriteLine(json
+            ? JsonSerializer.Serialize(new
+            {
+                repository = destination,
+                tag,
+                digest = image.ManifestDigest,
+                reference,
+                uploadedBlobs = image.Blobs.Count - skipped,
+                skippedBlobs = skipped,
+                uploadedBytes = uploaded,
+            }, HostingJson.Options)
+            : reference);
         return 0;
     }
 
@@ -212,9 +270,10 @@ internal static class RegistryCommand
         }
 
         var buffer = ArrayPool<byte>.Shared.Rent(ChunkBytes);
+        var completed = false;
         try
         {
-            await using var stream = new FileStream(blob.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan);
+            await using var stream = new FileStream(blob.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var offset = 0L;
             while (offset < blob.Size)
@@ -236,21 +295,39 @@ internal static class RegistryCommand
             }
             if (stream.Length != blob.Size || "sha256:" + Convert.ToHexStringLower(hash.GetHashAndReset()) != blob.Digest)
             {
-                throw new RegistryException($"{blob.Path} changed during the upload. Rebuild the image layout and push again.");
+                throw new RegistryException($"{blob.Path} does not match its digest {blob.Digest}. Rebuild the image layout and push again.");
             }
+
+            var builder = new UriBuilder(location);
+            var digest = "digest=" + Uri.EscapeDataString(blob.Digest);
+            builder.Query = builder.Query.Length > 1 ? builder.Query[1..] + "&" + digest : digest;
+            using var finish = new HttpRequestMessage(HttpMethod.Put, builder.Uri) { Content = new ByteArrayContent([]) };
+            finish.Content.Headers.ContentLength = 0;
+            using var done = await session.SendAsync(finish, ct);
+            await EnsureAsync(done, HttpStatusCode.Created, ct);
+            completed = true;
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+            if (!completed)
+            {
+                await CancelUploadAsync(session, location);
+            }
         }
+    }
 
-        var builder = new UriBuilder(location);
-        var digest = "digest=" + Uri.EscapeDataString(blob.Digest);
-        builder.Query = builder.Query.Length > 1 ? builder.Query[1..] + "&" + digest : digest;
-        using var finish = new HttpRequestMessage(HttpMethod.Put, builder.Uri) { Content = new ByteArrayContent([]) };
-        finish.Content.Headers.ContentLength = 0;
-        using var done = await session.SendAsync(finish, ct);
-        await EnsureAsync(done, HttpStatusCode.Created, ct);
+    private static async Task CancelUploadAsync(Session session, Uri location)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var cancel = new HttpRequestMessage(HttpMethod.Delete, location);
+            using var response = await session.SendAsync(cancel, timeout.Token);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static async Task EnsureAsync(HttpResponseMessage response, HttpStatusCode expected, CancellationToken ct)
@@ -291,7 +368,7 @@ internal static class RegistryCommand
             401 or 403 => $"The registry refused the owner session ({status}). Check TS_OWNER_TOKEN and TS_PROJECT_ID.",
             _ when detail.Length > 0 => $"The registry returned {status}: {detail}",
             _ => $"The registry returned {status}.",
-        });
+        }, status is 401 or 403 ? "unauthorized" : "registry_error");
     }
 
     private static long Number(JsonElement element, string name) =>
@@ -306,7 +383,7 @@ internal static class RegistryCommand
         _ => string.Create(CultureInfo.InvariantCulture, $"{bytes} B"),
     };
 
-    private static bool ValidService(string service) =>
+    internal static bool ValidService(string service) =>
         service != "usage" && service.Length is > 0 and <= 32 && char.IsAsciiLetterLower(service[0]) && char.IsAsciiLetterOrDigit(service[^1])
             && service.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-');
 
@@ -454,7 +531,7 @@ internal static class RegistryCommand
                 {
                     continue;
                 }
-                var path = await VerifyFileAsync(blobs, descriptor, ct);
+                var path = BlobPath(blobs, descriptor);
                 result.Add(new Blob(descriptor.Digest, descriptor.Size, path));
             }
             return new Image(manifest, target.Digest, target.MediaType, result);
@@ -511,18 +588,6 @@ internal static class RegistryCommand
             return bytes;
         }
 
-        private static async Task<string> VerifyFileAsync(DirectoryInfo blobs, Descriptor descriptor, CancellationToken ct)
-        {
-            var path = BlobPath(blobs, descriptor);
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
-            var hash = await SHA256.HashDataAsync(stream, ct);
-            if (stream.Length != descriptor.Size || "sha256:" + Convert.ToHexStringLower(hash) != descriptor.Digest)
-            {
-                throw new RegistryException($"Blob {descriptor.Digest} does not match its digest.");
-            }
-            return path;
-        }
-
         private static async Task<byte[]> ReadSmallAsync(string path, int limit, CancellationToken ct)
         {
             var file = new FileInfo(path);
@@ -540,5 +605,8 @@ internal static class RegistryCommand
         private sealed record Descriptor(string MediaType, string Digest, long Size);
     }
 
-    private sealed class RegistryException(string message) : Exception(message);
+    private sealed class RegistryException(string message, string code = "registry_error") : Exception(message)
+    {
+        public string Code { get; } = code;
+    }
 }

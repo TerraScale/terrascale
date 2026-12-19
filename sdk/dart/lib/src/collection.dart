@@ -162,7 +162,9 @@ final class CollectionHandle<T> {
         watcher: (request, options) => watchQuery(request, options: options),
       );
 
-  Stream<LiveSnapshot<T>> watchQuery(QueryRequest request, {RequestOptions? options}) {
+  Stream<LiveSnapshot<T>> watch({WatchOptions? options}) => query().watch(options: options);
+
+  Stream<LiveSnapshot<T>> watchQuery(QueryRequest request, {WatchOptions? options}) {
     return watchLiveQuery<T>(
       transport: _transport,
       projectId: projectId,

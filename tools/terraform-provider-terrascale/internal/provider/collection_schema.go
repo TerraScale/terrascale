@@ -111,6 +111,9 @@ func (r *collectionResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:    true,
 				Computed:    true,
 				Description: "Owning TerraScale project ID. Defaults to provider project_id or TERRASCALE_PROJECT_ID. Immutable after creation.",
+				Validators: []validator.String{
+					projectIDValidator(),
+				},
 			},
 			"database": schema.StringAttribute{
 				Required:    true,

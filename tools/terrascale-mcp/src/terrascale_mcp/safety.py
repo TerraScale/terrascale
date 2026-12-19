@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -19,7 +20,8 @@ MAX_INCLUDE_RELATIONS = 8
 MAX_SORT_FIELDS = 8
 MAX_AGGREGATE_GROUP_BY = 8
 MAX_AGGREGATE_METRICS = 16
-MAX_DOCUMENT_BYTES = 65536
+MAX_DOCUMENT_BYTES = 49152
+MAX_BULK_INSERT_BYTES = 65536
 MAX_TENANT_SEARCH_CHARS = 256
 MAX_DIRECTORY_SEARCH_CHARS = 128
 MAX_CURSOR_CHARS = 2048
@@ -28,11 +30,13 @@ MAX_DISPLAY_NAME_CHARS = 128
 MAX_TENANT_ATTRIBUTES = 32
 MAX_ATTRIBUTE_VALUE_CHARS = 1024
 MAX_TENANT_REGIONS = 16
+MAX_VECTOR_DIMENSIONS = 4096
+MAX_VECTOR_FIELD_CHARS = 128
 ALLOWED_AGGREGATE_FUNCTIONS: frozenset[str] = frozenset({"count", "sum", "avg", "min", "max"})
 
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _EDGE_TOKEN_RE = re.compile(r"\bv0\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-_TS_SECRET_RE = re.compile(r"\bts_(?:live|test|key|sec|sk|tok|pat|adm)_[A-Za-z0-9_-]{8,}\b")
+_TS_SECRET_RE = re.compile(r"\bts_(?:live|test|key|sec|sk|tok|pat|adm|sess|oauth|wh|cs)_[A-Za-z0-9_-]{8,}\b")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _SCOPE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -57,7 +61,7 @@ def sanitize_value(value: Any, secrets: Sequence[str]) -> Any:
     if isinstance(value, list):
         return [sanitize_value(item, secrets) for item in value]
     if isinstance(value, dict):
-        return {str(k): sanitize_value(v, secrets) for k, v in value.items()}
+        return {redact_text(str(k), secrets): sanitize_value(v, secrets) for k, v in value.items()}
     return value
 
 
@@ -84,6 +88,25 @@ def tool_ok(payload: Any, config: TerraScaleMcpConfig) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=encoded)], is_error=False)
 
 
+def tool_write_ok(
+    payload: Any,
+    compact_payload: Any,
+    config: TerraScaleMcpConfig,
+    minimal_payload: Any | None = None,
+) -> CallToolResult:
+    secrets = config.secrets()
+    for candidate in (payload, compact_payload, minimal_payload):
+        if candidate is None:
+            continue
+        sanitized = sanitize_value(candidate, secrets)
+        encoded = json.dumps(sanitized, separators=(",", ":"), ensure_ascii=False)
+        if len(encoded.encode("utf-8")) <= config.max_output_bytes:
+            return CallToolResult(content=[TextContent(type="text", text=encoded)], is_error=False)
+    fallback = sanitize_value(minimal_payload if minimal_payload is not None else compact_payload, secrets)
+    encoded = json.dumps(fallback, separators=(",", ":"), ensure_ascii=False)
+    return CallToolResult(content=[TextContent(type="text", text=encoded)], is_error=False)
+
+
 def tool_error(exc: Exception, config: TerraScaleMcpConfig) -> CallToolResult:
     secrets = config.secrets()
     if isinstance(exc, TerraScaleError):
@@ -96,9 +119,11 @@ def tool_error(exc: Exception, config: TerraScaleMcpConfig) -> CallToolResult:
         if exc.status is not None:
             body["status"] = exc.status
         if exc.request_id:
-            body["requestId"] = exc.request_id
+            body["requestId"] = redact_text(exc.request_id, secrets)
         if exc.retry_after_seconds is not None:
             body["retryAfterSeconds"] = exc.retry_after_seconds
+        if exc.outcome_unknown:
+            body["outcomeUnknown"] = True
     elif isinstance(exc, (ValueError, TypeError)):
         body = {
             "code": "validation_error",
@@ -144,7 +169,10 @@ def validate_string_list(values: Sequence[str] | None, label: str, max_len: int)
     for item in values:
         if not isinstance(item, str) or not item.strip():
             raise ValueError(f"{label} entries must be non-empty strings.")
-        out.append(item.strip())
+        trimmed = item.strip()
+        if "," in trimmed or _CONTROL_RE.search(trimmed):
+            raise ValueError(f"{label} entries must not contain commas or control characters.")
+        out.append(trimmed)
     return out
 
 
@@ -165,7 +193,7 @@ def validate_where(where: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(where, Mapping):
         raise TypeError("where must be a JSON object.")
     _check_depth(where, 0, MAX_FILTER_DEPTH, "where")
-    encoded = json.dumps(where, separators=(",", ":"), ensure_ascii=False)
+    encoded = json.dumps(where, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     if len(encoded.encode("utf-8")) > MAX_FILTER_BYTES:
         raise ValueError(f"where filter exceeds maximum size of {MAX_FILTER_BYTES} bytes.")
     return dict(where)
@@ -174,10 +202,35 @@ def validate_where(where: Mapping[str, Any] | None) -> dict[str, Any] | None:
 def validate_document_object(data: Mapping[str, Any], label: str) -> dict[str, Any]:
     if not isinstance(data, Mapping):
         raise TypeError(f"{label} must be a JSON object.")
-    encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    encoded = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     if len(encoded.encode("utf-8")) > MAX_DOCUMENT_BYTES:
         raise ValueError(f"{label} exceeds maximum size of {MAX_DOCUMENT_BYTES} bytes.")
     return dict(data)
+
+
+def validate_bulk_documents(
+    documents: Sequence[Mapping[str, Any]],
+    max_count: int,
+    max_total_bytes: int = MAX_BULK_INSERT_BYTES,
+) -> list[dict[str, Any]]:
+    if not isinstance(documents, list) or len(documents) == 0:
+        raise ValueError(f"documents must contain between 1 and {max_count} objects.")
+    if len(documents) > max_count:
+        raise ValueError(f"documents accepts at most {max_count} objects per call.")
+    out: list[dict[str, Any]] = []
+    total_bytes = 0
+    for doc in documents:
+        if not isinstance(doc, Mapping):
+            raise TypeError("Each document must be a JSON object.")
+        encoded = json.dumps(doc, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        doc_bytes = len(encoded.encode("utf-8"))
+        if doc_bytes > MAX_DOCUMENT_BYTES:
+            raise ValueError(f"Each document exceeds maximum size of {MAX_DOCUMENT_BYTES} bytes.")
+        total_bytes += doc_bytes
+        if total_bytes > max_total_bytes:
+            raise ValueError(f"documents total payload exceeds maximum size of {max_total_bytes} bytes.")
+        out.append(dict(doc))
+    return out
 
 
 def validate_limit(limit: int | None, default: int, maximum: int) -> int:
@@ -208,6 +261,28 @@ def validate_search_query(query: str) -> str:
     if len(trimmed) > MAX_SEARCH_QUERY_CHARS:
         raise ValueError(f"query must be at most {MAX_SEARCH_QUERY_CHARS} characters.")
     return trimmed
+
+
+def validate_vector_field(field: str) -> str:
+    if not isinstance(field, str) or not field.strip():
+        raise ValueError("field must be a non-empty field name.")
+    trimmed = field.strip()
+    if len(trimmed) > MAX_VECTOR_FIELD_CHARS or "," in trimmed or _CONTROL_RE.search(trimmed):
+        raise ValueError(f"field must be 1-{MAX_VECTOR_FIELD_CHARS} characters without commas or control characters.")
+    return trimmed
+
+
+def validate_vector(vector: Sequence[float]) -> list[float]:
+    if isinstance(vector, (str, bytes)) or not isinstance(vector, (list, tuple)) or len(vector) == 0:
+        raise ValueError(f"vector must be a non-empty list of 1-{MAX_VECTOR_DIMENSIONS} finite numbers.")
+    if len(vector) > MAX_VECTOR_DIMENSIONS:
+        raise ValueError(f"vector accepts at most {MAX_VECTOR_DIMENSIONS} dimensions.")
+    values: list[float] = []
+    for item in vector:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            raise ValueError("vector must contain only finite numbers.")
+        values.append(float(item))
+    return values
 
 
 def validate_metrics(metrics: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]] | None:

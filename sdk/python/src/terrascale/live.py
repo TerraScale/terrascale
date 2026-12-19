@@ -71,7 +71,7 @@ class _SseDecoder:
             self._event = value
         elif name == "data":
             self._data.append(value)
-        elif name == "retry" and value.isdigit():
+        elif name == "retry" and value.isascii() and value.isdigit():
             self._retry = int(value) / 1000.0
         return None
 

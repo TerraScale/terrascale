@@ -12,39 +12,25 @@ namespace TerraScale.Engine;
 public sealed partial class DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId, int maxHotDatabases) : IAsyncDisposable
 {
     public const int MaxTransactionOperations = 250;
-
     public const string SqliteCacheKbVariable = "TS_SQLITE_CACHE_KB";
-
     public const string MaxDocumentBytesVariable = "TS_MAX_DOCUMENT_BYTES";
-
     public const int DefaultMaxDocumentBytes = 2 * 1024 * 1024;
-
     private static readonly TimeSpan ShutdownCheckpointBudget = TimeSpan.FromSeconds(15);
-
     private readonly bool _cacheConfigured = ConfigureSqliteCacheFromEnvironment();
-
     private readonly int _maxDocumentBytes = ReadMaxDocumentBytes();
-
     private readonly string _dataDirectory = dataDirectory;
     private readonly string _dbsDirectory = Path.Combine(dataDirectory, "dbs");
     private readonly KeyedGatePool _gates = new();
     private readonly HotDatabaseCache _hot = new(maxHotDatabases, timeProvider);
 
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId, int maxHotDatabases, int sqliteCacheKb)
-        : this(dataDirectory, timeProvider, nodeId, maxHotDatabases)
-    {
-        SqliteAdapter.ConfigureCacheSizeKb(sqliteCacheKb);
-    }
+        : this(dataDirectory, timeProvider, nodeId, maxHotDatabases) => SqliteAdapter.ConfigureCacheSizeKb(sqliteCacheKb);
 
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider, string nodeId)
-        : this(dataDirectory, timeProvider, nodeId, ReadMaxHotDatabases())
-    {
-    }
+        : this(dataDirectory, timeProvider, nodeId, ReadMaxHotDatabases()) { }
 
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider)
-        : this(dataDirectory, timeProvider, "local")
-    {
-    }
+        : this(dataDirectory, timeProvider, "local") { }
 
     public ValueTask<WriteDocumentOutcome> InsertDocumentAsync(
         string databaseKey,
@@ -157,42 +143,77 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    public async ValueTask<WriteDocumentOutcome> UpsertDocumentAsync(
-        string databaseKey,
-        string collectionName,
-        string id,
-        JsonElement payload,
-        CancellationToken cancellationToken = default)
+    public ValueTask<WriteDocumentOutcome> UpsertDocumentAsync(
+        string databaseKey, string collectionName, string id, JsonElement payload, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new EngineValidationFailure("Invalid document id.");
-        }
-
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            HotConnectionScope connScope => await RunUpsertAsync(connScope, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
+        return TryUpsertDocumentRawFast(databaseKey, collectionName, id, payload, cancellationToken, out var fastOutcome)
+            ? ValueTask.FromResult(fastOutcome)
+            : UpsertDocumentSlowAsync(databaseKey, collectionName, id, payload, cancellationToken);
     }
 
-    public async ValueTask<DeleteDocumentOutcome> DeleteDocumentAsync(
-        string databaseKey,
-        string collectionName,
-        string id,
-        CancellationToken cancellationToken = default)
+    private async ValueTask<WriteDocumentOutcome> UpsertDocumentSlowAsync(
+        string databaseKey, string collectionName, string id, JsonElement payload, CancellationToken cancellationToken)
     {
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        var deferredCommits = default(DeferredCommitBuffer);
+        WriteDocumentOutcome? outcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            HotConnectionScope connScope => await RunDeleteAsync(connScope, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+            if (!cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try { if (TryUpsertDocumentRawWithSlot(slot, databaseKey, collectionName, id, payload, ref deferredCommits, cancellationToken, out var rawOutcome)) { outcome = rawOutcome; } }
+                finally { slot.ExitReader(); }
+            }
+            if (outcome is null)
+            {
+                var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                outcome = openOutcome switch
+                {
+                    HotConnectionScope connScope => await RunUpsertAsync(connScope, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
+                    SqliteBusy b => StorageFailure.Busy(b.Detail),
+                    SqliteStorageFailure f => new StorageFailure(f.Detail),
+                };
+            }
+        }
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        return outcome.Value;
+    }
+
+    public ValueTask<DeleteDocumentOutcome> DeleteDocumentAsync(
+        string databaseKey, string collectionName, string id, CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<DeleteDocumentOutcome>(cancellationToken); }
+        return TryDeleteDocumentRawFast(databaseKey, collectionName, id, cancellationToken, out var fastOutcome)
+            ? ValueTask.FromResult(fastOutcome)
+            : DeleteDocumentSlowAsync(databaseKey, collectionName, id, cancellationToken);
+    }
+
+    private async ValueTask<DeleteDocumentOutcome> DeleteDocumentSlowAsync(
+        string databaseKey, string collectionName, string id, CancellationToken cancellationToken)
+    {
+        var deferredCommits = default(DeferredCommitBuffer);
+        DeleteDocumentOutcome? outcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
+        {
+            if (!cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try { if (TryDeleteDocumentRawWithSlot(slot, databaseKey, collectionName, id, ref deferredCommits, cancellationToken, out var rawOutcome)) { outcome = rawOutcome; } }
+                finally { slot.ExitReader(); }
+            }
+            if (outcome is null)
+            {
+                var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                outcome = openOutcome switch
+                {
+                    HotConnectionScope connScope => await RunDeleteAsync(connScope, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
+                    SqliteBusy b => StorageFailure.Busy(b.Detail),
+                    SqliteStorageFailure f => new StorageFailure(f.Detail),
+                };
+            }
+        }
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        return outcome.Value;
     }
 
     public ValueTask<TransactionOutcome> ExecuteTransactionAsync(
@@ -391,55 +412,34 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private async ValueTask<WriteDocumentOutcome> UpsertInTransactionAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        DbLeaseSlot? slot,
-        string databaseKey,
-        CompiledSchemaCatalog catalog,
-        CompiledCollection compiled,
-        string id,
-        JsonElement payload,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, string databaseKey,
+        CompiledSchemaCatalog catalog, CompiledCollection compiled, string id, JsonElement payload, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new EngineValidationFailure("Invalid document id.");
-        }
+        if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure("Invalid document id."); }
 
-        var probe = ProbeCreatedAtAndRowid(conn, compiled, id);
-        if (probe.Failure is { } probeFailure)
+        if (compiled.HasSearchableFields)
         {
-            return probeFailure;
-        }
-
-        if (!probe.Found)
-        {
-            return await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, id, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (!compiled.HasSearchableFields)
-        {
-            if (CheckPayloadText(payload) is { } badText)
+            var existingOutcome = await FetchSingleAsync(conn, tx, compiled, id, cancellationToken).ConfigureAwait(false);
+            return existingOutcome switch
             {
-                return badText;
-            }
-
-            var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, id, payload, isPartialUpdate: false, existingData: null, timeProvider);
-            return preparedOutcome switch
-            {
-                DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
-                PreparedDocument prepared when CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul => nul,
-                PreparedDocument prepared => await ExecuteUpdatePreparedAsync(
-                    conn, tx, slot, databaseKey, catalog, compiled, prepared, probe.CreatedAt, existingData: null, knownRowid: probe.Rowid, cancellationToken).ConfigureAwait(false),
+                StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial: false, existing, cancellationToken, databaseKey).ConfigureAwait(false),
+                DocumentNotFound => await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, id, cancellationToken).ConfigureAwait(false),
+                StorageFailure f => f,
             };
         }
 
-        var existingOutcome = await FetchSingleAsync(conn, tx, compiled, id, cancellationToken).ConfigureAwait(false);
-        return existingOutcome switch
+        var probe = ProbeCreatedAtAndRowid(conn, compiled, id);
+        if (probe.Failure is { } probeFailure) { return probeFailure; }
+        if (!probe.Found) { return await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, id, cancellationToken).ConfigureAwait(false); }
+        if (CheckPayloadText(payload) is { } badText) { return badText; }
+
+        var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, id, payload, isPartialUpdate: false, existingData: null, timeProvider);
+        return preparedOutcome switch
         {
-            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial: false, existing, cancellationToken, databaseKey).ConfigureAwait(false),
-            DocumentNotFound => await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, id, cancellationToken).ConfigureAwait(false),
-            StorageFailure f => f,
+            DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
+            PreparedDocument prepared when CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul => nul,
+            PreparedDocument prepared => await ExecuteUpdatePreparedAsync(
+                conn, tx, slot, databaseKey, catalog, compiled, prepared, probe.CreatedAt, existingData: null, knownRowid: probe.Rowid, cancellationToken).ConfigureAwait(false),
         };
     }
 

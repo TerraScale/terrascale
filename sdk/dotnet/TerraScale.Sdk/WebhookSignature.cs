@@ -51,6 +51,9 @@ public static class WebhookSignature
         TimeSpan? tolerance = null,
         DateTimeOffset? now = null)
     {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        var window = tolerance ?? DefaultTolerance;
+        ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.Zero, nameof(tolerance));
         if (string.IsNullOrEmpty(secret))
         {
             return new WebhookSignatureRejected(WebhookSignatureRejections.MissingSecret, "A webhook signing secret is required.");
@@ -85,8 +88,6 @@ public static class WebhookSignature
             return new WebhookSignatureRejected(WebhookSignatureRejections.MalformedHeader, $"The {HeaderName} header must look like 't=<unix>,v1=<hex>'.");
         }
 
-        ArgumentNullException.ThrowIfNull(timeProvider);
-        var window = tolerance ?? DefaultTolerance;
         var current = (now ?? timeProvider.GetUtcNow()).ToUnixTimeSeconds();
         var delta = current >= signedAt ? (ulong)(current - signedAt) : (ulong)(signedAt - current);
         if (window > TimeSpan.Zero && delta > (ulong)(long)window.TotalSeconds)

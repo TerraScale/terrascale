@@ -55,7 +55,7 @@ public sealed partial class Response
     internal bool Live { get; set; } = true;
     internal Node[]? Children { get; init; }
 
-    public Response WithBrand(string brand, string accent = "indigo", string language = "en")
+    public Response WithBrand(string brand, string accent = "blue", string language = "en")
     {
         Brand = brand;
         Accent = accent;
@@ -108,8 +108,11 @@ public static class UI
 
     public static Node Details(string title, params Node[] children) => new("details", title, children: children);
 
-    public static Node Tile(string title, string description, string path, string icon = "layers", string? tone = null) =>
-        new("tile", title, path, name: icon, tone: tone, children: [Text(description)]);
+    public static Node Tile(string title, string description, string path, string icon = "layers", string? tone = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(description);
+        return new("tile", title, path, name: icon, tone: tone, children: [Text(description)]);
+    }
 
     public static Node Heading(string text) => new("heading", text);
 

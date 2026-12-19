@@ -260,6 +260,8 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
         var found = await engine.QueryAsync(AuthDb, Collection, new QueryRequest(Where: Eq(UserIdField, userId), Limit: MaxRowsPerAccount, IncludeTotal: false), cancellationToken);
         return found switch
         {
+            QueryResponse { Items.Count: 0 } => Array.Empty<Row>(),
+            QueryResponse response when response.Items.Count < MaxRowsPerAccount => response.Items.Select(Parse).ToArray(),
             QueryResponse response => await WithOwnRowAsync(userId, [.. response.Items.Select(Parse)], cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
@@ -269,6 +271,11 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
 
     private async ValueTask<RowsOutcome> WithOwnRowAsync(string userId, Row[] rows, CancellationToken cancellationToken)
     {
+        if (rows.Length < MaxRowsPerAccount)
+        {
+            return rows;
+        }
+
         var ownId = RowId(userId);
         if (rows.Any(row => row.Id == ownId))
         {

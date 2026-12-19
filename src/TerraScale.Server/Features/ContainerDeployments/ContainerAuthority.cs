@@ -50,7 +50,7 @@ public sealed partial class ContainerAuthorityMiddleware(
     public static string? ContainerProjectId(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.Items[RegistryAuthentication.Route] is string[] parts)
+        if (RegistryAuthentication.TryGetRouteParts(context) is { } parts)
         {
             return parts[3].ToUpperInvariant();
         }

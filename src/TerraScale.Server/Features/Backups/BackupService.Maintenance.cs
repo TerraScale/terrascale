@@ -445,6 +445,69 @@ public sealed partial class BackupService
         }
     }
 
+    private void SweepRestoreStagingFiles()
+    {
+        var dbsDir = Path.GetDirectoryName(_engine.ResolveDatabasePath(SystemStore.SystemDb));
+        if (string.IsNullOrEmpty(dbsDir) || !Directory.Exists(dbsDir))
+        {
+            return;
+        }
+
+        SweepRestoreFilesIn(dbsDir);
+        try
+        {
+            foreach (var level1 in Directory.EnumerateDirectories(dbsDir))
+            {
+                if (!IsHexShardDirectory(level1))
+                {
+                    continue;
+                }
+
+                foreach (var level2 in Directory.EnumerateDirectories(level1))
+                {
+                    if (!IsHexShardDirectory(level2))
+                    {
+                        continue;
+                    }
+
+                    SweepRestoreFilesIn(level2);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogSweepFailed(_logger, dbsDir, ex.Message);
+        }
+    }
+
+    private void SweepRestoreFilesIn(string directory)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, "*.restore.sqlite*", SearchOption.TopDirectoryOnly))
+            {
+                var name = Path.GetFileName(file);
+                if (name.EndsWith(".restore.sqlite", StringComparison.Ordinal)
+                    || name.EndsWith(".restore.sqlite-wal", StringComparison.Ordinal)
+                    || name.EndsWith(".restore.sqlite-shm", StringComparison.Ordinal)
+                    || (name.Contains(".restore.sqlite.", StringComparison.Ordinal) && name.EndsWith(".tmp", StringComparison.Ordinal)))
+                {
+                    StorageStreams.DeleteQuietly(file);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogSweepFailed(_logger, directory, ex.Message);
+        }
+    }
+
+    private static bool IsHexShardDirectory(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name.Length == 2 && char.IsAsciiHexDigitLower(name[0]) && char.IsAsciiHexDigitLower(name[1]);
+    }
+
     [LoggerMessage(EventId = 7520, Level = LogLevel.Information, Message = "Scheduled backups finished: {Created} created, {Skipped} skipped, {Failed} failed, {Pruned} pruned")]
     private static partial void LogScheduleCompleted(ILogger logger, int created, int skipped, int failed, int pruned);
 

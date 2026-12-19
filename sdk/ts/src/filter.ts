@@ -82,6 +82,9 @@ export function toFilterValue(value: FilterValue | undefined): JsonValue {
   if (value === undefined) {
     return null;
   }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
   if (value instanceof Date) {
     return value.toISOString();
   }

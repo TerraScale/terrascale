@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Http.HttpResults;
 using TerraScale.Docs.Pages.Models;
 using TerraScale.Docs.Pages.ViewModels;
@@ -13,7 +14,7 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
 {
     public override void Configure()
     {
-        Get("/docs/{slug}");
+        Get("/docs/{*slug}");
         AllowAnonymous();
         Tags("Docs");
         Metadata(new ExcludeFromDescriptionAttribute());
@@ -34,15 +35,15 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
     private async ValueTask<IResult> RenderFoundAsync(DocsPageEntry page, CancellationToken cancellationToken)
     {
         var sessionTask = session.ResolveAsync(HttpContext, cancellationToken).AsTask();
-        var headingsTask = index.HeadingsAsync(page).AsTask();
-        await Task.WhenAll(sessionTask, headingsTask);
+        var contentTask = index.GetAsync(page).AsTask();
+        await Task.WhenAll(sessionTask, contentTask);
         var signedIn = await sessionTask switch
         {
             DashboardUser => true,
             DashboardAnonymous => false,
             DashboardUnavailable => false,
         };
-        return RenderFound(page, await headingsTask, signedIn);
+        return RenderFound(page, await contentTask, signedIn);
     }
 
     private async ValueTask<IResult> RenderMissingAsync(string missingSlug, CancellationToken cancellationToken)
@@ -61,14 +62,16 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
             StatusCodes.Status404NotFound);
     }
 
-    private RazorComponentResult<DocsShell> RenderFound(DocsPageEntry page, IReadOnlyList<DocsHeading> headings, bool signedIn)
+    private RazorComponentResult<DocsShell> RenderFound(DocsPageEntry page, DocsPageContent? content, bool signedIn)
     {
         var (previous, next) = DocsCatalog.Adjacent(page.Slug);
         return RazorResults.Page<DocsShell>(DashboardResponses.Parameters(
             (nameof(DocsShell.Options), options),
             (nameof(DocsShell.SignedIn), signedIn),
             (nameof(DocsShell.Page), page),
-            (nameof(DocsShell.Headings), headings),
+            (nameof(DocsShell.Headings), content?.Headings ?? Array.Empty<DocsHeading>()),
+            (nameof(DocsShell.ArticleHtml), content is not null ? (MarkupString?)new MarkupString(content.ArticleHtml) : null),
+            (nameof(DocsShell.TocHtml), content is not null ? (MarkupString?)new MarkupString(content.TocHtml) : null),
             (nameof(DocsShell.Previous), previous),
             (nameof(DocsShell.Next), next)));
     }

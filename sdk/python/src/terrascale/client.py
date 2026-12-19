@@ -13,6 +13,7 @@ from .errors import TerraScaleError
 from .models import (
     DatabaseDetails,
     DatabaseInfo,
+    DatabasePage,
     DeletedResponse,
     HealthResponse,
     ReadCacheInfo,
@@ -28,9 +29,9 @@ from .transport import (
 )
 
 
-def _unwrap_items(raw: Any) -> list[dict[str, Any]]:
+def _unwrap_database_page(raw: Any) -> DatabasePage:
     if isinstance(raw, dict) and isinstance(raw.get("items"), list):
-        return [item for item in raw["items"] if isinstance(item, dict)]
+        return DatabasePage.from_dict(raw)
     raise TerraScaleError("parse", "parse_error", 'Expected a JSON object with an "items" array.')
 
 
@@ -111,6 +112,18 @@ class TerraScaleClient:
         raw = self._transport.json("GET", "/ready", options=options)
         return HealthResponse.from_dict(raw)
 
+    def list_databases_page(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> DatabasePage:
+        pid = project_id if project_id is not None else self.project_id
+        raw = self._transport.json("GET", scoped_path(pid, "databases"), query=_page_query(limit, cursor), options=options)
+        return _unwrap_database_page(raw)
+
     def list_databases(
         self,
         *,
@@ -119,9 +132,12 @@ class TerraScaleClient:
         cursor: str | None = None,
         options: RequestOptions | None = None,
     ) -> list[DatabaseInfo]:
-        pid = project_id if project_id is not None else self.project_id
-        raw = self._transport.json("GET", scoped_path(pid, "databases"), query=_page_query(limit, cursor), options=options)
-        return [DatabaseInfo.from_dict(item) for item in _unwrap_items(raw)]
+        return self.list_databases_page(
+            project_id=project_id,
+            limit=limit,
+            cursor=cursor,
+            options=options,
+        ).items
 
     def create_database(
         self,
@@ -233,6 +249,18 @@ class AsyncTerraScaleClient:
         raw = await self._transport.json("GET", "/ready", options=options)
         return HealthResponse.from_dict(raw)
 
+    async def list_databases_page(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> DatabasePage:
+        pid = project_id if project_id is not None else self.project_id
+        raw = await self._transport.json("GET", scoped_path(pid, "databases"), query=_page_query(limit, cursor), options=options)
+        return _unwrap_database_page(raw)
+
     async def list_databases(
         self,
         *,
@@ -241,9 +269,13 @@ class AsyncTerraScaleClient:
         cursor: str | None = None,
         options: RequestOptions | None = None,
     ) -> list[DatabaseInfo]:
-        pid = project_id if project_id is not None else self.project_id
-        raw = await self._transport.json("GET", scoped_path(pid, "databases"), query=_page_query(limit, cursor), options=options)
-        return [DatabaseInfo.from_dict(item) for item in _unwrap_items(raw)]
+        page = await self.list_databases_page(
+            project_id=project_id,
+            limit=limit,
+            cursor=cursor,
+            options=options,
+        )
+        return page.items
 
     async def create_database(
         self,

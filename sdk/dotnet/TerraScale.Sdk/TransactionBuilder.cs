@@ -83,8 +83,8 @@ public sealed class TransactionBuilder
 
     private JsonElement ToElement<TDocument>(TDocument data)
     {
-        var (typeInfo, _) = TerraScaleCodecRegistry.ResolveWithCodec<TDocument>(_database.Transport.UserJsonOptions);
-        return ToElement(data, typeInfo);
+        var (typeInfo, codec) = TerraScaleCodecRegistry.ResolveWithCodec<TDocument>(_database.Transport.UserJsonOptions);
+        return ToElement(data, typeInfo, codec);
     }
 
     private static JsonElement ToElement(JsonObject data)
@@ -98,6 +98,43 @@ public sealed class TransactionBuilder
     private static JsonElement ToElement<TDocument>(TDocument data, JsonTypeInfo<TDocument> typeInfo)
     {
         ArgumentNullException.ThrowIfNull(typeInfo);
-        return JsonSerializer.SerializeToElement(data, typeInfo);
+        var codec = TerraScaleCodecRegistry.TryGetCodec<TDocument>(out var registered) && ReferenceEquals(registered.TypeInfo, typeInfo)
+            ? registered
+            : null;
+        return ToElement(data, typeInfo, codec);
+    }
+
+    private static JsonElement ToElement<TDocument>(
+        TDocument data,
+        JsonTypeInfo<TDocument> typeInfo,
+        ITerraScaleDocumentCodec<TDocument>? codec)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        if (codec is null)
+        {
+            return JsonSerializer.SerializeToElement(data, typeInfo);
+        }
+        if (data is null)
+        {
+            return LiveWire.NullElement;
+        }
+        var buffer = SdkBuffers.Rent();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+            {
+                Encoder = typeInfo.Options.Encoder,
+                Indented = typeInfo.Options.WriteIndented,
+                MaxDepth = typeInfo.Options.MaxDepth,
+            }))
+            {
+                codec.Write(writer, data);
+            }
+            return JsonElement.Parse(buffer.WrittenSpan);
+        }
+        finally
+        {
+            SdkBuffers.Return(buffer);
+        }
     }
 }

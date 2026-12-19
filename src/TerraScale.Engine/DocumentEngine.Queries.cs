@@ -71,10 +71,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
         IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
-        var cold = !_hot.IsHot(databaseKey)
-            ? await ReadColdDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false)
-            : null;
-        var outcome = cold ?? await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
+        var outcome = await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
         return outcome switch
         {
             StoredDocument doc => WriteStoredDocumentDirectOutcome(destination, doc),
@@ -170,6 +167,12 @@ public sealed partial class DocumentEngine
     private async ValueTask<GetDocumentOutcome> GetDocumentSlowAsync(
         string databaseKey, string collectionName, string id, IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
+        if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
+            && await ReadColdDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false) is { } cold)
+        {
+            return cold;
+        }
+
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
@@ -639,17 +642,17 @@ public sealed partial class DocumentEngine
 
     private static ValueTask<QueryDocumentsOutcome> ExecuteQueryAsync(
         ReadScope scope, string collectionName, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken) =>
-        ExecuteQueryCoreAsync(scope, collectionName, request, schemas, compiled: null, cancellationToken);
+        ExecuteQueryCoreAsync(scope, collectionName, request, schemas, compiled: null, catalog: null, cancellationToken);
 
     private static ValueTask<QueryDocumentsOutcome> ExecuteQueryCatalogAsync(
         ReadScope scope, string collectionName, QueryRequest request, CompiledSchemaCatalog catalog, CancellationToken cancellationToken) =>
         !catalog.TryGetCollection(collectionName, out var compiled)
             ? ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName))
-            : ExecuteQueryCoreAsync(scope, collectionName, request, catalog.Schemas, compiled, cancellationToken);
+            : ExecuteQueryCoreAsync(scope, collectionName, request, catalog.Schemas, compiled, catalog, cancellationToken);
 
     private static async ValueTask<QueryDocumentsOutcome> ExecuteQueryCoreAsync(
         ReadScope scope, string collectionName, QueryRequest request, Dictionary<string, CollectionDefinition> schemas,
-        CompiledCollection? compiled, CancellationToken cancellationToken)
+        CompiledCollection? compiled, CompiledSchemaCatalog? catalog, CancellationToken cancellationToken)
     {
         CollectionDefinition schema;
         if (compiled is not null)
@@ -667,11 +670,12 @@ public sealed partial class DocumentEngine
         var compiledPlan = CompileQueryPlan(schema, compiled, request, schemas);
         if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
         var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
-        return await FetchQueryRowsAsync(scope, plan, request, schemas, cancellationToken).ConfigureAwait(false);
+        return await FetchQueryRowsAsync(scope, plan, request, schemas, catalog, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<QueryDocumentsOutcome> FetchQueryRowsAsync(
-        ReadScope scope, QueryPlan plan, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken)
+        ReadScope scope, QueryPlan plan, QueryRequest request, Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog? catalog, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var db = SqliteRaw.GetHandle(scope.Conn);
@@ -702,7 +706,7 @@ public sealed partial class DocumentEngine
         }
 
         var alreadyProjected = projection is not null && !projection.NeedsPostSelectFilter;
-        return await FinalizeQueryRowsAsync(scope, plan, paged, request, total, alreadyProjected, schemas, cancellationToken).ConfigureAwait(false);
+        return await FinalizeQueryRowsAsync(scope, plan, paged, request, total, alreadyProjected, schemas, catalog, cancellationToken).ConfigureAwait(false);
     }
 
     private static FetchPagedOutcome ExecutePagedQueryPlan(
@@ -750,12 +754,12 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<QueryDocumentsOutcome> FinalizeQueryRowsAsync(
         ReadScope scope, QueryPlan plan, PagedRows paged, QueryRequest request, long total,
-        bool alreadyProjected, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken)
+        bool alreadyProjected, Dictionary<string, CollectionDefinition> schemas, CompiledSchemaCatalog? catalog, CancellationToken cancellationToken)
     {
         var nextCursor = paged.LastKeys is not null ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys) : null;
         if (request.Include is { Count: > 0 } includes && paged.Docs.Count > 0)
         {
-            var hydrated = await HydrateIncludesAsync(scope, plan.Schema, paged.Docs, includes, schemas, cancellationToken).ConfigureAwait(false);
+            var hydrated = await HydrateIncludesAsync(scope, plan.Schema, paged.Docs, includes, schemas, cancellationToken, catalog).ConfigureAwait(false);
             return hydrated switch
             {
                 IReadOnlyList<StoredDocument> expanded => new QueryResponse(alreadyProjected ? expanded : ProjectSelect(expanded, request.Select, includes), total, request.Limit, request.Offset, nextCursor),

@@ -1,5 +1,9 @@
+use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_BOOKMARK_TTL: Duration = Duration::from_secs(10);
+const MAX_SCOPED_BOOKMARKS: usize = 1024;
 
 pub const BOOKMARK_HEADER: &str = "x-terrascale-bookmark";
 pub const BOOKMARK_STATUS_HEADER: &str = "x-terrascale-bookmark-status";
@@ -95,10 +99,20 @@ struct Affinity {
     expires: u64,
 }
 
+#[derive(Debug, Clone)]
+struct ScopedBookmark {
+    raw: Arc<str>,
+    parsed: CausalBookmark,
+    expires_at: Instant,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct BookmarkState {
     raw: Option<Arc<str>>,
     parsed: Option<CausalBookmark>,
+    observed_expires_at: Option<Instant>,
+    pinned: Option<(Arc<str>, CausalBookmark)>,
+    scoped: HashMap<String, ScopedBookmark>,
     affinity: Option<Affinity>,
 }
 
@@ -130,11 +144,62 @@ impl BookmarkTracker {
     }
 
     pub fn get(&self) -> Option<Arc<str>> {
-        self.state.read().unwrap_or_else(PoisonError::into_inner).raw.clone()
+        let now = Instant::now();
+        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        let active_raw = match (&guard.raw, guard.observed_expires_at) {
+            (Some(raw), Some(expires_at)) if now < expires_at => Some(raw.clone()),
+            (Some(raw), None) => Some(raw.clone()),
+            _ => None,
+        };
+        active_raw.or_else(|| guard.pinned.as_ref().map(|(raw, _)| raw.clone()))
+    }
+
+    pub fn active_for(&self, scope: Option<&str>) -> Option<Arc<str>> {
+        let now = Instant::now();
+        let key = scope.unwrap_or("");
+        let (expired_scoped, expired_global, result) = {
+            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            let pinned = guard.pinned.as_ref();
+            let scoped = guard.scoped.get(key);
+            let global = if key.is_empty() { None } else { guard.scoped.get("") };
+            let exp_scoped = scoped.is_some_and(|entry| now >= entry.expires_at);
+            let exp_global = global.is_some_and(|entry| now >= entry.expires_at);
+            let mut best: Option<(&Arc<str>, &CausalBookmark)> = None;
+            for candidate in [
+                scoped.filter(|entry| now < entry.expires_at).map(|entry| (&entry.raw, &entry.parsed)),
+                global.filter(|entry| now < entry.expires_at).map(|entry| (&entry.raw, &entry.parsed)),
+                pinned.map(|(raw, parsed)| (raw, parsed)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if best.is_none_or(|(_, cur)| candidate.1.is_newer_than(Some(cur))) {
+                    best = Some(candidate);
+                }
+            }
+            (exp_scoped, exp_global, best.map(|(raw, _)| raw.clone()))
+        };
+        if expired_scoped || expired_global {
+            let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            if expired_scoped && guard.scoped.get(key).is_some_and(|entry| now >= entry.expires_at) {
+                guard.scoped.remove(key);
+            }
+            if expired_global && guard.scoped.get("").is_some_and(|entry| now >= entry.expires_at) {
+                guard.scoped.remove("");
+            }
+        }
+        result
     }
 
     pub fn parsed(&self) -> Option<CausalBookmark> {
-        self.state.read().unwrap_or_else(PoisonError::into_inner).parsed.clone()
+        let now = Instant::now();
+        let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        let active = match (&guard.parsed, guard.observed_expires_at) {
+            (Some(parsed), Some(expires_at)) if now < expires_at => Some(parsed.clone()),
+            (Some(parsed), None) => Some(parsed.clone()),
+            _ => None,
+        };
+        active.or_else(|| guard.pinned.as_ref().map(|(_, parsed)| parsed.clone()))
     }
 
     pub fn set(&self, raw: Option<&str>) {
@@ -144,28 +209,69 @@ impl BookmarkTracker {
             _ => None,
         };
         let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        guard.pinned = stored.clone().zip(parsed.clone());
         guard.raw = stored;
         guard.parsed = parsed;
+        guard.observed_expires_at = None;
+        if guard.pinned.is_none() {
+            guard.scoped.clear();
+        }
     }
 
     pub fn observe(&self, raw: &str) -> bool {
-        let candidate = {
-            let guard = self.state.read().unwrap_or_else(PoisonError::into_inner);
-            if guard.raw.as_deref() == Some(raw) {
-                return false;
-            }
-            match BookmarkRef::parse(raw) {
-                Some(candidate) if candidate.is_newer_than(guard.parsed.as_ref().map(CausalBookmark::borrowed).as_ref()) => candidate,
-                _ => return false,
-            }
-        };
-        let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if !candidate.is_newer_than(guard.parsed.as_ref().map(CausalBookmark::borrowed).as_ref()) {
+        self.observe_for(None, raw)
+    }
+
+    pub fn observe_for(&self, scope: Option<&str>, raw: &str) -> bool {
+        let Some(candidate) = BookmarkRef::parse(raw) else {
             return false;
+        };
+        let now = Instant::now();
+        let expires_at = now + DEFAULT_BOOKMARK_TTL;
+        let trimmed = raw.trim();
+        let key = scope.unwrap_or("");
+        let mut guard = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let mut updated = false;
+
+        let scoped_active = guard.scoped.get(key).filter(|entry| now < entry.expires_at);
+        if let Some(existing) = scoped_active {
+            if existing.raw.as_ref() == trimmed {
+                if let Some(entry) = guard.scoped.get_mut(key) {
+                    entry.expires_at = expires_at;
+                }
+            } else if candidate.is_newer_than(Some(&existing.parsed.borrowed())) {
+                guard.scoped.insert(
+                    key.to_owned(),
+                    ScopedBookmark { raw: Arc::from(trimmed), parsed: candidate.to_owned_bookmark(), expires_at },
+                );
+                updated = true;
+            }
+        } else {
+            if guard.scoped.len() >= MAX_SCOPED_BOOKMARKS {
+                guard.scoped.retain(|_, entry| now < entry.expires_at);
+                if guard.scoped.len() >= MAX_SCOPED_BOOKMARKS {
+                    guard.scoped.clear();
+                }
+            }
+            guard.scoped.insert(
+                key.to_owned(),
+                ScopedBookmark { raw: Arc::from(trimmed), parsed: candidate.to_owned_bookmark(), expires_at },
+            );
+            updated = true;
         }
-        guard.raw = Some(Arc::from(raw.trim()));
-        guard.parsed = Some(candidate.to_owned_bookmark());
-        true
+
+        let latest_active = guard.observed_expires_at.is_none_or(|exp| now < exp);
+        let latest_parsed = if latest_active { guard.parsed.as_ref() } else { None };
+        if !latest_active || candidate.is_newer_than(latest_parsed.map(CausalBookmark::borrowed).as_ref()) {
+            guard.raw = Some(Arc::from(trimmed));
+            guard.parsed = Some(candidate.to_owned_bookmark());
+            guard.observed_expires_at = Some(expires_at);
+            updated = true;
+        } else if guard.raw.as_deref() == Some(trimmed) && guard.observed_expires_at.is_some() {
+            guard.observed_expires_at = Some(expires_at);
+        }
+
+        updated
     }
 
     pub fn affinity(&self) -> Option<Arc<str>> {

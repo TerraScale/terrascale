@@ -22,6 +22,7 @@ internal static class OpenApiErrorResponses
         [StatusCodes.Status412PreconditionFailed] = new("PreconditionFailed", "A conditional request header such as `If-Match` did not match the current resource.", false),
         [StatusCodes.Status413PayloadTooLarge] = new("PayloadTooLarge", "The request body exceeds the allowed size.", false),
         [StatusCodes.Status415UnsupportedMediaType] = new("UnsupportedMediaType", "The request `Content-Type` is not supported.", false),
+        [StatusCodes.Status422UnprocessableEntity] = new("UnprocessableEntity", "The request is well-formed but cannot be processed in its current form or exceeds an execution budget.", false),
         [StatusCodes.Status429TooManyRequests] = new("TooManyRequests", "Too many requests. Wait for the `Retry-After` interval before retrying.", true),
         [StatusCodes.Status500InternalServerError] = new("InternalError", "An unexpected server error occurred. Include `requestId` when you report it.", false),
         [StatusCodes.Status502BadGateway] = new("BadGateway", "An upstream service failed to complete the request.", false),

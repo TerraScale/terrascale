@@ -22,12 +22,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--project-id",
         help="Optional TerraScale project ID for project/tenant tools (or set TERRASCALE_PROJECT_ID). Required unless --database is set.",
     )
+    parser.add_argument("--api-key", help="Explicit TerraScale API key (prefer --api-key-file or TERRASCALE_API_KEY).")
     parser.add_argument("--api-key-file", help="Path to a file containing the TerraScale API key (or set TERRASCALE_API_KEY).")
     parser.add_argument(
         "--allow-writes",
         action="store_true",
         default=None,
-        help="Explicitly enable bounded write tools, including tenant and tenant database provisioning (default is strictly read-only).",
+        help="Explicitly enable bounded document write tools (default is strictly read-only).",
+    )
+    parser.add_argument(
+        "--allow-provisioning",
+        action="store_true",
+        default=None,
+        help="Explicitly enable idempotent tenant and tenant database provisioning tools (or set TERRASCALE_MCP_ALLOW_PROVISIONING; default is disabled).",
     )
     parser.add_argument(
         "--allowed-collections",
@@ -55,8 +62,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             url=args.url,
             database=args.database,
             project_id=args.project_id,
+            api_key=args.api_key,
             api_key_file=args.api_key_file,
             allow_writes=True if args.allow_writes else None,
+            allow_provisioning=True if args.allow_provisioning else None,
             allowed_collections=args.allowed_collections,
             max_query_limit=args.max_query_limit,
             max_batch_ids=args.max_batch_ids,

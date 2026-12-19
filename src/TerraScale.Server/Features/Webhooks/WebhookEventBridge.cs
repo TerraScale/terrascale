@@ -138,6 +138,12 @@ public sealed partial class WebhookEventBridge(
                 return;
             }
 
+            if (PlatformStorage.IsSplit && string.Equals(batch.DatabaseKey, PlatformStorage.AuthDbKey, StringComparison.Ordinal))
+            {
+                InvalidateOnSystemChange(batch);
+                return;
+            }
+
             _knownDatabases.TryAdd(batch.DatabaseKey, 0);
             MarkCommitted(batch.DatabaseKey);
         }
@@ -165,6 +171,10 @@ public sealed partial class WebhookEventBridge(
                 {
                     MarkDirty(batch.DatabaseKey);
                 }
+            }
+            else if (PlatformStorage.IsSplit && string.Equals(batch.DatabaseKey, PlatformStorage.AuthDbKey, StringComparison.Ordinal))
+            {
+                InvalidateOnSystemChange(batch);
             }
             else
             {

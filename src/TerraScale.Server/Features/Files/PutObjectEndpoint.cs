@@ -45,10 +45,7 @@ public sealed class PutObjectEndpoint(
         RaiseBodyLimit(HttpContext, security.MaxObjectBytes);
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        var validated = ObjectKeys.HasDotSegments(HttpContext.Features.Get<IHttpRequestFeature>()?.RawTarget)
-            ? new InvalidObjectKey("Object key must not contain empty, '.' or '..' path segments.")
-            : ObjectKeys.Validate(DatabaseAccess.RouteValue(HttpContext, "key"));
-        return validated switch
+        return ObjectKeys.ValidateRequest(HttpContext) switch
         {
             InvalidObjectKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             ValidObjectKey key => await AuthorizeAsync(projectId, bucketName, key.Value, cancellationToken),

@@ -1,4 +1,6 @@
 using System.Text;
+using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Server.Features.Databases;
 
 namespace TerraScale.Server.Features.Files;
 
@@ -12,6 +14,11 @@ public static class ObjectKeys
 {
     public const int MaxLength = 512;
     public const int MaxPrefixLength = 512;
+
+    public static ObjectKeyOutcome ValidateRequest(HttpContext context) =>
+        HasDotSegments(context.Features.Get<IHttpRequestFeature>()?.RawTarget)
+            ? new InvalidObjectKey("Object key must not contain empty, '.' or '..' path segments.")
+            : Validate(DatabaseAccess.RouteValue(context, "key"));
 
     public static ObjectKeyOutcome Validate(string? candidate)
     {

@@ -225,12 +225,15 @@ public sealed partial class LiveClient : IAsyncDisposable
         TaskCompletionSource wake;
         Task? loop;
         List<LiveQueryCore> cores;
+        List<PendingMutation> settling;
         lock (_gate)
         {
             wake = _wake;
             loop = _loop;
             cores = [.. _queries];
             _queries.Clear();
+            settling = [.. _settling];
+            _settling.Clear();
             _status = LiveStatus.Closed;
         }
         wake.TrySetResult();
@@ -242,6 +245,7 @@ public sealed partial class LiveClient : IAsyncDisposable
         {
             core.Close(null);
         }
+        AbortSettling(settling);
         _disposed.Dispose();
     }
 

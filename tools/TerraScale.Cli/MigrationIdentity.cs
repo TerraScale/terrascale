@@ -117,10 +117,10 @@ internal static class MigrationIdentity
     internal static string RowFallbackId(long oneBasedRow) =>
         string.Create(CultureInfo.InvariantCulture, $"row_{oneBasedRow}");
 
-    internal static string RowIdFallbackId(long sqliteRowId) =>
-        sqliteRowId >= 0
-            ? string.Create(CultureInfo.InvariantCulture, $"rowid_{sqliteRowId}")
-            : string.Create(CultureInfo.InvariantCulture, $"rowid_n{Math.Abs(sqliteRowId)}");
+    internal static string RowIdFallbackId(long rowId) =>
+        rowId >= 0
+            ? string.Create(CultureInfo.InvariantCulture, $"rowid_{rowId}")
+            : string.Concat("rowid_n", rowId.ToString(CultureInfo.InvariantCulture).AsSpan(1));
 
     internal static bool HasUnpairedSurrogate(string value)
     {

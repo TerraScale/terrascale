@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using System.Buffers;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Sdk;
@@ -15,6 +15,7 @@ internal sealed class MigrationSink : IDisposable
     private readonly Dictionary<string, CollectionTracker> _trackers = new(StringComparer.Ordinal);
     private readonly List<CollectionTracker> _ordered = [];
     private readonly List<BufferedDocument> _batch;
+    private readonly ArrayBufferWriter<byte>? _batchJson;
     private bool _databaseChecked;
     private bool _databaseCreated;
     private int _batchBytes;
@@ -30,6 +31,7 @@ internal sealed class MigrationSink : IDisposable
         _batch = new List<BufferedDocument>(options.BatchSize);
         if (!options.DryRun && options.Remote is { } remote && options.Database is { } database)
         {
+            _batchJson = new ArrayBufferWriter<byte>(64 * 1024);
             _client = new TerraScaleClient(remote.Endpoint, remote.Token);
             _database = remote.ProjectId is { Length: > 0 } projectId
                 ? _client.Database(projectId, database)
@@ -52,7 +54,7 @@ internal sealed class MigrationSink : IDisposable
             if (!string.Equals(existing.SourceName, sourceName, StringComparison.Ordinal))
             {
                 return new MigrationError(
-                    $"Sources '{existing.SourceName}' and '{sourceName}' both map to collection '{collection}'. Use --only and --collection to migrate them separately.");
+                    $"Sources '{existing.SourceName}' and '{sourceName}' both map to collection '{collection}'. Use --only SOURCE --collection TARGET to migrate them separately.");
             }
             return new MigrationSuccess();
         }
@@ -99,6 +101,14 @@ internal sealed class MigrationSink : IDisposable
         }
     }
 
+    internal void RecordDroppedIdField(string collection)
+    {
+        if (_trackers.TryGetValue(collection, out var tracker))
+        {
+            tracker.DroppedIdFields++;
+        }
+    }
+
     internal async Task<MigrationStepOutcome> AddDocumentAsync(
         string collection,
         string id,
@@ -119,19 +129,8 @@ internal sealed class MigrationSink : IDisposable
                 $"Document '{id}' at {location} is {payloadUtf8.Length} bytes, exceeding the {MigrationLimits.MaxDocumentBytes}-byte migration limit.");
         }
 
-        JsonDocument parsed;
-        try
+        if (payloadUtf8.Length < 2 || payloadUtf8.Span[0] != (byte)'{' || payloadUtf8.Span[^1] != (byte)'}')
         {
-            parsed = JsonDocument.Parse(payloadUtf8.ToArray(), new JsonDocumentOptions { MaxDepth = MigrationLimits.MaxJsonDepth });
-        }
-        catch (JsonException error)
-        {
-            return new MigrationError($"Invalid JSON payload for document '{id}' at {location}: {error.Message}");
-        }
-
-        if (parsed.RootElement.ValueKind != JsonValueKind.Object)
-        {
-            parsed.Dispose();
             return new MigrationError($"Document '{id}' at {location} must serialize to a JSON object.");
         }
 
@@ -144,12 +143,19 @@ internal sealed class MigrationSink : IDisposable
             var flushed = await FlushAsync(ct);
             if (flushed is MigrationError flushError)
             {
-                parsed.Dispose();
                 return flushError;
             }
         }
 
-        _batch.Add(new BufferedDocument(tracker, id, normalizedId, payloadUtf8.Length, parsed));
+        if (_batchJson is { } batchJson)
+        {
+            var sep = batchJson.GetSpan(1);
+            sep[0] = _batch.Count == 0 ? (byte)'[' : (byte)',';
+            batchJson.Advance(1);
+            batchJson.Write(payloadUtf8.Span);
+        }
+
+        _batch.Add(new BufferedDocument(tracker, id, normalizedId, payloadUtf8.Length));
         _batchBytes += estimatedBytes;
         return new MigrationSuccess();
     }
@@ -168,26 +174,50 @@ internal sealed class MigrationSink : IDisposable
 
         try
         {
-            if (!_options.DryRun)
+            if (!_options.DryRun && _batchJson is { } batchJson)
             {
-                var tx = _database!.Transaction();
-                for (var i = 0; i < _batch.Count; i++)
+                var close = batchJson.GetSpan(1);
+                close[0] = (byte)']';
+                batchJson.Advance(1);
+
+                JsonDocument batchDoc;
+                try
                 {
-                    var item = _batch[i];
-                    if (_options.Mode == MigrationWriteMode.Upsert)
-                    {
-                        tx.Upsert(item.Tracker.Collection, item.Id, item.Document.RootElement);
-                    }
-                    else
-                    {
-                        tx.Create(item.Tracker.Collection, item.Document.RootElement, item.Id);
-                    }
+                    batchDoc = JsonDocument.Parse(
+                        batchJson.WrittenMemory,
+                        new JsonDocumentOptions { MaxDepth = MigrationLimits.MaxJsonDepth + 1 });
+                }
+                catch (JsonException error)
+                {
+                    return new MigrationError($"Invalid JSON payload in batch {collectionTracker.Batches + 1} for collection '{collectionTracker.Collection}': {error.Message}");
                 }
 
-                var outcome = await tx.CommitAsync(ct);
-                if (outcome is ApiFailure failure)
+                using (batchDoc)
                 {
-                    return MapApiError(failure, $"batch {collectionTracker.Batches + 1} for collection '{collectionTracker.Collection}' (committed {_totalDocuments} documents so far)");
+                    var tx = _database!.Transaction();
+                    var index = 0;
+                    foreach (var element in batchDoc.RootElement.EnumerateArray())
+                    {
+                        var item = _batch[index++];
+                        if (element.ValueKind != JsonValueKind.Object)
+                        {
+                            return new MigrationError($"Document '{item.Id}' in collection '{item.Tracker.Collection}' must serialize to a JSON object.");
+                        }
+                        if (_options.Mode == MigrationWriteMode.Upsert)
+                        {
+                            tx.Upsert(item.Tracker.Collection, item.Id, element);
+                        }
+                        else
+                        {
+                            tx.Create(item.Tracker.Collection, element, item.Id);
+                        }
+                    }
+
+                    var outcome = await tx.CommitAsync(ct);
+                    if (outcome is ApiFailure failure)
+                    {
+                        return MapApiError(failure, $"batch {collectionTracker.Batches + 1} for collection '{collectionTracker.Collection}' (committed {_totalDocuments} documents so far)");
+                    }
                 }
             }
 
@@ -238,6 +268,7 @@ internal sealed class MigrationSink : IDisposable
                 tracker.SkippedNulls,
                 tracker.WrappedScalars,
                 tracker.EncodedBlobs,
+                tracker.DroppedIdFields,
                 tracker.SampleIds));
         }
 
@@ -264,12 +295,9 @@ internal sealed class MigrationSink : IDisposable
 
     private void ClearBatch()
     {
-        for (var i = 0; i < _batch.Count; i++)
-        {
-            _batch[i].Document.Dispose();
-        }
         _batch.Clear();
         _batchBytes = 0;
+        _batchJson?.ResetWrittenCount();
     }
 
     private async Task<MigrationStepOutcome> EnsureDatabaseAsync(CancellationToken ct)
@@ -364,10 +392,10 @@ internal sealed class MigrationSink : IDisposable
             var guidance = _options.Mode == MigrationWriteMode.Upsert
                 ? "Because upsert mode uses deterministic IDs, re-running this command is safe."
                 : "Check destination data or re-run with --mode upsert to resume safely.";
-            return new MigrationError($"{baseMessage} Outcome is unknown. {guidance}");
+            return new MigrationError($"{baseMessage} Outcome is unknown. {guidance}", Code: failure.Code, RequestId: failure.RequestId);
         }
 
-        return new MigrationError(baseMessage);
+        return new MigrationError(baseMessage, Code: failure.Code, RequestId: failure.RequestId);
     }
 
     private sealed class CollectionTracker(string collection, string sourceName)
@@ -382,6 +410,7 @@ internal sealed class MigrationSink : IDisposable
         internal long SkippedNulls { get; set; }
         internal long WrappedScalars { get; set; }
         internal long EncodedBlobs { get; set; }
+        internal long DroppedIdFields { get; set; }
         internal List<string> SampleIds { get; } = [];
     }
 
@@ -389,6 +418,5 @@ internal sealed class MigrationSink : IDisposable
         CollectionTracker Tracker,
         string Id,
         bool NormalizedId,
-        int PayloadBytes,
-        JsonDocument Document);
+        int PayloadBytes);
 }

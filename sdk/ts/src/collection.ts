@@ -1,4 +1,4 @@
-import { canonicalJson, tryCountGetParams, tryQueryGetParams, trySearchGetParams } from './canonical-query.js';
+import { canonicalJson, tryCountGetQuery, tryQueryGetQuery, trySearchGetQuery } from './canonical-query.js';
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
@@ -198,12 +198,16 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   readonly #fieldsPath: RequestPath;
   readonly #relationsPath: RequestPath;
   readonly #indexesPath: RequestPath;
+  readonly #runQueryBound: (request: QueryRequest, options?: RequestOptions) => Promise<SdkResult<QueryResponse<unknown>>>;
+  readonly #getWatch: () => QueryWatchSource<TShape>;
   #watchSource: QueryWatchSource<TShape> | undefined;
 
   constructor(ctx: CollectionContext, name: string, definition?: AnyCollectionDef) {
     this.#ctx = ctx;
     this.name = name;
     this.definition = definition;
+    this.#runQueryBound = (request, options) => this.runQuery(request, options);
+    this.#getWatch = () => this.#watch();
     const databasePath = scopedPath(ctx.projectId, 'databases', ctx.database);
     const collectionsPath = appendStatic(databasePath, '/collections');
     const basePath = appendSegment(collectionsPath, name);
@@ -431,7 +435,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (cacheMeta !== null) {
       const include = options === undefined ? undefined : joined(options.include);
       const select = options === undefined ? undefined : joined(options.select);
-      this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
+      await this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
     }
     return ok(requested.map(id => byId.get(id) ?? null));
   }
@@ -470,13 +474,13 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
 
   async count(where?: FilterInput<TShape['field'], TShape['relation']>, options?: RequestOptions): Promise<SdkResult<number>> {
     const resolved = where === undefined ? undefined : resolveFilter(where);
-    const getParams = tryCountGetParams(resolved);
+    const encodedQuery = tryCountGetQuery(resolved);
     const result =
-      getParams !== null
+      encodedQuery !== null
         ? await this.#ctx.transport.json<CountDocumentsResponse>({
             method: 'GET',
             path: this.#countPath,
-            ...(resolved === undefined ? {} : { query: getParams }),
+            ...(encodedQuery === '' ? {} : { encodedQuery }),
             options,
           })
         : await this.#ctx.transport
@@ -607,7 +611,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   query(): QueryBuilder<TShape> {
-    return new QueryBuilder<TShape>((request, options) => this.runQuery(request, options), undefined, this.#watch());
+    return new QueryBuilder<TShape>(this.#runQueryBound, undefined, this.#watchSource ?? this.#getWatch);
   }
 
   #watch(): QueryWatchSource<TShape> {
@@ -629,12 +633,12 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     batchInternal: boolean,
     onCacheMeta: ((meta: ReadCacheEntryMeta | null) => void) | undefined,
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
-    const query = tryQueryGetParams(request);
-    if (query !== null) {
+    const encodedQuery = tryQueryGetQuery(request);
+    if (encodedQuery !== null) {
       return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
         method: 'GET',
         path: this.#documentsPath,
-        query,
+        encodedQuery,
         options,
         ...(batchInternal ? { batchInternal: true } : {}),
         ...(onCacheMeta === undefined ? {} : { onCacheMeta }),
@@ -672,7 +676,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       transport.hasReadCache ? (meta) => { cacheMeta = meta; } : undefined,
     );
     if (result.ok && cacheMeta !== null) {
-      this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
+      await this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
     }
     const query = include === undefined && select === undefined ? undefined : { include, select };
     return {
@@ -695,14 +699,17 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     include: string | undefined,
     select: string | undefined,
     meta: ReadCacheEntryMeta,
-  ): void {
+  ): Promise<void> {
     const query = include === undefined && select === undefined ? undefined : { include, select };
-    for (const item of items) {
+    const entries: { readonly routeKey: string; readonly data: unknown }[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i] as StoredDocument<TShape['data']>;
       const docPath = appendSegment(this.#documentsPath, item.id);
       if (isValidPath(docPath)) {
-        void this.#ctx.transport.storeDecomposedDocument(appendQuery(docPath, query), item, meta);
+        entries.push({ routeKey: appendQuery(docPath, query), data: item });
       }
     }
+    return entries.length > 0 ? this.#ctx.transport.storeDecomposedDocuments(entries, meta) : Promise.resolve();
   }
 
   toAggregateRequest<const TGroup extends TShape['field'] = never, const TAs extends string = never>(
@@ -737,12 +744,12 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       ...(options?.select === undefined || options.select.length === 0 ? {} : { select: [...options.select] }),
       ...(options?.includeTotal === undefined ? {} : { includeTotal: options.includeTotal }),
     };
-    const params = trySearchGetParams(request);
-    if (params !== null) {
+    const encodedQuery = trySearchGetQuery(request);
+    if (encodedQuery !== null) {
       return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
         method: 'GET',
         path: this.#searchPath,
-        query: params,
+        encodedQuery,
         options,
       });
     }

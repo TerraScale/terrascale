@@ -203,68 +203,102 @@ func (p *fastJSON) key() (string, bool) {
 
 func fastWatermark(b []byte) (*LiveWatermark, bool) {
 	p := fastJSON{b: b}
+	w, ok := fastWatermarkAt(&p)
+	return w, ok && p.done()
+}
+
+func fastVector(b []byte) (map[string]json.Number, bool) {
+	p := fastJSON{b: b}
+	vv, ok := fastVectorAt(&p, nil, "")
+	return vv, ok && p.done()
+}
+
+func fastWatermarkAt(p *fastJSON) (*LiveWatermark, bool) {
+	if p.peek() != '{' {
+		return nil, false
+	}
 	w := &LiveWatermark{}
 	var seen [4]bool
+	var rawS []byte
 	ok := p.membersRaw(func(key []byte) bool {
 		name, known := knownJSONKeyBytes(key, "e", "n", "s", "vv")
 		if !known {
 			return false
 		}
-		start := p.i
-		if !p.skip(1) {
-			return false
-		}
-		raw := p.b[start:p.i]
 		switch name {
-		case "e", "s":
-			slot := 0
-			if name == "s" {
-				slot = 2
-			}
-			if seen[slot] || !isJSONNumberStart(raw[0]) {
+		case "e":
+			if seen[0] || !isJSONNumberStart(p.peek()) {
 				return false
 			}
-			seen[slot] = true
-			if slot == 0 {
-				w.E = json.Number(raw)
-			} else {
-				w.S = json.Number(raw)
+			start := p.i
+			if !p.skip(1) {
+				return false
 			}
+			seen[0] = true
+			w.E = json.Number(internBytes(p.b[start:p.i]))
+			return true
+		case "s":
+			if seen[2] || !isJSONNumberStart(p.peek()) {
+				return false
+			}
+			start := p.i
+			if !p.skip(1) {
+				return false
+			}
+			seen[2] = true
+			rawS = p.b[start:p.i]
+			w.S = json.Number(rawS)
+			return true
 		case "n":
-			s, ok := decodeJSONString(raw)
-			if seen[1] || !ok {
+			if seen[1] || p.peek() != '"' {
+				return false
+			}
+			s, ok := p.key()
+			if !ok {
 				return false
 			}
 			seen[1], w.N = true, s
+			return true
 		case "vv":
-			if seen[3] || raw[0] != '{' {
+			if seen[3] || p.peek() != '{' {
 				return false
 			}
 			seen[3] = true
-			vv, ok := fastVector(raw)
+			vv, ok := fastVectorAt(p, rawS, w.S)
 			if !ok {
 				return false
 			}
 			w.VV = vv
+			return true
 		}
-		return true
+		return p.skip(1)
 	})
-	return w, ok && p.done() && seen[0] && seen[1] && seen[2] && seen[3]
+	return w, ok && seen[0] && seen[1] && seen[2] && seen[3]
 }
 
-func fastVector(raw []byte) (map[string]json.Number, bool) {
+func fastVectorAt(p *fastJSON, hintBytes []byte, hintNum json.Number) (map[string]json.Number, bool) {
 	vv := make(map[string]json.Number, 2)
 	var keys [8]string
 	seen := keys[:0]
-	ok := scanJSONObject(raw, func(key string, v []byte) bool {
+	ok := p.members(func(key string) bool {
 		for _, k := range seen {
 			if k == key {
 				return false
 			}
 		}
 		seen = append(seen, key)
-		if isJSONNumberStart(v[0]) {
-			vv[key] = json.Number(v)
+		c := p.peek()
+		start := p.i
+		if !p.skip(1) {
+			return false
+		}
+		if isJSONNumberStart(c) {
+			v := p.b[start:p.i]
+			if len(hintBytes) > 0 && string(v) == string(hintBytes) {
+				vv[key] = hintNum
+			} else {
+				vv[key] = json.Number(v)
+			}
 		}
 		return true
 	})
@@ -290,12 +324,11 @@ func parseLiveFrame(data []byte, lookup func(string) *liveStore) (liveFrameHead,
 		case !known:
 			return false
 		case name == "w":
-			start := p.i
-			if w != nil || !p.skip(1) {
+			if w != nil {
 				return false
 			}
 			var ok bool
-			w, ok = fastWatermark(p.b[start:p.i])
+			w, ok = fastWatermarkAt(&p)
 			return ok
 		case name == "c":
 			start := p.i
@@ -552,12 +585,14 @@ func fastAggregates(p *fastJSON, agg *deltaAggregates, store *liveStore) bool {
 	rows := make([]LiveAggregateRow, 0, size)
 	spans := make([][2]int, 0, size)
 	changed := prev == nil
+	allExact := store != nil && len(prevSpans) > 0
 	ok := p.list(func() bool {
 		start := p.i
 		if start >= len(p.b) {
 			return false
 		}
 		if p.b[start] != '{' {
+			allExact = false
 			_, ok := p.value(1)
 			return ok
 		}
@@ -576,6 +611,7 @@ func fastAggregates(p *fastJSON, agg *deltaAggregates, store *liveStore) bool {
 				}
 			}
 		}
+		allExact = false
 		row, same, ok := p.objectSame(1, before)
 		if !ok {
 			return false
@@ -595,7 +631,15 @@ func fastAggregates(p *fastJSON, agg *deltaAggregates, store *liveStore) bool {
 	if !ok {
 		return false
 	}
-	*agg = deltaAggregates{ok: true, fast: true, changed: changed || len(rows) != len(prev), v: rows, src: p.b, spans: spans}
+	*agg = deltaAggregates{
+		ok:       true,
+		fast:     true,
+		changed:  changed || len(rows) != len(prev),
+		allExact: allExact && len(rows) == len(prevSpans),
+		v:        rows,
+		src:      p.b,
+		spans:    spans,
+	}
 	return true
 }
 
@@ -619,6 +663,8 @@ func (s *liveStore) applyAggregatesLocked(agg *deltaAggregates) {
 	if agg.changed {
 		s.aggregates = agg.v
 		s.aggGen++
+	} else if agg.allExact && s.aggRaw {
+		return
 	}
 	buf := s.aggBuf[:0]
 	spans := s.aggSpans[:0]

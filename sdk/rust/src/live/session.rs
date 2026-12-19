@@ -80,6 +80,9 @@ impl SessionInner {
     }
 
     pub fn settle(&mut self) {
+        if self.writes.pending.is_empty() {
+            return;
+        }
         let coverage = self.coverage();
         self.writes.observe(&coverage);
     }

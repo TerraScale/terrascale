@@ -94,7 +94,7 @@ public sealed partial class AppWeb(
             : input.Path.ToUriComponent() + input.QueryString;
         Guid.TryParseExact(input.Headers["X-App-View"], "N", out var view);
         var expected = live || request.Action.Length != 0 ? ExpectedVersion(input) : null;
-        if (input.Path.StartsWithSegments("/api") && input.Headers.TryGetValue("X-App-Version", out var header))
+        if (AppRequestReader.ApiPath(input.Path.Value ?? "/") && input.Headers.TryGetValue("X-App-Version", out var header))
         {
             if (header.Count != 1 || !AppOrigins.IsValidVersion(header[0]))
             {
@@ -393,7 +393,7 @@ public sealed partial class AppWeb(
                 {
                     AppExecution { Reply.Page: { } page } execution => Adopt(execution, page, out reads),
                     AppExecution execution => Release(execution.Version),
-                    HostingError { Code: StaleCode } => new AppWatchFrame(true),
+                    HostingError { Code: StaleCode } => Stale(),
                     HostingError error => new AppWatchFrame(false, Error: error),
                 };
             }
@@ -401,6 +401,12 @@ public sealed partial class AppWeb(
             {
                 subscription.EndRefresh(reads);
             }
+        }
+
+        private AppWatchFrame Stale()
+        {
+            subscription.ReleaseOnly = true;
+            return new AppWatchFrame(true);
         }
 
         private AppWatchFrame Adopt(AppExecution execution, AppPage page, out AppReadSet? reads)

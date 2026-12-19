@@ -191,9 +191,9 @@ public static class AppValidation
             return HostingError.Invalid("Limit the page brand to 128 characters and description to 2048.");
         }
 
-        if (page.Accent is not (null or "indigo" or "teal" or "amber" or "rose" or "blue"))
+        if (page.Accent is not (null or "indigo" or "teal" or "amber" or "rose" or "blue" or "emerald"))
         {
-            return HostingError.Invalid("Page accent must be indigo, teal, amber, rose or blue.");
+            return HostingError.Invalid("Page accent must be indigo, teal, amber, rose, blue or emerald.");
         }
 
         if (page.Language is { } language && !IsLanguage(language))

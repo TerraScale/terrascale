@@ -2,26 +2,14 @@ package tech.terrascale.sdk
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -32,266 +20,57 @@ const val BOOKMARK_HEADER: String = "x-terrascale-bookmark"
 
 private const val BASE_RETRY_DELAY_MS: Long = 100L
 private const val MAX_RETRY_DELAY_MS: Long = 2_000L
-private val JSON_MEDIA_TYPE = "application/json".toMediaType()
-private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
 
-class HttpResponseData(
-    val statusCode: Int,
-    val reasonPhrase: String?,
-    val headers: Map<String, String>,
-    val bodyBytes: ByteArray,
-)
-
-interface TerraScaleHttpClient {
-    suspend fun execute(
-        method: String,
-        url: String,
-        headers: Map<String, String>,
-        bodyBytes: ByteArray?,
-        timeoutMs: Long?,
-    ): HttpResponseData
-
-    fun close() {}
-}
-
-interface StreamingHttpResponse : Closeable {
-    val statusCode: Int
-    val reasonPhrase: String?
-    val headers: Map<String, String>
-
-    fun readLine(): String?
-
-    fun readBody(): ByteArray
-
-    fun cancel()
-}
-
-interface TerraScaleStreamingHttpClient : TerraScaleHttpClient {
-    suspend fun openStream(
-        method: String,
-        url: String,
-        headers: Map<String, String>,
-        bodyBytes: ByteArray?,
-        connectTimeoutMs: Long?,
-        idleTimeoutMs: Long?,
-    ): StreamingHttpResponse
-}
-
-private class OkHttpStreamingResponse(
-    private val call: Call,
-    private val response: Response,
-) : StreamingHttpResponse {
-    override val statusCode: Int = response.code
-    override val reasonPhrase: String? = response.message
-    override val headers: Map<String, String> = lowercaseHeaders(response)
-
-    override fun readLine(): String? = response.body?.source()?.readUtf8Line()
-
-    override fun readBody(): ByteArray = response.body?.bytes() ?: ByteArray(0)
-
-    override fun cancel() {
-        call.cancel()
-    }
-
-    override fun close() {
-        response.close()
-    }
-}
-
-private fun lowercaseHeaders(response: Response): Map<String, String> {
-    val result = LinkedHashMap<String, String>()
-    for (i in 0 until response.headers.size) {
-        result[response.headers.name(i).lowercase(Locale.ROOT)] = response.headers.value(i)
-    }
-    return result
-}
-
-class OkHttpTerraScaleClient(
-    private val client: OkHttpClient = OkHttpClient(),
-    private val ownsClient: Boolean = false,
-) : TerraScaleStreamingHttpClient {
-    override suspend fun openStream(
-        method: String,
-        url: String,
-        headers: Map<String, String>,
-        bodyBytes: ByteArray?,
-        connectTimeoutMs: Long?,
-        idleTimeoutMs: Long?,
-    ): StreamingHttpResponse {
-        val requestBuilder = Request.Builder().url(url)
-        for ((name, value) in headers) {
-            requestBuilder.header(name, value)
-        }
-        val body = when {
-            bodyBytes != null -> bodyBytes.toRequestBody(JSON_MEDIA_TYPE)
-            method == "POST" || method == "PUT" || method == "PATCH" -> EMPTY_BODY
-            else -> null
-        }
-        requestBuilder.method(method, body)
-        val builder = client.newBuilder()
-            .callTimeout(0L, TimeUnit.MILLISECONDS)
-            .readTimeout(idleTimeoutMs?.coerceAtLeast(0L) ?: 0L, TimeUnit.MILLISECONDS)
-        if (connectTimeoutMs != null && connectTimeoutMs > 0L) {
-            builder.connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
-        }
-        val call = builder.build().newCall(requestBuilder.build())
-        return suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation {
-                call.cancel()
-            }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(e)
-                        }
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        if (continuation.isActive) {
-                            continuation.resume(OkHttpStreamingResponse(call, response))
-                        } else {
-                            response.close()
-                        }
-                    }
-                },
-            )
-        }
-    }
-
-    override suspend fun execute(
-        method: String,
-        url: String,
-        headers: Map<String, String>,
-        bodyBytes: ByteArray?,
-        timeoutMs: Long?,
-    ): HttpResponseData {
-        val requestBuilder = Request.Builder().url(url)
-        for ((name, value) in headers) {
-            requestBuilder.header(name, value)
-        }
-        val body = when {
-            bodyBytes != null -> bodyBytes.toRequestBody(JSON_MEDIA_TYPE)
-            method == "POST" || method == "PUT" || method == "PATCH" -> EMPTY_BODY
-            else -> null
-        }
-        requestBuilder.method(method, body)
-        val effectiveClient = if (timeoutMs != null && timeoutMs > 0L) {
-            client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
-        } else {
-            client
-        }
-        val call = effectiveClient.newCall(requestBuilder.build())
-        return suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation {
-                call.cancel()
-            }
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(e)
-                        }
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        try {
-                            response.use { res ->
-                                val responseHeaders = lowercaseHeaders(res)
-                                val bytes = res.body?.bytes() ?: ByteArray(0)
-                                val result = HttpResponseData(
-                                    statusCode = res.code,
-                                    reasonPhrase = res.message,
-                                    headers = responseHeaders,
-                                    bodyBytes = bytes,
-                                )
-                                if (continuation.isActive) {
-                                    continuation.resume(result)
-                                }
-                            }
-                        } catch (cause: Throwable) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(cause)
-                            }
-                        }
-                    }
-                },
-            )
-        }
-    }
-
-    override fun close() {
-        if (ownsClient) {
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
-            client.cache?.close()
-        }
-    }
-}
-
-internal class SessionState(token: String?, bookmark: String?) {
-    private val lock = Any()
-    private var tokenValue: String? = token
-    private var bookmarkValue: String? = bookmark?.trim()?.takeIf { it.isNotEmpty() }
-    private var revisionValue: Long = 1L
-
-    val token: String?
-        get() = synchronized(lock) { tokenValue }
-
-    val bookmark: String?
-        get() = synchronized(lock) { bookmarkValue }
-
-    val revision: Long
-        get() = synchronized(lock) { revisionValue }
-
-    fun setToken(value: String?) {
-        synchronized(lock) {
-            if (value != tokenValue) {
-                revisionValue++
-            }
-            tokenValue = value
-        }
-    }
-
-    fun setBookmark(value: String?) {
-        val normalized = value?.trim()?.takeIf { it.isNotEmpty() }
-        synchronized(lock) {
-            bookmarkValue = normalized
-        }
-    }
-
-    fun observeBookmark(value: String?) {
-        val normalized = value?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        synchronized(lock) {
-            bookmarkValue = normalized
-        }
-    }
-}
-
-internal class TerraScaleTransport(
-    rawBaseUrl: String,
-    token: String? = null,
-    private val tokenSource: TokenSource? = null,
-    private val exclusiveToken: Boolean = false,
-    headers: Map<String, String> = emptyMap(),
-    private val timeoutMs: Long? = DEFAULT_TIMEOUT_MS,
-    maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
-    bookmark: String? = null,
-    private val forwardBookmarks: Boolean = true,
+internal class TerraScaleTransport private constructor(
+    val baseUrl: String,
+    private val session: SessionState,
+    private val tokenSource: TokenSource?,
+    private val exclusiveToken: Boolean,
+    private val defaultHeaders: Map<String, String>,
+    private val timeoutMs: Long?,
+    private val maxAttempts: Int,
+    private val forwardBookmarks: Boolean,
     private val httpClient: TerraScaleHttpClient,
     private val ownsHttpClient: Boolean,
-    val json: Json = defaultTerraScaleJson,
+    val json: Json,
 ) {
-    val baseUrl: String = validateAndNormalizeBaseUrl(rawBaseUrl)
-    private val session = SessionState(token = token, bookmark = bookmark)
-    private val defaultHeaders: Map<String, String> = validateAndCopyHeaders(headers)
-    private val maxAttempts: Int = maxAttempts.coerceAtLeast(1)
+    constructor(
+        rawBaseUrl: String,
+        token: String? = null,
+        tokenSource: TokenSource? = null,
+        exclusiveToken: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long? = DEFAULT_TIMEOUT_MS,
+        maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
+        bookmark: String? = null,
+        forwardBookmarks: Boolean = true,
+        httpClient: TerraScaleHttpClient,
+        ownsHttpClient: Boolean,
+        json: Json = defaultTerraScaleJson,
+    ) : this(
+        baseUrl = validateAndNormalizeBaseUrl(rawBaseUrl),
+        session = SessionState(token = token, bookmark = bookmark),
+        tokenSource = tokenSource,
+        exclusiveToken = exclusiveToken,
+        defaultHeaders = validateAndCopyHeaders(headers),
+        timeoutMs = timeoutMs,
+        maxAttempts = maxAttempts.coerceAtLeast(1),
+        forwardBookmarks = forwardBookmarks,
+        httpClient = httpClient,
+        ownsHttpClient = ownsHttpClient,
+        json = json,
+    )
 
     val token: String?
         get() = session.token
 
     val bookmark: String?
         get() = session.bookmark
+
+    val sessionRevision: Long
+        get() = session.revision
+
+    fun onSessionChange(listener: () -> Unit): () -> Unit = session.onSessionChange(listener)
 
     fun setToken(value: String?) {
         session.setToken(value)
@@ -303,14 +82,13 @@ internal class TerraScaleTransport(
 
     fun withToken(value: String?): TerraScaleTransport {
         return TerraScaleTransport(
-            rawBaseUrl = baseUrl,
-            token = value,
+            baseUrl = baseUrl,
+            session = SessionState(token = value, bookmark = null),
             tokenSource = null,
             exclusiveToken = true,
-            headers = defaultHeaders,
+            defaultHeaders = defaultHeaders,
             timeoutMs = timeoutMs,
             maxAttempts = maxAttempts,
-            bookmark = session.bookmark,
             forwardBookmarks = forwardBookmarks,
             httpClient = httpClient,
             ownsHttpClient = false,
@@ -321,14 +99,13 @@ internal class TerraScaleTransport(
     fun withHeaders(headers: Map<String, String>): TerraScaleTransport {
         val merged = mergeHeaders(defaultHeaders, headers)
         return TerraScaleTransport(
-            rawBaseUrl = baseUrl,
-            token = session.token,
+            baseUrl = baseUrl,
+            session = session,
             tokenSource = tokenSource,
             exclusiveToken = exclusiveToken,
-            headers = merged,
+            defaultHeaders = merged,
             timeoutMs = timeoutMs,
             maxAttempts = maxAttempts,
-            bookmark = session.bookmark,
             forwardBookmarks = forwardBookmarks,
             httpClient = httpClient,
             ownsHttpClient = false,
@@ -355,7 +132,8 @@ internal class TerraScaleTransport(
         val hasAuthOverride = hasHeader(requestHeaders, "authorization")
         val hasAccept = hasHeader(requestHeaders, "accept")
         val hasBookmarkHeader = hasHeader(requestHeaders, BOOKMARK_HEADER)
-        val url = buildRequestUrl(baseUrl, path, query)
+        val scope = bookmarkScope(path)
+        val inferredProject = isInferredProjectPath(path)
         val bodyBytes = bodyText?.toByteArray(StandardCharsets.UTF_8)
         val isIdempotent = idempotent ?: (method == "GET" || method == "HEAD")
         val resolvedMaxAttempts = (options?.maxAttempts ?: maxAttempts).coerceAtLeast(1)
@@ -367,6 +145,7 @@ internal class TerraScaleTransport(
         }
         val startRevision = session.revision
 
+        var edgeTokenFailed = false
         var refreshed = false
         var renewedToken: String? = null
         var attempt = 1
@@ -379,7 +158,30 @@ internal class TerraScaleTransport(
                     message = "Request was aborted because the session token changed.",
                 )
             }
-            val resolvedAuth = resolveToken(renewedToken)
+            val currentBookmark = if (forwardBookmarks && !hasBookmarkHeader) session.bookmarkForScope(scope) else null
+            val effectiveHasBookmark = hasBookmarkHeader || currentBookmark != null
+            val readProjectKey = if (hasAuthOverride || effectiveHasBookmark) {
+                null
+            } else {
+                eligibleReadProjectKey(method, path)
+            }
+            var usedEdgeToken: String? = null
+            var attemptPath = path
+            if (!edgeTokenFailed && readProjectKey != null) {
+                val cached = session.readTokens.get(readProjectKey)
+                if (cached != null) {
+                    usedEdgeToken = cached.token
+                    if (inferredProject) {
+                        attemptPath = "/projects/${encodePathSegment(cached.projectId)}$path"
+                    }
+                }
+            }
+            val url = buildRequestUrl(baseUrl, attemptPath, query)
+            val resolvedAuth = if (usedEdgeToken != null) {
+                ResolvedToken(token = usedEdgeToken, fromProvider = false)
+            } else {
+                resolveToken(renewedToken)
+            }
             val bearer = resolvedAuth.token
             if (bearer != null && !isValidHeaderValue(bearer)) {
                 throw TerraScaleError(
@@ -404,8 +206,7 @@ internal class TerraScaleTransport(
             if (!hasAuthOverride && bearer != null) {
                 outgoingHeaders["Authorization"] = "Bearer $bearer"
             }
-            val currentBookmark = session.bookmark
-            if (forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
+            if (currentBookmark != null) {
                 outgoingHeaders["X-TerraScale-Bookmark"] = currentBookmark
             }
 
@@ -418,7 +219,18 @@ internal class TerraScaleTransport(
                     remainingMs = remainingMs,
                     configuredTimeoutMs = effectiveTimeoutMs,
                 )
-                session.observeBookmark(response.headers[BOOKMARK_HEADER])
+                session.observeBookmark(response.headers[BOOKMARK_HEADER], scope, startRevision)
+                if (session.revision == startRevision && !hasAuthOverride) {
+                    if (response.statusCode in 200..299 || response.statusCode == 304) {
+                        session.readTokens.observe(response.headers[READ_TOKEN_HEADER], inferredProject)
+                    } else if (response.statusCode == 401 || response.statusCode == 403) {
+                        if (response.statusCode == 401 && usedEdgeToken != null && readProjectKey != null) {
+                            session.readTokens.evict(readProjectKey, usedEdgeToken)
+                        } else {
+                            session.readTokens.clear()
+                        }
+                    }
+                }
                 val text = String(response.bodyBytes, StandardCharsets.UTF_8)
                 if (response.statusCode in 200..299) {
                     return decodeJsonResponse(text, response.statusCode, deserializer)
@@ -430,6 +242,15 @@ internal class TerraScaleTransport(
                     bodyText = text,
                 )
             } catch (error: TerraScaleError) {
+                if (error.kind == TerraScaleErrorKind.HTTP &&
+                    error.status == 401 &&
+                    usedEdgeToken != null &&
+                    readProjectKey != null
+                ) {
+                    session.readTokens.evict(readProjectKey, usedEdgeToken)
+                    edgeTokenFailed = true
+                    continue
+                }
                 if (error.kind == TerraScaleErrorKind.HTTP &&
                     error.status == 401 &&
                     resolvedAuth.fromProvider &&
@@ -450,6 +271,7 @@ internal class TerraScaleTransport(
                             }
                         }
                         if (!next.isNullOrEmpty() && next != bearer) {
+                            session.readTokens.clear()
                             renewedToken = next
                             continue
                         }
@@ -481,6 +303,7 @@ internal class TerraScaleTransport(
         bodyText: String?,
         options: RequestOptions?,
         idleTimeoutMs: Long?,
+        expectedRevision: Long? = null,
     ): StreamingHttpResponse {
         val streamingClient = httpClient as? TerraScaleStreamingHttpClient
             ?: throw TerraScaleError(
@@ -492,11 +315,20 @@ internal class TerraScaleTransport(
         val hasAuthOverride = hasHeader(requestHeaders, "authorization")
         val hasBookmarkHeader = hasHeader(requestHeaders, BOOKMARK_HEADER)
         val url = buildRequestUrl(baseUrl, path, emptyList())
+        val scope = bookmarkScope(path)
         val bodyBytes = bodyText?.toByteArray(StandardCharsets.UTF_8)
         val connectTimeoutMs = options?.timeoutMs ?: timeoutMs
+        val startRevision = expectedRevision ?: session.revision
         var refreshed = false
         var renewedToken: String? = null
         while (true) {
+            if (session.revision != startRevision) {
+                throw TerraScaleError(
+                    kind = TerraScaleErrorKind.ABORTED,
+                    code = "aborted",
+                    message = "Request was aborted because the session token changed.",
+                )
+            }
             val resolvedAuth = resolveToken(renewedToken)
             val bearer = resolvedAuth.token
             if (bearer != null && !isValidHeaderValue(bearer)) {
@@ -519,7 +351,7 @@ internal class TerraScaleTransport(
             if (!hasAuthOverride && bearer != null) {
                 outgoingHeaders["Authorization"] = "Bearer $bearer"
             }
-            val currentBookmark = session.bookmark
+            val currentBookmark = session.bookmarkForScope(scope)
             if (forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
                 outgoingHeaders["X-TerraScale-Bookmark"] = currentBookmark
             }
@@ -539,7 +371,15 @@ internal class TerraScaleTransport(
             } catch (cause: Throwable) {
                 throw streamFailure(cause, connectTimeoutMs)
             }
-            session.observeBookmark(response.headers[BOOKMARK_HEADER])
+            if (session.revision != startRevision) {
+                response.close()
+                throw TerraScaleError(
+                    kind = TerraScaleErrorKind.ABORTED,
+                    code = "aborted",
+                    message = "Request was aborted because the session token changed.",
+                )
+            }
+            session.observeBookmark(response.headers[BOOKMARK_HEADER], scope, startRevision)
             if (response.statusCode in 200..299) {
                 return response
             }

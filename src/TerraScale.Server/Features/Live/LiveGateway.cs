@@ -134,32 +134,39 @@ public sealed class LiveGateway(
     {
         var projectId = database.Project.Id;
         var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, context, projectId, database.Database.Id, cancellationToken);
+        var counter = meter.Start(context, projectId, database.Database.Name);
+        var clearMiddlewareBilling = counter is not null;
         var options = new LiveStreamOptions(
             datastar,
-            meter.Start(context, projectId, database.Database.Name),
+            counter,
             identity.UserSession ? LiveReasons.SessionRevoked : LiveReasons.ApiKeyRevoked,
-            token => ReauthorizeAsync(context, token),
+            token => ReauthorizeAsync(context, clearMiddlewareBilling, token),
             token => QuotaExceededAsync(projectId, token));
         var request = new LiveOpenRequest(identity, projectId, database.EngineKey, plan, options);
         return registry.Open(request) switch
         {
-            LiveStreamSession stream => Feed(context, stream),
-            RealtimeCapacityExceeded full => RealtimeEndpointSupport.CapacityExceeded(full),
-            LiveSharedCapacityExceeded full => new ApiServiceUnavailable(
+            LiveStreamSession stream => Feed(context, stream, clearMiddlewareBilling),
+            RealtimeCapacityExceeded full => RejectCapacity(context, RealtimeEndpointSupport.CapacityExceeded(full)),
+            LiveSharedCapacityExceeded full => RejectCapacity(context, new ApiServiceUnavailable(
                 $"Live shared query limit of {full.Limit} per {full.Scope} is exhausted.",
                 "live_capacity_exceeded",
-                RealtimeAdmission.CapacityRetryAfter),
+                RealtimeAdmission.CapacityRetryAfter)),
             LiveDatabaseGone => new ApiNotFound("The database was deleted.", "database_not_found"),
         };
     }
 
-    private LiveFeed Feed(HttpContext context, LiveStreamSession stream)
+    private static ApiServiceUnavailable RejectCapacity(HttpContext context, ApiServiceUnavailable rejection)
+    {
+        RequestAuth.ClearAuthorizedProject(context);
+        return rejection;
+    }
+
+    private static LiveFeed Feed(HttpContext context, LiveStreamSession stream, bool clearMiddlewareBilling)
     {
         context.Response.RegisterForDispose(stream);
-        var metered = meter.Enabled;
         return new LiveFeed(async (sse, cancellationToken) =>
         {
-            if (metered)
+            if (clearMiddlewareBilling)
             {
                 RequestAuth.ClearAuthorizedProject(context);
                 context.Features.Set<OperationAllowance>(null);
@@ -169,11 +176,11 @@ public sealed class LiveGateway(
         });
     }
 
-    private async ValueTask<bool> ReauthorizeAsync(HttpContext context, CancellationToken cancellationToken)
+    private async ValueTask<bool> ReauthorizeAsync(HttpContext context, bool clearMiddlewareBilling, CancellationToken cancellationToken)
     {
         RequestAuth.InvalidateCallerCache(context);
         var access = await dbAccess.AuthorizeAsync(context, cancellationToken);
-        if (meter.Enabled)
+        if (clearMiddlewareBilling)
         {
             RequestAuth.ClearAuthorizedProject(context);
         }

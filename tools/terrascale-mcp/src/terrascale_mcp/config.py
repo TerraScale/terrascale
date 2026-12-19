@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -53,8 +54,8 @@ def _parse_bounded_float(name: str, raw: str | float | None, default: float, min
         value = float(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{name} must be a number.") from exc
-    if value < minimum or value > maximum:
-        raise ValueError(f"{name} must be between {minimum} and {maximum}.")
+    if not math.isfinite(value) or value < minimum or value > maximum:
+        raise ValueError(f"{name} must be a finite number between {minimum} and {maximum}.")
     return value
 
 
@@ -121,6 +122,7 @@ class TerraScaleMcpConfig:
     token: str | None = field(default=None, repr=False)
     project_id: str | None = None
     read_only: bool = True
+    allow_provisioning: bool = False
     allowed_collections: frozenset[str] | None = None
     max_query_limit: int = DEFAULT_MAX_QUERY_LIMIT
     max_batch_ids: int = DEFAULT_MAX_BATCH_IDS
@@ -155,8 +157,10 @@ class TerraScaleMcpConfig:
         url: str | None = None,
         database: str | None = None,
         project_id: str | None = None,
+        api_key: str | None = None,
         api_key_file: str | None = None,
         allow_writes: bool | None = None,
+        allow_provisioning: bool | None = None,
         allowed_collections: str | Sequence[str] | None = None,
         max_query_limit: int | None = None,
         max_batch_ids: int | None = None,
@@ -179,11 +183,26 @@ class TerraScaleMcpConfig:
         if resolved_db is None and resolved_project is None:
             raise ValueError("TERRASCALE_DATABASE (or --database) or TERRASCALE_PROJECT_ID (or --project-id) is required.")
         resolved_api_key: str | None = None
-        if api_key_file:
+        resolved_token: str | None = None
+        if api_key is not None and api_key_file is not None:
+            raise ValueError("Specify either --api-key or --api-key-file, not both.")
+        if api_key is not None:
+            stripped_key = api_key.strip()
+            if not stripped_key:
+                raise ValueError("Explicit API key must not be empty.")
+            resolved_api_key = stripped_key
+        elif api_key_file is not None:
             resolved_api_key = _read_secret_file(api_key_file)
-        elif source.get("TERRASCALE_API_KEY"):
-            resolved_api_key = source["TERRASCALE_API_KEY"].strip()
-        resolved_token = source.get("TERRASCALE_TOKEN", "").strip() or None
+        else:
+            env_api_key = source.get("TERRASCALE_API_KEY", "").strip() or None
+            env_token = source.get("TERRASCALE_TOKEN", "").strip() or None
+            if env_api_key and env_token:
+                raise ValueError(
+                    "Both TERRASCALE_API_KEY and TERRASCALE_TOKEN are set. "
+                    "Unset one or pass --api-key-file explicitly."
+                )
+            resolved_api_key = env_api_key
+            resolved_token = env_token
         if allow_writes is not None:
             resolved_read_only = not allow_writes
         elif source.get("TERRASCALE_MCP_ALLOW_WRITES") is not None:
@@ -192,6 +211,12 @@ class TerraScaleMcpConfig:
             resolved_read_only = _parse_bool(source.get("TERRASCALE_MCP_READ_ONLY"), True)
         else:
             resolved_read_only = True
+        if allow_provisioning is not None:
+            resolved_allow_provisioning = allow_provisioning
+        elif source.get("TERRASCALE_MCP_ALLOW_PROVISIONING") is not None:
+            resolved_allow_provisioning = _parse_bool(source.get("TERRASCALE_MCP_ALLOW_PROVISIONING"), False)
+        else:
+            resolved_allow_provisioning = False
         resolved_allowed = _parse_allowed_collections(
             allowed_collections if allowed_collections is not None else source.get("TERRASCALE_MCP_ALLOWED_COLLECTIONS")
         )
@@ -249,6 +274,7 @@ class TerraScaleMcpConfig:
             token=resolved_token,
             project_id=resolved_project,
             read_only=resolved_read_only,
+            allow_provisioning=resolved_allow_provisioning,
             allowed_collections=resolved_allowed,
             max_query_limit=resolved_query_limit,
             max_batch_ids=resolved_batch_ids,

@@ -91,7 +91,6 @@ public sealed partial class LiveStreamSession
             return await SendFrameUtf8Async(sse, fullWatermark, fullCuts, build.Buffer.WrittenMemory, anyChange, cancellationToken);
         }
 
-        var fullHead = LiveWire.EmptyFrameBytes(fullWatermark, fullCuts, streamId);
         var fits = new List<int>(pending.Count);
         var entries = new List<LiveFrameEntry>(pending.Count);
         for (var k = 0; k < pending.Count; k++)
@@ -99,8 +98,8 @@ public sealed partial class LiveStreamSession
             var alone = (LiveWatermark?[])held.Clone();
             Release(view, alone, pending, k, k + 1, commit: false);
             var (watermark, cuts) = CutsOf(view, alone);
-            var head = Math.Max(fullHead, LiveWire.EmptyFrameBytes(watermark, cuts, streamId));
-            if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(watermark), head + LiveWire.EntryBytes(build.Entries[k], first: true)) + sse.PendingRetryBytes <= limit)
+            var aloneHead = LiveWire.EmptyFrameBytes(watermark, cuts, streamId);
+            if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(watermark), aloneHead + LiveWire.EntryBytes(build.Entries[k], first: true)) + sse.PendingRetryBytes <= limit)
             {
                 fits.Add(pending[k]);
                 entries.Add(build.Entries[k]);

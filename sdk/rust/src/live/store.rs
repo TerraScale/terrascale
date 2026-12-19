@@ -127,22 +127,34 @@ fn position(items: &[Arc<RawRow>], row: &Arc<RawRow>) -> Option<usize> {
     items.iter().position(|candidate| Arc::ptr_eq(candidate, row))
 }
 
-fn replace_in(items: &mut Arc<Vec<Arc<RawRow>>>, old: &Arc<RawRow>, next: Arc<RawRow>) -> bool {
-    let Some(index) = position(items, old) else {
-        return false;
-    };
-    match Arc::make_mut(items).get_mut(index) {
-        Some(slot) => {
-            *slot = next;
-            true
-        }
-        None => false,
+fn find_pos(items: &[Arc<RawRow>], row: &Arc<RawRow>, hint: usize) -> Option<usize> {
+    if items.get(hint).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
+        return Some(hint);
     }
+    if let Some(prev) = hint.checked_sub(1) {
+        if items.get(prev).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
+            return Some(prev);
+        }
+    }
+    if let Some(next) = hint.checked_add(1) {
+        if items.get(next).is_some_and(|candidate| Arc::ptr_eq(candidate, row)) {
+            return Some(next);
+        }
+    }
+    position(items, row)
+}
+
+fn replace_in(items: &mut Arc<Vec<Arc<RawRow>>>, old: &Arc<RawRow>, next: Arc<RawRow>, hint: usize) -> Option<usize> {
+    let index = find_pos(items, old, hint)?;
+    let slot = Arc::make_mut(items).get_mut(index)?;
+    *slot = next;
+    Some(index)
 }
 
 struct Slot {
     row: Arc<RawRow>,
     hash: String,
+    pos: usize,
 }
 
 pub(crate) struct StoreCore {
@@ -311,26 +323,60 @@ impl StoreCore {
         DeltaOutcome::Applied
     }
 
+    fn reindex_range(&mut self, start: usize, end: usize) {
+        let slice = self.items.get(start..end.min(self.items.len())).unwrap_or_default();
+        for (offset, row) in slice.iter().enumerate() {
+            if let Some(slot) = self.slots.get_mut(&row.id) {
+                slot.pos = start + offset;
+            }
+        }
+    }
+
     fn remove(&mut self, ids: Option<Vec<Text<'_>>>) -> bool {
         let Some(ids) = ids else {
             return true;
         };
-        let mut gone: Vec<usize> = Vec::with_capacity(ids.len());
+        if let [only] = ids.as_slice() {
+            if let Some(slot) = self.slots.remove(only.as_str()) {
+                if let Some(index) = find_pos(&self.items, &slot.row, slot.pos) {
+                    Arc::make_mut(&mut self.items).remove(index);
+                    if self.items.len().saturating_sub(index) <= 16 {
+                        self.reindex_range(index, self.items.len());
+                    }
+                }
+            }
+            return true;
+        }
+        let mut gone: Vec<(usize, usize)> = Vec::with_capacity(ids.len());
+        let mut min_pos = usize::MAX;
         for id in &ids {
             if let Some(slot) = self.slots.remove(id.as_str()) {
-                gone.push(row_key(&slot.row));
+                min_pos = min_pos.min(slot.pos);
+                gone.push((row_key(&slot.row), slot.pos));
             }
         }
         match gone.as_slice() {
             [] => {}
-            [only] => {
-                if let Some(index) = self.items.iter().position(|row| row_key(row) == *only) {
+            &[(only, hint)] => {
+                let index = if self.items.get(hint).is_some_and(|row| row_key(row) == only) {
+                    Some(hint)
+                } else {
+                    self.items.iter().position(|row| row_key(row) == only)
+                };
+                if let Some(index) = index {
                     Arc::make_mut(&mut self.items).remove(index);
+                    if self.items.len().saturating_sub(index) <= 16 {
+                        self.reindex_range(index, self.items.len());
+                    }
                 }
             }
             _ => {
-                let set: HashSet<usize> = gone.into_iter().collect();
+                let set: HashSet<usize> = gone.into_iter().map(|(key, _)| key).collect();
                 Arc::make_mut(&mut self.items).retain(|row| !set.contains(&row_key(row)));
+                let start = min_pos.min(self.items.len());
+                if self.items.len().saturating_sub(start) <= 16 {
+                    self.reindex_range(start, self.items.len());
+                }
             }
         }
         true
@@ -353,9 +399,10 @@ impl StoreCore {
             let old = std::mem::replace(&mut slot.row, next.clone());
             slot.hash.clear();
             slot.hash.push_str(hash.as_str());
-            if !replace_in(&mut self.items, &old, next) {
+            let Some(index) = replace_in(&mut self.items, &old, next, slot.pos) else {
                 return false;
-            }
+            };
+            slot.pos = index;
         }
         true
     }
@@ -390,13 +437,18 @@ impl StoreCore {
                     let old = std::mem::replace(&mut slot.row, next.clone());
                     slot.hash.clear();
                     slot.hash.push_str(row.h.as_str());
-                    if !Arc::ptr_eq(&old, &next) && !replace_in(&mut self.items, &old, next) {
-                        return false;
+                    if !Arc::ptr_eq(&old, &next) {
+                        let Some(index) = replace_in(&mut self.items, &old, next, slot.pos) else {
+                            return false;
+                        };
+                        slot.pos = index;
                     }
                 }
                 None => {
-                    Arc::make_mut(&mut self.items).push(next.clone());
-                    self.slots.insert(id.to_owned(), Slot { row: next, hash: row.h.0.into_owned() });
+                    let items = Arc::make_mut(&mut self.items);
+                    let pos = items.len();
+                    items.push(next.clone());
+                    self.slots.insert(id.to_owned(), Slot { row: next, hash: row.h.0.into_owned(), pos });
                 }
             }
         }
@@ -408,34 +460,48 @@ impl StoreCore {
             return true;
         };
         for WireMove(id, after) in moves {
-            let Some(row) = self.slots.get(id.as_str()).map(|slot| slot.row.clone()) else {
+            let Some((row, row_hint)) = self.slots.get(id.as_str()).map(|slot| (slot.row.clone(), slot.pos)) else {
                 return false;
             };
             let anchor = match &after {
                 None => None,
                 Some(after) => match self.slots.get(after.as_str()) {
-                    Some(slot) => Some(slot.row.clone()),
+                    Some(slot) => Some((slot.row.clone(), slot.pos)),
                     None => return false,
                 },
             };
-            let Some(from) = position(&self.items, &row) else {
+            let Some(from) = find_pos(&self.items, &row, row_hint) else {
                 return false;
             };
-            if let Some(ref anchor_row) = anchor {
-                if Arc::ptr_eq(&row, anchor_row) || position(&self.items, anchor_row).is_none() {
-                    return false;
-                }
-            }
-            let items = Arc::make_mut(&mut self.items);
-            let moved = items.remove(from);
-            match anchor {
-                None => items.insert(0, moved),
-                Some(anchor) => {
-                    let Some(index) = position(items, &anchor) else {
+            let target = match &anchor {
+                None => 0,
+                Some((anchor_row, anchor_hint)) => {
+                    if Arc::ptr_eq(&row, anchor_row) {
+                        return false;
+                    }
+                    let Some(anchor_pos) = find_pos(&self.items, anchor_row, *anchor_hint) else {
                         return false;
                     };
-                    items.insert(index + 1, moved);
+                    if from < anchor_pos { anchor_pos } else { anchor_pos + 1 }
                 }
+            };
+            if from != target {
+                let items = Arc::make_mut(&mut self.items);
+                if from < target {
+                    if let Some(slice) = items.get_mut(from..=target) {
+                        slice.rotate_left(1);
+                    }
+                } else if let Some(slice) = items.get_mut(target..=from) {
+                    slice.rotate_right(1);
+                }
+                let (lo, hi) = if from < target { (from, target) } else { (target, from) };
+                if hi - lo <= 16 {
+                    self.reindex_range(lo, hi + 1);
+                } else if let Some(slot) = self.slots.get_mut(id.as_str()) {
+                    slot.pos = target;
+                }
+            } else if let Some(slot) = self.slots.get_mut(id.as_str()) {
+                slot.pos = from;
             }
         }
         true

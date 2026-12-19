@@ -12,7 +12,6 @@
         <meta property="og:url" content="@Model.PublicUri" />
         <meta name="twitter:card" content="summary_large_image" />
         <link rel="stylesheet" href="@StaticAssets["landing.css"]" />
-        <script type="module" src="@StaticAssets["sdk-tabs.js"]"></script>
         <script src="@StaticAssets["landing.js"]" defer></script>
         <script src="@StaticAssets["read-calculator.js"]" defer></script>
         <script src="@StaticAssets["landing-demos.js"]" defer></script>
@@ -21,7 +20,7 @@
     <ChildContent>
         <LandingNav Model="@Model" />
         <main id="top">
-            <LandingHero />
+            <LandingHero Model="@Model" />
             <LandingRegions />
             <LandingStatement />
             <LandingData />
@@ -32,6 +31,7 @@
             <LandingPricing Model="@Model" />
         </main>
         <LandingFooter Model="@Model" />
+        <script type="module" src="@StaticAssets["sdk-tabs.js"]"></script>
     </ChildContent>
 </DocumentShell>
 

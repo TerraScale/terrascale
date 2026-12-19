@@ -159,13 +159,25 @@ public static class ChannelFactory
 
     private static (string Host, int Port) ParseChannelAddr(string value)
     {
-        var idx = value.LastIndexOf(':');
-        if (idx > 0 && int.TryParse(value[(idx + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port))
+        var trimmed = value.Trim();
+        if (IPEndPoint.TryParse(trimmed, out var ipEndPoint) && ipEndPoint.Port > 0)
         {
-            return (value[..idx], port);
+            return (ipEndPoint.Address.ToString(), ipEndPoint.Port);
         }
 
-        return ("127.0.0.1", int.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture));
+        var idx = trimmed.LastIndexOf(':');
+        if (idx > 0 && int.TryParse(trimmed[(idx + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port))
+        {
+            var host = trimmed[..idx];
+            if (host.Length >= 2 && host[0] == '[' && host[^1] == ']')
+            {
+                host = host[1..^1];
+            }
+
+            return (host, port);
+        }
+
+        return ("127.0.0.1", int.Parse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture));
     }
 
     private static bool IsDecimal(string value)

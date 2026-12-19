@@ -46,5 +46,6 @@ document.addEventListener('keydown', event => {
   const list = event.target.closest('.ts-code-tabs');
   if (list && list.contains(document.activeElement)) selectSdk(language(document.activeElement));
 });
-document.addEventListener('DOMContentLoaded', restoreSdk);
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restoreSdk);
+else restoreSdk();
 document.addEventListener('ts-docs-navigated', restoreSdk);

@@ -233,5 +233,7 @@ def judge_retry(
             return True, False
         return (True, False) if idempotent else (False, True)
     if error.kind == "timeout":
+        if never_connected:
+            return True, False
         return (True, False) if idempotent else (False, True)
     return False, False

@@ -32,7 +32,13 @@ internal static class FirebaseImporter
 
         var cursor = new StreamingJsonCursor(stream);
         var recordBuffer = new ArrayBufferWriter<byte>(4096);
+        using var writer = new Utf8JsonWriter(recordBuffer, new JsonWriterOptions { SkipValidation = false });
         var matchedOnly = options.Only is not null ? new HashSet<string>(StringComparer.Ordinal) : null;
+
+        if (options.Collection is not null && options.Only is { Count: > 1 })
+        {
+            return new MigrationError("When combining --collection with --only, specify a single source node in --only.");
+        }
 
         var first = await cursor.ReadAsync(materialize: true, ct);
         switch (first)
@@ -42,13 +48,8 @@ internal static class FirebaseImporter
             case MigrationError error:
                 return error;
             case JsonToken token:
-                if (options.Collection is { } explicitCollection)
+                if (options.Collection is { } explicitCollection && options.Only is null)
                 {
-                    if (options.Only is not null)
-                    {
-                        return new MigrationError("Choose either --collection or --only for Firebase imports, not both.");
-                    }
-
                     if (await ImportCollectionValueAsync(
                         cursor,
                         token,
@@ -57,6 +58,7 @@ internal static class FirebaseImporter
                         options,
                         sink,
                         recordBuffer,
+                        writer,
                         ct) is MigrationError colErr)
                     {
                         return colErr;
@@ -92,10 +94,10 @@ internal static class FirebaseImporter
                                     case JsonEof:
                                         return new MigrationError($"Unexpected end of Firebase JSON export reading '{sourceKey}'.");
                                     case JsonToken valueToken:
-                                        var targetCollection = MigrationIdentity.DeriveCollectionName(sourceKey);
+                                        var derivedCollection = MigrationIdentity.DeriveCollectionName(sourceKey);
                                         if (options.Only is { } onlySet
                                             && !onlySet.Contains(sourceKey)
-                                            && !onlySet.Contains(targetCollection))
+                                            && !onlySet.Contains(derivedCollection))
                                         {
                                             if (await SkipValueAsync(cursor, valueToken, ct) is MigrationError skipErr)
                                             {
@@ -105,14 +107,15 @@ internal static class FirebaseImporter
                                         }
 
                                         matchedOnly?.Add(sourceKey);
-                                        matchedOnly?.Add(targetCollection);
-                                        discovered++;
+                                        matchedOnly?.Add(derivedCollection);
 
                                         if (valueToken.Type == JsonTokenType.Null)
                                         {
                                             break;
                                         }
 
+                                        discovered++;
+                                        var targetCollection = options.Collection ?? derivedCollection;
                                         if (await ImportCollectionValueAsync(
                                             cursor,
                                             valueToken,
@@ -121,6 +124,7 @@ internal static class FirebaseImporter
                                             options,
                                             sink,
                                             recordBuffer,
+                                            writer,
                                             ct) is MigrationError importErr)
                                         {
                                             return importErr;
@@ -170,6 +174,7 @@ internal static class FirebaseImporter
         MigrationOptions options,
         MigrationSink sink,
         ArrayBufferWriter<byte> recordBuffer,
+        Utf8JsonWriter writer,
         CancellationToken ct)
     {
         if (await sink.RegisterCollectionAsync(collection, sourceName, ct) is MigrationError regErr)
@@ -200,7 +205,7 @@ internal static class FirebaseImporter
                             case JsonEof:
                                 return new MigrationError($"Unexpected end of Firebase JSON export reading '{sourceName}/{recordKey}'.");
                             case JsonToken recToken:
-                                if (await EmitRecordAsync(cursor, recToken, collection, sourceName, recordKey, options, sink, recordBuffer, ct) is MigrationError emitErr)
+                                if (await EmitRecordAsync(cursor, recToken, collection, sourceName, recordKey, options, sink, recordBuffer, writer, ct) is MigrationError emitErr)
                                 {
                                     return emitErr;
                                 }
@@ -230,7 +235,7 @@ internal static class FirebaseImporter
                     case JsonToken elemToken:
                         var recordKey = index.ToString(CultureInfo.InvariantCulture);
                         index++;
-                        if (await EmitRecordAsync(cursor, elemToken, collection, sourceName, recordKey, options, sink, recordBuffer, ct) is MigrationError emitErr)
+                        if (await EmitRecordAsync(cursor, elemToken, collection, sourceName, recordKey, options, sink, recordBuffer, writer, ct) is MigrationError emitErr)
                         {
                             return emitErr;
                         }
@@ -245,7 +250,7 @@ internal static class FirebaseImporter
             return new MigrationSuccess();
         }
 
-        if (await EmitRecordAsync(cursor, collectionToken, collection, sourceName, "root", options, sink, recordBuffer, ct) is MigrationError scalarErr)
+        if (await EmitRecordAsync(cursor, collectionToken, collection, sourceName, "root", options, sink, recordBuffer, writer, ct) is MigrationError scalarErr)
         {
             return scalarErr;
         }
@@ -262,6 +267,7 @@ internal static class FirebaseImporter
         MigrationOptions options,
         MigrationSink sink,
         ArrayBufferWriter<byte> recordBuffer,
+        Utf8JsonWriter writer,
         CancellationToken ct)
     {
         if (firstToken.Type == JsonTokenType.Null)
@@ -272,84 +278,86 @@ internal static class FirebaseImporter
 
         var location = $"{sourceName}/{recordKey}";
         recordBuffer.ResetWrittenCount();
+        writer.Reset(recordBuffer);
         string? extractedId = null;
 
-        await using (var writer = new Utf8JsonWriter(recordBuffer, new JsonWriterOptions { SkipValidation = false }))
+        if (firstToken.Type == JsonTokenType.StartObject)
         {
-            if (firstToken.Type == JsonTokenType.StartObject)
+            writer.WriteStartObject();
+            while (true)
             {
-                writer.WriteStartObject();
-                while (true)
+                var propRead = await cursor.ReadAsync(materialize: true, ct);
+                switch (propRead)
                 {
-                    var propRead = await cursor.ReadAsync(materialize: true, ct);
-                    switch (propRead)
-                    {
-                        case MigrationError error:
-                            return error;
-                        case JsonEof:
-                            return new MigrationError($"Unexpected end of Firebase JSON export inside '{location}'.");
-                        case JsonToken { Type: JsonTokenType.EndObject }:
-                            writer.WriteEndObject();
-                            goto DoneWriting;
-                        case JsonToken { Type: JsonTokenType.PropertyName } propToken:
-                            var propName = propToken.StringValue!;
-                            var valRead = await cursor.ReadAsync(materialize: true, ct);
-                            switch (valRead)
-                            {
-                                case MigrationError valErr:
-                                    return valErr;
-                                case JsonEof:
-                                    return new MigrationError($"Unexpected end of Firebase JSON export reading '{location}.{propName}'.");
-                                case JsonToken valToken:
-                                    var isCustomIdField = options.IdField is not null
-                                        && string.Equals(propName, options.IdField, StringComparison.Ordinal);
-                                    if (isCustomIdField)
-                                    {
-                                        extractedId = ExtractScalarId(valToken);
-                                    }
+                    case MigrationError error:
+                        return error;
+                    case JsonEof:
+                        return new MigrationError($"Unexpected end of Firebase JSON export inside '{location}'.");
+                    case JsonToken { Type: JsonTokenType.EndObject }:
+                        writer.WriteEndObject();
+                        goto DoneWriting;
+                    case JsonToken { Type: JsonTokenType.PropertyName } propToken:
+                        var propName = propToken.StringValue!;
+                        var valRead = await cursor.ReadAsync(materialize: true, ct);
+                        switch (valRead)
+                        {
+                            case MigrationError valErr:
+                                return valErr;
+                            case JsonEof:
+                                return new MigrationError($"Unexpected end of Firebase JSON export reading '{location}.{propName}'.");
+                            case JsonToken valToken:
+                                var isCustomIdField = options.IdField is not null
+                                    && string.Equals(propName, options.IdField, StringComparison.Ordinal);
+                                if (isCustomIdField)
+                                {
+                                    extractedId = ExtractScalarId(valToken);
+                                }
 
-                                    if (string.Equals(propName, "id", StringComparison.Ordinal))
+                                if (string.Equals(propName, "id", StringComparison.Ordinal))
+                                {
+                                    if (!isCustomIdField)
                                     {
-                                        if (await SkipValueAsync(cursor, valToken, ct) is MigrationError skipIdErr)
-                                        {
-                                            return skipIdErr;
-                                        }
-                                        break;
+                                        sink.RecordDroppedIdField(collection);
                                     }
-
-                                    writer.WritePropertyName(propName);
-                                    if (await WriteValueAsync(cursor, valToken, writer, recordBuffer, 1, location, ct) is MigrationError writeErr)
+                                    if (await SkipValueAsync(cursor, valToken, ct) is MigrationError skipIdErr)
                                     {
-                                        return writeErr;
+                                        return skipIdErr;
                                     }
                                     break;
-                            }
-                            break;
-                        case JsonToken unexpected:
-                            return new MigrationError($"Unexpected JSON token '{unexpected.Type}' inside '{location}'.");
-                    }
+                                }
+
+                                writer.WritePropertyName(propName);
+                                if (await WriteValueAsync(cursor, valToken, writer, recordBuffer, 1, location, ct) is MigrationError writeErr)
+                                {
+                                    return writeErr;
+                                }
+                                break;
+                        }
+                        break;
+                    case JsonToken unexpected:
+                        return new MigrationError($"Unexpected JSON token '{unexpected.Type}' inside '{location}'.");
                 }
             }
-            else
-            {
-                if (options.IdField is not null)
-                {
-                    return new MigrationError($"Record at '{location}' is not a JSON object and cannot supply --id-field '{options.IdField}'.");
-                }
-
-                sink.RecordWrappedScalar(collection);
-                writer.WriteStartObject();
-                writer.WritePropertyName("value");
-                if (await WriteValueAsync(cursor, firstToken, writer, recordBuffer, 1, location, ct) is MigrationError wrapErr)
-                {
-                    return wrapErr;
-                }
-                writer.WriteEndObject();
-            }
-
-        DoneWriting:
-            await writer.FlushAsync(ct);
         }
+        else
+        {
+            if (options.IdField is not null)
+            {
+                return new MigrationError($"Record at '{location}' is not a JSON object and cannot supply --id-field '{options.IdField}'.");
+            }
+
+            sink.RecordWrappedScalar(collection);
+            writer.WriteStartObject();
+            writer.WritePropertyName("value");
+            if (await WriteValueAsync(cursor, firstToken, writer, recordBuffer, 1, location, ct) is MigrationError wrapErr)
+            {
+                return wrapErr;
+            }
+            writer.WriteEndObject();
+        }
+
+    DoneWriting:
+        writer.Flush();
 
         if (recordBuffer.WrittenCount > MigrationLimits.MaxDocumentBytes)
         {

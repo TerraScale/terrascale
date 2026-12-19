@@ -197,6 +197,10 @@ func (w *watermarkWire) watermark() LiveWatermark {
 }
 
 func (w *LiveWatermark) UnmarshalJSON(b []byte) error {
+	if parsed, ok := fastWatermark(b); ok {
+		*w = *parsed
+		return nil
+	}
 	var aux watermarkWire
 	if firstJSONByte(b) != '{' || unmarshalExact(b, &aux) != nil || !aux.valid() {
 		return invalidLiveWire("watermark")
@@ -216,22 +220,20 @@ func parseFrame(data []byte) (*liveWireFrame, bool) {
 	if firstJSONByte(data) != '{' {
 		return nil, false
 	}
-	var aux frameWire
-	if !fastFrameWire(data, &aux) {
-		aux = frameWire{}
-		if unmarshalExact(data, &aux) != nil {
-			return nil, false
-		}
+	if frame, ok := fastFrameWire(data); ok {
+		return frame, true
 	}
-	if !aux.W.valid() {
+	var aux frameWire
+	if unmarshalExact(data, &aux) != nil || !aux.W.valid() {
 		return nil, false
 	}
 	return &liveWireFrame{W: aux.W.watermark(), C: aux.C, Sid: aux.Sid, Q: aux.Q}, true
 }
 
-func fastFrameWire(data []byte, aux *frameWire) bool {
+func fastFrameWire(data []byte) (*liveWireFrame, bool) {
+	var frame liveWireFrame
 	seenW, seenQ, seenC, seenSid := false, false, false, false
-	return scanJSONObject(data, func(key string, raw []byte) bool {
+	ok := scanJSONObject(data, func(key string, raw []byte) bool {
 		name, ok := knownJSONKey(key, "w", "q", "c", "sid")
 		switch {
 		case !ok:
@@ -239,13 +241,13 @@ func fastFrameWire(data []byte, aux *frameWire) bool {
 		case name == "c":
 			if !seenC {
 				seenC = true
-				aux.C = raw
+				frame.C = raw
 			}
 			return true
 		case name == "sid":
 			if !seenSid {
 				seenSid = true
-				aux.Sid = raw
+				frame.Sid = raw
 			}
 			return true
 		case name == "w":
@@ -253,23 +255,32 @@ func fastFrameWire(data []byte, aux *frameWire) bool {
 				return false
 			}
 			seenW = true
-			return json.Unmarshal(raw, &aux.W) == nil
+			w, ok := fastWatermark(raw)
+			if !ok {
+				return false
+			}
+			frame.W = *w
+			return true
 		case name == "q":
 			if seenQ || raw[0] != '{' {
 				return false
 			}
 			seenQ = true
-			aux.Q = make(map[string]json.RawMessage, 2)
+			frame.Q = make(map[string]json.RawMessage, 2)
 			return scanJSONObject(raw, func(query string, delta []byte) bool {
-				if _, dup := aux.Q[query]; dup {
+				if _, dup := frame.Q[query]; dup {
 					return false
 				}
-				aux.Q[query] = delta
+				frame.Q[query] = delta
 				return true
 			})
 		}
 		return true
 	})
+	if !ok || !seenW {
+		return nil, false
+	}
+	return &frame, true
 }
 
 type looseObject struct {

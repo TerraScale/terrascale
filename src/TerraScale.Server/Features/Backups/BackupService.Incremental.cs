@@ -584,7 +584,8 @@ public sealed partial class BackupService
             file.CompressedBytes,
             file.CompressedSha256,
             fileName,
-            new TempDownloadCleaner(file.Path));
+            new TempDownloadCleaner(file.Path),
+            preVerified: true);
     }
 
     private sealed class TempDownloadCleaner(string path) : IAsyncDisposable

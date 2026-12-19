@@ -290,14 +290,16 @@ private fun parseRetryAfterSeconds(raw: String?): Int? {
         return null
     }
     if (digitsOnlyRegex.matches(trimmed)) {
-        return trimmed.toIntOrNull()
+        val parsed = trimmed.toLongOrNull() ?: return Int.MAX_VALUE
+        return parsed.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
     val targetMs = parseHttpDateEpochMs(trimmed) ?: return null
     val diffMs = targetMs - System.currentTimeMillis()
     if (diffMs <= 0L) {
         return 0
     }
-    return ((diffMs + 999L) / 1000L).toInt()
+    val seconds = if (diffMs > Long.MAX_VALUE - 999L) Long.MAX_VALUE / 1000L else (diffMs + 999L) / 1000L
+    return seconds.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 }
 
 private fun parseHttpDateEpochMs(value: String): Long? {

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Infrastructure;
@@ -14,7 +15,7 @@ public readonly record struct TierNotColdLocal(string DatabaseKey);
 
 public readonly union TierColdLookupOutcome(TierColdLocal, TierNotColdLocal, TierStorageFailure);
 
-public sealed class TieredStorageStore(DocumentEngine engine)
+public sealed class TieredStorageStore : IDisposable
 {
     public const string Collection = "db_storage_residency";
 
@@ -24,9 +25,22 @@ public sealed class TieredStorageStore(DocumentEngine engine)
 
     private const int PageSize = 1000;
 
+    private readonly DocumentEngine _engine;
     private readonly BoundedLruCache<CachedTierState> _cache = new(CacheCapacity);
+    private readonly IDisposable _localCommitSub;
+    private readonly IDisposable _remoteApplySub;
+    private readonly IDisposable _restoredSub;
+    private long _cacheEpoch;
 
-    public string NodeId => engine.NodeId;
+    public TieredStorageStore(DocumentEngine engine)
+    {
+        _engine = engine;
+        _localCommitSub = engine.AddLocalCommitListener(OnCommit);
+        _remoteApplySub = engine.AddRemoteApplyListener(OnCommit);
+        _restoredSub = engine.AddDatabaseRestoredListener(OnDatabaseRestored);
+    }
+
+    public string NodeId => _engine.NodeId;
 
     public int CachedCount => _cache.Count;
 
@@ -35,7 +49,14 @@ public sealed class TieredStorageStore(DocumentEngine engine)
     public static string DocumentId(string nodeId, string databaseKey) =>
         $"r_{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(StateKey(nodeId, databaseKey))))[..40]}";
 
-    public string LocalDocumentId(string databaseKey) => DocumentId(engine.NodeId, databaseKey);
+    public string LocalDocumentId(string databaseKey) => DocumentId(_engine.NodeId, databaseKey);
+
+    public void Dispose()
+    {
+        _localCommitSub.Dispose();
+        _remoteApplySub.Dispose();
+        _restoredSub.Dispose();
+    }
 
     public async ValueTask<TierColdLookupOutcome> GetLocalColdAsync(string databaseKey, CancellationToken cancellationToken)
     {
@@ -51,13 +72,14 @@ public sealed class TieredStorageStore(DocumentEngine engine)
 
     public void Invalidate(string documentId)
     {
+        Interlocked.Increment(ref _cacheEpoch);
         _cache.Remove(documentId);
         _cache.Remove($"legacy:{documentId}");
     }
 
     public async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
-        var created = await engine.CreateCollectionAsync(SystemStore.SystemDb, Definition(), cancellationToken);
+        var created = await _engine.CreateCollectionAsync(SystemStore.SystemDb, Definition(), cancellationToken);
         var failure = created switch
         {
             CollectionDefinition => (TierStorageFailure?)null,
@@ -70,7 +92,7 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             return initFailure;
         }
 
-        _cache.Clear();
+        ClearCache();
         return new TierStateSaved(Collection);
     }
 
@@ -87,12 +109,13 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             return cached.State is { } hit ? hit : await GetLegacyAsync(databaseKey, cancellationToken);
         }
 
-        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, Collection, documentId, cancellationToken: cancellationToken);
+        var epoch = Volatile.Read(ref _cacheEpoch);
+        var found = await _engine.GetDocumentAsync(SystemStore.SystemDb, Collection, documentId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument document => Remember(documentId, ToState(document)),
-            DocumentNotFound => await MissingAsync(documentId, databaseKey, cancellationToken),
-            CollectionNotFound => await MissingAsync(documentId, databaseKey, cancellationToken),
+            StoredDocument document => RememberIfCurrent(documentId, ToState(document), epoch),
+            DocumentNotFound => await MissingAsync(documentId, databaseKey, epoch, cancellationToken),
+            CollectionNotFound => await MissingAsync(documentId, databaseKey, epoch, cancellationToken),
             EngineValidationFailure => new TierStateMissing(databaseKey),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };
@@ -109,8 +132,8 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         var documentId = LocalDocumentId(state.DatabaseKey);
         var values = new Dictionary<string, object?>
         {
-            ["state_key"] = StateKey(engine.NodeId, state.DatabaseKey),
-            ["node_id"] = engine.NodeId,
+            ["state_key"] = StateKey(_engine.NodeId, state.DatabaseKey),
+            ["node_id"] = _engine.NodeId,
             ["database_key"] = state.DatabaseKey,
             ["project_id"] = state.ProjectId,
             ["database_name"] = state.DatabaseName,
@@ -130,7 +153,7 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             values["last_evicted_at"] = SystemDocuments.Timestamp(evictedAt);
         }
 
-        var written = await engine.UpsertDocumentAsync(
+        var written = await _engine.UpsertDocumentAsync(
             SystemStore.SystemDb,
             Collection,
             documentId,
@@ -187,11 +210,11 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         }
 
         var documentId = LocalDocumentId(databaseKey);
-        _cache.Remove(documentId);
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, documentId, cancellationToken);
-        _cache.Remove(documentId);
-        _cache.Remove($"legacy:{databaseKey}");
-        var legacy = await engine.DeleteDocumentAsync(SystemStore.SystemDb, LegacyCollection, databaseKey, cancellationToken);
+        Invalidate(documentId);
+        var deleted = await _engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, documentId, cancellationToken);
+        Invalidate(documentId);
+        InvalidateLegacy(databaseKey);
+        var legacy = await _engine.DeleteDocumentAsync(SystemStore.SystemDb, LegacyCollection, databaseKey, cancellationToken);
         var legacyFailure = legacy switch
         {
             DocumentDeleted => (TierStorageFailure?)null,
@@ -215,11 +238,11 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         };
     }
 
-    public void ForgetAll() => _cache.Clear();
+    public void ForgetAll() => ClearCache();
 
     public int ForgetPrefix(string databaseKeyPrefix)
     {
-        _cache.Clear();
+        ClearCache();
         return 0;
     }
 
@@ -231,7 +254,7 @@ public sealed class TieredStorageStore(DocumentEngine engine)
                 null,
                 [
                     new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
-                    new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(engine.NodeId)),
+                    new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(_engine.NodeId)),
                 ]),
             limit,
             cancellationToken);
@@ -240,12 +263,12 @@ public sealed class TieredStorageStore(DocumentEngine engine)
     {
         List<FilterNode> clauses =
         [
-            new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(engine.NodeId)),
+            new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(_engine.NodeId)),
             new FilterNode(FilterOperator.Eq, "tier", SystemDocuments.ToElement(StorageTier.Cold)),
         ];
         if (afterDatabaseKey is not null)
         {
-            clauses.Add(new FilterNode(FilterOperator.Gt, "state_key", SystemDocuments.ToElement(StateKey(engine.NodeId, afterDatabaseKey))));
+            clauses.Add(new FilterNode(FilterOperator.Gt, "state_key", SystemDocuments.ToElement(StateKey(_engine.NodeId, afterDatabaseKey))));
         }
 
         return QueryAsync(new FilterNode(FilterOperator.And, null, null, clauses), limit, cancellationToken, [new SortSpec("state_key")]);
@@ -257,8 +280,8 @@ public sealed class TieredStorageStore(DocumentEngine engine)
     public async ValueTask<TierStateWriteOutcome> DeleteRowAsync(DatabaseStorageState state, CancellationToken cancellationToken)
     {
         var documentId = DocumentId(state.NodeId, state.DatabaseKey);
-        _cache.Remove(documentId);
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, documentId, cancellationToken);
+        Invalidate(documentId);
+        var deleted = await _engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, documentId, cancellationToken);
         return deleted switch
         {
             DocumentDeleted => new TierStateSaved(state.DatabaseKey),
@@ -271,7 +294,7 @@ public sealed class TieredStorageStore(DocumentEngine engine)
 
     private async ValueTask<TierStateListOutcome> QueryAsync(FilterNode filter, int limit, CancellationToken cancellationToken, IReadOnlyList<SortSpec>? sort = null)
     {
-        var page = await engine.QueryAsync(
+        var page = await _engine.QueryAsync(
             SystemStore.SystemDb,
             Collection,
             new QueryRequest(Where: filter, Sort: sort, Limit: Math.Clamp(limit, 1, PageSize), IncludeTotal: false),
@@ -285,9 +308,9 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         };
     }
 
-    private async ValueTask<TierStateLookupOutcome> MissingAsync(string documentId, string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<TierStateLookupOutcome> MissingAsync(string documentId, string databaseKey, long epoch, CancellationToken cancellationToken)
     {
-        _cache.Set(documentId, new CachedTierState(null));
+        SetIfCurrent(documentId, new CachedTierState(null), epoch);
         return await GetLegacyAsync(databaseKey, cancellationToken);
     }
 
@@ -299,7 +322,8 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             return cached.State is { } hit ? hit : new TierStateMissing(databaseKey);
         }
 
-        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, LegacyCollection, databaseKey, cancellationToken: cancellationToken);
+        var epoch = Volatile.Read(ref _cacheEpoch);
+        var found = await _engine.GetDocumentAsync(SystemStore.SystemDb, LegacyCollection, databaseKey, cancellationToken: cancellationToken);
         var state = found switch
         {
             StoredDocument document => ToState(document) with { Legacy = true },
@@ -321,8 +345,8 @@ public sealed class TieredStorageStore(DocumentEngine engine)
             return failed;
         }
 
-        var owned = state is not null && string.Equals(state.LastEvictedNode, engine.NodeId, StringComparison.Ordinal) ? state : null;
-        _cache.Set(cacheKey, new CachedTierState(owned));
+        var owned = state is not null && string.Equals(state.LastEvictedNode, _engine.NodeId, StringComparison.Ordinal) ? state : null;
+        SetIfCurrent(cacheKey, new CachedTierState(owned), epoch);
         return owned is { } legacy ? legacy : new TierStateMissing(databaseKey);
     }
 
@@ -375,16 +399,100 @@ public sealed class TieredStorageStore(DocumentEngine engine)
         ManifestKey = SystemDocuments.ReadString(document, "manifest_key"),
     };
 
-    private DatabaseStorageState Remember(string documentId, DatabaseStorageState state)
+    private DatabaseStorageState RememberIfCurrent(string documentId, DatabaseStorageState state, long epoch)
     {
-        _cache.Set(documentId, new CachedTierState(state));
+        SetIfCurrent(documentId, new CachedTierState(state), epoch);
         return state;
     }
 
     private TierStateSaved Saved(string documentId, DatabaseStorageState state)
     {
-        Remember(documentId, state);
+        _cache.Set(documentId, new CachedTierState(state));
         return new TierStateSaved(state.DatabaseKey);
+    }
+
+    private void SetIfCurrent(string key, CachedTierState value, long epoch)
+    {
+        if (Volatile.Read(ref _cacheEpoch) != epoch)
+        {
+            return;
+        }
+
+        _cache.Set(key, value);
+        Thread.MemoryBarrier();
+        if (Volatile.Read(ref _cacheEpoch) != epoch)
+        {
+            _cache.Remove(key);
+        }
+    }
+
+    private void InvalidateLegacy(string databaseKey)
+    {
+        Interlocked.Increment(ref _cacheEpoch);
+        _cache.Remove($"legacy:{databaseKey}");
+    }
+
+    private void ClearCache()
+    {
+        Interlocked.Increment(ref _cacheEpoch);
+        _cache.Clear();
+    }
+
+    private void OnCommit(CommittedOpBatch batch)
+    {
+        if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (batch.SeqsChangingOtherRows.Count > 0)
+        {
+            ClearCache();
+            return;
+        }
+
+        for (var i = 0; i < batch.Entries.Count; i++)
+        {
+            var entry = batch.Entries[i];
+            if (string.Equals(entry.Collection, Collection, StringComparison.Ordinal))
+            {
+                if (entry.DocId is { } id)
+                {
+                    Invalidate(id);
+                }
+                else
+                {
+                    ClearCache();
+                    return;
+                }
+            }
+            else if (string.Equals(entry.Collection, LegacyCollection, StringComparison.Ordinal))
+            {
+                if (entry.DocId is { } id)
+                {
+                    InvalidateLegacy(id);
+                }
+                else
+                {
+                    ClearCache();
+                    return;
+                }
+            }
+            else if (string.Equals(entry.Collection, SystemStore.ProjectsCol, StringComparison.Ordinal)
+                && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or CommittedOpBatch.CollectionInvalidated)
+            {
+                ClearCache();
+                return;
+            }
+        }
+    }
+
+    private void OnDatabaseRestored(DatabaseRestoredEvent restored)
+    {
+        if (string.Equals(restored.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            ClearCache();
+        }
     }
 
     private static List<DatabaseStorageState> ToStates(QueryResponse response)

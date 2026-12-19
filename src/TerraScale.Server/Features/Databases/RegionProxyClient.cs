@@ -39,8 +39,6 @@ public sealed class RegionProxyClient : IDisposable
         "Server",
         "Date",
         "CDN-Cache-Control",
-        "Cloudflare-CDN-Cache-Control",
-        "Cache-Tag",
         DatabaseRegions.RegionsHeader,
     };
 
@@ -131,7 +129,7 @@ public sealed class RegionProxyClient : IDisposable
 
         using (upstreamResponse)
         {
-            CopyResponseHeaders(upstreamResponse, context.Response, regions);
+            CopyResponseHeaders(context, upstreamResponse, context.Response, regions);
             await CopyResponseBodyAsync(upstreamResponse, context, cancellationToken);
             return new RegionProxied((int)upstreamResponse.StatusCode);
         }
@@ -161,13 +159,27 @@ public sealed class RegionProxyClient : IDisposable
         }
     }
 
-    private static void CopyResponseHeaders(HttpResponseMessage upstream, HttpResponse target, IReadOnlyList<string>? regions)
+    private static void CopyResponseHeaders(
+        HttpContext context,
+        HttpResponseMessage upstream,
+        HttpResponse target,
+        IReadOnlyList<string>? regions)
     {
-        target.StatusCode = (int)upstream.StatusCode;
+        var statusCode = (int)upstream.StatusCode;
+        var preserveEdgeCache = ShouldPreserveEdgeCache(context, upstream, statusCode);
+        target.StatusCode = statusCode;
         var connectionTokens = CollectConnectionTokens(upstream.Headers);
+        if (preserveEdgeCache)
+        {
+            target.Headers.Remove("Access-Control-Allow-Origin");
+            target.Headers.Remove("Access-Control-Allow-Credentials");
+            target.Headers.Remove("Access-Control-Expose-Headers");
+            target.Headers.Remove("Vary");
+        }
+
         foreach (var header in upstream.Headers)
         {
-            if (ShouldSkipResponseHeader(header.Key, connectionTokens))
+            if (ShouldSkipResponseHeader(header.Key, connectionTokens, preserveEdgeCache))
             {
                 continue;
             }
@@ -177,7 +189,7 @@ public sealed class RegionProxyClient : IDisposable
 
         foreach (var header in upstream.Content.Headers)
         {
-            if (ShouldSkipResponseHeader(header.Key, connectionTokens))
+            if (ShouldSkipResponseHeader(header.Key, connectionTokens, preserveEdgeCache))
             {
                 continue;
             }
@@ -186,19 +198,54 @@ public sealed class RegionProxyClient : IDisposable
         }
 
         target.Headers.Remove("CDN-Cache-Control");
-        target.Headers.Remove("Cloudflare-CDN-Cache-Control");
-        target.Headers.Remove("Cache-Tag");
         if (regions is not null)
         {
             target.Headers[DatabaseRegions.RegionsHeader] = DatabaseRegions.FormatHeader(regions);
         }
 
+        if (preserveEdgeCache)
+        {
+            target.Headers.Remove("Access-Control-Allow-Credentials");
+            target.Headers.Remove("Vary");
+            return;
+        }
+
+        target.Headers.Remove(ReadCacheHeaders.CloudflareCdnCacheControlHeader);
+        target.Headers.Remove(ReadCacheHeaders.CacheTagHeader);
         target.Headers.CacheControl = "private, no-store";
     }
 
-    private static bool ShouldSkipResponseHeader(string name, HashSet<string>? connectionTokens) =>
+    private static bool ShouldPreserveEdgeCache(HttpContext context, HttpResponseMessage upstream, int statusCode)
+    {
+        if (statusCode is not (StatusCodes.Status200OK or StatusCodes.Status304NotModified)
+            || !ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context)
+            || ParsedDatabaseRouteFeature.GetOrParse(context) is not { HasProjectId: true }
+            || HasBookmarkHeader(context.Request))
+        {
+            return false;
+        }
+
+        if (upstream.Headers.Contains(ReadCacheHeaders.ReadTokenHeader)
+            || upstream.Headers.Contains("Set-Cookie"))
+        {
+            return false;
+        }
+
+        return upstream.Headers.TryGetValues(ReadCacheHeaders.CloudflareCdnCacheControlHeader, out var values)
+            && values.Any(static value => !string.IsNullOrWhiteSpace(value));
+    }
+
+    private static bool HasBookmarkHeader(HttpRequest request) =>
+        request.Headers.TryGetValue(ReadCacheHeaders.BookmarkHeader, out var values)
+        && values.Count > 0
+        && !string.IsNullOrWhiteSpace(values.Count == 1 ? values[0] : values.ToString());
+
+    private static bool ShouldSkipResponseHeader(string name, HashSet<string>? connectionTokens, bool preserveEdgeCache) =>
         HopByHopHeaders.Contains(name)
         || SkippedResponseHeaders.Contains(name)
+        || (!preserveEdgeCache
+            && (string.Equals(name, ReadCacheHeaders.CloudflareCdnCacheControlHeader, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, ReadCacheHeaders.CacheTagHeader, StringComparison.OrdinalIgnoreCase)))
         || (connectionTokens is not null && connectionTokens.Contains(name));
 
     private static async Task CopyResponseBodyAsync(

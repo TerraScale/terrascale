@@ -14,12 +14,20 @@ import (
 var (
 	identifierRegex = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 	regionIDRegex   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	projectIDRegex  = regexp.MustCompile(`^[^\s/]+$`)
 )
 
 func identifierValidator() validator.String {
 	return stringvalidator.RegexMatches(
 		identifierRegex,
 		"must match ^[a-z][a-z0-9_]{0,62}$",
+	)
+}
+
+func projectIDValidator() validator.String {
+	return stringvalidator.RegexMatches(
+		projectIDRegex,
+		"must be a non-empty project ID without whitespace or '/'",
 	)
 }
 

@@ -4,6 +4,8 @@ import { createSdkError, fail, type SdkResult } from './result.js';
 
 export const VECTOR_SEARCH_MAX_LIMIT = 100;
 
+export const VECTOR_SEARCH_MAX_DIMENSIONS = 4096;
+
 export interface VectorSearchOptions<TField extends string = string, TRelation extends string = string> extends RequestOptions {
   readonly where?: FilterInput<TField, TRelation>;
   readonly limit?: number;
@@ -34,6 +36,9 @@ export function runVectorSearch(
   }
   if (!Array.isArray(vector) || vector.length === 0) {
     return invalid('vector must be a non-empty array of numbers.');
+  }
+  if (vector.length > VECTOR_SEARCH_MAX_DIMENSIONS) {
+    return invalid(`vector must contain at most ${VECTOR_SEARCH_MAX_DIMENSIONS} dimensions.`);
   }
   for (let index = 0; index < vector.length; index++) {
     const value = vector[index];

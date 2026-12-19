@@ -62,6 +62,10 @@ function isUnknownOutcome(error: SdkError): boolean {
   return error.outcomeUnknown === true || error.kind === 'network' || error.kind === 'timeout';
 }
 
+function unrefTimer(timer: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>): void {
+  (timer as { unref?: () => void }).unref?.();
+}
+
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted === true) {
@@ -74,6 +78,7 @@ function pause(ms: number, signal?: AbortSignal): Promise<void> {
       resolve();
     };
     const timer = setTimeout(done, ms);
+    unrefTimer(timer);
     signal?.addEventListener('abort', done, { once: true });
   });
 }
@@ -123,7 +128,7 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
     if (!scan.ok) {
       return scan;
     }
-    const finished = await Promise.all(scan.data.claims.map((claim) => this.#execute(claim)));
+    const finished = await Promise.all(scan.data.claims.map((claim) => this.#execute(claim, options?.signal)));
     return ok({
       now: at,
       scanned: scan.data.scanned,
@@ -174,7 +179,7 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
             results++;
             inFlight.delete(task);
           };
-          const task: Promise<void> = this.#execute(claim).then(settle, settle);
+          const task: Promise<void> = this.#execute(claim, signal).then(settle, settle);
           inFlight.add(task);
         }
         if (scan.data.claims.length === 0 && scan.data.settled.length === 0) {
@@ -362,7 +367,7 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
     };
   }
 
-  async #execute(claim: Claim): Promise<JobRunResult> {
+  async #execute(claim: Claim, shutdownSignal?: AbortSignal): Promise<JobRunResult> {
     const record = claim.record;
     const now = (): number => this.#clock() + claim.offset;
     const handler = this.#handlers.get(record.name);
@@ -383,13 +388,18 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
         lost = true;
         controller.abort(new Error('Job lease expired.'));
       }, Math.max(0, leaseUntil - now()));
+      unrefTimer(deadline);
     };
     const beat = async (): Promise<void> => {
       if (lost || now() >= leaseUntil) {
         return;
       }
       const next = now() + this.leaseMs;
-      const updated = await this.#queue.collection.update(record.id, { lease_until: next, due_at: next }, { expectedUpdatedAt: version });
+      const updated = await this.#queue.collection.update(
+        record.id,
+        { lease_until: next, due_at: next },
+        { expectedUpdatedAt: version, signal: controller.signal },
+      );
       if (lost) {
         return;
       }
@@ -410,6 +420,7 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
     const heartbeat = setInterval(() => {
       chain = chain.then(beat);
     }, Math.max(1_000, Math.floor(this.leaseMs / 3)));
+    unrefTimer(heartbeat);
     const context: JobContext = {
       id: record.id,
       name: record.name,
@@ -440,10 +451,17 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
     if (lost || now() >= leaseUntil) {
       return this.#finish(await this.#classifyLost(record, claim.token, failure));
     }
-    return this.#finish(await this.#complete(record, claim.token, version, failure, now()));
+    return this.#finish(await this.#complete(record, claim.token, version, failure, now(), shutdownSignal));
   }
 
-  async #complete(record: JobRecord, token: string, version: string, failure: string | null, now: number): Promise<JobRunResult> {
+  async #complete(
+    record: JobRecord,
+    token: string,
+    version: string,
+    failure: string | null,
+    now: number,
+    shutdownSignal?: AbortSignal,
+  ): Promise<JobRunResult> {
     const release = { lease_token: null, lease_until: null, finished_token: token };
     let patch: JsonObject;
     let outcome: JobRunOutcome;
@@ -486,7 +504,12 @@ export class JobWorker<TJobs extends JobPayloads = JobPayloads> {
         return this.#classifyLoaded(record, settled, failure);
       }
       unknown = isUnknownOutcome(updated.error);
-      await pause(100 * 2 ** attempt);
+      if (attempt + 1 < COMPLETION_ATTEMPTS) {
+        await pause(100 * 2 ** attempt, shutdownSignal);
+        if (shutdownSignal?.aborted === true) {
+          break;
+        }
+      }
     }
     return result(record, record.attempt, 'completion_unknown', failure, null);
   }

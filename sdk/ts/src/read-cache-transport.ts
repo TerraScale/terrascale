@@ -140,6 +140,8 @@ export async function finalizeReadCacheSuccess(
     responseHeaders,
     minExpiry(cacheContext.maxExpiresAtMs, tokenBoundMs),
     cacheContext.writeGeneration,
+    undefined,
+    request.revision,
   );
   spec.onCacheMeta?.(meta);
 }

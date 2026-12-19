@@ -36,7 +36,7 @@ internal sealed partial class ContainerLedger
         try
         {
             await using var connection = await OpenAsync(cancellationToken);
-            await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+            await using var transaction = connection.BeginTransaction(deferred: false);
             var outcome = await DecideAsync(connection, transaction, request, cancellationToken);
             if (outcome is LedgerWritten { Replayed: false })
             {

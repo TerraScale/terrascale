@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.AspNetCore.Connections;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Engine;
 using TerraScale.Hosting;
@@ -13,6 +14,11 @@ internal static class DevServer
         if (!Directory.Exists(directory))
         {
             return Program.Error("App folder not found. Create a project with ts new my-app.");
+        }
+
+        if (Directory.EnumerateFiles(directory, "*.csproj").Take(2).Count() != 1)
+        {
+            return Program.Error("The app directory must contain exactly one .csproj file.");
         }
 
         var address = $"127.0.0.1:{port}";
@@ -60,7 +66,7 @@ internal static class DevServer
         app.Use(async (context, next) =>
         {
             context.Response.Headers["X-Request-ID"] = context.TraceIdentifier;
-            if (context.Request.Host.Value != address && context.Request.Host.Value != $"localhost:{port}")
+            if (!IsAllowedHost(context.Request.Host, port))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
             }
@@ -74,7 +80,14 @@ internal static class DevServer
             }
         });
         app.MapStaticAssets();
-        await app.StartAsync(ct);
+        try
+        {
+            await app.StartAsync(ct);
+        }
+        catch (Exception error) when (error is AddressInUseException || error.InnerException is AddressInUseException)
+        {
+            return Program.Error($"Port {port} is already in use. Run ts dev --port <PORT>.");
+        }
         Console.WriteLine($"{name}  {url}");
         if (watch)
         {
@@ -84,14 +97,28 @@ internal static class DevServer
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, app.Lifetime.ApplicationStopping);
         var watcher = watch ? DevWatcher.WatchAsync(directory, initial == Reload.Stale, async token =>
         {
-            if (await ReloadAsync(apps, key, directory, token) == Reload.Failed)
+            var status = await ReloadAsync(apps, key, directory, token);
+            if (status == Reload.Failed)
             {
                 Console.Error.WriteLine("Serving the last good version.");
             }
+            return status == Reload.Stale;
         }, stop.Token) : Task.CompletedTask;
         await app.WaitForShutdownAsync(ct);
         await watcher;
         return 0;
+    }
+
+    private static bool IsAllowedHost(HostString host, int port)
+    {
+        var name = host.Host;
+        if (!string.Equals(name, "127.0.0.1", StringComparison.Ordinal)
+            && !string.Equals(name, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return (host.Port ?? 80) == port;
     }
 
     private static async Task<bool> AvailableAsync(AppService apps, AppKey key, CancellationToken ct) =>

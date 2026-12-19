@@ -127,7 +127,20 @@ public sealed record CachedApiKey(
     internal AuthenticatedApiKey Identity { get; } = new(KeyId, ProjectId, Name, Scopes, Prefix);
 }
 
-public sealed record CachedSession(string SessionId, string UserId, string Email, string Name, DateTimeOffset ExpiresAt);
+public sealed record CachedSession(string SessionId, string UserId, string Email, string Name, DateTimeOffset ExpiresAt)
+{
+    public DateTimeOffset? CreatedAt { get; init; }
+
+    public bool? EmailVerified { get; init; }
+}
+
+public sealed record CachedReadKey(
+    string ProjectId,
+    ApiKeyScopes Scopes,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    bool Active);
 
 public readonly record struct UnknownApiKey(string Reason);
 
@@ -135,7 +148,12 @@ public readonly record struct UnknownSession(string Reason);
 
 public readonly record struct CredentialNotCached;
 
-public readonly record struct AuthCacheEpoch(long All, long Sessions, long UnknownSessions, long UnknownKeys);
+public readonly record struct AuthCacheEpoch(long All, long Sessions, long UnknownSessions, long UnknownKeys)
+{
+    public long Tenants { get; init; }
+
+    public long Users { get; init; }
+}
 
 public readonly union KnownCredential(CachedApiKey, CachedSession);
 
@@ -150,6 +168,8 @@ public sealed partial class AuthCache : IDisposable
     private const int MaxProjects = 10_000;
     private const int MaxDatabases = 20_000;
     private const int MaxMemberships = 20_000;
+    private const int MaxTenants = 20_000;
+    private const int MaxUsers = 20_000;
 
     private readonly record struct FastCredentialEntry(KnownCredential Credential, long Stamp, long Generation, long SessionGeneration);
 
@@ -165,11 +185,18 @@ public sealed partial class AuthCache : IDisposable
     private readonly BoundedMap<string, ProjectInfo> _projects = new(MaxProjects, StringComparer.Ordinal);
     private readonly BoundedMap<(string ProjectId, string Name), DatabaseInfo> _databases = new(MaxDatabases, EqualityComparer<(string, string)>.Default);
     private readonly BoundedMap<(string ProjectId, string UserId), ProjectMembership> _memberships = new(MaxMemberships, EqualityComparer<(string, string)>.Default);
+    private readonly BoundedMap<string, TenantInfo> _tenants = new(MaxTenants, StringComparer.Ordinal);
+    private readonly BoundedMap<string, UserInfo> _users = new(MaxUsers, StringComparer.Ordinal);
+    private readonly BoundedMap<string, CachedReadKey> _readKeys = new(MaxCredentials, StringComparer.Ordinal);
+    private readonly Lock _invalidationListenersGate = new();
+    private readonly List<Action<string?>> _invalidationListeners = [];
     private readonly IDisposable[] _subscriptions;
     private long _generation;
     private long _sessionGeneration;
     private long _unknownSessionGeneration;
     private long _unknownKeyGeneration;
+    private long _tenantGeneration;
+    private long _userGeneration;
 
     public AuthCache(DocumentEngine engine, TimeProvider timeProvider)
     {
@@ -190,7 +217,11 @@ public sealed partial class AuthCache : IDisposable
         Volatile.Read(ref _generation),
         Volatile.Read(ref _sessionGeneration),
         Volatile.Read(ref _unknownSessionGeneration),
-        Volatile.Read(ref _unknownKeyGeneration));
+        Volatile.Read(ref _unknownKeyGeneration))
+    {
+        Tenants = Volatile.Read(ref _tenantGeneration),
+        Users = Volatile.Read(ref _userGeneration),
+    };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal CredentialProbe FindFastCredential(in AuthTokenDigest digest)
@@ -348,6 +379,115 @@ public sealed partial class AuthCache : IDisposable
         ArgumentNullException.ThrowIfNull(membership);
         Remember(_memberships, (membership.ProjectId, membership.UserId), membership, epoch);
         return membership;
+    }
+
+    public TenantInfo? FindTenant(string projectId, string tenantId)
+    {
+        var now = _timeProvider.GetTimestamp();
+        return _tenants.TryGet(tenantId, now, _timeProvider, out var tenant)
+            && string.Equals(tenant.ProjectId, projectId, StringComparison.Ordinal)
+                ? tenant
+                : null;
+    }
+
+    public TenantInfo RememberTenant(TenantInfo tenant, AuthCacheEpoch epoch)
+    {
+        ArgumentNullException.ThrowIfNull(tenant);
+        var now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            if (epoch.All == _generation && epoch.Tenants == _tenantGeneration)
+            {
+                _tenants.Set(tenant.Id, tenant, now);
+            }
+        }
+
+        return tenant;
+    }
+
+    public UserInfo? FindUser(string userId)
+    {
+        var now = _timeProvider.GetTimestamp();
+        return _users.TryGet(userId, now, _timeProvider, out var user) ? user : null;
+    }
+
+    public UserInfo RememberUser(UserInfo user, AuthCacheEpoch epoch)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        var now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            if (epoch.All == _generation && epoch.Users == _userGeneration)
+            {
+                _users.Set(user.Id, user, now);
+            }
+        }
+
+        return user;
+    }
+
+    public CachedReadKey? FindReadKey(string keyId)
+    {
+        var now = _timeProvider.GetTimestamp();
+        return _readKeys.TryGet(keyId, now, _timeProvider, out var state) ? state : null;
+    }
+
+    public CachedReadKey RememberReadKey(string keyId, CachedReadKey state, AuthCacheEpoch epoch)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        Remember(_readKeys, keyId, state, epoch);
+        return state;
+    }
+
+    public IDisposable OnReadTokenInvalidated(Action<string?> listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        lock (_invalidationListenersGate)
+        {
+            _invalidationListeners.Add(listener);
+        }
+
+        return new ListenerRegistration(this, listener);
+    }
+
+    private void NotifyReadTokenInvalidated(string? callerId)
+    {
+        Action<string?>[]? snapshot = null;
+        lock (_invalidationListenersGate)
+        {
+            if (_invalidationListeners.Count > 0)
+            {
+                snapshot = [.. _invalidationListeners];
+            }
+        }
+
+        if (snapshot is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            snapshot[i](callerId);
+        }
+    }
+
+    private sealed class ListenerRegistration(AuthCache owner, Action<string?> listener) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            lock (owner._invalidationListenersGate)
+            {
+                owner._invalidationListeners.Remove(listener);
+            }
+        }
     }
 
     public void Dispose()

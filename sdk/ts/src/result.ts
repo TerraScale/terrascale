@@ -163,8 +163,16 @@ export type KnownErrorCode =
   | 'invalid_bookmark'
   | 'project_mismatch'
   | 'query_timeout'
+  | 'quota_unavailable'
+  | 'vector_search_budget_exceeded'
   | 'queue_invalid_options'
-  | 'queue_invalid_record';
+  | 'queue_invalid_record'
+  | 'jobs_region_not_single'
+  | 'jobs_invalid_options'
+  | 'jobs_invalid_record'
+  | 'job_not_found'
+  | 'job_exists'
+  | 'job_conflict';
 
 export type SdkErrorCode = KnownErrorCode | (string & {});
 

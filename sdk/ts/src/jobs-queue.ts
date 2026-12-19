@@ -1,5 +1,6 @@
 import type { CollectionHandle } from './collection.js';
 import type { DatabaseClient } from './database.js';
+import { abortedError } from './http-errors.js';
 import { fail, ok, type SdkResult } from './result.js';
 import type { UntypedShape } from './schema.js';
 import type { StoredDocument } from './types.js';
@@ -102,8 +103,22 @@ function isJsonValue(value: unknown, depth: number): boolean {
   return false;
 }
 
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function pause(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted === true) {
+      resolve(false);
+      return;
+    }
+    const done = (completed: boolean): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(completed);
+    };
+    const onAbort = (): void => done(false);
+    const timer = setTimeout(() => done(true), ms);
+    (timer as { unref?: () => void }).unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function asList<T>(value: T | readonly T[] | undefined): readonly T[] | undefined {
@@ -309,7 +324,9 @@ export class JobQueue<TJobs extends JobPayloads = JobPayloads> {
       if (!isConflict(updated.error)) {
         return updated;
       }
-      await pause(20 * (attempt + 1));
+      if (!(await pause(20 * (attempt + 1), options?.signal))) {
+        return fail(abortedError(options?.signal?.reason));
+      }
     }
     return fail(jobsError('job_conflict', `Job '${id}' kept changing; cancellation did not apply. Try again.`));
   }

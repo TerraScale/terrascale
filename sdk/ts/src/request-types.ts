@@ -5,6 +5,7 @@ export interface CallSpec {
   readonly method: HttpMethod;
   readonly path: RequestPath;
   readonly query?: QueryParams | undefined;
+  readonly encodedQuery?: string | undefined;
   readonly json?: unknown;
   readonly body?: UploadBody | undefined;
   readonly contentType?: string | undefined;

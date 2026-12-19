@@ -412,7 +412,7 @@ impl App {
         reply
     }
 
-    fn wait_reconnecting(&self, slot: u8) -> bool {
+    fn wait_reconnecting(&self, slot: u8, min_frame: i64) -> bool {
         let Ok(runtime) = self.runtime() else {
             return false;
         };
@@ -422,7 +422,15 @@ impl App {
         let mut query = cached.query().clone();
         runtime
             .block_on(async move {
-                tokio::time::timeout(WAIT, query.wait_for(|snap| snap.status == LiveStatus::Reconnecting)).await
+                tokio::time::timeout(
+                    WAIT,
+                    query.wait_for(|snap| {
+                        snap.status == LiveStatus::Reconnecting
+                            || (snap.status == LiveStatus::Live
+                                && snap.at.as_ref().is_some_and(|at| at.s >= min_frame))
+                    }),
+                )
+                .await
             })
             .is_ok_and(|result| result.is_some())
     }
@@ -453,7 +461,7 @@ impl App {
         mock::kick_all(&self.server);
         let mut reply = self.reply(primary);
         if let Some(slot) = primary {
-            let dropped = self.wait_reconnecting(slot);
+            let dropped = self.wait_reconnecting(slot, next_frame);
             let live = dropped && self.wait_views(next_frame);
             reply.ok = live;
             reply.live = live;

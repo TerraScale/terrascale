@@ -9,7 +9,7 @@ public sealed partial class WebhookDispatcher
 {
     private const int MaxDrainBytes = 4096;
 
-    private static readonly int[] FailFastStatuses = [400, 401, 403, 404, 410, 422];
+    private static readonly int[] FailFastStatuses = [400, 401, 403, 404, 405, 406, 410, 411, 413, 414, 415, 422, 451];
 
     public static bool IsPermanentStatus(int statusCode) => FailFastStatuses.Contains(statusCode);
 
@@ -340,7 +340,7 @@ public sealed partial class WebhookDispatcher
         var healthy = outcome switch
         {
             WebhookAttemptDelivered => true,
-            WebhookAttemptRejected rejected => rejected.StatusCode < 500 && rejected.StatusCode != 429,
+            WebhookAttemptRejected rejected => rejected.StatusCode is >= 400 and < 500 and not 408 and not 429,
             WebhookAttemptErrored errored => errored.Permanent,
         };
         if (!string.Equals(delivery.EventType, WebhookEventTypes.Ping, StringComparison.Ordinal))

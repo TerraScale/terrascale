@@ -214,7 +214,7 @@ export class AuthClient {
   }
 
   revokeSession(sessionId: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {
-    return this.#transport.json<DeletedResponse>({ method: 'DELETE', path: pathOf('auth', 'sessions', sessionId), options });
+    return this.#transport.json<DeletedResponse>({ method: 'DELETE', idempotent: true, path: pathOf('auth', 'sessions', sessionId), options });
   }
 
   socialStartUrl(provider: SocialProvider, next?: string): SdkResult<string> {

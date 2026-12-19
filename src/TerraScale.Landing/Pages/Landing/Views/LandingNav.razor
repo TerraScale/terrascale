@@ -1,8 +1,7 @@
-@inject DashboardAssets StaticAssets
 <header class="nav">
     <div class="wrap">
         <a class="skip" href="#top">Skip to content</a>
-        <a class="brand" href="#top"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" />TerraScale</a>
+        <BrandMark Href="#top" Class="brand" />
         <nav id="menu" class="row" aria-label="Main">
             <a class="link" href="#regions">Regions</a><a class="link" href="#data">Database</a><a class="link" href="#auth">Auth</a><a class="link" href="#sdks">SDKs</a><a class="link" href="#pricing">Plans</a><a class="link" href="@DashboardUrls.Docs">Docs</a>
             <div class="mobile">
@@ -14,6 +13,7 @@
             </div>
         </nav>
         <div class="row">
+            <ThemeToggle Variant="icon" Compact="true" />
             @if (!Model.SignedIn)
             {
                 <a class="btn signin" href="@DashboardUrls.Login">Sign in</a>

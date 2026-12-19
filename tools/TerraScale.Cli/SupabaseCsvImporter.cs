@@ -26,9 +26,10 @@ internal static class SupabaseCsvImporter
         CancellationToken ct)
     {
         var recordBuffer = new ArrayBufferWriter<byte>(4096);
+        using var writer = new Utf8JsonWriter(recordBuffer, new JsonWriterOptions { SkipValidation = false });
         foreach (var (filePath, sourceName, collection) in targets)
         {
-            if (await ImportFileAsync(filePath, sourceName, collection, options, sink, recordBuffer, ct) is MigrationError fileErr)
+            if (await ImportFileAsync(filePath, sourceName, collection, options, sink, recordBuffer, writer, ct) is MigrationError fileErr)
             {
                 return fileErr;
             }
@@ -122,6 +123,7 @@ internal static class SupabaseCsvImporter
         MigrationOptions options,
         MigrationSink sink,
         ArrayBufferWriter<byte> recordBuffer,
+        Utf8JsonWriter writer,
         CancellationToken ct)
     {
         if (await sink.RegisterCollectionAsync(collection, sourceName, ct) is MigrationError regErr)
@@ -145,7 +147,7 @@ internal static class SupabaseCsvImporter
         {
             CsvEof => new MigrationError($"CSV file '{filePath}' is empty."),
             MigrationError error => error,
-            CsvRow header => await ImportRowsAsync(filePath, collection, header, csv, options, sink, recordBuffer, ct),
+            CsvRow header => await ImportRowsAsync(filePath, collection, header, csv, options, sink, recordBuffer, writer, ct),
         };
     }
 
@@ -157,6 +159,7 @@ internal static class SupabaseCsvImporter
         MigrationOptions options,
         MigrationSink sink,
         ArrayBufferWriter<byte> recordBuffer,
+        Utf8JsonWriter writer,
         CancellationToken ct)
     {
 
@@ -191,6 +194,11 @@ internal static class SupabaseCsvImporter
         while (true)
         {
             var next = await csv.ReadRowAsync(ct);
+            if (next is CsvRow blank && blank.Fields.Count == 1 && !blank.Fields[0].Quoted && blank.Fields[0].Value.Length == 0)
+            {
+                continue;
+            }
+
             var step = next switch
             {
                 CsvEof => await sink.FlushAsync(ct),
@@ -205,6 +213,7 @@ internal static class SupabaseCsvImporter
                     options,
                     sink,
                     recordBuffer,
+                    writer,
                     ct),
             };
 
@@ -225,6 +234,7 @@ internal static class SupabaseCsvImporter
         MigrationOptions options,
         MigrationSink sink,
         ArrayBufferWriter<byte> recordBuffer,
+        Utf8JsonWriter writer,
         CancellationToken ct)
     {
         if (row.Fields.Count != headers.Length)
@@ -260,33 +270,35 @@ internal static class SupabaseCsvImporter
         }
 
         recordBuffer.ResetWrittenCount();
-        await using (var writer = new Utf8JsonWriter(recordBuffer))
+        writer.Reset(recordBuffer);
+        writer.WriteStartObject();
+        for (var i = 0; i < headers.Length; i++)
         {
-            writer.WriteStartObject();
-            for (var i = 0; i < headers.Length; i++)
+            var name = headers[i];
+            if (string.Equals(name, "id", StringComparison.Ordinal))
             {
-                var name = headers[i];
-                if (string.Equals(name, "id", StringComparison.Ordinal))
+                if (i != idColumnIndex)
                 {
-                    continue;
+                    sink.RecordDroppedIdField(collection);
                 }
-
-                var cell = row.Fields[i];
-                if (MigrationIdentity.HasUnpairedSurrogate(cell.Value))
-                {
-                    return new MigrationError($"Field '{name}' at {location} contains an unpaired UTF-16 surrogate.");
-                }
-
-                writer.WritePropertyName(name);
-                WriteCsvCell(writer, cell, options.ParseCsvValues);
-                if (recordBuffer.WrittenCount + writer.BytesPending > MigrationLimits.MaxDocumentBytes)
-                {
-                    return new MigrationError($"Row at {location} exceeds the {MigrationLimits.MaxDocumentBytes}-byte document limit.");
-                }
+                continue;
             }
-            writer.WriteEndObject();
-            await writer.FlushAsync(ct);
+
+            var cell = row.Fields[i];
+            if (MigrationIdentity.HasUnpairedSurrogate(cell.Value))
+            {
+                return new MigrationError($"Field '{name}' at {location} contains an unpaired UTF-16 surrogate.");
+            }
+
+            writer.WritePropertyName(name);
+            WriteCsvCell(writer, cell, options.ParseCsvValues);
+            if (recordBuffer.WrittenCount + writer.BytesPending > MigrationLimits.MaxDocumentBytes)
+            {
+                return new MigrationError($"Row at {location} exceeds the {MigrationLimits.MaxDocumentBytes}-byte document limit.");
+            }
         }
+        writer.WriteEndObject();
+        writer.Flush();
 
         return await sink.AddDocumentAsync(collection, docId, normalized, recordBuffer.WrittenMemory, location, ct);
     }
@@ -328,13 +340,15 @@ internal static class SupabaseCsvImporter
         }
 
         var value = cell.Value;
-        if (string.Equals(value, "true", StringComparison.Ordinal))
+        if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "t", StringComparison.Ordinal))
         {
             writer.WriteBooleanValue(true);
             return;
         }
 
-        if (string.Equals(value, "false", StringComparison.Ordinal))
+        if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "f", StringComparison.Ordinal))
         {
             writer.WriteBooleanValue(false);
             return;
@@ -408,24 +422,26 @@ internal static class SupabaseCsvImporter
             return false;
         }
 
-        if (i >= value.Length || value[i] != '.')
+        var hasDot = false;
+        if (i < value.Length && value[i] == '.')
         {
-            return false;
-        }
-        i++;
-
-        var fracStart = i;
-        while (i < value.Length && value[i] is >= '0' and <= '9')
-        {
+            hasDot = true;
             i++;
-        }
-        if (i == fracStart)
-        {
-            return false;
+            var fracStart = i;
+            while (i < value.Length && value[i] is >= '0' and <= '9')
+            {
+                i++;
+            }
+            if (i == fracStart)
+            {
+                return false;
+            }
         }
 
+        var hasExp = false;
         if (i < value.Length && value[i] is 'e' or 'E')
         {
+            hasExp = true;
             i++;
             if (i < value.Length && value[i] is '+' or '-')
             {
@@ -442,7 +458,7 @@ internal static class SupabaseCsvImporter
             }
         }
 
-        return i == value.Length;
+        return (hasDot || hasExp) && i == value.Length;
     }
 
     private static bool TryWriteEmbeddedJson(Utf8JsonWriter writer, string value)

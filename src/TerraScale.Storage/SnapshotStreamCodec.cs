@@ -442,90 +442,90 @@ public sealed partial class SnapshotStreamCodec
                 return new SnapshotCorrupt("Invalid zstd frame header.");
             }
 
-            if (frameSize != ContentSizeUnknown)
+            var targetSize = frameSize != ContentSizeUnknown
+                ? (frameSize == (ulong)maxRawBytes && frameSize <= (ulong)SmallSnapshotFastPathBytes ? (int)frameSize : -1)
+                : (maxRawBytes <= SmallSnapshotFastPathBytes ? (int)maxRawBytes : -1);
+            if (targetSize >= 0)
             {
-                if (frameSize == (ulong)maxRawBytes && frameSize <= (ulong)SmallSnapshotFastPathBytes)
+                var rawBuf = ArrayPool<byte>.Shared.Rent(Math.Max(1, targetSize));
+                try
                 {
-                    var rawBuf = ArrayPool<byte>.Shared.Rent(Math.Max(1, (int)frameSize));
+                    var unwrapped = false;
+                    var rawLen = 0;
+                    var decompressor = RentDecompressor();
+                    var returnToPool = true;
                     try
                     {
-                        var unwrapped = false;
-                        var rawLen = 0;
-                        var decompressor = RentDecompressor();
-                        var returnToPool = true;
-                        try
-                        {
-                            unwrapped = decompressor.TryUnwrap(compressedSpan, rawBuf.AsSpan(0, (int)frameSize), out rawLen);
-                        }
-                        catch (ZstdException ex)
-                        {
-                            returnToPool = false;
-                            decompressor.Dispose();
-                            return new SnapshotCorrupt(ex.Message);
-                        }
-                        finally
-                        {
-                            if (returnToPool)
-                            {
-                                ReturnDecompressor(decompressor);
-                            }
-                        }
-
-                        if (unwrapped)
-                        {
-                            if (rawLen < MagicLength)
-                            {
-                                return new SnapshotCorrupt("Decompressed snapshot is shorter than the SQLite header.");
-                            }
-
-                            var rawSpan = rawBuf.AsSpan(0, rawLen);
-                            if (!rawSpan[..MagicLength].SequenceEqual(SqliteMagic))
-                            {
-                                return new SnapshotCorrupt("Decompressed snapshot is missing the SQLite header.");
-                            }
-
-                            Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
-                            SHA256.HashData(compressedSpan, hashBytes);
-                            var compressedSha = Convert.ToHexStringLower(hashBytes);
-                            if (!string.IsNullOrEmpty(expectedCompressedSha256)
-                                && !string.Equals(compressedSha, expectedCompressedSha256, StringComparison.OrdinalIgnoreCase))
-                            {
-                                return new SnapshotCorrupt(
-                                    $"Compressed snapshot SHA-256 {compressedSha} does not match expected {expectedCompressedSha256}.");
-                            }
-
-                            SHA256.HashData(rawSpan, hashBytes);
-                            var rawSha = Convert.ToHexStringLower(hashBytes);
-                            if (!string.IsNullOrEmpty(expectedRawSha256)
-                                && !string.Equals(rawSha, expectedRawSha256, StringComparison.OrdinalIgnoreCase))
-                            {
-                                return new SnapshotCorrupt(
-                                    $"Decompressed snapshot SHA-256 {rawSha} does not match expected {expectedRawSha256}.");
-                            }
-
-                            using (var handle = File.OpenHandle(
-                                tempPath,
-                                FileMode.CreateNew,
-                                FileAccess.Write,
-                                FileShare.None,
-                                FileOptions.None,
-                                preallocationSize: 0))
-                            {
-                                RandomAccess.Write(handle, rawSpan, 0);
-                                if (durable)
-                                {
-                                    RandomAccess.FlushToDisk(handle);
-                                }
-                            }
-
-                            CommitDestination(tempPath, destination, durable);
-                            return new DecompressedSnapshotInfo(destination, rawLen, compressedLen, rawSha, compressedSha);
-                        }
+                        unwrapped = decompressor.TryUnwrap(compressedSpan, rawBuf.AsSpan(0, targetSize), out rawLen);
+                    }
+                    catch (ZstdException ex)
+                    {
+                        returnToPool = false;
+                        decompressor.Dispose();
+                        return new SnapshotCorrupt(ex.Message);
                     }
                     finally
                     {
-                        ArrayPool<byte>.Shared.Return(rawBuf);
+                        if (returnToPool)
+                        {
+                            ReturnDecompressor(decompressor);
+                        }
                     }
+
+                    if (unwrapped)
+                    {
+                        if (rawLen < MagicLength)
+                        {
+                            return new SnapshotCorrupt("Decompressed snapshot is shorter than the SQLite header.");
+                        }
+
+                        var rawSpan = rawBuf.AsSpan(0, rawLen);
+                        if (!rawSpan[..MagicLength].SequenceEqual(SqliteMagic))
+                        {
+                            return new SnapshotCorrupt("Decompressed snapshot is missing the SQLite header.");
+                        }
+
+                        Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
+                        SHA256.HashData(compressedSpan, hashBytes);
+                        var compressedSha = Convert.ToHexStringLower(hashBytes);
+                        if (!string.IsNullOrEmpty(expectedCompressedSha256)
+                            && !string.Equals(compressedSha, expectedCompressedSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new SnapshotCorrupt(
+                                $"Compressed snapshot SHA-256 {compressedSha} does not match expected {expectedCompressedSha256}.");
+                        }
+
+                        SHA256.HashData(rawSpan, hashBytes);
+                        var rawSha = Convert.ToHexStringLower(hashBytes);
+                        if (!string.IsNullOrEmpty(expectedRawSha256)
+                            && !string.Equals(rawSha, expectedRawSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new SnapshotCorrupt(
+                                $"Decompressed snapshot SHA-256 {rawSha} does not match expected {expectedRawSha256}.");
+                        }
+
+                        using (var handle = File.OpenHandle(
+                            tempPath,
+                            FileMode.CreateNew,
+                            FileAccess.Write,
+                            FileShare.None,
+                            FileOptions.None,
+                            preallocationSize: 0))
+                        {
+                            RandomAccess.Write(handle, rawSpan, 0);
+                            if (durable)
+                            {
+                                RandomAccess.FlushToDisk(handle);
+                            }
+                        }
+
+                        CommitDestination(tempPath, destination, durable);
+                        return new DecompressedSnapshotInfo(destination, rawLen, compressedLen, rawSha, compressedSha);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rawBuf);
                 }
             }
 

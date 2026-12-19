@@ -63,7 +63,7 @@ internal static class SchemaCommand
 
         if (action is not ("generate" or "publish" or "list" or "preview" or "apply"))
         {
-            return Program.Error("Unknown schema command. Run ts schema help.");
+            return Program.Error("Unknown schema command. Run ts schema help.", args.Skip(2).Any(static arg => arg == "--json"), "unknown_command");
         }
 
         string? file = null;
@@ -71,54 +71,101 @@ internal static class SchemaCommand
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 2; i < args.Length; i++)
         {
-            var flag = args[i];
-            if (!flag.StartsWith('-') && file is null && action is "publish" or "preview" or "apply")
+            var arg = args[i];
+            if (arg is "--help" or "-h")
             {
-                file = flag;
+                Console.WriteLine(Help);
+                return 0;
+            }
+
+            if (!arg.StartsWith('-') && file is null && action is "publish" or "preview" or "apply")
+            {
+                file = arg;
                 continue;
             }
 
+            Program.SplitOption(arg, out var flag, out var inlineValue);
             var toggle = flag == "--json"
                 || (flag == "--yes" && action == "apply")
                 || (flag == "--force" && action == "generate");
             var valued = (flag is "--preset" or "--from" or "--out" or "--name" or "--version" && action == "generate")
                 || (flag == "--database" && action is "preview" or "apply");
-            if (!toggle && (!valued || i + 1 >= args.Length || args[i + 1].StartsWith('-')))
+            if (toggle)
             {
-                return Program.Error($"Check argument '{flag}'. Run ts schema help.");
+                if (inlineValue is not null || !options.TryAdd(flag, ""))
+                {
+                    return Program.Error($"Check argument '{arg}'. Run ts schema help.", args.Contains("--json", StringComparer.Ordinal));
+                }
+                continue;
+            }
+
+            if (!valued)
+            {
+                return Program.Error($"Check argument '{arg}'. Run ts schema help.", args.Contains("--json", StringComparer.Ordinal));
+            }
+
+            string value;
+            if (inlineValue is not null)
+            {
+                if (inlineValue.Length == 0)
+                {
+                    return Program.Error($"Option '{flag}' requires a value. Run ts schema help.", args.Contains("--json", StringComparer.Ordinal));
+                }
+                value = inlineValue;
+            }
+            else
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
+                {
+                    return Program.Error($"Check argument '{arg}'. Run ts schema help.", args.Contains("--json", StringComparer.Ordinal));
+                }
+                value = args[++i];
             }
 
             if (flag == "--database")
             {
-                databases.Add(args[++i]);
+                databases.Add(value);
                 continue;
             }
 
-            if (!options.TryAdd(flag, toggle ? "" : args[++i]))
+            if (!options.TryAdd(flag, value))
             {
-                return Program.Error($"Use '{flag}' once. Run ts schema help.");
+                return Program.Error($"Use '{flag}' once. Run ts schema help.", args.Contains("--json", StringComparer.Ordinal));
             }
         }
 
         var json = options.ContainsKey("--json");
-        if (action == "generate" && options.TryGetValue("--preset", out var preset))
+        if (action == "generate")
         {
-            return await GenerateAsync(SchemaPresets.Create(preset), options, json, ct);
+            var hasPreset = options.TryGetValue("--preset", out var preset);
+            var hasFrom = options.ContainsKey("--from");
+            if (hasPreset && hasFrom)
+            {
+                return Program.Error("Choose either --preset or --from, not both.", json);
+            }
+            if (hasPreset)
+            {
+                return await GenerateAsync(SchemaPresets.Create(preset!), options, json, ct);
+            }
+            if (!hasFrom)
+            {
+                return Program.Error("Use generate with --preset NAME or --from DATABASE.", json);
+            }
         }
 
         if (action == "apply" && !options.ContainsKey("--yes"))
         {
-            return Program.Error("Apply changes database schemas. Run ts schema preview first, then add --yes.");
+            return Program.Error("Apply changes database schemas. Run ts schema preview first, then add --yes.", json);
         }
 
         if (action is "preview" or "apply" && databases.Count is 0 or > 25)
         {
-            return Program.Error("List 1 to 25 databases with --database NAME.");
+            return Program.Error("List 1 to 25 databases with --database NAME.", json);
         }
 
         if (!Program.TryReadRemote(out var endpoint, out var projectId, out var token))
         {
-            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.");
+            return Program.Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.", json, "configuration");
         }
 
         using var client = new TerraScaleClient(endpoint, token);
@@ -129,25 +176,28 @@ internal static class SchemaCommand
             {
                 "generate" when options.TryGetValue("--from", out var database) =>
                     await GenerateAsync(await CaptureAsync(client, projectId, database, ct), options, json, ct),
-                "generate" => Program.Error("Use generate with --preset NAME or --from DATABASE."),
+                "generate" => Program.Error("Use generate with --preset NAME or --from DATABASE.", json),
                 "list" => await ListAsync(tenancy, json, ct),
-                "publish" => await ReadAsync(file ?? DefaultFile, ct) is { } template
-                    ? Publish(await tenancy.CreateSchemaTemplateAsync(template, ct), json)
-                    : Program.Error($"Write a template to {file ?? DefaultFile} with ts schema generate first."),
+                "publish" => await ReadAsync(file ?? DefaultFile, ct) switch
+                {
+                    { Template: { } template } => Publish(await tenancy.CreateSchemaTemplateAsync(template, ct), json),
+                    { Error: var readError } => Program.Error(readError!, json),
+                },
                 string => await RolloutAsync(tenancy, file ?? DefaultFile, databases, action == "preview", json, ct),
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return Program.Error("Canceled. Run ts schema preview to check each database before retrying.");
+            return Program.Error("Canceled. Run ts schema preview to check each database before retrying.", json, "canceled", exitCode: 130);
         }
     }
 
     private static async Task<int> RolloutAsync(TenancyClient tenancy, string path, IReadOnlyList<string> databases, bool preview, bool json, CancellationToken ct)
     {
-        if (await ReadAsync(path, ct) is not { } template)
+        var loaded = await ReadAsync(path, ct);
+        if (loaded.Template is not { } template)
         {
-            return Program.Error($"Write a template to {path} with ts schema generate, then publish it.");
+            return Program.Error(loaded.Error!, json);
         }
 
         var request = new SchemaRolloutRequest(template.Name, template.Version, databases, preview);
@@ -170,21 +220,21 @@ internal static class SchemaCommand
 
     private static Task<int> GenerateAsync(SchemaTemplateRequest? preset, Dictionary<string, string> options, bool json, CancellationToken ct) =>
         preset is null
-            ? Task.FromResult(Program.Error($"Unknown preset. Choose one of: {string.Join(", ", SchemaPresets.Names)}."))
+            ? Task.FromResult(Program.Error($"Unknown preset. Choose one of: {string.Join(", ", SchemaPresets.Names)}.", json))
             : GenerateAsync(new Captured(preset, null), options, json, ct);
 
     private static async Task<int> GenerateAsync(Captured captured, Dictionary<string, string> options, bool json, CancellationToken ct)
     {
         if (captured.Template is not { } template)
         {
-            return Program.Error(captured.Error ?? "The template could not be generated.");
+            return Program.Error(captured.Error ?? "The template could not be generated.", json);
         }
 
         if (options.TryGetValue("--name", out var name))
         {
             if (!Engine.Identifiers.IsValidName(name))
             {
-                return Program.Error("Use a template name of lowercase letters, digits and underscores that starts with a letter.");
+                return Program.Error("Use a template name of lowercase letters, digits and underscores that starts with a letter.", json);
             }
 
             template = template with { Name = name };
@@ -194,7 +244,7 @@ internal static class SchemaCommand
         {
             if (!int.TryParse(versionText, NumberStyles.None, CultureInfo.InvariantCulture, out var version) || version is < 1 or > 1_000_000)
             {
-                return Program.Error("Use --version with a whole number from 1 to 1000000.");
+                return Program.Error("Use --version with a whole number from 1 to 1000000.", json);
             }
 
             template = template with { Version = version };
@@ -203,7 +253,7 @@ internal static class SchemaCommand
         var path = Path.GetFullPath(options.GetValueOrDefault("--out", DefaultFile));
         if (File.Exists(path) && !options.ContainsKey("--force"))
         {
-            return Program.Error($"{path} already exists. Add --force to replace it.");
+            return Program.Error($"{path} already exists. Add --force to replace it.", json);
         }
 
         var text = JsonSerializer.Serialize(template, FileJson) + Environment.NewLine;
@@ -214,16 +264,35 @@ internal static class SchemaCommand
         return 0;
     }
 
-    private static async Task<SchemaTemplateRequest?> ReadAsync(string path, CancellationToken ct)
+    private static async Task<Captured> ReadAsync(string path, CancellationToken ct)
     {
         if (!File.Exists(path))
         {
-            return null;
+            return new Captured(null, $"Write a template to {path} with ts schema generate first.");
         }
 
-        await using var stream = File.OpenRead(path);
-        var template = await JsonSerializer.DeserializeAsync<SchemaTemplateRequest>(stream, FileJson, ct);
-        return template is { Name.Length: > 0, Collections: not null } ? template : null;
+        SchemaTemplateRequest? template;
+        try
+        {
+            await using var stream = File.OpenRead(path);
+            template = await JsonSerializer.DeserializeAsync<SchemaTemplateRequest>(stream, FileJson, ct);
+        }
+        catch (JsonException error)
+        {
+            return new Captured(null, $"{path} is not valid JSON: {error.Message}");
+        }
+
+        if (template is null)
+        {
+            return new Captured(null, $"{path} is not a valid schema template.");
+        }
+
+        if (SchemaTypes.Validate(template) is { } validationError)
+        {
+            return new Captured(null, $"{path}: {validationError}");
+        }
+
+        return new Captured(template, null);
     }
 
     private static int Publish(CreateSchemaTemplateOutcome outcome, bool json) =>
@@ -340,7 +409,6 @@ internal static class SchemaCommand
             message = "The rollout may have run. Run ts schema preview to check, then apply again; completed databases are skipped.";
         }
 
-        Console.Error.WriteLine(json ? JsonSerializer.Serialize(new { error = message, code = failure.Code }, FileJson) : message);
-        return 1;
+        return Program.Error(message, json, failure.Code, failure.RequestId);
     }
 }

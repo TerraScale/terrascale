@@ -7,6 +7,8 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
 {
     public const string QueryTimeoutCode = "query_timeout";
 
+    public const string WriteTimeoutCode = "write_timeout";
+
     public const string StorageBusyCode = "storage_busy";
 
     public const int StorageBusyRetryAfterSeconds = 1;
@@ -36,7 +38,7 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
             StorageWriteTimedOut timedOut => WriteStoppedAsync(
                 httpContext,
                 StatusCodes.Status504GatewayTimeout,
-                QueryTimeoutCode,
+                WriteTimeoutCode,
                 $"The write did not finish within its {(long)timedOut.Budget.TotalMilliseconds} ms write budget and was rolled back; nothing was applied. The batch is too large to apply in one transaction: split it into smaller batches with fewer or smaller documents.",
                 retryAfterSeconds: null),
             StorageContended => WriteStoppedAsync(

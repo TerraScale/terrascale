@@ -1,4 +1,3 @@
-@inject DashboardAssets StaticAssets
 <section id="live" aria-labelledby="live-title">
     <div class="wrap">
         <div class="grid head">
@@ -18,7 +17,7 @@
             </div>
             <div class="lv-hub">
                 <svg class="lv-wires" aria-hidden="true"><path class="lv-wire" data-lv-wire="phone"/><path class="lv-wire" data-lv-wire="server"/></svg>
-                <div class="lv-core"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" /><span>TerraScale</span><small><code>orders</code></small></div>
+                <div class="lv-core"><BrandMark ShowWordmark="false" Href="@null" Size="md" /><span>TerraScale</span><small><code>orders</code></small></div>
                 <div class="lv-actions" role="group" aria-label="Change an order">
                     <button type="button" class="btn primary" data-lv-act="insert"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Insert an order</button>
                     <button type="button" class="btn" data-lv-act="update">Mark an order paid</button>

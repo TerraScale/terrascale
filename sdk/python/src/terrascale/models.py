@@ -408,6 +408,28 @@ class DatabaseInfo:
 
 
 @dataclass(frozen=True)
+class DatabasePage:
+    items: list[DatabaseInfo]
+    next_cursor: str | None = None
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> DatabasePage:
+        raw_items = raw.get("items")
+        items = [DatabaseInfo.from_dict(item) for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
+        cursor = raw.get("nextCursor")
+        return cls(
+            items=items,
+            next_cursor=cursor if isinstance(cursor, str) and cursor else None,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"items": [item.to_dict() for item in self.items]}
+        if self.next_cursor is not None:
+            result["nextCursor"] = self.next_cursor
+        return result
+
+
+@dataclass(frozen=True)
 class DatabaseDetails:
     id: str
     project_id: str

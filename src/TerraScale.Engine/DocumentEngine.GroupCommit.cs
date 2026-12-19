@@ -12,8 +12,8 @@ namespace TerraScale.Engine;
 public sealed partial class DocumentEngine
 {
     private sealed class PendingGroupUpdate(
-        string collectionName, string id, JsonElement payload, int schemaVersion, CompiledCollection compiled, FastTypedPatch patch, CancellationToken cancellationToken)
-        : PendingGroupWrite(collectionName, id, payload, schemaVersion, compiled, cancellationToken)
+        string collectionName, string id, JsonElement payload, int schemaVersion, CompiledCollection compiled, FastTypedPatch patch, CancellationToken cancellationToken, bool formatBookmark = false)
+        : PendingGroupWrite(collectionName, id, payload, schemaVersion, compiled, cancellationToken, formatBookmark)
     {
         public FastTypedPatch Patch = patch;
     }
@@ -63,7 +63,7 @@ public sealed partial class DocumentEngine
         || GroupCommitBookmarkObserver is not null;
 
     private bool TryRunLeaderUpdate(
-        DbLeaseSlot slot, string databaseKey, string collectionName, CompiledCollection fastCompiled, string id, ref FastTypedPatch fastPatch,
+        DbLeaseSlot slot, string databaseKey, string collectionName, CompiledCollection fastCompiled, string id, ref FastTypedPatch fastPatch, bool formatBookmark,
         ref DbLeaseSlot? releaseSlot, GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits, ref bool faulted, CancellationToken cancellationToken,
         out WriteDocumentOutcome leaderOutcome, out long leaderSeq, out long leaderHlc, out string? leaderFormattedBookmark)
     {
@@ -81,7 +81,7 @@ public sealed partial class DocumentEngine
                 {
                     leaderOutcome = UpdateDirectAndCommitOrCoalesceRaw(
                         writer.Handle, writer.State, slot, databaseKey, fastCompiled, id, ref fastPatch,
-                        epoch, opLogEnabled, scratch, ref deferredCommits, out var retryLeaderSlow, out var fatalRollback, out leaderSeq, out leaderHlc, out leaderFormattedBookmark, cancellationToken);
+                        epoch, opLogEnabled, formatBookmark, scratch, ref deferredCommits, out var retryLeaderSlow, out var fatalRollback, out leaderSeq, out leaderHlc, out leaderFormattedBookmark, cancellationToken);
                     if (CompleteLeaderOrRetry(writer.Handle, writer.State, slot, databaseKey, opLogEnabled, retryLeaderSlow, fatalRollback, ref faulted, scratch, ref deferredCommits)) { return true; }
                 }
                 catch { faulted = true; slot.ExitGroupLeader(); throw; }
@@ -148,7 +148,6 @@ public sealed partial class DocumentEngine
             if (!cancellationToken.IsCancellationRequested && CanEnqueueNonUtf8GroupWaiter(databaseKey)
                 && slot.State == HotState.Hot && slot.Catalog is { } hotCat
                 && hotCat.TryGetCollection(collectionName, out var fastCol)
-                && (!fastCol.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                 && (!IsDatabaseOpLogPersistenceEnabled(databaseKey) || TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out _))
                 && (explicitId is null || Identifiers.IsValidDocumentId(explicitId)) && CheckPayloadText(payload) is null)
             {
@@ -198,7 +197,7 @@ public sealed partial class DocumentEngine
                         if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
                             && (!fastCompiled.HasUniqueGroups || slot.DisplacedUniquesState == 1)
                             && TryCompileFastDirectPatch(fastCompiled, payload, out var fastPatch)
-                            && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out _, out _, out _))
+                            && TryRunLeaderUpdate(slot, databaseKey, collectionName, fastCompiled, id, ref fastPatch, formatBookmark: false, ref releaseSlot, scratch, ref deferredCommits, ref faulted, cancellationToken, out var leaderOutcome, out _, out _, out _))
                         { task = ValueTask.FromResult(leaderOutcome); return true; }
                     }
                 }
@@ -365,7 +364,7 @@ public sealed partial class DocumentEngine
 
         var prepared = preparedOutcome is PreparedDocument ready ? ready : default;
         if (!prepared.TextValidated && CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul) { return nul; }
-        return InsertPreparedAndCommitOrCoalesceRaw(db, state, slot, databaseKey, compiled, prepared, epoch, opLogEnabled, scratch, ref deferredCommits, out retryLeaderSlow, out fatalRollback, out _, out _, out _, cancellationToken);
+        return InsertPreparedAndCommitOrCoalesceRaw(db, state, slot, databaseKey, compiled, prepared, epoch, opLogEnabled, formatBookmark: false, scratch, ref deferredCommits, out retryLeaderSlow, out fatalRollback, out _, out _, out _, cancellationToken);
     }
 
     private static void WaitForAdaptiveGroupWindow(DbLeaseSlot slot, CancellationToken cancellationToken, bool hasQueuedItem = false)
@@ -410,7 +409,7 @@ public sealed partial class DocumentEngine
 
     private WriteDocumentOutcome InsertPreparedAndCommitOrCoalesceRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey, CompiledCollection compiled,
-        PreparedDocument prepared, CollectionEpoch epoch, bool opLogEnabled,
+        PreparedDocument prepared, CollectionEpoch epoch, bool opLogEnabled, bool formatBookmark,
         GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits,
         out bool retryLeaderSlow, out bool fatalRollback, out long leaderSeq, out long leaderHlc, out string? leaderFormattedBookmark,
         CancellationToken cancellationToken)
@@ -446,7 +445,7 @@ public sealed partial class DocumentEngine
                     {
                         leaderSeq = committedSeq;
                         leaderHlc = committedHlc;
-                        leaderFormattedBookmark = slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc);
+                        if (formatBookmark) { leaderFormattedBookmark = slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc); }
                     }
                     return doc;
                 }
@@ -454,7 +453,7 @@ public sealed partial class DocumentEngine
             }
 
             return CoalesceAndCommitLeaderBatchRaw(
-                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, writeClock, batchWallTicks, nowMs, nowUtf8,
+                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, formatBookmark, writeClock, batchWallTicks, nowMs, nowUtf8,
                 scratch, ref deferredCommits, ref inFlightItem, out committed, out retryLeaderSlow, out fatalRollback, out leaderSeq, out leaderHlc, out leaderFormattedBookmark, cancellationToken);
         }
         finally { if (!committed) { CleanupUncommittedRaw(db, state, inFlightItem, scratch.BatchCommitted, scratch.BatchErrors); scratch.ResetBatch(); } }
@@ -462,7 +461,7 @@ public sealed partial class DocumentEngine
 
     private WriteDocumentOutcome UpdateDirectAndCommitOrCoalesceRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey, CompiledCollection compiled,
-        string id, ref FastTypedPatch fastPatch, CollectionEpoch epoch, bool opLogEnabled,
+        string id, ref FastTypedPatch fastPatch, CollectionEpoch epoch, bool opLogEnabled, bool formatBookmark,
         GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits,
         out bool retryLeaderSlow, out bool fatalRollback, out long leaderSeq, out long leaderHlc, out string? leaderFormattedBookmark,
         CancellationToken cancellationToken)
@@ -499,7 +498,7 @@ public sealed partial class DocumentEngine
                     {
                         leaderSeq = committedSeq;
                         leaderHlc = committedHlc;
-                        leaderFormattedBookmark = slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc);
+                        if (formatBookmark) { leaderFormattedBookmark = slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc); }
                     }
                     return doc;
                 }
@@ -507,7 +506,7 @@ public sealed partial class DocumentEngine
             }
 
             return CoalesceAndCommitLeaderBatchRaw(
-                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, writeClock, batchWallTicks, nowMs, nowUtf8,
+                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, formatBookmark, writeClock, batchWallTicks, nowMs, nowUtf8,
                 scratch, ref deferredCommits, ref inFlightItem, out committed, out retryLeaderSlow, out fatalRollback, out leaderSeq, out leaderHlc, out leaderFormattedBookmark, cancellationToken);
         }
         finally { if (!committed) { CleanupUncommittedRaw(db, state, inFlightItem, scratch.BatchCommitted, scratch.BatchErrors); scratch.ResetBatch(); } }
@@ -516,7 +515,7 @@ public sealed partial class DocumentEngine
     private WriteDocumentOutcome CoalesceAndCommitLeaderBatchRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey,
         StoredDocument leaderDoc, PendingOp leaderOp, CollectionEpoch leaderEpoch, byte[] leaderCollectionUtf8,
-        bool opLogEnabled, WriteClockCell writeClock, long batchWallTicks, long nowMs, ReadOnlySpan<byte> nowUtf8,
+        bool opLogEnabled, bool formatBookmark, WriteClockCell writeClock, long batchWallTicks, long nowMs, ReadOnlySpan<byte> nowUtf8,
         GroupBatchScratch scratch, ref DeferredCommitBuffer deferredCommits,
         ref PendingGroupWrite? inFlightItem, out bool committed, out bool retryLeaderSlow, out bool fatalRollback,
         out long leaderSeq, out long leaderHlc, out string? leaderFormattedBookmark,
@@ -554,7 +553,7 @@ public sealed partial class DocumentEngine
             slot.RecordGroupBatchSize(pendingOps.Count);
             if (committedSeq > 0)
             {
-                var formattedBookmark = slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc);
+                var formattedBookmark = formatBookmark || AnyWantsBookmark(batchCommitted) ? slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc) : null;
                 leaderSeq = committedSeq;
                 leaderHlc = committedHlc;
                 leaderFormattedBookmark = formattedBookmark;
@@ -567,7 +566,7 @@ public sealed partial class DocumentEngine
 
         var commitErr = MapWriteError(commitOutcome);
         AppendBatchErrorCompletions(scratch.Deferred, batchCommitted, commitErr); batchCommitted.Clear();
-        if (batchErrors.Count > 0) { scratch.Deferred.AddRange(batchErrors); batchErrors.Clear(); }
+        if (batchErrors.Count > 0) { AbortUncommittedBatch(batchErrors); batchErrors.Clear(); }
         return commitErr;
     }
 
@@ -642,7 +641,8 @@ public sealed partial class DocumentEngine
                             slot.RecordGroupBatchSize(pendingOps.Count);
                             if (committedSeq > 0)
                             {
-                                StampBatchBookmarks(batchCommitted, nodeId, committedSeq, committedHlc, slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc));
+                                var formattedBookmark = AnyWantsBookmark(batchCommitted) ? slot.FormatLocalBookmark(nodeId, committedSeq, committedHlc) : null;
+                                StampBatchBookmarks(batchCommitted, nodeId, committedSeq, committedHlc, formattedBookmark);
                             }
                             scratch.Deferred.AddRange(batchCommitted); batchCommitted.Clear();
                             if (batchErrors.Count > 0) { scratch.Deferred.AddRange(batchErrors); batchErrors.Clear(); }
@@ -651,7 +651,7 @@ public sealed partial class DocumentEngine
                         {
                             var commitErr = MapWriteError(commitOutcome);
                             AppendBatchErrorCompletions(scratch.Deferred, batchCommitted, commitErr); batchCommitted.Clear();
-                            if (batchErrors.Count > 0) { scratch.Deferred.AddRange(batchErrors); batchErrors.Clear(); }
+                            if (batchErrors.Count > 0) { AbortUncommittedBatch(batchErrors); batchErrors.Clear(); }
                         }
                     }
                 }
@@ -770,7 +770,10 @@ public sealed partial class DocumentEngine
         pendingOps.Add(pendingOp); opEpochs.Add(itemEpoch);
     }
 
-    private static void StampBatchBookmarks(List<GroupCompletion> batchCommitted, string originNode, long seq, long hlc, string formattedBookmark)
+    private static bool AnyWantsBookmark(List<GroupCompletion> batchCommitted)
+    { for (var i = 0; i < batchCommitted.Count; i++) { if (batchCommitted[i].Item.FormatBookmark) { return true; } } return false; }
+
+    private static void StampBatchBookmarks(List<GroupCompletion> batchCommitted, string originNode, long seq, long hlc, string? formattedBookmark)
     { for (var i = 0; i < batchCommitted.Count; i++) { batchCommitted[i].Item.StampBookmark(originNode, seq, hlc, formattedBookmark); } }
 
     private static void AppendBatchErrorCompletions(List<GroupCompletion> deferred, List<GroupCompletion> batchCommitted, WriteDocumentOutcome errorOutcome)

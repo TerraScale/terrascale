@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,7 @@ pub(crate) struct RegionHintCache {
     base_url: String,
     region_urls: HashMap<String, Arc<str>>,
     state: Arc<Mutex<RegionHintState>>,
+    has_entries: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for RegionHintCache {
@@ -51,10 +53,14 @@ impl RegionHintCache {
             base_url: trim_trailing_slashes(base_url).to_owned(),
             region_urls: normalized,
             state: Arc::new(Mutex::new(RegionHintState::default())),
+            has_entries: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn get(&self, db_key: &str) -> Option<Arc<str>> {
+        if !self.has_entries.load(Ordering::Acquire) {
+            return None;
+        }
         let now = Instant::now();
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let expired = match guard.entries.get(db_key) {
@@ -65,6 +71,9 @@ impl RegionHintCache {
         if expired {
             guard.entries.remove(db_key);
             guard.order.retain(|key| key != db_key);
+            if guard.entries.is_empty() {
+                self.has_entries.store(false, Ordering::Release);
+            }
         }
         None
     }
@@ -101,13 +110,20 @@ impl RegionHintCache {
         let owned = db_key.to_owned();
         guard.order.push_back(owned.clone());
         guard.entries.insert(owned, RegionHintEntry { origin, expires_at });
+        self.has_entries.store(true, Ordering::Release);
     }
 
     pub fn evict(&self, db_key: &str, origin: &str) {
+        if !self.has_entries.load(Ordering::Acquire) {
+            return;
+        }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.entries.get(db_key).is_some_and(|entry| entry.origin.as_ref() == origin) {
             guard.entries.remove(db_key);
             guard.order.retain(|key| key != db_key);
+            if guard.entries.is_empty() {
+                self.has_entries.store(false, Ordering::Release);
+            }
         }
     }
 }

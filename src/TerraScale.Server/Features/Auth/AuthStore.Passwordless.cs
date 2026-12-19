@@ -26,6 +26,13 @@ public sealed partial class AuthStore
     private const string MagicLinkTokensCol = "magic_link_tokens";
     private const string FailedAttemptsField = "failed_attempts";
     private const int MaxLoginCodeAttempts = 5;
+    private const int MaxCodeAttemptCasRetries = 8;
+
+    private readonly record struct CodeAttemptReserved(StoredDocument Document, long AttemptNumber);
+
+    private readonly record struct CodeAttemptRejected;
+
+    private readonly union CodeAttemptOutcome(CodeAttemptReserved, CodeAttemptRejected, SystemStorageError);
 
     private static readonly MailTokenInvalid InvalidLoginCode = new("This sign-in code is invalid, expired or was already used.");
     private static readonly MailTokenInvalid InvalidMagicLink = new("This sign-in link is invalid, expired or was already used.");
@@ -131,31 +138,29 @@ public sealed partial class AuthStore
         StoredDocument doc,
         string email,
         string code,
+        CancellationToken cancellationToken) =>
+        await ReserveCodeAttemptAsync(LoginCodesCol, doc, MaxLoginCodeAttempts, cancellationToken) switch
+        {
+            CodeAttemptReserved reserved => await VerifyReservedLoginCodeAsync(reserved, email, code, cancellationToken),
+            CodeAttemptRejected => InvalidLoginCode,
+            SystemStorageError s => s,
+        };
+
+    private async ValueTask<PasswordlessConsumeOutcome> VerifyReservedLoginCodeAsync(
+        CodeAttemptReserved reserved,
+        string email,
+        string code,
         CancellationToken cancellationToken)
     {
-        var attempts = ReadCount(doc, FailedAttemptsField);
-        if (GetOptionalString(doc, UsedAtField) is not null || IsExpired(doc) || attempts >= MaxLoginCodeAttempts)
-        {
-            return InvalidLoginCode;
-        }
-
-        var storedHash = GetString(doc, "code_hash");
+        var storedHash = GetString(reserved.Document, "code_hash");
         var expectedHash = LoginCodeHash(email, code);
         if (!FixedTimeEqualsHex(storedHash, expectedHash))
         {
-            var nextAttempts = attempts + 1;
-            _ = await UpdateAsync(
-                LoginCodesCol,
-                doc.Id,
-                Payload(writer =>
-                {
-                    writer.WriteNumber(FailedAttemptsField, nextAttempts);
-                    if (nextAttempts >= MaxLoginCodeAttempts)
-                    {
-                        writer.WriteString(UsedAtField, FormatTimestamp(timeProvider.GetUtcNow()));
-                    }
-                }),
-                cancellationToken);
+            if (reserved.AttemptNumber >= MaxLoginCodeAttempts)
+            {
+                await MarkCodeExhaustedAsync(LoginCodesCol, reserved.Document, cancellationToken);
+            }
+
             return InvalidLoginCode;
         }
 
@@ -166,12 +171,90 @@ public sealed partial class AuthStore
 
         try
         {
-            return await CommitPasswordlessTokenAsync(LoginCodesCol, doc, storedHash, RedemptionKind.EmailLoginCode, InvalidLoginCode, cancellationToken);
+            return await CommitPasswordlessTokenAsync(LoginCodesCol, reserved.Document, storedHash, RedemptionKind.EmailLoginCode, InvalidLoginCode, cancellationToken);
         }
         finally
         {
             Release(_mailTokensInFlight, storedHash);
         }
+    }
+
+    private async ValueTask<CodeAttemptOutcome> ReserveCodeAttemptAsync(
+        string collection,
+        StoredDocument initial,
+        int maxAttempts,
+        CancellationToken cancellationToken)
+    {
+        var current = initial;
+        for (var retry = 0; retry < MaxCodeAttemptCasRetries; retry++)
+        {
+            if (retry > 0)
+            {
+                var reloaded = await engine.GetDocumentAsync(AuthDb, collection, initial.Id, cancellationToken: cancellationToken);
+                switch (reloaded)
+                {
+                    case StoredDocument fresh:
+                        current = fresh;
+                        break;
+                    case DocumentNotFound:
+                    case EngineValidationFailure:
+                        return new CodeAttemptRejected();
+                    case CollectionNotFound nf:
+                        return new SystemStorageError($"Collection '{nf.Name}' not found.");
+                    case StorageFailure s:
+                        return new SystemStorageError(s.Detail);
+                }
+            }
+
+            var attempts = ReadCount(current, FailedAttemptsField);
+            if (GetOptionalString(current, UsedAtField) is not null || IsExpired(current) || attempts >= maxAttempts)
+            {
+                return new CodeAttemptRejected();
+            }
+
+            var nextAttempts = attempts + 1;
+            var updated = await engine.UpdateDocumentConditionalAsync(
+                AuthDb,
+                collection,
+                current.Id,
+                Payload(writer => writer.WriteNumber(FailedAttemptsField, nextAttempts)),
+                partial: true,
+                expectedUpdatedAt: FormatTimestamp(current.UpdatedAt),
+                cancellationToken: cancellationToken);
+            switch (updated)
+            {
+                case StoredDocument saved:
+                    return new CodeAttemptReserved(saved, nextAttempts);
+                case PreconditionFailed:
+                    continue;
+                case DocumentNotFound:
+                    return new CodeAttemptRejected();
+                case CollectionNotFound nf:
+                    return new SystemStorageError($"Collection '{nf.Name}' not found.");
+                case EngineValidationFailure v:
+                    return new SystemStorageError(v.Message);
+                case UniqueConstraintFailure u:
+                    return new SystemStorageError(u.Detail);
+                case ForeignKeyFailure fk:
+                    return new SystemStorageError(fk.Detail);
+                case StorageFailure s:
+                    return new SystemStorageError(s.Detail);
+            }
+        }
+
+        return new CodeAttemptRejected();
+    }
+
+    private async ValueTask MarkCodeExhaustedAsync(string collection, StoredDocument doc, CancellationToken cancellationToken)
+    {
+        _ = await engine.UpdateDocumentConditionalAsync(
+            AuthDb,
+            collection,
+            doc.Id,
+            Payload(writer => writer.WriteString(UsedAtField, FormatTimestamp(timeProvider.GetUtcNow()))),
+            partial: true,
+            expectedUpdatedAt: FormatTimestamp(doc.UpdatedAt),
+            cancellationToken: cancellationToken);
     }
 
     private async ValueTask<PasswordlessConsumeOutcome> CommitPasswordlessTokenAsync(

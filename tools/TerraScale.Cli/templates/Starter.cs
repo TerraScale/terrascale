@@ -42,7 +42,7 @@ public static class App
             Grid(Choice("Coffee", "coffee", coffee, coffeeShare), Choice("Tea", "tea", tea, teaShare)),
             Row(Badge(closed ? "Voting closed" : "Live", "primary"),
                 Text($"{Votes(total)} in total"), Link("Results (JSON)", "/api/results")))
-            .WithBrand("Brew break", "amber")
+            .WithBrand("Brew break", "blue")
             .WithDescription("Shared demo poll. Vote as often as you like. Everyone sees the results update live.");
     }
 

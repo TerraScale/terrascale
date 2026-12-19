@@ -193,8 +193,9 @@
     const rowHtml=o=>'<b>'+o.id+'</b><small>total_amount</small><span class="amt">'+o.amt+'<span class="lv-pill'+(o.status==='paid'?' paid':'')+'">'+o.status+'</span></span>'
     const rowEl=o=>{const li=document.createElement('li');li.className='lv-row';li.dataset.id=o.id;li.innerHTML=rowHtml(o);return li}
     orders.forEach(o=>list.append(rowEl(o)))
-    const clock=()=>{const d=new Date();lv.querySelector('[data-lv-clock]').textContent=d.getHours()+':'+String(d.getMinutes()).padStart(2,'0')}
-    clock();setInterval(clock,30000)
+    const clock=force=>{if(!force&&document.hidden)return;const d=new Date();lv.querySelector('[data-lv-clock]').textContent=d.getHours()+':'+String(d.getMinutes()).padStart(2,'0')}
+    clock(true);setInterval(()=>clock(false),30000)
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)clock(true)})
     const sync=()=>{
       const open=[...orders].reverse().find(o=>o.status==='open')
       const u=btn('update'),d=btn('delete')

@@ -14,13 +14,7 @@ public readonly record struct AuthorizedDocumentRead(ProjectInfo Project, Databa
 
 public readonly union DatabaseReadAccessOutcome(AuthorizedDocumentRead, AccessDenied);
 
-public sealed class DatabaseAccess(
-    RequestAuth auth,
-    SystemStore systemStore,
-    EdgeReadToken edgeReadToken,
-    BillingStore billing,
-    TenantDatabaseActivation activation,
-    ILogger<DatabaseAccess> logger)
+public sealed class DatabaseAccess : IDisposable
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
     private const int MaxCachedReadTokens = 16_384;
@@ -29,9 +23,79 @@ public sealed class DatabaseAccess(
 
     private readonly record struct CachedReadToken(string Token, DateTimeOffset RefreshAt);
 
+    private readonly RequestAuth auth;
+    private readonly SystemStore systemStore;
+    private readonly EdgeReadToken edgeReadToken;
+    private readonly BillingStore billing;
+    private readonly TenantDatabaseActivation activation;
+    private readonly ILogger<DatabaseAccess> logger;
     private readonly ConcurrentDictionary<(string ProjectId, string CallerId), CachedReadToken> _readTokens =
         new(OrdinalPairComparer.Instance);
+    private readonly Lock _readTokenSweepGate = new();
+    private readonly IDisposable _authInvalidationSubscription;
     private int _readTokenCount;
+
+    public DatabaseAccess(
+        RequestAuth auth,
+        SystemStore systemStore,
+        EdgeReadToken edgeReadToken,
+        BillingStore billing,
+        TenantDatabaseActivation activation,
+        ILogger<DatabaseAccess> logger)
+    {
+        this.auth = auth;
+        this.systemStore = systemStore;
+        this.edgeReadToken = edgeReadToken;
+        this.billing = billing;
+        this.activation = activation;
+        this.logger = logger;
+        _authInvalidationSubscription = auth.AuthCache.OnReadTokenInvalidated(OnAuthInvalidated);
+    }
+
+    public void Dispose() => _authInvalidationSubscription.Dispose();
+
+    public void InvalidateProjectReadTokens(string projectId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        foreach (var entry in _readTokens)
+        {
+            if (string.Equals(entry.Key.ProjectId, projectId, StringComparison.Ordinal)
+                && _readTokens.TryRemove(entry.Key, out _))
+            {
+                Interlocked.Decrement(ref _readTokenCount);
+            }
+        }
+    }
+
+    public void InvalidateCallerReadTokens(string callerId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(callerId);
+        foreach (var entry in _readTokens)
+        {
+            if (string.Equals(entry.Key.CallerId, callerId, StringComparison.Ordinal)
+                && _readTokens.TryRemove(entry.Key, out _))
+            {
+                Interlocked.Decrement(ref _readTokenCount);
+            }
+        }
+    }
+
+    public void ClearReadTokens()
+    {
+        _readTokens.Clear();
+        Volatile.Write(ref _readTokenCount, 0);
+    }
+
+    private void OnAuthInvalidated(string? callerId)
+    {
+        if (callerId is null)
+        {
+            ClearReadTokens();
+            return;
+        }
+
+        InvalidateCallerReadTokens(callerId);
+    }
 
     internal static void StashResolvedDatabase(HttpContext context, DatabaseInfo database)
     {
@@ -189,11 +253,11 @@ public sealed class DatabaseAccess(
                     DenyNoStore(context, StatusCodes.Status401Unauthorized, "malformed_edge_auth", "Edge auth header is malformed."));
             }
 
-            return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, context.Request.Path.Value ?? string.Empty) switch
+            return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, EdgeReadToken.RawRequestPath(context)) switch
             {
                 EdgeAuthInvalid invalid => ValueTask.FromResult<DatabaseReadAccessOutcome>(
                     DenyNoStore(context, StatusCodes.Status401Unauthorized, invalid.Code, invalid.Reason)),
-                EdgeAuthVerified verified => ResolveEdgeReadDatabaseAsync(context, verified.ProjectId, databaseName, cancellationToken),
+                EdgeAuthVerified verified => ResolveEdgeReadDatabaseAsync(context, verified.ProjectId, databaseName, claims: null, cancellationToken),
             };
         }
 
@@ -202,7 +266,7 @@ public sealed class DatabaseAccess(
             var expectedProjectId = string.IsNullOrEmpty(projectId) ? null : projectId;
             return edgeReadToken.VerifyToken(bearer, expectedProjectId, EdgeReadToken.ReadScope) switch
             {
-                EdgeReadTokenClaims claims => ResolveEdgeReadDatabaseAsync(context, claims.ProjectId, databaseName, cancellationToken),
+                EdgeReadTokenClaims claims => ResolveEdgeReadDatabaseAsync(context, claims.ProjectId, databaseName, claims, cancellationToken),
                 EdgeReadTokenInvalid invalid => ValueTask.FromResult<DatabaseReadAccessOutcome>(DenyNoStore(
                     context,
                     invalid.Code is "project_mismatch" or "insufficient_scope"
@@ -300,22 +364,17 @@ public sealed class DatabaseAccess(
     private string CacheIssuedReadToken((string ProjectId, string CallerId) key, DateTimeOffset now, IssuedEdgeReadToken issued)
     {
         var refreshAt = now + TimeSpan.FromTicks(Math.Max(0L, (issued.ExpiresAt - now).Ticks / 2));
-        StoreReadToken(key, new CachedReadToken(issued.Token, refreshAt));
+        StoreReadToken(key, new CachedReadToken(issued.Token, refreshAt), now);
         return issued.Token;
     }
 
-    private void StoreReadToken((string ProjectId, string CallerId) key, CachedReadToken entry)
+    private void StoreReadToken((string ProjectId, string CallerId) key, CachedReadToken entry, DateTimeOffset now)
     {
         if (_readTokens.TryAdd(key, entry))
         {
             if (Interlocked.Increment(ref _readTokenCount) > MaxCachedReadTokens)
             {
-                _readTokens.Clear();
-                Volatile.Write(ref _readTokenCount, 0);
-                if (_readTokens.TryAdd(key, entry))
-                {
-                    Interlocked.Increment(ref _readTokenCount);
-                }
+                SweepReadTokens(key, entry, now);
             }
 
             return;
@@ -324,10 +383,57 @@ public sealed class DatabaseAccess(
         _readTokens[key] = entry;
     }
 
+    private void SweepReadTokens((string ProjectId, string CallerId) keepKey, CachedReadToken keepEntry, DateTimeOffset now)
+    {
+        if (!_readTokenSweepGate.TryEnter())
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var pair in _readTokens)
+            {
+                if (pair.Value.RefreshAt <= now)
+                {
+                    _readTokens.TryRemove(pair.Key, out _);
+                }
+            }
+
+            var currentCount = _readTokens.Count;
+            if (currentCount > MaxCachedReadTokens)
+            {
+                var targetEvict = Math.Max(currentCount - MaxCachedReadTokens, MaxCachedReadTokens / 4);
+                var evicted = 0;
+                foreach (var pair in _readTokens)
+                {
+                    if (evicted >= targetEvict)
+                    {
+                        break;
+                    }
+
+                    if (!OrdinalPairComparer.Instance.Equals(pair.Key, keepKey)
+                        && _readTokens.TryRemove(pair.Key, out _))
+                    {
+                        evicted++;
+                    }
+                }
+            }
+
+            _readTokens[keepKey] = keepEntry;
+            Volatile.Write(ref _readTokenCount, _readTokens.Count);
+        }
+        finally
+        {
+            _readTokenSweepGate.Exit();
+        }
+    }
+
     private async ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseAsync(
         HttpContext context,
         string projectId,
         string databaseName,
+        EdgeReadTokenClaims? claims,
         CancellationToken cancellationToken)
     {
         if (PlatformIdentity.IsPlatformProject(projectId))
@@ -342,7 +448,7 @@ public sealed class DatabaseAccess(
         var projectLookup = await systemStore.GetProjectAsync(projectId, cancellationToken);
         return projectLookup switch
         {
-            ProjectInfo project => await ResolveEdgeReadDatabaseForProjectAsync(context, project, databaseName, cancellationToken),
+            ProjectInfo project => await ResolveEdgeReadDatabaseForProjectAsync(context, project, databaseName, claims, cancellationToken),
             SystemNotFound nf => DenyNoStore(context, StatusCodes.Status404NotFound, "project_not_found", nf.Message),
             SystemStorageError s => DenyNoStore(context, StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -352,8 +458,18 @@ public sealed class DatabaseAccess(
         HttpContext context,
         ProjectInfo project,
         string databaseName,
+        EdgeReadTokenClaims? claims,
         CancellationToken cancellationToken)
     {
+        if (claims is not null && !await IsReadTokenCallerActiveAsync(project, claims, cancellationToken))
+        {
+            return DenyNoStore(
+                context,
+                StatusCodes.Status401Unauthorized,
+                "token_revoked",
+                "The credential that issued this read token is no longer active.");
+        }
+
         var quota = await OperationAllowance.ReserveSingleAsync(context, project.Id,
             await billing.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, cancellationToken));
         if (PlanQuotaHttp.QuotaDenial(quota, project.Id, logger) is { } denied)
@@ -373,6 +489,20 @@ public sealed class DatabaseAccess(
             SystemNotFound nf => DenyNoStore(context, StatusCodes.Status404NotFound, "database_not_found", nf.Message),
             SystemStorageError s => DenyNoStore(context, StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
+    }
+
+    private ValueTask<bool> IsReadTokenCallerActiveAsync(
+        ProjectInfo project,
+        EdgeReadTokenClaims claims,
+        CancellationToken cancellationToken)
+    {
+        if (claims.CallerId.StartsWith(CredentialAttribution.ApiKeyPrefix, StringComparison.Ordinal))
+        {
+            var keyId = claims.CallerId[CredentialAttribution.ApiKeyPrefix.Length..];
+            return systemStore.IsApiKeyActiveForReadAsync(project.Id, keyId, claims.ExpiresAt, cancellationToken);
+        }
+
+        return auth.CanUserReadProjectAsync(project, claims.CallerId, cancellationToken);
     }
 
     private static DatabaseReadAccessOutcome StampEdgeRead(HttpContext context, ProjectInfo project, DatabaseInfo db)

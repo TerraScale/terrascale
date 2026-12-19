@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Primitives;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
@@ -203,7 +204,33 @@ public sealed class RequestQuotaGuard(
             && !policyRoute.EndsWith("/bulk/delete", StringComparison.Ordinal);
     }
 
-    private static bool HasCredentials(HttpRequest request) =>
-        request.Headers.Authorization.Count > 0
-        || (request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName));
+    private static bool HasCredentials(HttpRequest request)
+    {
+        var authHeader = request.Headers.Authorization;
+        if (authHeader.Count > 0)
+        {
+            return !IsEdgeReadBearer(authHeader);
+        }
+
+        return request.Headers.Cookie.Count > 0 && request.Cookies.ContainsKey(RequestAuth.SessionCookieName);
+    }
+
+    private static bool IsEdgeReadBearer(StringValues values)
+    {
+        if (values.Count != 1 || values[0] is not { Length: > 0 } header)
+        {
+            return false;
+        }
+
+        var span = header.AsSpan().TrimStart();
+        if (!span.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var token = span["Bearer ".Length..].TrimStart();
+        return token.StartsWith(EdgeReadToken.Version, StringComparison.Ordinal)
+            && token.Length > EdgeReadToken.Version.Length
+            && token[EdgeReadToken.Version.Length] == '.';
+    }
 }

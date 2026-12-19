@@ -59,6 +59,7 @@ export interface ReadCacheEntryMeta {
   readonly tags: readonly string[];
   readonly scopeHash: string;
   readonly writeGeneration: number;
+  readonly sessionRevision?: number;
 }
 
 export type ReadCacheLookupResult<T> =
@@ -137,6 +138,7 @@ export class ReadCache {
   readonly #diagnostics: ReadDiagnostics;
   readonly #scopeHashes = new Map<string, string>();
   readonly #loadedIndexes = new Map<string, Map<string, ScopeIndexItem>>();
+  readonly #loadingIndexes = new Map<string, Promise<Map<string, ScopeIndexItem>>>();
   readonly #revalidating = new Set<string>();
 
   constructor(options: ReadCacheOptions, diagnostics: ReadDiagnostics) {
@@ -229,6 +231,7 @@ export class ReadCache {
     maxExpiresAtMs: number | null,
     writeGeneration: number,
     now = Date.now(),
+    sessionRevision?: number,
   ): Promise<ReadCacheEntryMeta | null> {
     const directives = parseCacheDirectives(headers);
     if (directives.noStore) {
@@ -249,7 +252,9 @@ export class ReadCache {
     if (!stored) {
       return null;
     }
-    return { cacheable: true, expiresAt, staleUntil, tags: directives.tags, scopeHash, writeGeneration };
+    return sessionRevision === undefined
+      ? { cacheable: true, expiresAt, staleUntil, tags: directives.tags, scopeHash, writeGeneration }
+      : { cacheable: true, expiresAt, staleUntil, tags: directives.tags, scopeHash, writeGeneration, sessionRevision };
   }
 
   async storeDecomposedDocument(
@@ -258,11 +263,69 @@ export class ReadCache {
     data: unknown,
     meta: ReadCacheEntryMeta,
     now = Date.now(),
+    isStale?: () => boolean,
   ): Promise<void> {
-    if (!meta.cacheable || (meta.expiresAt <= now && meta.staleUntil <= now)) {
+    if (!meta.cacheable || (meta.expiresAt <= now && meta.staleUntil <= now) || isStale?.() === true) {
       return;
     }
-    await this.#writeEntry(scopeHash, routeKey, data, null, meta.tags, meta.expiresAt, meta.staleUntil, now);
+    await this.storeDecomposedDocuments(scopeHash, [{ routeKey, data }], meta, now, isStale);
+  }
+
+  async storeDecomposedDocuments(
+    scopeHash: string,
+    entries: readonly { readonly routeKey: string; readonly data: unknown }[],
+    meta: ReadCacheEntryMeta,
+    now = Date.now(),
+    isStale?: () => boolean,
+  ): Promise<void> {
+    if (!meta.cacheable || entries.length === 0 || (meta.expiresAt <= now && meta.staleUntil <= now) || isStale?.() === true) {
+      return;
+    }
+    const index = await this.#loadIndex(scopeHash);
+    if (isStale?.() === true) {
+      return;
+    }
+    let dirty = false;
+    for (let i = 0; i < entries.length; i++) {
+      if (isStale?.() === true) {
+        break;
+      }
+      const entry = entries[i] as { readonly routeKey: string; readonly data: unknown };
+      const prepared = this.#prepareEntry(
+        scopeHash,
+        entry.routeKey,
+        entry.data,
+        null,
+        meta.tags,
+        meta.expiresAt,
+        meta.staleUntil,
+        now,
+      );
+      if (prepared === null) {
+        continue;
+      }
+      if (!index.has(prepared.storageKey) && index.size >= this.#maxEntries) {
+        await this.#evictOldest(scopeHash, index, now, false);
+        if (isStale?.() === true) {
+          break;
+        }
+      }
+      const written = await this.#safeSet(prepared.storageKey, prepared.serialized);
+      if (!written) {
+        continue;
+      }
+      if (isStale?.() === true) {
+        await this.#safeDelete(prepared.storageKey);
+        break;
+      }
+      index.delete(prepared.storageKey);
+      index.set(prepared.storageKey, prepared.item);
+      dirty = true;
+      this.#diagnostics.recordCacheWrite(entry.routeKey, prepared.sizeBytes);
+    }
+    if (dirty && isStale?.() !== true) {
+      await this.#saveIndex(scopeHash, index);
+    }
   }
 
   async refreshOnNotModified(
@@ -344,6 +407,7 @@ export class ReadCache {
       }
     }
     await this.#safeDelete(this.#indexKey(scopeHash));
+    this.#loadingIndexes.delete(scopeHash);
     this.#loadedIndexes.delete(scopeHash);
     this.#diagnostics.recordCacheAuthPurge(reason, removed);
     return removed;
@@ -362,7 +426,7 @@ export class ReadCache {
     this.#revalidating.delete(`${scopeHash}:${routeKey}`);
   }
 
-  async #writeEntry(
+  #prepareEntry(
     scopeHash: string,
     routeKey: string,
     data: unknown,
@@ -371,20 +435,20 @@ export class ReadCache {
     expiresAt: number,
     staleUntil: number,
     now: number,
-  ): Promise<boolean> {
+  ): { readonly storageKey: string; readonly serialized: string; readonly sizeBytes: number; readonly item: ScopeIndexItem } | null {
     const parsed = parseReadRoute(routeKey);
     if (parsed === null) {
-      return false;
+      return null;
     }
     let serializedData: string;
     try {
       serializedData = JSON.stringify(data);
     } catch {
-      return false;
+      return null;
     }
     const sizeBytes = TEXT_ENCODER.encode(serializedData).byteLength;
     if (sizeBytes > this.#maxEntryBytes) {
-      return false;
+      return null;
     }
     const payload: StoredCachePayload = {
       v: CACHE_SCHEMA_VERSION,
@@ -407,39 +471,61 @@ export class ReadCache {
     try {
       serialized = JSON.stringify(payload);
     } catch {
-      return false;
+      return null;
     }
     if (TEXT_ENCODER.encode(serialized).byteLength > this.#maxEntryBytes + 2048) {
-      return false;
+      return null;
     }
     const storageKey = this.#entryKey(scopeHash, routeKey);
-    const index = await this.#loadIndex(scopeHash);
-    if (!index.has(storageKey) && index.size >= this.#maxEntries) {
-      await this.#evictOldest(scopeHash, index, now);
+    return {
+      storageKey,
+      serialized,
+      sizeBytes,
+      item: {
+        k: storageKey,
+        p: parsed.project,
+        db: parsed.database,
+        col: parsed.collection,
+        id: parsed.docId,
+        rel: parsed.hasRelations,
+        tags,
+        exp: expiresAt,
+        swr: staleUntil,
+        at: now,
+      },
+    };
+  }
+
+  async #writeEntry(
+    scopeHash: string,
+    routeKey: string,
+    data: unknown,
+    etag: string | null,
+    tags: readonly string[],
+    expiresAt: number,
+    staleUntil: number,
+    now: number,
+  ): Promise<boolean> {
+    const prepared = this.#prepareEntry(scopeHash, routeKey, data, etag, tags, expiresAt, staleUntil, now);
+    if (prepared === null) {
+      return false;
     }
-    const written = await this.#safeSet(storageKey, serialized);
+    const index = await this.#loadIndex(scopeHash);
+    if (!index.has(prepared.storageKey) && index.size >= this.#maxEntries) {
+      await this.#evictOldest(scopeHash, index, now, true);
+    }
+    const written = await this.#safeSet(prepared.storageKey, prepared.serialized);
     if (!written) {
       return false;
     }
-    index.delete(storageKey);
-    index.set(storageKey, {
-      k: storageKey,
-      p: parsed.project,
-      db: parsed.database,
-      col: parsed.collection,
-      id: parsed.docId,
-      rel: parsed.hasRelations,
-      tags,
-      exp: expiresAt,
-      swr: staleUntil,
-      at: now,
-    });
+    index.delete(prepared.storageKey);
+    index.set(prepared.storageKey, prepared.item);
     await this.#saveIndex(scopeHash, index);
-    this.#diagnostics.recordCacheWrite(routeKey, sizeBytes);
+    this.#diagnostics.recordCacheWrite(routeKey, prepared.sizeBytes);
     return true;
   }
 
-  async #evictOldest(scopeHash: string, index: Map<string, ScopeIndexItem>, now: number): Promise<void> {
+  async #evictOldest(scopeHash: string, index: Map<string, ScopeIndexItem>, now: number, save: boolean): Promise<void> {
     for (const [key, item] of index) {
       if (item.exp <= now && item.swr <= now) {
         index.delete(key);
@@ -454,7 +540,9 @@ export class ReadCache {
       index.delete(oldest);
       await this.#safeDelete(oldest);
     }
-    await this.#saveIndex(scopeHash, index);
+    if (save) {
+      await this.#saveIndex(scopeHash, index);
+    }
   }
 
   async #removeEntry(scopeHash: string, storageKey: string): Promise<void> {
@@ -465,11 +553,27 @@ export class ReadCache {
     }
   }
 
-  async #loadIndex(scopeHash: string): Promise<Map<string, ScopeIndexItem>> {
+  #loadIndex(scopeHash: string): Promise<Map<string, ScopeIndexItem>> {
     const cached = this.#loadedIndexes.get(scopeHash);
     if (cached !== undefined) {
-      return cached;
+      return Promise.resolve(cached);
     }
+    const pending = this.#loadingIndexes.get(scopeHash);
+    if (pending !== undefined) {
+      return pending;
+    }
+    const load = this.#readIndexFromStorage(scopeHash).then((map) => {
+      if (this.#loadingIndexes.get(scopeHash) === load) {
+        this.#loadingIndexes.delete(scopeHash);
+        this.#loadedIndexes.set(scopeHash, map);
+      }
+      return map;
+    });
+    this.#loadingIndexes.set(scopeHash, load);
+    return load;
+  }
+
+  async #readIndexFromStorage(scopeHash: string): Promise<Map<string, ScopeIndexItem>> {
     const map = new Map<string, ScopeIndexItem>();
     const raw = await this.#safeGet(this.#indexKey(scopeHash));
     if (raw !== null) {
@@ -497,7 +601,6 @@ export class ReadCache {
       } catch {
       }
     }
-    this.#loadedIndexes.set(scopeHash, map);
     return map;
   }
 

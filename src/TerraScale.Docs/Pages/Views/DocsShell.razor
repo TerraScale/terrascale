@@ -1,7 +1,14 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@DocumentTitle" Description="@DocumentDescription" BodyClass="docs-page">
     <HeadContent>
-        <link rel="canonical" href="@CanonicalUrl" />
+        @if (Page is not null)
+        {
+            <link rel="canonical" href="@CanonicalUrl" />
+        }
+        else
+        {
+            <meta name="robots" content="noindex" />
+        }
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="TerraScale Docs" />
         <meta property="og:title" content="@DocumentTitle" />
@@ -13,7 +20,7 @@
         <link rel="stylesheet" href="@StaticAssets["docs.css"]" />
     </HeadContent>
     <ChildContent>
-        <div class="docs-app" data-signals="@Signals" data-on:datastar-fetch__window="@DocsNav.FetchError" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
+        <div class="docs-app" data-signals="@Signals" data-on:click="@DocsNav.DelegatedLink" data-on:datastar-fetch__window="@DocsNav.FetchError" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
             <a class="skip-link" href="#docs-article">Skip to content</a>
 
             <header class="docs-header">
@@ -53,7 +60,7 @@
                                   aria-current="@(IsSlug("architecture") ? "page" : null)"
                                   data-class:is-active="@DocsNav.IsSlug("architecture")"
                                   data-attr:aria-current="@($"{DocsNav.IsSlug("architecture")} ? 'page' : false")">Architecture</DocsLink>
-                        <a class="docs-header-link" href="@DashboardUrls.ApiDocs">API Docs</a>
+                        <a class="docs-header-link" href="@DashboardUrls.ApiDocs">API reference</a>
                     </nav>
 
                     <div class="docs-header-actions">
@@ -65,7 +72,7 @@
                         <ThemeToggle Variant="icon" Compact="true" Class="docs-header-theme" />
                         @if (SignedIn)
                         {
-                            <a class="ts-btn ts-btn-primary ts-btn-sm docs-header-cta" href="@DashboardUrls.AppHome">Console</a>
+                            <a class="ts-btn ts-btn-primary ts-btn-sm docs-header-cta" href="@DashboardUrls.AppHome">Open console</a>
                         }
                         else
                         {
@@ -104,7 +111,7 @@
                                        aria-current="@(isActive ? "page" : null)"
                                        data-class:active="@DocsNav.IsSlug(item.Slug)"
                                        data-attr:aria-current="@($"{DocsNav.IsSlug(item.Slug)} ? 'page' : false")"
-                                       data-on:click="@DocsNav.Link">
+                                       data-docs-nav>
                                         <span class="truncate">@item.Title</span>
                                     </a>
                                 }
@@ -114,7 +121,7 @@
                         <div class="docs-nav-group">
                             <div class="docs-nav-heading">Resources</div>
                             <a class="docs-nav-link docs-nav-external" href="@DashboardUrls.ApiDocs">
-                                <span class="truncate">API Docs</span>
+                                <span class="truncate">API reference</span>
                                 <span class="docs-nav-ext-icon" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
                             </a>
                             <a class="docs-nav-link docs-nav-external" href="@DashboardUrls.OpenApi">
@@ -146,10 +153,24 @@
 
                 <main class="docs-main" data-attr:aria-busy="@($"${DocsNav.LoadingSignal} ? 'true' : 'false'")" data-class:docs-main-loading="@($"${DocsNav.LoadingSignal}")">
                     <div class="docs-loading-bar" aria-hidden="true"></div>
-                    <DocsArticle Page="@Page" Previous="@Previous" Next="@Next" MissingSlug="@MissingSlug" />
+                    @if (ArticleHtml is { } cachedArticle)
+                    {
+                        @cachedArticle
+                    }
+                    else
+                    {
+                        <DocsArticle Page="@Page" Previous="@Previous" Next="@Next" MissingSlug="@MissingSlug" />
+                    }
                 </main>
 
-                <DocsToc Headings="@Headings" />
+                @if (TocHtml is { } cachedToc)
+                {
+                    @cachedToc
+                }
+                else
+                {
+                    <DocsToc Headings="@Headings" />
+                }
             </div>
 
             <div id="docs-copy-status" class="docs-copy-status" role="status"></div>
@@ -202,7 +223,7 @@
                                        role="option"
                                        aria-selected="@(i == 0 ? "true" : "false")"
                                        href="@item.Href"
-                                       data-on:click="@DocsNav.Link">
+                                       data-docs-nav>
                                         <span class="docs-search-hit-body">
                                             <span class="docs-search-hit-head">
                                                 <span class="docs-search-hit-title">@item.Title</span>
@@ -347,15 +368,15 @@
 </DocumentShell>
 
 @code {
-    private static readonly string GuidesNavExpression = DocsNav.IsAnySlug("quickstart", "data-model", "querying", "realtime", "auth-and-billing", "files", "webhooks", "operations");
+    private static readonly string GuidesNavExpression = DocsNav.IsAnySlug("quickstart", "data-model", "querying", "free-reads", "realtime", "auth-and-billing", "files", "webhooks", "operations");
     private static readonly string SdkNavExpression = DocsNav.IsAnySlug("sdk-dotnet", "sdk-typescript", "sdk-go", "sdk-rust");
 
     private static readonly QuickJumpItem[] QuickJumps =
     [
-        new("Quickstart", "Getting Started", "/docs/quickstart", "Create a project, install an SDK, and run your first query."),
-        new("Data Model", "Database Engine", "/docs/data-model", "Schemaless, schema, and hybrid collections with foreign keys."),
-        new("Querying", "Database Engine", "/docs/querying", "Shorthand filters, cursor pagination, includes, and FTS5 search."),
-        new("Realtime", "Database Engine", "/docs/realtime", "Reactive live queries and resumable change feeds over SSE."),
+        new("Quickstart", "Getting started", "/docs/quickstart", "Create a project, install an SDK, and run your first query."),
+        new("Data model", "Database engine", "/docs/data-model", "Schemaless, schema, and hybrid collections with foreign keys."),
+        new("Querying", "Database engine", "/docs/querying", "Shorthand filters, cursor pagination, includes, and full-text search."),
+        new("Realtime", "Database engine", "/docs/realtime", "Reactive live queries and resumable change feeds over SSE."),
         new(".NET SDK", "SDKs", "/docs/sdk-dotnet", "Native AOT-safe C# 15 client with union outcomes."),
         new("TypeScript SDK", "SDKs", "/docs/sdk-typescript", "Zero-dependency client with React and Next.js hooks."),
         new("Go SDK", "SDKs", "/docs/sdk-go", "Standard-library Go client with generics and iterators."),
@@ -375,6 +396,12 @@
     public IReadOnlyList<DocsHeading> Headings { get; set; } = [];
 
     [Parameter]
+    public MarkupString? ArticleHtml { get; set; }
+
+    [Parameter]
+    public MarkupString? TocHtml { get; set; }
+
+    [Parameter]
     public DocsPageEntry? Previous { get; set; }
 
     [Parameter]
@@ -385,7 +412,7 @@
 
     private bool IsHome => Page is { Slug.Length: 0 };
 
-    private bool IsGuidesSection => Page is { Slug: "quickstart" or "data-model" or "querying" or "realtime" or "auth-and-billing" or "files" or "webhooks" or "operations" };
+    private bool IsGuidesSection => Page is { Slug: "quickstart" or "data-model" or "querying" or "free-reads" or "realtime" or "auth-and-billing" or "files" or "webhooks" or "operations" };
 
     private bool IsSdkSection => Page is { Slug: "sdk-dotnet" or "sdk-typescript" or "sdk-go" or "sdk-rust" };
 

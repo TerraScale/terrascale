@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
@@ -13,10 +14,11 @@ public sealed partial class AuthCache
     private const string ProjectsCollection = "projects";
     private const string DatabasesCollection = "databases";
     private const string ProjectMembersCollection = "project_members";
+    private const string TenantsCollection = SystemStore.TenantsCol;
     private const string KeyUsageEntryPrefix = "used_";
     private const string AuthLedgerCollection = AuthLedger.Collection;
 
-    private static readonly HashSet<string> UnrelatedCollections = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> UnrelatedCollections = new HashSet<string>(StringComparer.Ordinal)
     {
         "analytics_nodes",
         "analytics_rollups",
@@ -34,10 +36,13 @@ public sealed partial class AuthCache
         "email_change_tokens",
         "email_verification_tokens",
         "hosted_apps",
+        "hosted_domain_claims",
+        "hosted_domains",
         "hosted_payments",
         "hosted_releases",
         "hosted_state",
         "hosted_users",
+        "invoice_reviews",
         "login_codes",
         "magic_link_tokens",
         "mail_outbox",
@@ -54,9 +59,10 @@ public sealed partial class AuthCache
         "password_reset_tokens",
         "pending_s3_purges",
         "plans",
+        "platform_layout",
         "project_invites",
+        "replication_heartbeats",
         SystemStore.ProjectFilePurgesCol,
-        SystemStore.TenantsCol,
         SystemStore.TenancySettingsCol,
         Features.Databases.SchemaVersions.SchemaTemplateStore.TemplatesCollection,
         Features.Databases.SchemaVersions.SchemaTemplateStore.RolloutsCollection,
@@ -68,6 +74,7 @@ public sealed partial class AuthCache
         "signing_keys",
         "social_accounts",
         "social_states",
+        "stripe_usage",
         "subscriptions",
         "usage",
         "usage_requests",
@@ -77,7 +84,7 @@ public sealed partial class AuthCache
         "user_mfa",
         "webhook_deliveries",
         "webhooks",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly record struct Unaffected;
 
@@ -89,13 +96,22 @@ public sealed partial class AuthCache
 
     private readonly record struct SessionChanged(string SessionId, bool MayCreate);
 
-    private readonly record struct UserProfileWritten(string UserId, string? Email, string? Name);
+    private readonly record struct UserProfileWritten(string UserId, string? Email, string? Name, bool? EmailVerified);
 
     private readonly record struct UserSessionsRevoked(string UserId);
 
-    private readonly union Invalidation(Unaffected, FlushEverything, UnknownKeysStale, SessionAdded, SessionChanged, UserProfileWritten, UserSessionsRevoked);
+    private readonly record struct TenantChanged(string TenantId);
 
-    private readonly record struct CacheDrop(bool Everything, bool UnknownKeys, bool UnknownSessions, bool Sessions, IReadOnlyList<string> Credentials)
+    private readonly union Invalidation(Unaffected, FlushEverything, UnknownKeysStale, SessionAdded, SessionChanged, UserProfileWritten, UserSessionsRevoked, TenantChanged);
+
+    private readonly record struct CacheDrop(
+        bool Everything,
+        bool UnknownKeys,
+        bool UnknownSessions,
+        bool Sessions,
+        IReadOnlyList<string> Credentials,
+        string? TenantId = null,
+        string? UserId = null)
     {
         public static readonly CacheDrop Nothing = new(false, false, false, false, []);
     }
@@ -108,32 +124,100 @@ public sealed partial class AuthCache
 
     private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
-        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
+        var entries = batch.Entries;
+        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey) || entries.Count == 0)
         {
             return;
         }
 
-        var invalidations = new Invalidation[batch.Entries.Count];
-        for (var i = 0; i < invalidations.Length; i++)
+        Invalidation[]? invalidations = null;
+        var count = 0;
+        var flushAll = false;
+        for (var i = 0; i < entries.Count; i++)
         {
-            var entry = batch.Entries[i];
-            invalidations[i] = batch.SeqsChangingOtherRows.Contains(entry.Seq) ? new FlushEverything() : Classify(entry, remote);
+            var entry = entries[i];
+            var invalidation = batch.SeqsChangingOtherRows.Contains(entry.Seq) ? new FlushEverything() : Classify(entry, remote);
+            if (invalidation is Unaffected)
+            {
+                continue;
+            }
+
+            if (invalidation is FlushEverything)
+            {
+                flushAll = true;
+                break;
+            }
+
+            invalidations ??= new Invalidation[entries.Count - i];
+            invalidations[count++] = invalidation;
         }
+
+        if (!flushAll && count == 0)
+        {
+            return;
+        }
+
+        var notifyAllReadTokens = false;
+        List<string>? invalidatedReadCallers = null;
 
         lock (_gate)
         {
-            foreach (var invalidation in invalidations)
+            if (flushAll)
             {
-                Drop(invalidation switch
+                ClearEverything();
+                notifyAllReadTokens = true;
+            }
+            else
+            {
+                for (var i = 0; i < count; i++)
                 {
-                    Unaffected => CacheDrop.Nothing,
-                    FlushEverything => CacheDrop.Nothing with { Everything = true },
-                    UnknownKeysStale => CacheDrop.Nothing with { UnknownKeys = true },
-                    SessionAdded added => CacheDrop.Nothing with { UnknownSessions = true, Credentials = SessionCredentials(added.SessionId, added.TokenHash) },
-                    SessionChanged changed => new CacheDrop(false, false, changed.MayCreate, true, SessionCredentials(changed.SessionId, null)),
-                    UserProfileWritten written => CacheDrop.Nothing with { Sessions = true, Credentials = StaleProfileCredentials(written) },
-                    UserSessionsRevoked revoked => CacheDrop.Nothing with { Sessions = true, Credentials = UserCredentials(revoked.UserId) },
-                });
+                    var item = invalidations![i];
+                    if (item is FlushEverything)
+                    {
+                        notifyAllReadTokens = true;
+                    }
+                    else if (item is UserSessionsRevoked revoked)
+                    {
+                        invalidatedReadCallers ??= [];
+                        invalidatedReadCallers.Add(revoked.UserId);
+                    }
+                    else if (item is SessionChanged { MayCreate: false } changed)
+                    {
+                        if (TryResolveSessionUserId(changed.SessionId) is { } sessionUserId)
+                        {
+                            invalidatedReadCallers ??= [];
+                            invalidatedReadCallers.Add(sessionUserId);
+                        }
+                        else
+                        {
+                            notifyAllReadTokens = true;
+                        }
+                    }
+
+                    Drop(item switch
+                    {
+                        Unaffected => CacheDrop.Nothing,
+                        FlushEverything => CacheDrop.Nothing with { Everything = true },
+                        UnknownKeysStale => CacheDrop.Nothing with { UnknownKeys = true },
+                        SessionAdded added => CacheDrop.Nothing with { UnknownSessions = true, Credentials = SessionCredentials(added.SessionId, added.TokenHash) },
+                        SessionChanged changed => new CacheDrop(false, false, changed.MayCreate, true, SessionCredentials(changed.SessionId, null)),
+                        UserProfileWritten written => CacheDrop.Nothing with { Sessions = true, Credentials = StaleProfileCredentials(written), UserId = written.UserId },
+                        UserSessionsRevoked revoked => CacheDrop.Nothing with { Sessions = true, Credentials = UserCredentials(revoked.UserId), UserId = revoked.UserId },
+                        TenantChanged tenant => CacheDrop.Nothing with { TenantId = tenant.TenantId },
+                    });
+                }
+            }
+        }
+
+        if (notifyAllReadTokens)
+        {
+            NotifyReadTokenInvalidated(null);
+        }
+        else if (invalidatedReadCallers is not null)
+        {
+            for (var i = 0; i < invalidatedReadCallers.Count; i++)
+            {
+                NotifyReadTokenInvalidated(invalidatedReadCallers[i]);
             }
         }
     }
@@ -160,6 +244,8 @@ public sealed partial class AuthCache
         {
             ClearEverything();
         }
+
+        NotifyReadTokenInvalidated(null);
     }
 
     private void Drop(CacheDrop drop)
@@ -191,6 +277,18 @@ public sealed partial class AuthCache
         {
             _sessionGeneration++;
         }
+
+        if (drop.TenantId is { } tenantId)
+        {
+            _tenants.Remove(tenantId);
+            _tenantGeneration++;
+        }
+
+        if (drop.UserId is { } userId)
+        {
+            _users.Remove(userId);
+            _userGeneration++;
+        }
     }
 
     private List<string> SessionCredentials(string sessionId, string? tokenHash)
@@ -208,6 +306,13 @@ public sealed partial class AuthCache
 
         return credentials;
     }
+
+    private string? TryResolveSessionUserId(string sessionId) =>
+        _sessionHashes.TryGetValue(sessionId, out var tokenHash)
+        && _credentials.TryPeek(tokenHash, out var credential)
+        && credential is CachedSession session
+            ? session.UserId
+            : null;
 
     private List<string> UserCredentials(string userId) =>
         _userSessionHashes.TryGetValue(userId, out var hashes) ? [.. hashes] : [];
@@ -227,7 +332,8 @@ public sealed partial class AuthCache
                 || written.Email is not { } email
                 || written.Name is not { } name
                 || !string.Equals(session.Email, email, StringComparison.Ordinal)
-                || !string.Equals(session.Name, name, StringComparison.Ordinal))
+                || !string.Equals(session.Name, name, StringComparison.Ordinal)
+                || (session.EmailVerified is { } cachedVerified && cachedVerified != written.EmailVerified))
             {
                 stale.Add(tokenHash);
             }
@@ -246,6 +352,11 @@ public sealed partial class AuthCache
         _projects.Clear();
         _databases.Clear();
         _memberships.Clear();
+        _tenants.Clear();
+        _users.Clear();
+        _readKeys.Clear();
+        _tenantGeneration++;
+        _userGeneration++;
         _generation++;
     }
 
@@ -273,6 +384,8 @@ public sealed partial class AuthCache
             UsersCollection when freshInsert => new Unaffected(),
             UsersCollection when !delete => ReadUserProfile(entry, docId),
             ApiKeysCollection when freshInsert => new UnknownKeysStale(),
+            TenantsCollection when freshInsert => new Unaffected(),
+            TenantsCollection => new TenantChanged(docId),
             ProjectsCollection or DatabasesCollection or ProjectMembersCollection when freshInsert => new Unaffected(),
             _ => new FlushEverything(),
         };
@@ -305,8 +418,26 @@ public sealed partial class AuthCache
 
     private static UserProfileWritten ReadUserProfile(OpLogEntry entry, string userId)
     {
-        var (email, name) = ReadDataStrings(entry.Payload, "email", "name");
-        return new UserProfileWritten(userId, email, name);
+        try
+        {
+            using var document = JsonDocument.Parse(entry.Payload);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Object)
+            {
+                return new UserProfileWritten(userId, null, null, null);
+            }
+
+            return new UserProfileWritten(
+                userId,
+                ReadString(data, "email"),
+                ReadString(data, "name"),
+                ReadBool(data, "email_verified"));
+        }
+        catch (JsonException)
+        {
+            return new UserProfileWritten(userId, null, null, null);
+        }
     }
 
     private static (string? First, string? Second) ReadDataStrings(string payload, string first, string? second)
@@ -331,4 +462,10 @@ public sealed partial class AuthCache
 
     private static string? ReadString(JsonElement data, string field) =>
         data.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool? ReadBool(JsonElement data, string field) =>
+        data.TryGetProperty(field, out var value)
+        && value.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? value.GetBoolean()
+            : null;
 }

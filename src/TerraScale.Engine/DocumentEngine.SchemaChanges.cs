@@ -153,7 +153,12 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
         var ddl = await plan.Apply(conn, tx, now, cancellationToken).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
@@ -289,22 +294,65 @@ public sealed partial class DocumentEngine
         string now,
         CancellationToken cancellationToken)
     {
-        var table = Identifiers.Quote(Identifiers.CollectionTable(updated.Name));
-        var column = Identifiers.Quote(Identifiers.FieldColumn(fieldName));
+        var tableName = Identifiers.CollectionTable(updated.Name);
+        var table = Identifiers.Quote(tableName);
+        var columnName = Identifiers.FieldColumn(fieldName);
+        var column = Identifiers.Quote(columnName);
         var uniqueIndex = Identifiers.Quote(Identifiers.UniqueFieldIndexName(updated.Name, fieldName));
         var field = previous.Fields.First(f => string.Equals(f.Name, fieldName, StringComparison.Ordinal));
-        var dropped = await RunWriteStepsAsync(
-            [
-                .. field.Unique
-                    ? new Func<ValueTask<SqliteWriteOutcome>>[] { () => SqliteAdapter.ExecuteAsync(conn, tx, $"DROP INDEX IF EXISTS {uniqueIndex};", [], cancellationToken) }
-                    : [],
-                () => SqliteAdapter.ExecuteAsync(conn, tx, $"ALTER TABLE {table} DROP COLUMN {column};", [], cancellationToken),
-                () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
-            ],
-            0).ConfigureAwait(false);
+
+        var autoIndexes = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = @tbl AND substr(name, 1, 8) = 'ts_auto.' AND sql IS NOT NULL;",
+            [("@tbl", tableName)],
+            static reader => (Name: reader.GetString(0), Sql: reader.GetString(1)),
+            cancellationToken).ConfigureAwait(false);
+        var autoToDrop = new HashSet<string>(StringComparer.Ordinal);
+        switch (autoIndexes)
+        {
+            case IReadOnlyList<(string Name, string Sql)> rows:
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    if (rows[i].Sql.Contains(column, StringComparison.Ordinal) || rows[i].Sql.Contains(columnName, StringComparison.Ordinal))
+                    {
+                        autoToDrop.Add(rows[i].Name);
+                    }
+                }
+                break;
+            case SqliteBusy b:
+                return b;
+            case SqliteStorageFailure f:
+                return f;
+        }
+
+        foreach (var defIdx in DefaultIndexes.For(previous))
+        {
+            if (defIdx.Sql.Contains(column, StringComparison.Ordinal) || defIdx.Sql.Contains(columnName, StringComparison.Ordinal))
+            {
+                autoToDrop.Add(defIdx.Name);
+            }
+        }
+
+        var steps = new List<Func<ValueTask<SqliteWriteOutcome>>>(autoToDrop.Count + 3);
+        foreach (var idxName in autoToDrop)
+        {
+            var dropSql = DefaultIndexes.DropSql(idxName);
+            steps.Add(() => SqliteAdapter.ExecuteAsync(conn, tx, dropSql, [], cancellationToken));
+        }
+
+        if (field.Unique)
+        {
+            steps.Add(() => SqliteAdapter.ExecuteAsync(conn, tx, $"DROP INDEX IF EXISTS {uniqueIndex};", [], cancellationToken));
+        }
+
+        steps.Add(() => SqliteAdapter.ExecuteAsync(conn, tx, $"ALTER TABLE {table} DROP COLUMN {column};", [], cancellationToken));
+        steps.Add(() => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken));
+
+        var dropped = await RunWriteStepsAsync(steps, 0).ConfigureAwait(false);
         if (dropped is SqliteStorageFailure { Detail: { } detail } && detail.Contains("cannot drop", StringComparison.OrdinalIgnoreCase))
         {
-            return new SchemaValidationError($"Field '{fieldName}' cannot be dropped: {detail}");
+            return new SchemaValidationError($"Field '{fieldName}' cannot be dropped because it is still referenced by a constraint, index, or trigger.");
         }
 
         if (dropped is not int || !field.Searchable)

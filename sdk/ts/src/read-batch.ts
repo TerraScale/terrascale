@@ -440,13 +440,21 @@ export class ReadBatcher {
   }
 
   async #dispatchWithCache(bucket: BatchBucket, byId: Map<string, QueuedCaller[]>): Promise<void> {
+    const entries = [...byId.entries()];
+    const hits = await Promise.all(
+      entries.map(([, callers]) => {
+        const first = callers[0];
+        return first === undefined || first.lookupCached === null ? Promise.resolve(null) : first.lookupCached();
+      }),
+    );
     const remaining = new Map<string, QueuedCaller[]>();
-    for (const [id, callers] of byId) {
+    for (let index = 0; index < entries.length; index++) {
+      const [id, callers] = entries[index] as [string, QueuedCaller[]];
       const first = callers[0];
       if (first === undefined) {
         continue;
       }
-      const hit = first.lookupCached === null ? null : await first.lookupCached();
+      const hit = hits[index] ?? null;
       if (hit !== null) {
         let delivered = 0;
         for (let i = 0; i < callers.length; i++) {

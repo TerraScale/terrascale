@@ -33,7 +33,11 @@ public sealed class RealtimeStreamSession(
         var reauth = ReauthorizeLoopAsync(background.Token);
         try
         {
-            await sse.CommentAsync("subscribed", cancellationToken);
+            if (!await SendCommentAsync(sse, "subscribed", cancellationToken))
+            {
+                return;
+            }
+
             if (!subscription.IsClosed && scope.DatabaseKey is { } databaseKey)
             {
                 var read = await engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
@@ -69,8 +73,19 @@ public sealed class RealtimeStreamSession(
         finally
         {
             await background.CancelAsync();
-            await heartbeat;
-            await reauth;
+            await IgnoreAsync(heartbeat);
+            await IgnoreAsync(reauth);
+        }
+    }
+
+    private static async Task IgnoreAsync(Task task)
+    {
+        try
+        {
+            await task;
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -115,7 +130,10 @@ public sealed class RealtimeStreamSession(
             var entry = entries[i];
             if (hub.ToSerializedPayload(databaseKey, entry, includeDocument: true) is { } payload && scope.Filter.Matches(payload))
             {
-                await SendAsync(sse, payload, cancellationToken);
+                if (!await SendAsync(sse, payload, cancellationToken))
+                {
+                    return;
+                }
             }
             else
             {
@@ -142,7 +160,10 @@ public sealed class RealtimeStreamSession(
                     continue;
                 }
 
-                await SendAsync(sse, payload, cancellationToken);
+                if (!await SendAsync(sse, payload, cancellationToken))
+                {
+                    return;
+                }
             }
         }
 
@@ -172,7 +193,7 @@ public sealed class RealtimeStreamSession(
 
     private string FormatId(long seq, long hlc) => RealtimeChangePayload.FormatEventId(hub.NodeId, _epoch, seq, hlc);
 
-    private async ValueTask SendAsync(SseClient sse, RealtimeChangePayload payload, CancellationToken cancellationToken)
+    private async ValueTask<bool> SendAsync(SseClient sse, RealtimeChangePayload payload, CancellationToken cancellationToken)
     {
         var eventId = FormatId(payload.Seq, payload.Hlc);
         var utf8 = payload.SerializedUtf8.IsEmpty
@@ -187,11 +208,40 @@ public sealed class RealtimeStreamSession(
 
         if (subscription.IsClosed)
         {
-            return;
+            return false;
         }
 
-        await sse.SendEventUtf8Async(payload.EventType, utf8, eventId, cancellationToken: cancellationToken);
+        using var deadline = new CancellationTokenSource(hub.Config.SlowClientFlushTimeout, timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            await sse.SendEventUtf8Async(payload.EventType, utf8, eventId, cancellationToken: linked.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            subscription.Close();
+            return false;
+        }
+
         _lastEventId = eventId;
+        return !sse.IsClosed;
+    }
+
+    private async ValueTask<bool> SendCommentAsync(SseClient sse, string comment, CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(hub.Config.SlowClientFlushTimeout, timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            await sse.CommentAsync(comment, linked.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            subscription.Close();
+            return false;
+        }
+
+        return !sse.IsClosed;
     }
 
     private static long EventBytes(string eventType, string eventId, int utf8Bytes) =>
@@ -200,7 +250,16 @@ public sealed class RealtimeStreamSession(
     private async ValueTask SendOverflowAsync(SseClient sse, string reason, CancellationToken cancellationToken)
     {
         var json = JsonSerializer.Serialize(new RealtimeOverflowPayload(reason, _lastEventId), ServerJson.Options);
-        await sse.SendEventAsync(RealtimeEventTypes.Overflow, [json], cancellationToken: cancellationToken);
+        using var deadline = new CancellationTokenSource(hub.Config.SlowClientFlushTimeout, timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            await sse.SendEventAsync(RealtimeEventTypes.Overflow, [json], cancellationToken: linked.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            subscription.Close();
+        }
     }
 
     private async Task ReauthorizeLoopAsync(CancellationToken cancellationToken)
@@ -226,14 +285,29 @@ public sealed class RealtimeStreamSession(
                     subscription.DrainReauthorizationRequests();
                 }
 
-                if (!await reauthorize(cancellationToken))
+                try
                 {
-                    subscription.Terminate(RealtimeEventTypes.Revoked, "credentials_revoked");
+                    if (!await reauthorize(cancellationToken))
+                    {
+                        subscription.Terminate(RealtimeEventTypes.Revoked, "credentials_revoked");
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
                     return;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    continue;
                 }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return;
         }
@@ -246,7 +320,10 @@ public sealed class RealtimeStreamSession(
             using var timer = new PeriodicTimer(hub.Config.HeartbeatInterval, timeProvider);
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
-                await sse.CommentAsync("heartbeat", cancellationToken);
+                if (!await SendCommentAsync(sse, "heartbeat", cancellationToken))
+                {
+                    return;
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

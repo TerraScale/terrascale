@@ -309,8 +309,8 @@ private func parseRetryAfterSeconds(_ raw: String?) -> Int? {
     guard !trimmed.isEmpty else {
         return nil
     }
-    if trimmed.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
-        return Int(trimmed)
+    if trimmed.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) {
+        return Int(trimmed) ?? Int.max
     }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -320,5 +320,12 @@ private func parseRetryAfterSeconds(_ raw: String?) -> Int? {
         return nil
     }
     let delta = date.timeIntervalSinceNow
-    return delta <= 0 ? 0 : Int(ceil(delta))
+    if delta <= 0 || !delta.isFinite {
+        return 0
+    }
+    let ceiling = ceil(delta)
+    if ceiling >= Double(Int.max) {
+        return Int.max
+    }
+    return Int(ceiling)
 }

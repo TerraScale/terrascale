@@ -36,6 +36,8 @@ public sealed record RealtimeConfig(
 
     public TimeSpan ShutdownRetry { get; init; } = TimeSpan.FromSeconds(5);
 
+    public TimeSpan SlowClientFlushTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     public int DispatchQueueCapacity { get; init; } = DefaultDispatchQueueCapacity;
 
     public static int DefaultDashboardReserve(int maxSubscribers) => Math.Clamp(maxSubscribers / 10, 0, 500);
@@ -52,6 +54,7 @@ public sealed record RealtimeConfig(
             MaxPerCaller = ParseInt(Read("TS_REALTIME_MAX_PER_CALLER"), DefaultMaxPerCaller, 1),
             DashboardReserve = Math.Min(maxSubscribers - 1, ParseInt(Read("TS_REALTIME_DASHBOARD_RESERVE"), DefaultDashboardReserve(maxSubscribers), 0)),
             ReauthorizeInterval = TimeSpan.FromSeconds(ParseInt(Read("TS_REALTIME_REAUTH_SECONDS"), 60, 5)),
+            SlowClientFlushTimeout = TimeSpan.FromSeconds(ParseInt(Read("TS_REALTIME_SLOW_CLIENT_FLUSH_SECONDS"), 30, 1)),
         };
     }
 

@@ -183,6 +183,7 @@ internal sealed class CompiledCollection
     public string SearchNoWherePositionalSql { get; }
     public string SearchNoWhereZeroOffsetPositionalSql { get; }
     public string SearchCountNoWherePositionalSql { get; }
+    public string CountAllSql { get; }
     public string? ExportSelectSqlExpr { get; }
     public bool ExportHasExtraColumn { get; }
     public IReadOnlyList<DeleteChildEdge> DeleteChildren { get; }
@@ -267,9 +268,10 @@ internal sealed class CompiledCollection
         FtsDeletePositionalSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = ?1;";
         FtsUpsertSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (@rowid, @id, @content);";
         FtsUpsertPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (?1, ?2, ?3);";
-        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM (SELECT rowid AS _rid, rank AS _rank FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1 ORDER BY rank ASC LIMIT ?2 OFFSET ?3) f INNER JOIN {QuotedTable} t0 ON t0.rowid = f._rid ORDER BY f._rank ASC, f._rid ASC;";
-        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM (SELECT rowid AS _rid, rank AS _rank FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1 ORDER BY rank ASC LIMIT ?2) f INNER JOIN {QuotedTable} t0 ON t0.rowid = f._rid ORDER BY f._rank ASC, f._rid ASC;";
+        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2 OFFSET ?3;";
+        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2;";
         SearchCountNoWherePositionalSql = $"SELECT COUNT(*) FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1;";
+        CountAllSql = $"SELECT COUNT(*) FROM {QuotedTable};";
         ExportSelectSqlExpr = BuildExportSelectSqlExpr(schema, QuotedFieldColumns, HasRealFields);
         ExportHasExtraColumn = schema.Mode == CollectionMode.Hybrid;
     }

@@ -41,55 +41,65 @@ internal static class SchemaTypes
         for (var i = 2; i < args.Length; i++)
         {
             var arg = args[i];
-            switch (arg)
+            if (arg is "--help" or "-h")
             {
-                case "--force" when !force:
+                Console.WriteLine("ts schema types [FILE] [--out schema.ts] [--force] [--json]\n\nWrite a typed TypeScript SDK module from a schema template file.");
+                return 0;
+            }
+
+            Program.SplitOption(arg, out var flag, out var inlineValue);
+            switch (flag)
+            {
+                case "--force" when inlineValue is null && !force:
                     force = true;
                     break;
-                case "--json" when !json:
+                case "--json" when inlineValue is null && !json:
                     json = true;
                     break;
-                case "--out" when output is null && i + 1 < args.Length && args[i + 1].Length > 0 && !args[i + 1].StartsWith('-'):
+                case "--out" when output is null && inlineValue is { Length: > 0 }:
+                    output = inlineValue;
+                    break;
+                case "--out" when output is null && inlineValue is null && i + 1 < args.Length && args[i + 1].Length > 0 && !args[i + 1].StartsWith('-'):
                     output = args[++i];
                     break;
-                case { Length: > 0 } when file is null && !arg.StartsWith('-'):
+                case { Length: > 0 } when file is null && inlineValue is null && !arg.StartsWith('-'):
                     file = arg;
                     break;
                 default:
-                    return Program.Error($"Check argument '{arg}'. Run ts schema help.");
+                    return Program.Error($"Check argument '{arg}'. Run ts schema help.", args.Contains("--json", StringComparer.Ordinal));
             }
         }
 
         var input = Path.GetFullPath(file ?? SchemaCommand.DefaultFile);
         var target = Path.GetFullPath(output ?? DefaultOut);
-        if (Path.GetExtension(target) is not (".ts" or ".mts" or ".cts") || target.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase))
+        if (Path.GetExtension(target).ToLowerInvariant() is not (".ts" or ".mts" or ".cts") || target.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase))
         {
-            return Program.Error("Use --out with a .ts, .mts or .cts file such as schema.ts.");
+            return Program.Error("Use --out with a .ts, .mts or .cts file such as schema.ts.", json);
         }
 
         if (string.Equals(input, target, StringComparison.Ordinal))
         {
-            return Program.Error("Write the types to a different file than the template.");
+            return Program.Error("Write the types to a different file than the template.", json);
         }
 
         if (!File.Exists(input))
         {
-            return Program.Error($"{input} does not exist. Run ts schema generate --from DATABASE first.");
+            return Program.Error($"{input} does not exist. Run ts schema generate --from DATABASE first.", json);
         }
 
         if (new FileInfo(input).Length > MaxInputBytes)
         {
-            return Program.Error($"{input} is larger than 16 MB.");
+            return Program.Error($"{input} is larger than 16 MB.", json);
         }
 
         if (Directory.Exists(target))
         {
-            return Program.Error($"{target} is a directory. Pass a file path with --out.");
+            return Program.Error($"{target} is a directory. Pass a file path with --out.", json);
         }
 
         if (File.Exists(target) && !force)
         {
-            return Program.Error($"{target} already exists. Add --force to replace it.");
+            return Program.Error($"{target} already exists. Add --force to replace it.", json);
         }
 
         SchemaTemplateRequest? template;
@@ -100,24 +110,24 @@ internal static class SchemaTypes
         }
         catch (JsonException ex)
         {
-            return Program.Error($"{input} is not a valid schema template: {ex.Message}");
+            return Program.Error($"{input} is not a valid schema template: {ex.Message}", json);
         }
 
         if (template is null)
         {
-            return Program.Error($"{input} is not a valid schema template.");
+            return Program.Error($"{input} is not a valid schema template.", json);
         }
 
         if (Validate(template) is { } error)
         {
-            return Program.Error($"{input}: {error}");
+            return Program.Error($"{input}: {error}", json);
         }
 
         var text = Emit(template);
         var directory = Path.GetDirectoryName(target);
         if (directory is { Length: > 0 } && !Directory.Exists(directory))
         {
-            return Program.Error($"{directory} does not exist.");
+            return Program.Error($"{directory} does not exist.", json);
         }
 
         var bytes = new UTF8Encoding(false).GetBytes(text);
@@ -126,29 +136,34 @@ internal static class SchemaTypes
             if (force)
             {
                 var temp = Path.Combine(directory ?? ".", $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+                var moved = false;
                 try
                 {
                     await File.WriteAllBytesAsync(temp, bytes, ct);
                     File.Move(temp, target, overwrite: true);
+                    moved = true;
                 }
                 finally
                 {
-                    File.Delete(temp);
+                    if (!moved)
+                    {
+                        File.Delete(temp);
+                    }
                 }
             }
             else
             {
-                await using var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                await using var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true);
                 await stream.WriteAsync(bytes, ct);
             }
         }
         catch (IOException) when (!force && File.Exists(target))
         {
-            return Program.Error($"{target} already exists. Add --force to replace it.");
+            return Program.Error($"{target} already exists. Add --force to replace it.", json);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return Program.Error($"Could not write {target}: {ex.Message}");
+            return Program.Error($"Could not write {target}: {ex.Message}", json);
         }
 
         Console.WriteLine(json

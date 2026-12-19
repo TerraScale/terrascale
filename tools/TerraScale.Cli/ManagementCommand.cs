@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using TerraScale.Hosting;
 using TerraScale.Sdk;
@@ -40,34 +41,109 @@ internal static class ManagementCommand
             return Help(command);
         }
 
-        var json = args.Contains("--json", StringComparer.Ordinal);
-        var parts = args.Where(arg => arg != "--json").ToArray();
-        if (parts.Length + (json ? 1 : 0) != args.Length || parts.Any(string.IsNullOrWhiteSpace))
+        var action = args[1];
+        var json = args.Skip(2).Any(static arg => arg == "--json");
+        var positionals = new List<string>(2);
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 2; i < args.Length; i++)
         {
-            return Invalid();
+            var arg = args[i];
+            if (arg is "--help" or "-h")
+            {
+                return Help(command);
+            }
+
+            if (string.IsNullOrWhiteSpace(arg))
+            {
+                return Invalid();
+            }
+
+            if (!arg.StartsWith('-'))
+            {
+                positionals.Add(arg);
+                continue;
+            }
+
+            Program.SplitOption(arg, out var flag, out var inlineValue);
+            var toggle = flag == "--json" || (command == "domain" && action == "remove" && flag == "--yes");
+            var valued = (command == "domain" && action == "add" && flag is "--app" or "--path")
+                || (command == "container" && action == "rollback" && flag is "--expected-version" or "--to")
+                || (command == "container" && action == "deploy" && flag is "--image" or "--expected-version");
+            if (toggle)
+            {
+                if (inlineValue is not null || !options.TryAdd(flag, ""))
+                {
+                    return Invalid();
+                }
+                continue;
+            }
+
+            if (!valued)
+            {
+                return Invalid();
+            }
+
+            string value;
+            if (inlineValue is not null)
+            {
+                if (string.IsNullOrWhiteSpace(inlineValue))
+                {
+                    return Invalid();
+                }
+                value = inlineValue;
+            }
+            else
+            {
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith('-'))
+                {
+                    return Invalid();
+                }
+                value = args[++i];
+            }
+
+            if (!options.TryAdd(flag, value))
+            {
+                return Invalid();
+            }
         }
 
-        Func<AppsClient, string, Task<AppManagementOutcome>>? send = parts switch
+        if (command == "domain" && action == "remove" && positionals.Count == 1 && ValidId(positionals[0]) && !options.ContainsKey("--yes"))
         {
-            ["domain", "list"] => (apps, project) => apps.ListDomainsAsync(project, ct),
-            ["domain", "add", var host, "--app", var app] when AppOrigins.IsValidName(app) =>
-                (apps, project) => apps.AddDomainAsync(project, host, "/", app, ct),
-            ["domain", "add", var host, "--app", var app, "--path", var path] when AppOrigins.IsValidName(app) && path.StartsWith('/') =>
-                (apps, project) => apps.AddDomainAsync(project, host, path, app, ct),
-            ["domain", "verify", var id] when ValidId(id) => (apps, project) => apps.VerifyDomainAsync(project, id, ct),
-            ["domain", "remove", var id, "--yes"] when ValidId(id) => (apps, project) => apps.DeleteDomainAsync(project, id, ct),
-            ["container", "list"] => (apps, project) => apps.ListContainersAsync(project, ct),
-            ["container", "status", var service] when ValidId(service) => (apps, project) => apps.GetContainerAsync(project, service, ct),
-            ["container", "rollback", var service, "--expected-version", var expected]
-                when ValidId(service) && Version(expected, out var current) =>
-                    (apps, project) => apps.RollbackContainerAsync(project, service, current, null, ct),
-            ["container", "rollback", var service, "--expected-version", var expected, "--to", var to]
-                when ValidId(service) && Version(expected, out var current) && Version(to, out var target) && target > 0 && target < current =>
-                    (apps, project) => apps.RollbackContainerAsync(project, service, current, target, ct),
-            ["container", "usage"] => (apps, project) => apps.GetContainerUsageAsync(project, ct),
-            ["container", "deploy", var service, "--image", var image, "--expected-version", var expected]
-                when ValidId(service) && Pinned(image) && Version(expected, out var current) =>
-                    (apps, project) => apps.DeployContainerAsync(project, service, image, current, ct),
+            return Error("confirmation_required", "Removing a domain disconnects its routing. Run ts domain remove ID --yes.", json);
+        }
+
+        if (command == "container" && action is "status" or "rollback" or "deploy" && positionals.Count == 1
+            && string.Equals(positionals[0], "usage", StringComparison.OrdinalIgnoreCase))
+        {
+            return Error("invalid_service", "'usage' is reserved. Run ts container usage to view container usage.", json);
+        }
+
+        Func<AppsClient, string, Task<AppManagementOutcome>>? send = (command, action) switch
+        {
+            ("domain", "list") when positionals.Count == 0 && OnlyJson(options) =>
+                (apps, project) => apps.ListDomainsAsync(project, ct),
+            ("domain", "add") when positionals.Count == 1
+                && options.TryGetValue("--app", out var app) && AppOrigins.IsValidName(app)
+                && (!options.TryGetValue("--path", out var path) || path.StartsWith('/')) =>
+                (apps, project) => apps.AddDomainAsync(project, positionals[0], options.GetValueOrDefault("--path", "/"), app, ct),
+            ("domain", "verify") when positionals.Count == 1 && ValidId(positionals[0]) && OnlyJson(options) =>
+                (apps, project) => apps.VerifyDomainAsync(project, positionals[0], ct),
+            ("domain", "remove") when positionals.Count == 1 && ValidId(positionals[0]) && options.ContainsKey("--yes") =>
+                (apps, project) => apps.DeleteDomainAsync(project, positionals[0], ct),
+            ("container", "list") when positionals.Count == 0 && OnlyJson(options) =>
+                (apps, project) => apps.ListContainersAsync(project, ct),
+            ("container", "status") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0]) && OnlyJson(options) =>
+                (apps, project) => apps.GetContainerAsync(project, positionals[0], ct),
+            ("container", "usage") when positionals.Count == 0 && OnlyJson(options) =>
+                (apps, project) => apps.GetContainerUsageAsync(project, ct),
+            ("container", "rollback") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0])
+                && options.TryGetValue("--expected-version", out var expected) && Version(expected, out var current)
+                && TryTargetVersion(options, current, out var target) =>
+                (apps, project) => apps.RollbackContainerAsync(project, positionals[0], current, target, ct),
+            ("container", "deploy") when positionals.Count == 1 && RegistryCommand.ValidService(positionals[0])
+                && options.TryGetValue("--image", out var image) && Pinned(image)
+                && options.TryGetValue("--expected-version", out var expected) && Version(expected, out var current) =>
+                (apps, project) => apps.DeployContainerAsync(project, positionals[0], image, current, ct),
             _ => null,
         };
         if (send is null)
@@ -81,15 +157,41 @@ internal static class ManagementCommand
         }
 
         using var client = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = endpoint, Token = token, MaxAttempts = 1 });
-        return await send(client.Apps, project) switch
+        try
         {
-            JsonElement result => Write(result, json),
-            ApiFailure failure => Error(failure.Code, failure.OutcomeUnknown
-                ? $"The request outcome is unknown. Run ts {command} list before retrying."
-                : failure.Message, json),
-        };
+            return await send(client.Apps, project) switch
+            {
+                JsonElement result => Write(result, json),
+                ApiFailure failure => Error(failure.Code, failure.OutcomeUnknown
+                    ? $"The request outcome is unknown. Run ts {command} list before retrying."
+                    : failure.Message, json, requestId: failure.RequestId),
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return Error("canceled", "Canceled.", json, 130);
+        }
 
         int Invalid() => Error("invalid_arguments", $"Check the arguments. Run ts {command} help.", json);
+    }
+
+    private static bool OnlyJson(Dictionary<string, string> options) =>
+        options.Count == 0 || (options.Count == 1 && options.ContainsKey("--json"));
+
+    private static bool TryTargetVersion(Dictionary<string, string> options, long current, out long? target)
+    {
+        if (!options.TryGetValue("--to", out var raw))
+        {
+            target = null;
+            return true;
+        }
+        if (Version(raw, out var value) && value > 0 && value < current)
+        {
+            target = value;
+            return true;
+        }
+        target = null;
+        return false;
     }
 
     private static bool Version(string text, out long value) =>
@@ -108,14 +210,15 @@ internal static class ManagementCommand
 
     private static int Write(JsonElement result, bool json)
     {
-        using (var writer = new Utf8JsonWriter(Console.OpenStandardOutput(), new JsonWriterOptions { Indented = !json }))
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = !json }))
         {
             result.WriteTo(writer);
         }
-        Console.WriteLine();
+        Console.Out.WriteLine(Encoding.UTF8.GetString(buffer.WrittenSpan));
         return 0;
     }
 
-    private static int Error(string code, string message, bool json) =>
-        Program.Error(json ? JsonSerializer.Serialize(new { code, message }, HostingJson.Options) : message);
+    private static int Error(string code, string message, bool json, int exitCode = 1, string? requestId = null) =>
+        Program.Error(message, json, code, requestId, exitCode);
 }

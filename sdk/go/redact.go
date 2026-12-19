@@ -192,6 +192,7 @@ func (o SubscribeOptions) LogValue() slog.Value     { return logRedacted(o) }
 func (o ObjectMetadata) LogValue() slog.Value       { return logRedacted(o) }
 func (o DownloadedObject) LogValue() slog.Value     { return logRedacted(o) }
 func (o DownloadedBackup) LogValue() slog.Value     { return logRedacted(o) }
+func (o DownloadedExport) LogValue() slog.Value     { return logRedacted(o) }
 func (o LiveCacheOptions) LogValue() slog.Value     { return logRedacted(o) }
 func (r RegisterRequest) LogValue() slog.Value      { return logRedacted(r, "Password") }
 func (r LoginRequest) LogValue() slog.Value         { return logRedacted(r, "Password") }

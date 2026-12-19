@@ -54,11 +54,20 @@ export interface HealthResponse {
 
 export type RegionStatus = 'healthy' | 'unreachable' | 'pending';
 
+export interface ReplicationLag {
+  readonly p50Ms: number;
+  readonly p95Ms: number;
+  readonly lastMs: number;
+  readonly samples: number;
+  readonly windowSeconds: number;
+}
+
 export interface RegionPeer {
   readonly region: string;
   readonly name: string;
   readonly url: string;
   readonly status: RegionStatus | (string & {});
+  readonly replication?: ReplicationLag | null;
 }
 
 export interface DiscoveryEndpoints {

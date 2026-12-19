@@ -355,6 +355,103 @@ public sealed partial class SystemStore
         return response.Items.Count < CursorPagination.MaxLimit ? (ApiKeyListOutcome)keys.ToArray() : null;
     }
 
+    public ValueTask<bool> IsApiKeyActiveForReadAsync(
+        string projectId,
+        string keyId,
+        long tokenExpiresAtUnix,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(keyId))
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        if (authCache.FindReadKey(keyId) is { } cached)
+        {
+            return ValueTask.FromResult(EvaluateReadKey(cached, projectId, tokenExpiresAtUnix));
+        }
+
+        return IsApiKeyActiveForReadSlowAsync(projectId, keyId, tokenExpiresAtUnix, cancellationToken);
+    }
+
+    private async ValueTask<bool> IsApiKeyActiveForReadSlowAsync(
+        string projectId,
+        string keyId,
+        long tokenExpiresAtUnix,
+        CancellationToken cancellationToken)
+    {
+        var epoch = authCache.Epoch;
+        var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => await EvaluateStoredReadKeyAsync(doc, projectId, keyId, tokenExpiresAtUnix, epoch, cancellationToken),
+            DocumentNotFound => RememberInactiveReadKey(keyId, epoch),
+            CollectionNotFound => RememberInactiveReadKey(keyId, epoch),
+            EngineValidationFailure => RememberInactiveReadKey(keyId, epoch),
+            StorageFailure => false,
+        };
+    }
+
+    private async ValueTask<bool> EvaluateStoredReadKeyAsync(
+        StoredDocument doc,
+        string projectId,
+        string keyId,
+        long tokenExpiresAtUnix,
+        AuthCacheEpoch epoch,
+        CancellationToken cancellationToken)
+    {
+        var ledger = await ReadKeyLedgerAsync(doc.Id, null, cancellationToken);
+        return ledger switch
+        {
+            ApiKeyLedgerState state => EvaluateReadKey(
+                authCache.RememberReadKey(
+                    keyId,
+                    new CachedReadKey(
+                        GetString(doc, "project_id"),
+                        ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField)),
+                        OptionalInstant(doc, ApiKeyExpiresAtField),
+                        doc.CreatedAt,
+                        doc.UpdatedAt,
+                        Active: !state.Revoked),
+                    epoch),
+                projectId,
+                tokenExpiresAtUnix),
+            SystemStorageError => false,
+        };
+    }
+
+    private bool RememberInactiveReadKey(string keyId, AuthCacheEpoch epoch)
+    {
+        authCache.RememberReadKey(keyId, new CachedReadKey(string.Empty, ApiKeyScopes.None, null, default, default, Active: false), epoch);
+        return false;
+    }
+
+    private bool EvaluateReadKey(CachedReadKey key, string projectId, long tokenExpiresAtUnix)
+    {
+        if (!key.Active
+            || !string.Equals(key.ProjectId, projectId, StringComparison.Ordinal)
+            || (key.Scopes & ApiKeyScopes.Read) != ApiKeyScopes.Read)
+        {
+            return false;
+        }
+
+        if (key.ExpiresAt is { } expiresAt && expiresAt <= timeProvider.GetUtcNow())
+        {
+            return false;
+        }
+
+        if (key.UpdatedAt > key.CreatedAt)
+        {
+            var issuedAtUnix = tokenExpiresAtUnix - config.EdgeReadTokenTtlSeconds;
+            if (issuedAtUnix < key.UpdatedAt.ToUnixTimeSeconds())
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private readonly union ApiKeyResolution(CachedApiKey, UnknownApiKey, UnauthorizedCaller);
 
     private async ValueTask<ApiKeyResolution> ResolveApiKeyAsync(string token, string tokenHash, CancellationToken cancellationToken)

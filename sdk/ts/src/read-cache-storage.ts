@@ -59,8 +59,8 @@ const MUT_BULK_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collecti
 const MUT_COL_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)\/collections(?:\/([^/?]+)(?:\/.*)?)?$/;
 const MUT_DB_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/([^/?]+)(?:\/.*)?$/;
 const MUT_PROJECT_PATH = /^\/projects\/([^/?]+)$/;
-const READ_ONLY_POST_PATH = /^(?:\/projects\/[^/?]+)?\/databases\/[^/?]+\/collections\/[^/?]+\/(?:query|search|vector-search|aggregate)$/;
-const AUTH_REVOKE_PATH = /^(?:\/auth\/(?:logout|sessions(?:\/.*)?|password)|\/oauth\/revoke|(?:\/projects\/[^/?]+)?\/api-keys\/[^/?]+)$/;
+const READ_ONLY_POST_PATH = /^(?:(?:\/projects\/[^/?]+)?\/databases\/[^/?]+\/collections\/[^/?]+\/(?:query|search|vector-search|aggregate)|(?:\/projects\/[^/?]+)?\/database-directory\/resolve|\/projects\/invites\/preview)$/;
+const AUTH_REVOKE_PATH = /^(?:\/auth\/(?:logout|logout-all|sessions(?:\/.*)?|password|reset-password)|\/oauth\/revoke|(?:\/projects\/[^/?]+)?\/keys\/[^/?]+(?:\/rotate)?)$/;
 
 export function createMemoryReadCacheStorage(maxEntries = DEFAULT_READ_CACHE_MAX_ENTRIES): ReadCacheStorage {
   const limit = Number.isFinite(maxEntries) && maxEntries > 0 ? Math.floor(maxEntries) : DEFAULT_READ_CACHE_MAX_ENTRIES;
@@ -382,7 +382,7 @@ export function parseReadRoute(pathWithQuery: string): ParsedReadRoute | null {
 export function parseMutationTarget(method: string, path: string, jsonBody: unknown): MutationTarget | null {
   const queryIndex = path.indexOf('?');
   const route = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
-  if (AUTH_REVOKE_PATH.test(route)) {
+  if (AUTH_REVOKE_PATH.test(route) || (method === 'DELETE' && route === '/auth/me')) {
     return { kind: 'auth_revoke' };
   }
   const docMatch = MUT_DOC_PATH.exec(route);

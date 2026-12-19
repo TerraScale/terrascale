@@ -15,7 +15,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
 
     private const string LegacySidecarSuffix = ".meta.json";
 
-    private const int SmallStreamThresholdBytes = 262_144;
+    private const int SmallStreamThresholdBytes = 1_048_576;
 
     private const int MaxKnownDirectories = 8_192;
 
@@ -85,7 +85,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         int declaredLength,
         CancellationToken cancellationToken)
     {
-        var bufferLimit = declaredLength + 1;
+        var bufferLimit = declaredLength < SmallStreamThresholdBytes ? declaredLength + 1 : declaredLength;
         var rented = ArrayPool<byte>.Shared.Rent(bufferLimit);
         try
         {
@@ -111,10 +111,40 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
                 return StorageError.Io("Source stream ended before its declared length.");
             }
 
-            if (size == bufferLimit)
+            if (size > declaredLength)
             {
                 return await PutLargeStreamAsync(key, path, metaPath, content, rented.AsMemory(0, size), options, cancellationToken)
                     .ConfigureAwait(false);
+            }
+
+            if (declaredLength == SmallStreamThresholdBytes)
+            {
+                var probe = ArrayPool<byte>.Shared.Rent(16);
+                int extra;
+                byte extraByte;
+                try
+                {
+                    extra = await content.ReadAsync(probe.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+                    extraByte = probe[0];
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(probe);
+                }
+
+                if (extra > 0)
+                {
+                    if (size + extra > options.MaxBytes)
+                    {
+                        return StorageError.TooLarge(options.MaxBytes);
+                    }
+
+                    var overflow = new byte[size + extra];
+                    rented.AsSpan(0, size).CopyTo(overflow);
+                    overflow[size] = extraByte;
+                    return await PutLargeStreamAsync(key, path, metaPath, content, overflow, options, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
 
             return await CommitBufferedPutAsync(key, path, metaPath, rented.AsMemory(0, size), options, cancellationToken)

@@ -22,6 +22,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -75,9 +77,13 @@ internal fun <T> liveQueryFlow(
     ).toString()
     val listSerializer = ListSerializer(itemSerializer)
     return flow {
+        val startRevision = transport.sessionRevision
         var failures = 0
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (transport.sessionRevision != startRevision) {
+                throw sessionChangedLiveError()
+            }
             val attempt: LiveAttempt = try {
                 LiveOpened(
                     transport.openStream(
@@ -86,6 +92,7 @@ internal fun <T> liveQueryFlow(
                         bodyText = body,
                         options = settings.request,
                         idleTimeoutMs = settings.idleTimeoutMs.takeIf { it > 0L },
+                        expectedRevision = startRevision,
                     ),
                 )
             } catch (ce: CancellationException) {
@@ -94,18 +101,24 @@ internal fun <T> liveQueryFlow(
                 if (!isTransientLiveError(error)) {
                     throw error
                 }
-                LiveReconnect(error, error.retryAfterSeconds?.let { it * 1000L })
+                val retryMs = error.retryAfterSeconds?.toLong()?.coerceAtLeast(0L)?.let { seconds ->
+                    if (seconds > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else seconds * 1000L
+                }
+                LiveReconnect(error, clampReconnectDelayMs(retryMs, settings))
             }
             val end = when (attempt) {
                 is LiveReconnect -> attempt
-                is LiveOpened -> pumpStream(attempt.stream, transport, settings, listSerializer) { failures = 0 }
+                is LiveOpened -> pumpStream(attempt.stream, transport, startRevision, settings, listSerializer) { failures = 0 }
+            }
+            if (transport.sessionRevision != startRevision) {
+                throw sessionChangedLiveError()
             }
             failures++
             val limit = settings.maxReconnectAttempts
             if (limit != null && failures > limit) {
                 throw end.error
             }
-            delay(end.delayMs ?: backoffMs(settings, failures))
+            delay(clampReconnectDelayMs(end.delayMs, settings) ?: backoffMs(settings, failures))
         }
     }
 }
@@ -113,10 +126,14 @@ internal fun <T> liveQueryFlow(
 private suspend fun <T> FlowCollector<LiveSnapshot<T>>.pumpStream(
     stream: StreamingHttpResponse,
     transport: TerraScaleTransport,
+    startRevision: Long,
     settings: WatchOptions,
     listSerializer: KSerializer<List<StoredDocument<T>>>,
     onSnapshot: () -> Unit,
 ): LiveReconnect = coroutineScope {
+    val unregister = transport.onSessionChange {
+        stream.cancel()
+    }
     val watcher = launch {
         try {
             awaitCancellation()
@@ -125,8 +142,13 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.pumpStream(
         }
     }
     try {
-        readEvents(stream, transport, settings, listSerializer, onSnapshot)
+        if (transport.sessionRevision != startRevision) {
+            stream.cancel()
+            throw sessionChangedLiveError()
+        }
+        readEvents(stream, transport, startRevision, settings, listSerializer, onSnapshot)
     } finally {
+        unregister()
         watcher.cancel()
         stream.close()
     }
@@ -135,11 +157,12 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.pumpStream(
 private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
     stream: StreamingHttpResponse,
     transport: TerraScaleTransport,
+    startRevision: Long,
     settings: WatchOptions,
     listSerializer: KSerializer<List<StoredDocument<T>>>,
     onSnapshot: () -> Unit,
 ): LiveReconnect {
-    val contentType = stream.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase()
+    val contentType = stream.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
     if (contentType != "text/event-stream") {
         throw TerraScaleError(
             kind = TerraScaleErrorKind.PARSE,
@@ -158,7 +181,13 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
             throw error
         } catch (cause: Throwable) {
             currentCoroutineContext().ensureActive()
+            if (transport.sessionRevision != startRevision) {
+                throw sessionChangedLiveError()
+            }
             return LiveReconnect(streamFailure(cause, settings.idleTimeoutMs), null)
+        }
+        if (transport.sessionRevision != startRevision) {
+            throw sessionChangedLiveError()
         }
         if (event == null) {
             return LiveReconnect(
@@ -179,7 +208,13 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
                     emit(snapshot)
                 }
             }
-            "error" -> throw liveWireError(event.data)
+            "error" -> {
+                val wireError = liveWireError(event.data)
+                if (wireError.isRetryable) {
+                    return LiveReconnect(wireError, clampReconnectDelayMs(reader.retryMs, settings))
+                }
+                throw wireError
+            }
             "revoked" -> {
                 val reason = wireReason(event.data, "revoked")
                 throw TerraScaleError(
@@ -207,7 +242,7 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
                         message = "The server is shutting down ($reason).",
                         retryable = true,
                     ),
-                    reader.retryMs ?: LIVE_SHUTDOWN_RETRY_MS,
+                    clampReconnectDelayMs(reader.retryMs ?: LIVE_SHUTDOWN_RETRY_MS, settings),
                 )
             }
             else -> Unit
@@ -215,7 +250,8 @@ private suspend fun <T> FlowCollector<LiveSnapshot<T>>.readEvents(
     }
 }
 
-private class SseReader(private val stream: StreamingHttpResponse, private val maxEventBytes: Int) {
+private class SseReader(private val stream: StreamingHttpResponse, maxEventBytes: Int) {
+    private val maxEventBytes: Int = maxEventBytes.coerceAtLeast(1)
     var retryMs: Long? = null
         private set
 
@@ -223,13 +259,17 @@ private class SseReader(private val stream: StreamingHttpResponse, private val m
         var name: String? = null
         val data = StringBuilder()
         var hasData = false
+        var dataBytes = 0
         while (true) {
-            val line = stream.readLine() ?: return null
+            val remaining = (maxEventBytes - dataBytes).coerceAtLeast(1)
+            val lineLimit = if (remaining > Int.MAX_VALUE - 64) Int.MAX_VALUE else remaining + 64
+            val line = stream.readLine(lineLimit) ?: return null
             if (line.isEmpty()) {
                 if (hasData) {
                     return SseEvent(name ?: "message", data.toString())
                 }
                 name = null
+                dataBytes = 0
                 continue
             }
             if (line.startsWith(":")) {
@@ -244,18 +284,21 @@ private class SseReader(private val stream: StreamingHttpResponse, private val m
             when (field) {
                 "event" -> name = value
                 "data" -> {
-                    if (hasData) {
-                        data.append('\n')
-                    }
-                    data.append(value)
-                    hasData = true
-                    if (data.length > maxEventBytes) {
+                    val lineBytes = value.toByteArray(StandardCharsets.UTF_8).size
+                    val nextBytes = dataBytes + lineBytes + (if (hasData) 1 else 0)
+                    if (nextBytes > maxEventBytes) {
                         throw TerraScaleError(
                             kind = TerraScaleErrorKind.PARSE,
                             code = "event_too_large",
                             message = "A live event exceeded WatchOptions.maxEventBytes ($maxEventBytes).",
                         )
                     }
+                    if (hasData) {
+                        data.append('\n')
+                    }
+                    data.append(value)
+                    dataBytes = nextBytes
+                    hasData = true
                 }
                 "retry" -> value.toLongOrNull()?.takeIf { it >= 0L }?.let { retryMs = it }
                 else -> Unit
@@ -325,12 +368,28 @@ private fun wireReason(data: String, fallback: String): String =
 
 private fun liveWireError(data: String): TerraScaleError {
     val obj = looseObject(data)
+    val retryable = (obj?.get("retryable") as? JsonPrimitive)?.booleanOrNull ?: false
     return TerraScaleError(
         kind = TerraScaleErrorKind.HTTP,
         code = looseString(obj, "code") ?: "live_error",
         message = looseString(obj, "message") ?: "The live query failed.",
-        retryable = false,
+        retryable = retryable,
     )
+}
+
+private fun sessionChangedLiveError(): TerraScaleError =
+    TerraScaleError(
+        kind = TerraScaleErrorKind.ABORTED,
+        code = "aborted",
+        message = "The live query was stopped because the session token changed.",
+    )
+
+private fun clampReconnectDelayMs(delayMs: Long?, settings: WatchOptions): Long? {
+    if (delayMs == null) {
+        return null
+    }
+    val cap = settings.maxReconnectDelayMs.coerceAtLeast(0L)
+    return delayMs.coerceIn(0L, cap)
 }
 
 private fun invalidLiveFrame(message: String, cause: Throwable? = null): TerraScaleError =
@@ -345,7 +404,8 @@ private fun isTransientLiveError(error: TerraScaleError): Boolean = when (error.
     TerraScaleErrorKind.NETWORK,
     TerraScaleErrorKind.TIMEOUT,
     -> error.code != "token_unavailable"
-    TerraScaleErrorKind.HTTP -> error.status == 429 || error.status == 502 || error.status == 503 || error.status == 504
+    TerraScaleErrorKind.HTTP -> !NON_RETRYABLE_ERROR_CODES.contains(error.code) &&
+        (error.status == 429 || error.status == 502 || error.status == 503 || error.status == 504)
     TerraScaleErrorKind.ABORTED,
     TerraScaleErrorKind.PARSE,
     TerraScaleErrorKind.INVALID,
@@ -356,6 +416,8 @@ private fun backoffMs(settings: WatchOptions, failures: Int): Long {
     val base = settings.reconnectDelayMs.coerceAtLeast(0L)
     val cap = settings.maxReconnectDelayMs.coerceAtLeast(base)
     val shift = (failures - 1).coerceIn(0, 16)
-    val ceiling = min(cap, base * (1L shl shift))
+    val factor = 1L shl shift
+    val scaled = if (base > 0L && base > cap / factor) cap else base * factor
+    val ceiling = min(cap, scaled)
     return ceiling / 2 + (Random.nextDouble() * (ceiling - ceiling / 2)).toLong()
 }

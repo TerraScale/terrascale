@@ -59,15 +59,15 @@ internal sealed partial class SdkTransport
         var completion = method == HttpMethod.Head ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
         var attempts = call.Replayable ? policy.MaxAttempts : 1;
         var authorized = HasHeader(headers, "Authorization") || HasHeader(session.Headers, "Authorization");
+        var dbKey = RegionHintCache.DatabaseRouteKey(path);
         var forwardBookmark = session.ForwardBookmarks && !IsGlobalNonReplicatedRoute(path);
-        var hasBookmark = (forwardBookmark && session.Bookmarks.Current is not null)
+        var activeBookmark = forwardBookmark ? session.Bookmarks.CurrentFor(dbKey, timeProvider) : null;
+        var hasBookmark = activeBookmark is not null
             || HasHeader(headers, CausalBookmark.HeaderName)
             || HasHeader(session.Headers, CausalBookmark.HeaderName);
         var canUseEdgeReadToken = !authorized && !hasBookmark && !session.ExclusiveToken;
         string? readProjectKey = null;
         var readProjectKeyResolved = false;
-        string? dbKey = null;
-        var dbKeyResolved = false;
         var reauthorized = false;
         var edgeTokenFailed = false;
         var pinFallback = false;
@@ -75,17 +75,9 @@ internal sealed partial class SdkTransport
         for (var attempt = 1; ; attempt++)
         {
             Uri? pinnedOrigin = null;
-            if (!pinFallback && regionHints is { HasEntries: true })
+            if (!pinFallback && regionHints is { HasEntries: true } && dbKey is not null)
             {
-                if (!dbKeyResolved)
-                {
-                    dbKey = RegionHintCache.DatabaseRouteKey(path);
-                    dbKeyResolved = true;
-                }
-                if (dbKey is not null)
-                {
-                    pinnedOrigin = regionHints.TryGet(dbKey, timeProvider);
-                }
+                pinnedOrigin = regionHints.TryGet(dbKey, timeProvider);
             }
             var origin = pinnedOrigin ?? baseAddress;
             var requestPath = path;
@@ -121,27 +113,19 @@ internal sealed partial class SdkTransport
             {
                 return (ApiFailure)failure;
             }
-            using var request = CreateRequest(method, origin, requestPath, body, accept, headers, bearer.Token, forwardBookmark);
+            using var request = CreateRequest(method, origin, requestPath, body, accept, headers, bearer.Token, activeBookmark);
             HttpResponseMessage? response = null;
             try
             {
                 deadline.Touch();
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
-                ObserveBookmarks(response);
+                ObserveBookmarks(response, dbKey);
                 ObserveAffinity(method, response);
-                if (regionHints is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var regionValues))
+                if (regionHints is not null && dbKey is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var regionValues))
                 {
-                    if (!dbKeyResolved)
+                    foreach (var value in regionValues)
                     {
-                        dbKey = RegionHintCache.DatabaseRouteKey(path);
-                        dbKeyResolved = true;
-                    }
-                    if (dbKey is not null)
-                    {
-                        foreach (var value in regionValues)
-                        {
-                            regionHints.Observe(dbKey, value, timeProvider);
-                        }
+                        regionHints.Observe(dbKey, value, timeProvider);
                     }
                 }
                 if (response.IsSuccessStatusCode && !authorized && !session.ExclusiveToken)
@@ -285,7 +269,7 @@ internal sealed partial class SdkTransport
         string accept,
         IReadOnlyList<KeyValuePair<string, string>> headers,
         string? token,
-        bool forwardBookmark)
+        string? bookmark)
     {
         var request = new HttpRequestMessage(method, new Uri(origin, path)) { Content = content };
         request.Headers.Accept.Add(AcceptHeader(accept));
@@ -293,7 +277,7 @@ internal sealed partial class SdkTransport
         {
             request.Headers.Authorization = session.BearerHeader(bearer);
         }
-        if (forwardBookmark && session.Bookmarks.Current is { } bookmark)
+        if (bookmark is { Length: > 0 })
         {
             request.Headers.TryAddWithoutValidation(CausalBookmark.HeaderName, bookmark);
         }
@@ -388,13 +372,13 @@ internal sealed partial class SdkTransport
         }
     }
 
-    private void ObserveBookmarks(HttpResponseMessage response)
+    private void ObserveBookmarks(HttpResponseMessage response, string? scope)
     {
         if (response.Headers.TryGetValues(CausalBookmark.HeaderName, out var values))
         {
             foreach (var value in values)
             {
-                session.Bookmarks.Observe(value);
+                session.Bookmarks.Observe(value, scope, timeProvider);
             }
         }
 

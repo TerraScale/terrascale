@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Auth.Mfa;
+using TerraScale.Server.Features.Auth.Passkeys;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Features.Auth.OAuth;
@@ -13,7 +14,8 @@ public sealed class AccountTakeoverRecovery(
     SystemStore systemStore,
     OAuthGrantStore grants,
     MfaStore mfaStore,
-    MemberCredentialOffboarding offboarding)
+    MemberCredentialOffboarding offboarding,
+    PasskeyStore? passkeyStore = null)
 {
     public async ValueTask<AccountRecoveryOutcome> RevokeSessionsAsync(string userId, string? keepToken, CancellationToken cancellationToken)
     {
@@ -57,6 +59,21 @@ public sealed class AccountTakeoverRecovery(
             return sessionFailure;
         }
 
+        var mfa = await mfaStore.DisableAsync(userId, cancellationToken);
+        if (mfa is SystemStorageError mfaFailure)
+        {
+            return mfaFailure;
+        }
+
+        if (passkeyStore is not null)
+        {
+            var passkeys = await PurgePasskeysAsync(passkeyStore, userId, cancellationToken);
+            if (passkeys is { } passkeyFailure)
+            {
+                return passkeyFailure;
+            }
+        }
+
         var credentials = await offboarding.RevokeUnverifiedCredentialsAsync(context, userId, cancellationToken);
         if (credentials is SystemStorageError credentialFailure)
         {
@@ -64,5 +81,35 @@ public sealed class AccountTakeoverRecovery(
         }
 
         return sessions;
+    }
+
+    private static async ValueTask<SystemStorageError?> PurgePasskeysAsync(PasskeyStore store, string userId, CancellationToken cancellationToken) =>
+        await store.ListAsync(userId, cancellationToken) switch
+        {
+            IReadOnlyList<PasskeyInfo> items => await DeletePasskeysAsync(store, userId, items, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+
+    private static async ValueTask<SystemStorageError?> DeletePasskeysAsync(
+        PasskeyStore store,
+        string userId,
+        IReadOnlyList<PasskeyInfo> passkeys,
+        CancellationToken cancellationToken)
+    {
+        foreach (var passkey in passkeys)
+        {
+            SystemStorageError? failure = await store.DeleteAsync(userId, passkey.Id, cancellationToken) switch
+            {
+                bool => null,
+                PasskeyNotFound => null,
+                SystemStorageError storage => storage,
+            };
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+
+        return null;
     }
 }

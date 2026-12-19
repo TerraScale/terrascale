@@ -78,8 +78,21 @@ func IsValidQueueTenant(tenant string) bool {
 }
 
 func IsValidQueueKey(key string) bool {
-	n := utf16Len(key)
-	return n >= 1 && n <= MaxQueueKeyLength && !bytes.ContainsAny([]byte(key), "\n\x00")
+	n := 0
+	for _, r := range key {
+		if r == '\n' || r == 0 {
+			return false
+		}
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+		if n > MaxQueueKeyLength {
+			return false
+		}
+	}
+	return n >= 1
 }
 
 func utf16Len(s string) int {

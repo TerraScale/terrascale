@@ -11,16 +11,99 @@ public let terraScaleBookmarkHeader = "x-terrascale-bookmark"
 private let baseRetryDelayMs = 100
 private let maxRetryDelayMs = 2000
 
+func bookmarkScope(_ path: String) -> String {
+    let route = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+    let parts = route.split(separator: "/", omittingEmptySubsequences: true)
+    if parts.count >= 4, parts[0] == "projects", parts[2] == "databases" {
+        return "\(parts[1])/\(parts[3])"
+    }
+    if parts.count >= 2, parts[0] == "databases" {
+        return "/\(parts[1])"
+    }
+    return ""
+}
+
+private struct ParsedBookmark: Sendable {
+    let originNode: String
+    let seq: UInt64
+    let hlc: UInt64
+}
+
+private struct BookmarkMark: Sendable {
+    let raw: String
+    let parsed: ParsedBookmark
+}
+
+private func parseBookmark(_ raw: String?) -> ParsedBookmark? {
+    guard let raw else {
+        return nil
+    }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, isValidHeaderValue(trimmed) else {
+        return nil
+    }
+    guard let lastColon = trimmed.lastIndex(of: ":") else {
+        return nil
+    }
+    let hlcPart = trimmed[trimmed.index(after: lastColon)..<trimmed.endIndex]
+    guard !hlcPart.isEmpty, hlcPart.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), let hlc = UInt64(hlcPart) else {
+        return nil
+    }
+    let beforeHlc = trimmed[trimmed.startIndex..<lastColon]
+    guard let secondColon = beforeHlc.lastIndex(of: ":") else {
+        return nil
+    }
+    let seqPart = beforeHlc[beforeHlc.index(after: secondColon)..<beforeHlc.endIndex]
+    guard !seqPart.isEmpty, seqPart.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), let seq = UInt64(seqPart) else {
+        return nil
+    }
+    let origin = beforeHlc[beforeHlc.startIndex..<secondColon]
+    guard !origin.isEmpty else {
+        return nil
+    }
+    return ParsedBookmark(originNode: String(origin), seq: seq, hlc: hlc)
+}
+
+private func isNewerBookmark(_ candidate: ParsedBookmark, than current: ParsedBookmark?) -> Bool {
+    guard let current else {
+        return true
+    }
+    return candidate.hlc > current.hlc || (candidate.hlc == current.hlc && candidate.seq > current.seq)
+}
+
+private func toBookmarkMark(_ raw: String?) -> BookmarkMark? {
+    guard let raw, let parsed = parseBookmark(raw) else {
+        return nil
+    }
+    return BookmarkMark(raw: raw.trimmingCharacters(in: .whitespacesAndNewlines), parsed: parsed)
+}
+
+private func newerMark(_ left: BookmarkMark?, _ right: BookmarkMark?) -> BookmarkMark? {
+    guard let left else {
+        return right
+    }
+    guard let right, isNewerBookmark(right.parsed, than: left.parsed) else {
+        return left
+    }
+    return right
+}
+
 final class SessionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var tokenValue: String?
-    private var bookmarkValue: String?
+    private var marks: [String: BookmarkMark] = [:]
+    private var pinned: BookmarkMark?
+    private var latest: BookmarkMark?
     private var revisionValue: UInt64 = 1
+    private var nextListenerID: UInt64 = 1
+    private var listeners: [UInt64: @Sendable () -> Void] = [:]
+    let readTokens = ReadTokenCache()
 
     init(token: String?, bookmark: String?) {
         self.tokenValue = token
-        let trimmed = bookmark?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.bookmarkValue = trimmed?.isEmpty == true ? nil : trimmed
+        let mark = toBookmarkMark(bookmark)
+        self.pinned = mark
+        self.latest = mark
     }
 
     var token: String? {
@@ -32,7 +115,7 @@ final class SessionBox: @unchecked Sendable {
     var bookmark: String? {
         lock.lock()
         defer { lock.unlock() }
-        return bookmarkValue
+        return latest?.raw
     }
 
     var revision: UInt64 {
@@ -41,30 +124,77 @@ final class SessionBox: @unchecked Sendable {
         return revisionValue
     }
 
+    func bookmark(forScope scope: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return newerMark(marks[scope], pinned)?.raw
+    }
+
+    func onSessionChange(_ listener: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        lock.lock()
+        let id = nextListenerID
+        nextListenerID &+= 1
+        listeners[id] = listener
+        lock.unlock()
+        return { [weak self] in
+            guard let self else {
+                return
+            }
+            self.lock.lock()
+            self.listeners.removeValue(forKey: id)
+            self.lock.unlock()
+        }
+    }
+
     func setToken(_ value: String?) {
+        readTokens.clear()
+        let callbacks: [@Sendable () -> Void]
         lock.lock()
         if value != tokenValue {
             revisionValue &+= 1
+            pinned = nil
+            latest = nil
+            marks.removeAll()
+            tokenValue = value
+            callbacks = Array(listeners.values)
+        } else {
+            tokenValue = value
+            callbacks = []
         }
-        tokenValue = value
         lock.unlock()
+        for callback in callbacks {
+            callback()
+        }
     }
 
     func setBookmark(_ value: String?) {
-        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed?.isEmpty == true ? nil : trimmed
+        let mark = toBookmarkMark(value)
         lock.lock()
-        bookmarkValue = normalized
+        pinned = mark
+        latest = mark
+        if mark == nil {
+            marks.removeAll()
+        }
         lock.unlock()
     }
 
-    func observeBookmark(_ value: String?) {
+    func observeBookmark(_ value: String?, scope: String, expectedRevision: UInt64) {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return
         }
         lock.lock()
-        bookmarkValue = trimmed
-        lock.unlock()
+        defer { lock.unlock() }
+        guard revisionValue == expectedRevision else {
+            return
+        }
+        let current = marks[scope]
+        if let current, trimmed == current.raw {
+            return
+        }
+        if let mark = toBookmarkMark(trimmed), isNewerBookmark(mark.parsed, than: current?.parsed) {
+            marks[scope] = mark
+            latest = newerMark(latest, mark)
+        }
     }
 }
 
@@ -138,7 +268,7 @@ final class TerraScaleTransport: Sendable {
     func withToken(_ value: String?) -> TerraScaleTransport {
         TerraScaleTransport(
             validatedBaseURL: baseURL,
-            sessionBox: SessionBox(token: value, bookmark: sessionBox.bookmark),
+            sessionBox: SessionBox(token: value, bookmark: nil),
             tokenSource: nil,
             exclusiveToken: true,
             validatedHeaders: defaultHeaders,
@@ -153,7 +283,7 @@ final class TerraScaleTransport: Sendable {
         let merged = try mergeHeaders(base: defaultHeaders, extra: headers)
         return TerraScaleTransport(
             validatedBaseURL: baseURL,
-            sessionBox: SessionBox(token: sessionBox.token, bookmark: sessionBox.bookmark),
+            sessionBox: sessionBox,
             tokenSource: tokenSource,
             exclusiveToken: exclusiveToken,
             validatedHeaders: merged,
@@ -177,7 +307,8 @@ final class TerraScaleTransport: Sendable {
         let hasAuthOverride = hasHeader(requestHeaders, lowerName: "authorization")
         let hasAccept = hasHeader(requestHeaders, lowerName: "accept")
         let hasBookmarkHeader = hasHeader(requestHeaders, lowerName: terraScaleBookmarkHeader)
-        let url = try buildRequestURL(baseURL: baseURL, path: path, query: query)
+        let scope = bookmarkScope(path)
+        let inferredProject = isInferredProjectPath(path)
         let isIdempotent = idempotent ?? (method == "GET" || method == "HEAD")
         let resolvedMaxAttempts = max(1, options?.maxAttempts ?? maxAttempts)
         let effectiveTimeout = options?.timeout ?? timeout
@@ -189,6 +320,7 @@ final class TerraScaleTransport: Sendable {
         }()
         let startRevision = sessionBox.revision
 
+        var edgeTokenFailed = false
         var refreshed = false
         var renewedToken: String?
         var attempt = 1
@@ -202,7 +334,26 @@ final class TerraScaleTransport: Sendable {
                 )
             }
 
-            let resolvedAuth = try await resolveToken(renewedToken: renewedToken)
+            let currentBookmark = forwardBookmarks && !hasBookmarkHeader ? sessionBox.bookmark(forScope: scope) : nil
+            let effectiveHasBookmark = hasBookmarkHeader || currentBookmark != nil
+            let readProjectKey = (hasAuthOverride || effectiveHasBookmark)
+                ? nil
+                : eligibleReadProjectKey(method: method, path: path)
+            var usedEdgeToken: String?
+            var attemptPath = path
+            if !edgeTokenFailed, let readProjectKey, let cached = sessionBox.readTokens.get(projectKey: readProjectKey) {
+                usedEdgeToken = cached.token
+                if inferredProject {
+                    attemptPath = "/projects/\(try encodePathSegment(cached.projectId))\(path)"
+                }
+            }
+            let url = try buildRequestURL(baseURL: baseURL, path: attemptPath, query: query)
+            let resolvedAuth: (token: String?, fromProvider: Bool)
+            if let usedEdgeToken {
+                resolvedAuth = (usedEdgeToken, false)
+            } else {
+                resolvedAuth = try await resolveToken(renewedToken: renewedToken)
+            }
             if let bearer = resolvedAuth.token, !isValidHeaderValue(bearer) {
                 throw TerraScaleError(
                     kind: resolvedAuth.fromProvider ? .network : .invalid,
@@ -234,7 +385,7 @@ final class TerraScaleTransport: Sendable {
             if !hasAuthOverride, let bearer = resolvedAuth.token {
                 urlRequest.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
             }
-            if forwardBookmarks, !hasBookmarkHeader, let currentBookmark = sessionBox.bookmark {
+            if let currentBookmark {
                 urlRequest.setValue(currentBookmark, forHTTPHeaderField: "X-TerraScale-Bookmark")
             }
 
@@ -253,7 +404,21 @@ final class TerraScaleTransport: Sendable {
                 }
                 let responseHeaders = extractHeaders(httpResponse)
                 if let observed = responseHeaders[terraScaleBookmarkHeader] {
-                    sessionBox.observeBookmark(observed)
+                    sessionBox.observeBookmark(observed, scope: scope, expectedRevision: startRevision)
+                }
+                if sessionBox.revision == startRevision, !hasAuthOverride {
+                    if (200..<300).contains(httpResponse.statusCode) || httpResponse.statusCode == 304 {
+                        sessionBox.readTokens.observe(
+                            responseHeaders[terraScaleReadTokenHeader],
+                            inferredProject: inferredProject
+                        )
+                    } else if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
+                        if httpResponse.statusCode == 401, let usedEdgeToken, let readProjectKey {
+                            sessionBox.readTokens.evict(projectKey: readProjectKey, token: usedEdgeToken)
+                        } else {
+                            sessionBox.readTokens.clear()
+                        }
+                    }
                 }
                 if (200..<300).contains(httpResponse.statusCode) {
                     return try decodeResponseJSON(data, status: httpResponse.statusCode, as: responseType)
@@ -264,6 +429,14 @@ final class TerraScaleTransport: Sendable {
                     bodyData: data
                 )
             } catch let error as TerraScaleError {
+                if error.kind == .http,
+                   error.status == 401,
+                   let usedEdgeToken,
+                   let readProjectKey {
+                    sessionBox.readTokens.evict(projectKey: readProjectKey, token: usedEdgeToken)
+                    edgeTokenFailed = true
+                    continue
+                }
                 if error.kind == .http,
                    error.status == 401,
                    resolvedAuth.fromProvider,
@@ -279,6 +452,7 @@ final class TerraScaleTransport: Sendable {
                             next = try? await source.refresh()
                         }
                         if let next, !next.isEmpty, next != resolvedAuth.token {
+                            sessionBox.readTokens.clear()
                             renewedToken = next
                             continue
                         }
@@ -396,24 +570,54 @@ final class TerraScaleTransport: Sendable {
     }
 
     #if canImport(FoundationNetworking)
-    private func performLinuxDataTask(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        try await withCheckedThrowingContinuation { continuation in
-            let task = session.dataTask(with: request) { data, response, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let data, let response {
-                    continuation.resume(returning: (data, response))
-                } else {
-                    continuation.resume(
-                        throwing: TerraScaleError(
-                            kind: .network,
-                            code: "network_error",
-                            message: "Network request returned no response."
-                        )
-                    )
-                }
+    private final class LinuxTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+
+        func set(_ task: URLSessionDataTask) {
+            lock.lock()
+            let shouldCancel = cancelled
+            self.task = task
+            lock.unlock()
+            if shouldCancel {
+                task.cancel()
             }
-            task.resume()
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            lock.unlock()
+            current?.cancel()
+        }
+    }
+
+    private func performLinuxDataTask(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let box = LinuxTaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request) { data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let data, let response {
+                        continuation.resume(returning: (data, response))
+                    } else {
+                        continuation.resume(
+                            throwing: TerraScaleError(
+                                kind: .network,
+                                code: "network_error",
+                                message: "Network request returned no response."
+                            )
+                        )
+                    }
+                }
+                box.set(task)
+                task.resume()
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
     #endif

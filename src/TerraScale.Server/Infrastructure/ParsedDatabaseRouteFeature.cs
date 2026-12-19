@@ -40,7 +40,8 @@ internal sealed class ParsedDatabaseRouteFeature
         bool isJsonDocumentEndpoint,
         bool isCountEndpoint,
         bool isDocumentCollectionRoute,
-        bool isDocumentItemRoute)
+        bool isDocumentItemRoute,
+        bool isEdgeReadRoute)
     {
         PathValue = pathValue;
         _projectIdRange = projectIdRange;
@@ -59,6 +60,7 @@ internal sealed class ParsedDatabaseRouteFeature
         IsCountEndpoint = isCountEndpoint;
         IsDocumentCollectionRoute = isDocumentCollectionRoute;
         IsDocumentItemRoute = isDocumentItemRoute;
+        IsEdgeReadRoute = isEdgeReadRoute;
     }
 
     public string PathValue { get; }
@@ -90,6 +92,12 @@ internal sealed class ParsedDatabaseRouteFeature
     public bool IsDocumentCollectionRoute { get; }
 
     public bool IsDocumentItemRoute { get; }
+
+    public bool IsEdgeReadRoute { get; }
+
+    internal static bool IsEligibleEdgeRead(HttpContext context) =>
+        HttpMethods.IsGet(context.Request.Method)
+        && GetOrParse(context) is { IsEdgeReadRoute: true };
 
     public DatabaseInfo? ResolvedDatabase { get; set; }
 
@@ -339,7 +347,8 @@ internal sealed class ParsedDatabaseRouteFeature
                 isJsonDocumentEndpoint: hasDatabase && IsJsonDocumentResource(span, resource),
                 isCountEndpoint: isCount,
                 isDocumentCollectionRoute: hasDatabase && IsDocumentCollectionResource(span, resource),
-                isDocumentItemRoute: hasDatabase && IsDocumentItemResource(span, resource));
+                isDocumentItemRoute: hasDatabase && IsDocumentItemResource(span, resource),
+                isEdgeReadRoute: hasDatabase && IsEdgeReadResource(span, resource));
         }
 
         if (!ApiKeyScopePolicy.IsProjectInferredRoot(seg0))
@@ -366,7 +375,8 @@ internal sealed class ParsedDatabaseRouteFeature
             isJsonDocumentEndpoint: hasShortDatabase && IsJsonDocumentResource(span, segments),
             isCountEndpoint: isCount,
             isDocumentCollectionRoute: hasShortDatabase && IsDocumentCollectionResource(span, segments),
-            isDocumentItemRoute: hasShortDatabase && IsDocumentItemResource(span, segments));
+            isDocumentItemRoute: hasShortDatabase && IsDocumentItemResource(span, segments),
+            isEdgeReadRoute: hasShortDatabase && IsEdgeReadResource(span, segments));
     }
 
     private static ReadOnlySpan<char> LastSegment(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count)
@@ -484,6 +494,26 @@ internal sealed class ParsedDatabaseRouteFeature
         && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
         && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)
         && path[resource[4]].Equals("documents", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsEdgeReadResource(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource)
+    {
+        if (resource.Length is not (5 or 6)
+            || !path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
+            || !path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var action = path[resource[4]];
+        if (action.Equals("documents", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return resource.Length == 5
+            && (action.Equals("count", StringComparison.OrdinalIgnoreCase)
+                || action.Equals("search", StringComparison.OrdinalIgnoreCase));
+    }
 
     private static bool IsKeySegment(ReadOnlySpan<char> segment) =>
         segment.Length is > 0 and <= 128

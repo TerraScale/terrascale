@@ -271,16 +271,15 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             }
         }
 
-        if (!headers.ContainsKey("Cache-Control"))
+        if (isStaticFont
+            && response.StatusCode is (>= StatusCodes.Status200OK and < StatusCodes.Status300MultipleChoices) or StatusCodes.Status304NotModified)
         {
-            if (isStaticFont && response.StatusCode is >= StatusCodes.Status200OK and < StatusCodes.Status300MultipleChoices)
-            {
-                headers.CacheControl = "public, max-age=31536000, immutable";
-            }
-            else if (sensitiveRequest || response.StatusCode >= StatusCodes.Status500InternalServerError)
-            {
-                headers.CacheControl = NoStore;
-            }
+            headers.CacheControl = "public, max-age=31536000, immutable";
+        }
+        else if (!headers.ContainsKey("Cache-Control")
+            && (sensitiveRequest || response.StatusCode >= StatusCodes.Status500InternalServerError))
+        {
+            headers.CacheControl = NoStore;
         }
     }
 

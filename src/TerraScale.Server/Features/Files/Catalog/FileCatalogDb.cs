@@ -160,7 +160,7 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
         ) STRICT, WITHOUT ROWID;
 
         CREATE INDEX IF NOT EXISTS idx_storage_jobs_due ON storage_jobs(kind, next_attempt_ms);
-        CREATE INDEX IF NOT EXISTS idx_storage_jobs_payload ON storage_jobs(kind, payload);
+        DROP INDEX IF EXISTS idx_storage_jobs_payload;
 
         CREATE INDEX IF NOT EXISTS idx_storage_jobs_kind_payload ON storage_jobs(kind, payload);
 

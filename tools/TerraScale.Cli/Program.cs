@@ -1,11 +1,24 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using TerraScale.Hosting;
 
 namespace TerraScale.Cli;
 
 internal static class Program
 {
+    internal static readonly JsonSerializerOptions CompactJson = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        MaxDepth = 64,
+    };
+
     private const string Help = """
         TerraScale · C# apps and functions
 
@@ -33,48 +46,34 @@ internal static class Program
         ts --version                  Print the ts version
 
         Use --port PORT or --no-watch with dev. Set TS_API_URL, TS_PROJECT_ID and
-        TS_API_KEY for remote commands. Use --name APP to override terrascale.json.
-        Use --version SHA with rollback or --expected-version SHA with deploy or
-        rollback. Add --read-only to limit database access to reads. Specify
-        --database for each release. Remote commands support --json for scripts.
-        Builds are reused while sources, .NET SDK and ts are unchanged. Add
-        --rebuild to build or deploy to force a fresh build.
-        Run ts migrate --help for database migration sources, options and examples.
-        Run ts schema help for versioned schema templates and rollouts.
-        Run ts branch help for schema-only branch databases.
+        TS_API_KEY (or TS_OWNER_TOKEN for domain, container and registry commands).
+        Use --name APP to override terrascale.json. Use --version SHA with rollback
+        or --expected-version SHA with deploy or rollback. Add --read-only to limit
+        database access to reads. Specify --database for each release. Remote commands
+        support --json for scripts. Builds are reused while sources, .NET SDK and ts
+        are unchanged. Add --rebuild to build or deploy to force a fresh build.
+        Run ts <command> --help for command options and examples.
         """;
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["help", "domain" or "container"])
-        {
-            return ManagementCommand.Help(args[1]);
-        }
-        if (args is ["help", "registry"])
-        {
-            return RegistryCommand.Help();
-        }
-        if (args.Length == 2 && args[0] == "help" && args[1] == "migrate")
-        {
-            return MigrateCommand.WriteHelp();
-        }
-        if (args.Length == 2 && args[0] == "help" && args[1] == "schema")
-        {
-            return await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None);
-        }
-        if (args.Length == 2 && args[0] == "help" && args[1] == "branch")
-        {
-            return await BranchCommand.RunAsync(["branch", "help"], CancellationToken.None);
-        }
-        if (args is ["--version"] or ["version"])
+        if (args is ["--version"] or ["-v"] or ["-V"] or ["version"])
         {
             Console.WriteLine(CliInfo.Version);
             return 0;
         }
-        if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
+        if (args.Length == 0 || args is ["help"] or ["--help"] or ["-h"])
         {
             Console.WriteLine(Help);
             return 0;
+        }
+        if (args.Length == 2 && args[0] == "help")
+        {
+            return await WriteHelpTopicAsync(args[1]);
+        }
+        if (args[0] == "help")
+        {
+            return Error($"Unknown help topic '{string.Join(' ', args.Skip(1))}'. Run ts help.", args.Contains("--json", StringComparer.Ordinal), "invalid_arguments");
         }
 
         using var shutdown = new CancellationTokenSource();
@@ -93,8 +92,39 @@ internal static class Program
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
         {
-            return Error(error.Message);
+            return Error(error.Message, args.Contains("--json", StringComparer.Ordinal), "invalid_request");
         }
+    }
+
+    private static async Task<int> WriteHelpTopicAsync(string topic) => topic switch
+    {
+        "domain" or "container" => ManagementCommand.Help(topic),
+        "registry" => RegistryCommand.Help(),
+        "migrate" => MigrateCommand.WriteHelp(),
+        "schema" => await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None),
+        "branch" => await BranchCommand.RunAsync(["branch", "help"], CancellationToken.None),
+        "info" => InfoCommand.WriteHelp(),
+        "new" or "dev" or "build" or "deploy" or "list" or "status" or "rollback" or "delete" or "invoke" or "sdk" => WriteCommandHelp(topic),
+        _ => Error($"Unknown help topic '{topic}'. Run ts help."),
+    };
+
+    private static int WriteCommandHelp(string command)
+    {
+        Console.WriteLine(command switch
+        {
+            "new" => "ts new FOLDER [--name APP]\n\nCreate a live starter app with the bundled app SDK.",
+            "dev" => "ts dev [folder] [--name APP] [--port PORT] [--no-watch]\n\nRun locally with persistent data and hot reload.",
+            "build" => "ts build [folder] [--name APP] [--rebuild]\n\nCompile to bin/<name>.wasm.",
+            "deploy" => "ts deploy [folder] [--name APP] [--preview | --wasm FILE] [--rebuild] [--create-only] [--expected-version SHA] [--database NAME [--read-only]] [--json]\n\nBuild, validate and activate a release.",
+            "list" => "ts list [--json]\n\nList apps for the current project.",
+            "status" => "ts status [app] [--name APP] [--json]\n\nShow the active URL and release history.",
+            "rollback" => "ts rollback [app] [--name APP] [--version SHA] [--expected-version SHA] [--json]\n\nSwitch back to a previous release.",
+            "delete" => "ts delete APP --yes [--json]\n\nDelete the app, releases, accounts and state.",
+            "invoke" => "ts invoke /api/PATH [--name APP] [--expected-version SHA] [--json]\n\nCall an admin function with a body from stdin.",
+            "sdk" => "ts sdk update [folder]\n\nUpdate TerraScale/ to the app SDK bundled with this ts.",
+            _ => Help,
+        });
+        return 0;
     }
 
     private static async Task<int> RunAsync(string[] args, CancellationToken ct)
@@ -126,61 +156,126 @@ internal static class Program
         }
         if (command == "sdk")
         {
+            if (args.Skip(1).Any(static arg => arg is "--help" or "-h" or "help"))
+            {
+                return WriteCommandHelp("sdk");
+            }
             return args is ["sdk", "update"] or ["sdk", "update", _]
                 ? await Scaffold.UpdateSdkAsync(args.Length == 3 ? args[2] : ".", ct)
                 : Error("Run ts sdk update [folder].");
         }
         if (command == "new")
         {
-            return args.Length == 2
-                ? await Scaffold.CreateAsync(args[1], new DirectoryInfo(args[1]).Name, ct)
-                : Error("Run ts new my-app.");
+            return await RunNewAsync(args, ct);
         }
         if (command is not ("dev" or "build" or "deploy" or "list" or "status" or "rollback" or "delete" or "invoke"))
         {
-            return Error("Unknown command. Run ts help.");
+            return Error("Unknown command. Run ts help.", args.Contains("--json", StringComparer.Ordinal), "unknown_command");
         }
 
         string? target = null;
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i++)
         {
-            var flag = args[i];
-            if (!flag.StartsWith('-') && target is null && command != "list")
+            var arg = args[i];
+            if (arg is "--help" or "-h")
             {
-                target = flag;
+                return WriteCommandHelp(command);
+            }
+
+            if (!arg.StartsWith('-') && target is null && command != "list")
+            {
+                target = arg;
                 continue;
             }
 
+            SplitOption(arg, out var flag, out var inlineValue);
             var toggle = (flag == "--json" && command is not ("dev" or "build"))
                 || (flag == "--yes" && command == "delete")
                 || (flag is "--read-only" or "--create-only" or "--preview" && command == "deploy")
                 || (flag == "--rebuild" && command is "build" or "deploy")
                 || (flag == "--no-watch" && command == "dev");
             var valued = (flag == "--port" && command == "dev")
-                || (flag == "--name" && command is "deploy" or "dev" or "build" or "invoke")
+                || (flag == "--name" && command is "deploy" or "dev" or "build" or "invoke" or "status" or "rollback" or "delete")
                 || (flag is "--wasm" or "--database" && command == "deploy")
                 || (flag == "--version" && command == "rollback")
                 || (flag == "--expected-version" && command is "deploy" or "rollback" or "invoke");
-            if (!toggle && (!valued || i + 1 >= args.Length || args[i + 1].StartsWith('-'))
-                || !options.TryAdd(flag, toggle ? "" : args[++i]))
+            if (toggle)
             {
-                return Error($"Check argument '{flag}'. Run ts help.");
+                if (inlineValue is not null || !options.TryAdd(flag, ""))
+                {
+                    return Error($"Check argument '{arg}'. Run ts {command} --help.", args.Contains("--json", StringComparer.Ordinal));
+                }
+                continue;
+            }
+
+            if (!valued)
+            {
+                return Error($"Check argument '{arg}'. Run ts {command} --help.", args.Contains("--json", StringComparer.Ordinal));
+            }
+
+            string value;
+            if (inlineValue is not null)
+            {
+                if (inlineValue.Length == 0)
+                {
+                    return Error($"Option '{flag}' requires a value. Run ts {command} --help.", args.Contains("--json", StringComparer.Ordinal));
+                }
+                value = inlineValue;
+            }
+            else
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
+                {
+                    return Error($"Option '{flag}' requires a value. Run ts {command} --help.", args.Contains("--json", StringComparer.Ordinal));
+                }
+                value = args[++i];
+            }
+
+            if (!options.TryAdd(flag, value))
+            {
+                return Error($"Use '{flag}' once. Run ts {command} --help.", args.Contains("--json", StringComparer.Ordinal));
             }
         }
 
-        if (command == "delete" && (target is null || !options.ContainsKey("--yes")))
+        var json = options.ContainsKey("--json");
+        if (command == "delete")
         {
-            return Error("Deleting an app permanently removes its releases, accounts and data. Run ts delete APP --yes.");
+            var deleteName = target ?? options.GetValueOrDefault("--name");
+            if (deleteName is null || !options.ContainsKey("--yes"))
+            {
+                return Error("Deleting an app permanently removes its releases, accounts and data. Run ts delete APP --yes.", json);
+            }
+            target = deleteName;
         }
 
         var project = command is "dev" or "build" or "deploy";
         var directory = Path.GetFullPath(project ? target ?? "." : ".");
-        var name = command == "list" ? "" : (project || command == "invoke" ? options.GetValueOrDefault("--name") : target)
-            ?? await ReadNameAsync(directory, ct);
+        string? resolvedName;
+        if (command == "list")
+        {
+            resolvedName = "";
+        }
+        else if (project || command == "invoke")
+        {
+            resolvedName = options.GetValueOrDefault("--name")
+                ?? await ReadNameAsync(directory, allowDirectoryFallback: project, ct);
+        }
+        else
+        {
+            resolvedName = target ?? options.GetValueOrDefault("--name")
+                ?? await ReadNameAsync(directory, allowDirectoryFallback: false, ct);
+        }
+
+        if (command != "list" && resolvedName is null)
+        {
+            return Error($"No terrascale.json found in '{directory}'. Pass an app name or --name APP.", json);
+        }
+
+        var name = resolvedName ?? "";
         if (command != "list" && !AppOrigins.IsValidName(name))
         {
-            return Error("Choose an app name with 1–32 lowercase letters, digits or hyphens in terrascale.json or on the command line.");
+            return Error("Choose an app name with 1–32 lowercase letters, digits or hyphens in terrascale.json or on the command line.", json);
         }
 
         if (command == "dev")
@@ -207,7 +302,7 @@ internal static class Program
 
         if (!TryReadRemote(out var endpoint, out var projectId, out var token))
         {
-            return Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.");
+            return Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.", json, "configuration");
         }
 
         var version = options.GetValueOrDefault("--version");
@@ -215,20 +310,19 @@ internal static class Program
         if (version is not null && !AppOrigins.IsValidVersion(version)
             || expected is not null && !AppOrigins.IsValidVersion(expected))
         {
-            return Error("Use a full 64-character lowercase SHA-256 version from ts status.");
+            return Error("Use a full 64-character lowercase SHA-256 version from ts status.", json);
         }
-        var json = options.ContainsKey("--json");
         if (command == "invoke")
         {
             if (target is null || !target.StartsWith("/api/", StringComparison.Ordinal))
             {
-                return Error("Use ts invoke /api/PATH --name APP and supply the function body on stdin.");
+                return Error("Use ts invoke /api/PATH --name APP and supply the function body on stdin.", json);
             }
             var buffer = new char[HostingLimits.MaxRequestBytes + 1];
             var length = Console.IsInputRedirected ? await Console.In.ReadBlockAsync(buffer.AsMemory(), ct) : 0;
             if (System.Text.Encoding.UTF8.GetByteCount(buffer.AsSpan(0, length)) > HostingLimits.MaxRequestBytes)
             {
-                return Error("The function body is too large.");
+                return Error("The function body is too large.", json);
             }
             return await RemoteApps.InvokeAsync(endpoint, projectId, name, token, target, new string(buffer, 0, length), expected, json, ct);
         }
@@ -237,11 +331,11 @@ internal static class Program
         var createOnly = options.ContainsKey("--create-only");
         if (createOnly && expected is not null)
         {
-            return Error("Choose either --create-only or --expected-version.");
+            return Error("Choose either --create-only or --expected-version.", json);
         }
         if ((readOnly && database is null) || (database is not null && !AppPersonalDatabase.IsSelector(database) && !Engine.Identifiers.IsValidName(database)))
         {
-            return Error("Use --database NAME with an optional --read-only.");
+            return Error("Use --database NAME with an optional --read-only.", json);
         }
         Task<int> RemoteAsync(byte[]? component) =>
             RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, json, ct);
@@ -254,30 +348,38 @@ internal static class Program
         {
             if (file != null || rebuild)
             {
-                return Error("Choose either --preview, --wasm or --rebuild.");
+                return Error("Choose either --preview, --wasm or --rebuild.", json);
             }
             return await PreviewAsync(directory, ct) switch
             {
                 byte[] bytes => await RemoteAsync(bytes),
-                HostingError error => Error(error.Message),
+                HostingError error => Error(error.Message, json),
             };
         }
         if (file is not null)
         {
+            if (rebuild)
+            {
+                return Error("Choose either --wasm or --rebuild.", json);
+            }
+            if (target is not null)
+            {
+                return Error("Do not pass a project folder alongside --wasm.", json);
+            }
             return await AppBuild.ReadAsync(file, ct) switch
             {
                 byte[] bytes => await RemoteAsync(bytes),
-                HostingError error => Error(error.Message),
+                HostingError error => Error(error.Message, json),
             };
         }
 
         await WarnSdkAsync(directory, ct);
         return await AppBuild.PublishAsync(directory, rebuild, sharedCompiler: false, ct) switch
         {
-            AppBuildOutput { Stamp: null } => Error(ChangedDuringBuild),
+            AppBuildOutput { Stamp: null } => Error(ChangedDuringBuild, json),
             AppBuildOutput { Cached: true, Stamp: { } stamp } output => await ReusedAsync(output.Component, stamp),
             AppBuildOutput output => await RemoteAsync(output.Component),
-            HostingError error => Error(error.Message),
+            HostingError error => Error(error.Message, json),
         };
 
         async Task<int> ReusedAsync(byte[] component, BuildStamp stamp)
@@ -285,6 +387,52 @@ internal static class Program
             Console.Error.WriteLine($"Sources unchanged since the build at {stamp.BuiltAt:u}. Deploying it. Add --rebuild to build again.");
             return await RemoteAsync(component);
         }
+    }
+
+    private static async Task<int> RunNewAsync(string[] args, CancellationToken ct)
+    {
+        string? folder = null;
+        string? explicitName = null;
+        for (var i = 1; i < args.Length; i++)
+        {
+            var token = args[i];
+            if (token is "--help" or "-h")
+            {
+                return WriteCommandHelp("new");
+            }
+            if (!token.StartsWith('-') && folder is null)
+            {
+                folder = token;
+                continue;
+            }
+            SplitOption(token, out var flag, out var inlineValue);
+            if (flag == "--name" && explicitName is null)
+            {
+                if (inlineValue is not null)
+                {
+                    if (inlineValue.Length == 0)
+                    {
+                        return Error("Option '--name' requires a value. Run ts new --help.");
+                    }
+                    explicitName = inlineValue;
+                    continue;
+                }
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                {
+                    explicitName = args[++i];
+                    continue;
+                }
+            }
+            return Error($"Check argument '{token}'. Run ts new --help.");
+        }
+
+        if (folder is null)
+        {
+            return Error("Run ts new my-app.");
+        }
+
+        var name = explicitName ?? new DirectoryInfo(Path.GetFullPath(folder)).Name;
+        return await Scaffold.CreateAsync(folder, name, ct);
     }
 
     private const string ChangedDuringBuild = "Files changed during the build. Run the command again once your edits are saved.";
@@ -301,28 +449,13 @@ internal static class Program
 
     private static async Task<AppBytesResult> CheckPreviewAsync(string directory, StampedComponent stamped, CancellationToken ct)
     {
-        var stamp = stamped.Stamp;
-        if (stamp.Sdk != CliInfo.Sdk)
+        var check = await BuildStore.VerifyPreviewAsync(directory, stamped.Stamp, sdkStatus: null, ct);
+        if (!check.Ready)
         {
-            return HostingError.Invalid("The app SDK changed since the preview. Run ts dev again.");
-        }
-        if (stamp.Cli != CliInfo.Version)
-        {
-            return HostingError.Invalid($"The preview was built by ts {stamp.Cli}, but this is ts {CliInfo.Version}. Run ts dev again.");
+            return HostingError.Invalid(check.Message);
         }
 
-        var sdk = await CliInfo.CheckSdkAsync(directory, ct);
-        if (!sdk.Current)
-        {
-            return HostingError.Invalid($"TerraScale/ does not match the app SDK bundled with ts {CliInfo.Version}: {sdk.Describe()}. Run ts sdk update, then ts dev.");
-        }
-
-        if (await AppSources.FingerprintAsync(directory, ct) != stamp.Sources)
-        {
-            return HostingError.Invalid("Sources changed since the last ts dev build. Wait for ts dev to finish rebuilding or run ts deploy.");
-        }
-
-        Console.Error.WriteLine($"Deploying the ts dev build {stamp.Component[..12]} from {stamp.BuiltAt:u}.");
+        Console.Error.WriteLine($"Deploying the ts dev build {stamped.Stamp.Component[..12]} from {stamped.Stamp.BuiltAt:u}.");
         return stamped.Component;
     }
 
@@ -340,14 +473,63 @@ internal static class Program
         }
     }
 
+    internal static void SplitOption(string token, out string flag, out string? value)
+    {
+        if (token.StartsWith("--", StringComparison.Ordinal))
+        {
+            var eq = token.IndexOf('=');
+            if (eq > 2)
+            {
+                flag = token[..eq];
+                value = token[(eq + 1)..];
+                return;
+            }
+        }
+
+        flag = token;
+        value = null;
+    }
+
+    internal static string? ReadEnv(params ReadOnlySpan<string> names)
+    {
+        foreach (var name in names)
+        {
+            var value = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    internal static bool HasControlChars(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static bool TryReadRemote(out Uri endpoint, out string projectId, out string token, bool owner = false)
     {
-        projectId = Environment.GetEnvironmentVariable("TS_PROJECT_ID") ?? "";
-        token = Environment.GetEnvironmentVariable(owner ? "TS_OWNER_TOKEN" : "TS_API_KEY") ?? "";
-        if (!Uri.TryCreate(Environment.GetEnvironmentVariable("TS_API_URL"), UriKind.Absolute, out var parsed)
+        var rawUrl = ReadEnv("TS_API_URL", "TS_URL", "TERRASCALE_URL");
+        projectId = ReadEnv("TS_PROJECT_ID", "TERRASCALE_PROJECT_ID") ?? "";
+        token = owner
+            ? (ReadEnv("TS_OWNER_TOKEN", "TERRASCALE_TOKEN") ?? "")
+            : (ReadEnv("TS_API_KEY", "TS_KEY", "TERRASCALE_API_KEY") ?? "");
+        if (rawUrl is null
+            || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed)
             || (parsed.Scheme != Uri.UriSchemeHttps && !(parsed.IsLoopback && parsed.Scheme == Uri.UriSchemeHttp))
             || parsed.UserInfo.Length != 0 || parsed.Query.Length != 0 || parsed.Fragment.Length != 0
-            || string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(token))
+            || string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(token)
+            || HasControlChars(projectId) || HasControlChars(token))
         {
             endpoint = new Uri("https://localhost/");
             return false;
@@ -357,12 +539,12 @@ internal static class Program
         return true;
     }
 
-    internal static async Task<string> ReadNameAsync(string directory, CancellationToken ct)
+    internal static async Task<string?> ReadNameAsync(string directory, bool allowDirectoryFallback, CancellationToken ct)
     {
         var path = Path.Combine(directory, "terrascale.json");
         if (!File.Exists(path))
         {
-            return new DirectoryInfo(directory).Name;
+            return allowDirectoryFallback ? new DirectoryInfo(directory).Name : null;
         }
 
         await using var stream = File.OpenRead(path);
@@ -384,9 +566,37 @@ internal static class Program
         return 0;
     }
 
-    internal static int Error(string message)
+    internal static int Error(string message, bool json = false, string code = "error", string? requestId = null, int exitCode = 1)
     {
-        Console.Error.WriteLine(message);
-        return 1;
+        if (json)
+        {
+            Console.Error.WriteLine(SerializeErrorJson(message, code, requestId));
+        }
+        else
+        {
+            var suffix = !string.IsNullOrWhiteSpace(requestId) ? $" (request {requestId})" : "";
+            Console.Error.WriteLine($"{message}{suffix}");
+        }
+
+        return exitCode;
+    }
+
+    internal static string SerializeErrorJson(string message, string code = "error", string? requestId = null)
+    {
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("error", message);
+            writer.WriteString("code", string.IsNullOrWhiteSpace(code) ? "error" : code);
+            if (!string.IsNullOrWhiteSpace(requestId))
+            {
+                writer.WriteString("requestId", requestId);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 }

@@ -127,7 +127,7 @@ final class ListDocumentsOptions {
 
 typedef QueryExecutor<T> = Future<QueryResponse<T>> Function(QueryRequest request, RequestOptions? options);
 
-typedef QueryWatcher<T> = Stream<LiveSnapshot<T>> Function(QueryRequest request, RequestOptions? options);
+typedef QueryWatcher<T> = Stream<LiveSnapshot<T>> Function(QueryRequest request, WatchOptions? options);
 
 final class QueryBuilder<T> {
   QueryBuilder(
@@ -258,7 +258,7 @@ final class QueryBuilder<T> {
     return response.items.isEmpty ? null : response.items.first;
   }
 
-  Stream<LiveSnapshot<T>> watch({RequestOptions? options}) {
+  Stream<LiveSnapshot<T>> watch({WatchOptions? options}) {
     final watcher = _watcher;
     if (watcher == null) {
       return Stream<LiveSnapshot<T>>.error(

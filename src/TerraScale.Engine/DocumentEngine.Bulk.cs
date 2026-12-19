@@ -32,64 +32,26 @@ public sealed partial class DocumentEngine
 
     private const int UpdateBatchChunkSize = 500;
 
-    private readonly record struct BulkApplied(BulkWriteOutcome Outcome, IReadOnlyList<PendingOp> Ops);
+    private readonly record struct BulkApplied(BulkWriteOutcome Outcome, List<PendingOp> Ops);
 
-    public ValueTask<BulkWriteOutcome> UpdateManyAsync(
-        string databaseKey,
-        string collectionName,
-        BulkUpdateRequest request,
-        CancellationToken cancellationToken = default) =>
+    public ValueTask<BulkWriteOutcome> UpdateManyAsync(string databaseKey, string collectionName, BulkUpdateRequest request, CancellationToken cancellationToken = default) =>
         UpdateManyAsync(databaseKey, collectionName, request, null, cancellationToken);
 
-    public async ValueTask<BulkWriteOutcome> UpdateManyAsync(
-        string databaseKey,
-        string collectionName,
-        BulkUpdateRequest request,
-        Func<int, bool>? tryReserve,
-        CancellationToken cancellationToken)
+    public async ValueTask<BulkWriteOutcome> UpdateManyAsync(string databaseKey, string collectionName, BulkUpdateRequest request, Func<int, bool>? tryReserve, CancellationToken cancellationToken)
     {
-        if (request?.Where is null)
-        {
-            return new EngineValidationFailure("Bulk update requires a 'where' filter.");
-        }
-
-        if (request.Set is not { ValueKind: JsonValueKind.Object } patch)
-        {
-            return new EngineValidationFailure("Bulk update requires a 'set' object.");
-        }
-
-        if (!Identifiers.IsValidName(collectionName))
-        {
-            return new CollectionNotFound(collectionName ?? string.Empty);
-        }
-
+        if (request?.Where is null) { return new EngineValidationFailure("Bulk update requires a 'where' filter."); }
+        if (request.Set is not { ValueKind: JsonValueKind.Object } patch) { return new EngineValidationFailure("Bulk update requires a 'set' object."); }
+        if (!Identifiers.IsValidName(collectionName)) { return new CollectionNotFound(collectionName ?? string.Empty); }
         return await ApplyBulkUpdateLockedAsync(databaseKey, collectionName, request.Where, patch, tryReserve, cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask<BulkWriteOutcome> DeleteManyAsync(
-        string databaseKey,
-        string collectionName,
-        BulkDeleteRequest request,
-        CancellationToken cancellationToken = default) =>
+    public ValueTask<BulkWriteOutcome> DeleteManyAsync(string databaseKey, string collectionName, BulkDeleteRequest request, CancellationToken cancellationToken = default) =>
         DeleteManyAsync(databaseKey, collectionName, request, null, cancellationToken);
 
-    public async ValueTask<BulkWriteOutcome> DeleteManyAsync(
-        string databaseKey,
-        string collectionName,
-        BulkDeleteRequest request,
-        Func<int, bool>? tryReserve,
-        CancellationToken cancellationToken)
+    public async ValueTask<BulkWriteOutcome> DeleteManyAsync(string databaseKey, string collectionName, BulkDeleteRequest request, Func<int, bool>? tryReserve, CancellationToken cancellationToken)
     {
-        if (request?.Where is null)
-        {
-            return new EngineValidationFailure("Bulk delete requires a 'where' filter.");
-        }
-
-        if (!Identifiers.IsValidName(collectionName))
-        {
-            return new CollectionNotFound(collectionName ?? string.Empty);
-        }
-
+        if (request?.Where is null) { return new EngineValidationFailure("Bulk delete requires a 'where' filter."); }
+        if (!Identifiers.IsValidName(collectionName)) { return new CollectionNotFound(collectionName ?? string.Empty); }
         return await ApplyBulkDeleteLockedAsync(databaseKey, collectionName, request.Where, tryReserve, cancellationToken).ConfigureAwait(false);
     }
 
@@ -101,15 +63,47 @@ public sealed partial class DocumentEngine
         Func<int, bool>? tryReserve,
         CancellationToken cancellationToken)
     {
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        var deferredCommits = default(DeferredCommitBuffer);
+        BulkWriteOutcome? rawOutcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunBulkUpdateOnConnectionAsync(conn, databaseKey, collectionName, where, patch, tryReserve, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+            if (!cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try
+                {
+                    if (TryBulkUpdateRawWithSlot(slot, databaseKey, collectionName, where, patch, tryReserve, ref deferredCommits, cancellationToken, out var fastOutcome))
+                    {
+                        rawOutcome = fastOutcome;
+                    }
+                }
+                finally { slot.ExitReader(); }
+            }
+
+            if (rawOutcome is null)
+            {
+                if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
+                {
+                    using (hot)
+                    {
+                        rawOutcome = await RunBulkUpdateOnConnectionAsync(hot.Connection, databaseKey, collectionName, where, patch, tryReserve, cancellationToken, disposeConnection: false).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                    rawOutcome = openOutcome switch
+                    {
+                        DatabaseAbsent => new CollectionNotFound(collectionName),
+                        SqliteConnection conn => await RunBulkUpdateOnConnectionAsync(conn, databaseKey, collectionName, where, patch, tryReserve, cancellationToken, disposeConnection: true).ConfigureAwait(false),
+                        SqliteBusy b => StorageFailure.Busy(b.Detail),
+                        SqliteStorageFailure f => new StorageFailure(f.Detail),
+                    };
+                }
+            }
+        }
+
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        return rawOutcome.Value;
     }
 
     private async ValueTask<BulkWriteOutcome> ApplyBulkDeleteLockedAsync(
@@ -119,15 +113,154 @@ public sealed partial class DocumentEngine
         Func<int, bool>? tryReserve,
         CancellationToken cancellationToken)
     {
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
+        var deferredCommits = default(DeferredCommitBuffer);
+        BulkWriteOutcome? rawOutcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunBulkDeleteOnConnectionAsync(conn, databaseKey, collectionName, where, tryReserve, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
+            if (!cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try
+                {
+                    if (TryBulkDeleteRawWithSlot(slot, databaseKey, collectionName, where, tryReserve, ref deferredCommits, cancellationToken, out var fastOutcome))
+                    {
+                        rawOutcome = fastOutcome;
+                    }
+                }
+                finally { slot.ExitReader(); }
+            }
+
+            if (rawOutcome is null)
+            {
+                if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
+                {
+                    using (hot)
+                    {
+                        rawOutcome = await RunBulkDeleteOnConnectionAsync(hot.Connection, databaseKey, collectionName, where, tryReserve, cancellationToken, disposeConnection: false).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                    rawOutcome = openOutcome switch
+                    {
+                        DatabaseAbsent => new CollectionNotFound(collectionName),
+                        SqliteConnection conn => await RunBulkDeleteOnConnectionAsync(conn, databaseKey, collectionName, where, tryReserve, cancellationToken, disposeConnection: true).ConfigureAwait(false),
+                        SqliteBusy b => StorageFailure.Busy(b.Detail),
+                        SqliteStorageFailure f => new StorageFailure(f.Detail),
+                    };
+                }
+            }
+        }
+
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        return rawOutcome.Value;
+    }
+
+    private bool TryBulkUpdateRawWithSlot(
+        DbLeaseSlot slot,
+        string databaseKey,
+        string collectionName,
+        FilterNode where,
+        JsonElement patch,
+        Func<int, bool>? tryReserve,
+        ref DeferredCommitBuffer deferredCommits,
+        CancellationToken cancellationToken,
+        out BulkWriteOutcome outcome)
+    {
+        if (slot.Catalog is not { } catalog) { outcome = default; return false; }
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
+
+        var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+        if (compiledWhere is QueryCompileError whereError) { outcome = new EngineValidationFailure(whereError.Message); return true; }
+        var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
+
+        if (ValidateBulkPatch(compiled, patch, out var preCompiled) is { } patchError) { outcome = patchError; return true; }
+        if (preCompiled is null || (compiled.HasUniqueGroups && slot.DisplacedUniquesState != 1)) { outcome = default; return false; }
+
+        var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
+        var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
+        if ((!hasEpoch && opLogEnabled) || !TryRentDedicatedRawWriter(slot, out var writer)) { outcome = default; return false; }
+
+        using (writer)
+        {
+            var db = writer.Handle;
+            var state = writer.State;
+            var hasDeadline = BeginFastDeadline(db, state, SqliteAdapter.ReadCommandTimeout, cancellationToken);
+            try
+            {
+                if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
+                var committed = false;
+                try
+                {
+                    var applied = RunBulkTypedUpdateRaw(db, state, databaseKey, compiled, clause, preCompiled, out var utcNow, cancellationToken);
+                    if (hasDeadline && EndFastDeadline(state)) { hasDeadline = false; outcome = StorageFailure.WriteTimedOut(SqliteAdapter.ReadCommandTimeout); return true; }
+                    if (applied.Outcome is not BulkWriteResponse response) { outcome = applied.Outcome; return true; }
+                    if (applied.Ops.Count == 0) { outcome = response; return true; }
+                    if (tryReserve is not null && !tryReserve(response.Affected)) { outcome = new BulkWriteLimitExceeded(); return true; }
+
+                    Span<byte> nowBuf = stackalloc byte[28];
+                    var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+                    var commit = CommitBatchWriteRaw(
+                        db, state, slot, databaseKey, applied.Ops, hasEpoch ? cachedEpoch : CollectionEpoch.None, null,
+                        utcNow.ToUnixTimeMilliseconds(), nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                    if (commit is int) { committed = true; outcome = response; return true; }
+                    outcome = MapBulkWriteError(commit);
+                    return true;
+                }
+                finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
+            }
+            finally { if (hasDeadline) { EndFastDeadline(state); } }
+        }
+    }
+
+    private static EngineValidationFailure? ValidateBulkPatch(CompiledCollection compiled, JsonElement patch, out CompiledBulkPatch? preCompiled)
+    {
+        preCompiled = null;
+        if (CheckPayloadText(patch) is { } badText) { return badText; }
+        if (compiled.Schema.Mode == CollectionMode.Schemaless)
+        {
+            if (!DocumentCodec.AllNumbersFinite(patch, 0)) { return new EngineValidationFailure("Document payload contains a non-finite number."); }
+            List<string>? unsetKeys = null;
+            HashSet<string>? explicitKeys = null;
+            foreach (var prop in patch.EnumerateObject())
+            {
+                if (prop.Name == "id")
+                {
+                    if (prop.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)) { return new EngineValidationFailure("Document field 'id' must be a string."); }
+                    continue;
+                }
+                if (prop.Name is "createdAt" or "updatedAt") { continue; }
+                if (prop.Name == DocumentCodec.UnsetKey)
+                {
+                    var unset = DocumentCodec.ReadUnset(prop.Value);
+                    if (unset.Error is { } err) { return new EngineValidationFailure(err.Message); }
+                    unsetKeys = unset.Keys;
+                    continue;
+                }
+                (explicitKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(prop.Name);
+            }
+            if (unsetKeys is not null && explicitKeys is not null)
+            {
+                for (var i = 0; i < unsetKeys.Count; i++)
+                {
+                    if (explicitKeys.Contains(unsetKeys[i])) { return new EngineValidationFailure($"Field '{unsetKeys[i]}' cannot be both set and included in '{DocumentCodec.UnsetKey}' in the same patch."); }
+                }
+            }
+            return null;
+        }
+
+        return CompileBulkPatch(compiled, patch) switch
+        {
+            EngineValidationFailure invalid => invalid,
+            CompiledBulkPatch p when CheckPatchedTypedText(compiled, p) is { } nul => nul,
+            CompiledBulkPatch p => StoreCompiledPatch(p, out preCompiled),
         };
+    }
+
+    private static EngineValidationFailure? StoreCompiledPatch(CompiledBulkPatch patch, out CompiledBulkPatch? target)
+    {
+        target = patch;
+        return null;
     }
 
     private async ValueTask<BulkWriteOutcome> RunBulkUpdateOnConnectionAsync(
@@ -137,37 +270,21 @@ public sealed partial class DocumentEngine
         FilterNode where,
         JsonElement patch,
         Func<int, bool>? tryReserve,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool disposeConnection = true)
     {
-        await using (conn)
+        try
         {
             var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (loaded is StorageFailure loadFailure)
-            {
-                return loadFailure;
-            }
-
-            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled))
-            {
-                return new CollectionNotFound(collectionName);
-            }
+            if (loaded is StorageFailure loadFailure) { return loadFailure; }
+            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
 
             var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
-            if (compiledWhere is QueryCompileError whereError)
-            {
-                return new EngineValidationFailure(whereError.Message);
-            }
+            if (compiledWhere is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
+            var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
 
-            var clause = compiledWhere switch
-            {
-                CompiledWhere w => w,
-                QueryCompileError => new CompiledWhere("1 = 0", []),
-            };
-
-            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-            {
-                return refused;
-            }
+            if (ValidateBulkPatch(compiled, patch, out var preCompiled) is { } patchError) { return patchError; }
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
 
             var slot = _hot.Peek(databaseKey);
             await using var tx = opened;
@@ -175,7 +292,7 @@ public sealed partial class DocumentEngine
             var applied = await WithinDeadlineAsync(
                 conn,
                 SqliteAdapter.ReadCommandTimeout,
-                token => SelectAndApplyBulkUpdateAsync(conn, tx, slot, catalog, compiled, clause, patch, token),
+                token => SelectAndApplyBulkUpdateAsync(conn, tx, slot, databaseKey, catalog, compiled, clause, patch, preCompiled, token),
                 static budget => new BulkApplied(StorageFailure.WriteTimedOut(budget), []),
                 cancellationToken).ConfigureAwait(false);
             if (applied.Outcome is not BulkWriteResponse response)
@@ -183,13 +300,11 @@ public sealed partial class DocumentEngine
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return applied.Outcome;
             }
-
             if (applied.Ops.Count == 0)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return response;
             }
-
             if (tryReserve is not null && !tryReserve(response.Affected))
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -207,45 +322,19 @@ public sealed partial class DocumentEngine
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
+        finally { if (disposeConnection) { await conn.DisposeAsync().ConfigureAwait(false); } }
     }
 
     private async ValueTask<BulkApplied> SelectAndApplyBulkUpdateAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         CompiledWhere clause,
         JsonElement patch,
-        CancellationToken cancellationToken)
-    {
-        List<(string Name, object? Value)> parameters = [.. clause.Parameters, ("@bulkLimit", MaxBulkDocuments + 1)];
-        var rows = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            $"SELECT t0.id FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) LIMIT @bulkLimit;",
-            parameters,
-            static reader => reader.GetString(0),
-            cancellationToken).ConfigureAwait(false);
-        return rows switch
-        {
-            IReadOnlyList<string> ids when ids.Count > MaxBulkDocuments =>
-                new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []),
-            IReadOnlyList<string> { Count: 0 } => new BulkApplied(new BulkWriteResponse(0, 0, []), []),
-            IReadOnlyList<string> ids => await ApplyBulkUpdateInTxAsync(conn, tx, slot, catalog, compiled, ids, patch, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new BulkApplied(StorageFailure.Busy(b.Detail), []),
-            SqliteStorageFailure f => new BulkApplied(new StorageFailure(f.Detail), []),
-        };
-    }
-
-    private async ValueTask<BulkApplied> ApplyBulkUpdateInTxAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        DbLeaseSlot? slot,
-        CompiledSchemaCatalog catalog,
-        CompiledCollection compiled,
-        IReadOnlyList<string> candidates,
-        JsonElement patch,
+        CompiledBulkPatch? preCompiled,
         CancellationToken cancellationToken)
     {
         var needReinstate = false;
@@ -254,25 +343,28 @@ public sealed partial class DocumentEngine
             var check = await OpLogApplier.HasDisplacedUniquesAsync(conn, tx, slot, cancellationToken).ConfigureAwait(false);
             switch (check)
             {
-                case bool present:
-                    needReinstate = present;
-                    break;
-                case StorageFailure f:
-                    return new BulkApplied(f, []);
+                case bool present: needReinstate = present; break;
+                case StorageFailure f: return new BulkApplied(f, []);
             }
         }
 
-        return compiled.Schema.Mode == CollectionMode.Schemaless || needReinstate || compiled.HasRealFields
-            ? await RunBulkPerRowUpdateAsync(conn, tx, slot, catalog, compiled, candidates, patch, cancellationToken).ConfigureAwait(false)
-            : await RunBulkTypedUpdateStreamAsync(conn, tx, compiled, candidates, patch, cancellationToken).ConfigureAwait(false);
+        if (preCompiled is not null && !needReinstate)
+        {
+            var db = SqliteRaw.GetHandle(conn);
+            return RunBulkTypedUpdateRaw(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, clause, preCompiled, out _, cancellationToken);
+        }
+
+        return await RunBulkPerRowUpdateAsync(conn, tx, slot, databaseKey, catalog, compiled, clause, patch, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<BulkApplied> RunBulkTypedUpdateStreamAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
+    private BulkApplied RunBulkTypedUpdateRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        string databaseKey,
         CompiledCollection compiled,
-        IReadOnlyList<string> candidates,
-        JsonElement patch,
+        CompiledWhere clause,
+        CompiledBulkPatch compiledPatch,
+        out DateTimeOffset utcNow,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -282,33 +374,37 @@ public sealed partial class DocumentEngine
         var fieldCount = fields.Count;
         var isHybrid = schema.Mode == CollectionMode.Hybrid;
 
-        if (fieldCount <= CompiledCollection.MaxSqlJsonObjectFields && CheckPayloadText(patch) is null)
+        if (!compiled.HasRealFields
+            && fieldCount <= CompiledCollection.MaxSqlJsonObjectFields
+            && !compiledPatch.TouchesExtras
+            && (!compiledPatch.TouchesSearchable || !compiled.HasSearchableFields))
         {
-            var preCompiled = CompileBulkPatch(compiled, patch);
-            if (preCompiled is CompiledBulkPatch fastPatch
-                && CheckPatchedTypedText(compiled, fastPatch) is null
-                && !fastPatch.TouchesExtras
-                && (!fastPatch.TouchesSearchable || !compiled.HasSearchableFields))
-            {
-                return RunBulkTypedUpdateFastJson(conn, compiled, candidates, fastPatch, cancellationToken);
-            }
+            return RunBulkTypedUpdateFastJson(db, state, databaseKey, compiled, clause, compiledPatch, out utcNow, cancellationToken);
         }
 
         var encodedFieldNames = compiled.EncodedFieldNames;
         var extraOrdinal = 3 + fieldCount;
         var rowidOrdinal = compiled.SelectColumnCount;
+        var patchedByIndex = new PatchedColumn?[fieldCount];
+        for (var c = 0; c < compiledPatch.TypedColumns.Count; c++)
+        {
+            var col = compiledPatch.TypedColumns[c];
+            if (compiled.FieldIndexMap.TryGetValue(col.Name, out var fIdx)) { patchedByIndex[fIdx] = col; }
+        }
 
-        CompiledBulkPatch? compiledPatch = null;
-        PatchedColumn?[]? patchedByIndex = null;
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var written = new List<string>(candidates.Count);
-        var rowids = new List<long>(candidates.Count);
-        var pending = new List<PendingOp>(candidates.Count);
-        List<string>? extraJsons = null;
-        List<BulkFtsChange>? ftsChanges = null;
+        utcNow = NextWriteTimestamp(databaseKey, db);
+        var now = QueryCompiler.FormatTimestamp(utcNow);
+        Span<byte> nowBuf = stackalloc byte[28];
+        var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+        var maxUpdatedTicks = utcNow.UtcTicks;
+
+        var written = new List<string>(64);
+        var rowids = new List<long>(64);
+        var pending = new List<PendingOp>(64);
+        var extraJsons = compiledPatch.TouchesExtras ? new List<string>(64) : null;
+        var ftsChanges = compiledPatch.TouchesSearchable && compiled.HasSearchableFields ? new List<BulkFtsChange>(64) : null;
         var buffer = EngineJson.AcquireBuffer();
-        var db = SqliteRaw.GetHandle(conn);
-        var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid, {QueryCompiler.NextUpdatedAtSql("@_now")} FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) ORDER BY t0.id ASC LIMIT @bulkLimit;";
+        var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid, {QueryCompiler.NextUpdatedAtSql("@_now")} FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;";
         if (SqliteRaw.Prepare(db, selectSql, out var selectStmt) is { } selectPrepErr)
         {
             EngineJson.ReleaseBuffer(buffer);
@@ -317,17 +413,11 @@ public sealed partial class DocumentEngine
 
         try
         {
-            raw.sqlite3_bind_text(selectStmt, raw.sqlite3_bind_parameter_index(selectStmt, "@_now"), now);
-            var idsIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkIds");
-            if (idsIdx > 0)
-            {
-                raw.sqlite3_bind_text(selectStmt, idsIdx, JsonSerializer.Serialize(candidates, EngineJson.Options));
-            }
+            SqliteRaw.BindNamedParameters(selectStmt, clause.Parameters);
+            var nowIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@_now");
+            if (nowIdx > 0) { raw.sqlite3_bind_text(selectStmt, nowIdx, now); }
             var limitIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkLimit");
-            if (limitIdx > 0)
-            {
-                raw.sqlite3_bind_int64(selectStmt, limitIdx, MaxBulkDocuments + 1);
-            }
+            if (limitIdx > 0) { raw.sqlite3_bind_int64(selectStmt, limitIdx, MaxBulkDocuments + 1); }
 
             using var writer = new Utf8JsonWriter(buffer, EngineJson.FastWriterOptions);
             int rc;
@@ -340,47 +430,6 @@ public sealed partial class DocumentEngine
 
                 var idSpan = raw.sqlite3_column_blob(selectStmt, 0);
                 var id = Encoding.UTF8.GetString(idSpan);
-                if (compiledPatch is null)
-                {
-                    if (CheckPayloadText(patch) is { } badText)
-                    {
-                        return new BulkApplied(new EngineValidationFailure($"Document '{id}': {badText.Message}"), []);
-                    }
-
-                    var patchOutcome = CompileBulkPatch(compiled, patch);
-                    switch (patchOutcome)
-                    {
-                        case EngineValidationFailure invalid:
-                            return new BulkApplied(new EngineValidationFailure($"Document '{id}': {invalid.Message}"), []);
-                        case CompiledBulkPatch p when CheckPatchedTypedText(compiled, p) is { } nul:
-                            return new BulkApplied(new EngineValidationFailure($"Document '{id}': {nul.Message}"), []);
-                        case CompiledBulkPatch p:
-                            compiledPatch = p;
-                            break;
-                    }
-
-                    var activePatch = compiledPatch!;
-                    patchedByIndex = new PatchedColumn?[fieldCount];
-                    for (var c = 0; c < activePatch.TypedColumns.Count; c++)
-                    {
-                        var col = activePatch.TypedColumns[c];
-                        if (compiled.FieldIndexMap.TryGetValue(col.Name, out var fIdx))
-                        {
-                            patchedByIndex[fIdx] = col;
-                        }
-                    }
-
-                    if (activePatch.TouchesExtras)
-                    {
-                        extraJsons = new List<string>(candidates.Count);
-                    }
-                    if (activePatch.TouchesSearchable && compiled.HasSearchableFields)
-                    {
-                        ftsChanges = new List<BulkFtsChange>(128);
-                    }
-                }
-
-                var currentPatch = compiledPatch!;
                 var createdAtSpan = raw.sqlite3_column_blob(selectStmt, 1);
                 var rowid = raw.sqlite3_column_int64(selectStmt, rowidOrdinal);
 
@@ -389,7 +438,7 @@ public sealed partial class DocumentEngine
                 Dictionary<string, JsonElement>? existingExtras = null;
                 Dictionary<string, JsonElement>? updatedExtras = null;
 
-                if (isHybrid && (currentPatch.TouchesExtras || (hasExistingExtras && ftsChanges is not null)))
+                if (isHybrid && (compiledPatch.TouchesExtras || (hasExistingExtras && ftsChanges is not null)))
                 {
                     if (hasExistingExtras)
                     {
@@ -397,20 +446,13 @@ public sealed partial class DocumentEngine
                         DocumentCodec.MergeJsonObjectUtf8(extraSpan, existingExtras, overwrite: true);
                     }
 
-                    if (currentPatch.TouchesExtras)
+                    if (compiledPatch.TouchesExtras)
                     {
                         updatedExtras = existingExtras is not null
                             ? new Dictionary<string, JsonElement>(existingExtras, StringComparer.Ordinal)
-                            : new Dictionary<string, JsonElement>(currentPatch.ExtraSets.Count, StringComparer.Ordinal);
-                        foreach (var kvp in currentPatch.ExtraSets)
-                        {
-                            updatedExtras[kvp.Key] = kvp.Value;
-                        }
-                        foreach (var removedKey in currentPatch.ExtraUnsets)
-                        {
-                            updatedExtras.Remove(removedKey);
-                        }
-
+                            : new Dictionary<string, JsonElement>(compiledPatch.ExtraSets.Count, StringComparer.Ordinal);
+                        foreach (var kvp in compiledPatch.ExtraSets) { updatedExtras[kvp.Key] = kvp.Value; }
+                        foreach (var removedKey in compiledPatch.ExtraUnsets) { updatedExtras.Remove(removedKey); }
                         extraJsons!.Add(updatedExtras.Count == 0 ? "{}" : EngineJson.SerializeObject(updatedExtras));
                     }
                 }
@@ -421,6 +463,11 @@ public sealed partial class DocumentEngine
                 writer.WriteString("id"u8, idSpan);
                 writer.WriteString("createdAt"u8, createdAtSpan);
                 var updatedAtSpan = raw.sqlite3_column_blob(selectStmt, rowidOrdinal + 1);
+                if (!updatedAtSpan.SequenceEqual(nowUtf8))
+                {
+                    var ticks = QueryCompiler.ParseTimestampUtf8(updatedAtSpan).UtcTicks;
+                    if (ticks > maxUpdatedTicks) { maxUpdatedTicks = ticks; }
+                }
                 writer.WriteString("updatedAt"u8, updatedAtSpan);
                 writer.WritePropertyName("data"u8);
                 writer.Flush();
@@ -430,17 +477,11 @@ public sealed partial class DocumentEngine
                 for (var c = 0; c < fieldCount; c++)
                 {
                     writer.WritePropertyName(encodedFieldNames[c]);
-                    if (patchedByIndex![c] is { } patchedCol)
-                    {
-                        patchedCol.Element.WriteTo(writer);
-                    }
-                    else
-                    {
-                        WriteRawFieldValue(writer, fields[c].Type, selectStmt, 3 + c);
-                    }
+                    if (patchedByIndex[c] is { } patchedCol) { patchedCol.Element.WriteTo(writer); }
+                    else { WriteRawFieldValue(writer, fields[c].Type, selectStmt, 3 + c); }
                 }
 
-                if (currentPatch.TouchesExtras)
+                if (compiledPatch.TouchesExtras)
                 {
                     if (updatedExtras is not null)
                     {
@@ -480,7 +521,7 @@ public sealed partial class DocumentEngine
                 if (ftsChanges is not null)
                 {
                     var oldText = ComputeRawSearchText(fields, selectStmt, existingExtras, patchedByIndex: null);
-                    var newText = ComputeRawSearchText(fields, selectStmt, currentPatch.TouchesExtras ? updatedExtras : existingExtras, patchedByIndex);
+                    var newText = ComputeRawSearchText(fields, selectStmt, compiledPatch.TouchesExtras ? updatedExtras : existingExtras, patchedByIndex);
                     if (!string.Equals(oldText, newText, StringComparison.Ordinal))
                     {
                         ftsChanges.Add(new BulkFtsChange(rowid, id, newText));
@@ -503,55 +544,36 @@ public sealed partial class DocumentEngine
             EngineJson.ReleaseBuffer(buffer);
         }
 
-        if (written.Count == 0 || compiledPatch is null)
-        {
-            return new BulkApplied(new BulkWriteResponse(0, 0, []), []);
-        }
+        if (written.Count == 0) { return new BulkApplied(new BulkWriteResponse(0, 0, []), []); }
 
         if (!compiledPatch.TouchesExtras)
         {
-            var batchErr = ExecuteBulkUpdateSetBased(db, compiled, compiledPatch, now, rowids, cancellationToken);
-            if (batchErr is { } failed)
+            if (ExecuteBulkUpdateSetBased(db, compiled, compiledPatch, now, rowids, cancellationToken) is { } failed)
             {
                 return new BulkApplied(MapBulkWriteError(failed), []);
             }
         }
-        else
+        else if (ExecuteBulkUpdatePerRow(db, compiled, compiledPatch, now, written, extraJsons!, cancellationToken) is { } failed)
         {
-            var perRowErr = ExecuteBulkUpdatePerRow(db, compiled, compiledPatch, now, written, extraJsons!, cancellationToken);
-            if (perRowErr is { } failed)
-            {
-                return new BulkApplied(failed, []);
-            }
+            return new BulkApplied(failed, []);
         }
 
-        if (ftsChanges is { Count: > 0 })
+        if (ftsChanges is { Count: > 0 } && ApplyBulkFtsChanges(db, compiled, ftsChanges) is { } ftsFailed)
         {
-            var ftsErr = ApplyBulkFtsChanges(db, compiled, ftsChanges);
-            if (ftsErr is { } failed)
-            {
-                return new BulkApplied(MapBulkWriteError(failed), []);
-            }
+            return new BulkApplied(MapBulkWriteError(ftsFailed), []);
         }
 
-        _ = tx;
+        if (maxUpdatedTicks > utcNow.UtcTicks) { ObserveWriteTimestamp(databaseKey, new DateTimeOffset(maxUpdatedTicks, TimeSpan.Zero)); }
+        _ = state;
         return new BulkApplied(new BulkWriteResponse(written.Count, written.Count, written), pending);
     }
 
     private static SqliteWriteOutcome? ExecuteBulkUpdateSetBased(
-        sqlite3 db,
-        CompiledCollection compiled,
-        CompiledBulkPatch compiledPatch,
-        string now,
-        List<long> rowids,
-        CancellationToken cancellationToken)
+        sqlite3 db, CompiledCollection compiled, CompiledBulkPatch compiledPatch, string now, List<long> rowids, CancellationToken cancellationToken)
     {
         var typedCols = compiledPatch.TypedColumns;
         var setBuilder = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?1"));
-        for (var c = 0; c < typedCols.Count; c++)
-        {
-            setBuilder.Append(", ").Append(typedCols[c].QuotedColumn).Append(" = ?").Append(c + 2);
-        }
+        for (var c = 0; c < typedCols.Count; c++) { setBuilder.Append(", ").Append(typedCols[c].QuotedColumn).Append(" = ?").Append(c + 2); }
         var prefix = $"UPDATE {compiled.QuotedTable} SET {setBuilder} WHERE rowid IN (";
         var idParamStart = typedCols.Count + 2;
 
@@ -561,102 +583,47 @@ public sealed partial class DocumentEngine
             var count = Math.Min(UpdateBatchChunkSize, rowids.Count - offset);
             var sql = new StringBuilder(prefix.Length + (count * 6) + 3);
             sql.Append(prefix);
-            for (var i = 0; i < count; i++)
-            {
-                if (i > 0)
-                {
-                    sql.Append(',');
-                }
-                sql.Append('?').Append(idParamStart + i);
-            }
+            for (var i = 0; i < count; i++) { if (i > 0) { sql.Append(','); } sql.Append('?').Append(idParamStart + i); }
             sql.Append(");");
 
-            if (SqliteRaw.Prepare(db, sql.ToString(), out var stmt) is { } prepErr)
-            {
-                return prepErr;
-            }
-
+            if (SqliteRaw.Prepare(db, sql.ToString(), out var stmt) is { } prepErr) { return prepErr; }
             try
             {
                 raw.sqlite3_bind_text(stmt, 1, now);
-                for (var c = 0; c < typedCols.Count; c++)
-                {
-                    SqliteRaw.BindValue(stmt, c + 2, typedCols[c].SqlValue);
-                }
-                for (var i = 0; i < count; i++)
-                {
-                    raw.sqlite3_bind_int64(stmt, idParamStart + i, rowids[offset + i]);
-                }
-
-                if (SqliteRaw.StepDone(db, stmt) is { } stepErr)
-                {
-                    return stepErr;
-                }
+                for (var c = 0; c < typedCols.Count; c++) { SqliteRaw.BindValue(stmt, c + 2, typedCols[c].SqlValue); }
+                for (var i = 0; i < count; i++) { raw.sqlite3_bind_int64(stmt, idParamStart + i, rowids[offset + i]); }
+                if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return stepErr; }
             }
-            finally
-            {
-                stmt.Dispose();
-            }
+            finally { stmt.Dispose(); }
         }
-
         return null;
     }
 
     private static BulkWriteOutcome? ExecuteBulkUpdatePerRow(
-        sqlite3 db,
-        CompiledCollection compiled,
-        CompiledBulkPatch compiledPatch,
-        string now,
-        List<string> ids,
-        List<string> extraJsons,
-        CancellationToken cancellationToken)
+        sqlite3 db, CompiledCollection compiled, CompiledBulkPatch compiledPatch, string now, List<string> ids, List<string> extraJsons, CancellationToken cancellationToken)
     {
         var typedCols = compiledPatch.TypedColumns;
         var setSql = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         var paramIdx = 3;
-        for (var c = 0; c < typedCols.Count; c++)
-        {
-            setSql.Append(", ").Append(typedCols[c].QuotedColumn).Append(" = ?").Append(paramIdx++);
-        }
+        for (var c = 0; c < typedCols.Count; c++) { setSql.Append(", ").Append(typedCols[c].QuotedColumn).Append(" = ?").Append(paramIdx++); }
         var extraParamIdx = paramIdx;
         setSql.Append(", _extra = ?").Append(paramIdx);
 
-        var sql = $"UPDATE {compiled.QuotedTable} SET {setSql} WHERE id = ?1;";
-        if (SqliteRaw.Prepare(db, sql, out var stmt) is { } prepErr)
-        {
-            return MapBulkWriteError(prepErr);
-        }
-
+        if (SqliteRaw.Prepare(db, $"UPDATE {compiled.QuotedTable} SET {setSql} WHERE id = ?1;", out var stmt) is { } prepErr) { return MapBulkWriteError(prepErr); }
         try
         {
             raw.sqlite3_bind_text(stmt, 2, now);
-            for (var c = 0; c < typedCols.Count; c++)
-            {
-                SqliteRaw.BindValue(stmt, c + 3, typedCols[c].SqlValue);
-            }
-
+            for (var c = 0; c < typedCols.Count; c++) { SqliteRaw.BindValue(stmt, c + 3, typedCols[c].SqlValue); }
             for (var i = 0; i < ids.Count; i++)
             {
-                if ((i & 31) == 0 && i > 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-
+                if ((i & 31) == 0 && i > 0) { cancellationToken.ThrowIfCancellationRequested(); }
                 raw.sqlite3_bind_text(stmt, 1, ids[i]);
                 raw.sqlite3_bind_text(stmt, extraParamIdx, extraJsons[i]);
-                if (SqliteRaw.StepDone(db, stmt) is { } stepErr)
-                {
-                    return MapBulkWriteError(stepErr);
-                }
-
+                if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return MapBulkWriteError(stepErr); }
                 raw.sqlite3_reset(stmt);
             }
         }
-        finally
-        {
-            stmt.Dispose();
-        }
-
+        finally { stmt.Dispose(); }
         return null;
     }
 
@@ -664,21 +631,18 @@ public sealed partial class DocumentEngine
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
-        IReadOnlyList<string> candidates,
+        CompiledWhere clause,
         JsonElement patch,
         CancellationToken cancellationToken)
     {
-        List<(string Name, object? Value)> selectParams =
-        [
-            ("@bulkLimit", MaxBulkDocuments + 1),
-            ("@bulkIds", JsonSerializer.Serialize(candidates, EngineJson.Options)),
-        ];
+        List<(string Name, object? Value)> selectParams = [.. clause.Parameters, ("@bulkLimit", MaxBulkDocuments + 1)];
         var selected = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            $"SELECT {compiled.SelectColumnsT0} FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) ORDER BY t0.id ASC LIMIT @bulkLimit;",
+            $"SELECT {compiled.SelectColumnsT0} FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;",
             selectParams,
             reader => DocumentCodec.ReadRow(compiled.Schema, reader),
             cancellationToken).ConfigureAwait(false);
@@ -712,7 +676,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < rows.Count; i++)
         {
             var id = rows[i].Id;
-            var outcome = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, patch, partial: true, rows[i], cancellationToken).ConfigureAwait(false);
+            var outcome = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, patch, partial: true, rows[i], cancellationToken, databaseKey).ConfigureAwait(false);
             switch (outcome)
             {
                 case StoredDocument doc:

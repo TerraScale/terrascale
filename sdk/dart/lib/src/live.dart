@@ -25,6 +25,24 @@ final class LiveSnapshot<T> {
   final int? total;
 }
 
+final class WatchOptions {
+  const WatchOptions({
+    this.request,
+    this.reconnectDelay = defaultLiveReconnectDelay,
+    this.maxReconnectDelay = maxLiveReconnectDelay,
+    this.maxReconnectAttempts,
+    this.idleTimeout = defaultLiveIdleTimeout,
+    this.maxEventBytes = maxLiveEventBytes,
+  });
+
+  final RequestOptions? request;
+  final Duration reconnectDelay;
+  final Duration maxReconnectDelay;
+  final int? maxReconnectAttempts;
+  final Duration idleTimeout;
+  final int maxEventBytes;
+}
+
 Stream<LiveSnapshot<T>> watchLiveQuery<T>({
   required TerraScaleTransport transport,
   required String? projectId,
@@ -32,7 +50,7 @@ Stream<LiveSnapshot<T>> watchLiveQuery<T>({
   required String collection,
   required QueryRequest request,
   required DocumentDecoder<T> decode,
-  RequestOptions? options,
+  WatchOptions? options,
 }) {
   final body = <String, Object?>{
     'snapshots': true,
@@ -53,10 +71,11 @@ Stream<LiveSnapshot<T>> watchLiveQuery<T>({
 }
 
 final class _Outcome {
-  const _Outcome({this.terminal, this.retry, this.receivedSnapshot = false});
+  const _Outcome({this.terminal, this.retry, this.reconnectError, this.receivedSnapshot = false});
 
   final TerraScaleError? terminal;
   final Duration? retry;
+  final TerraScaleError? reconnectError;
   final bool receivedSnapshot;
 }
 
@@ -66,13 +85,13 @@ final class _LiveWatch<T> {
     required String path,
     required JsonMap body,
     required DocumentDecoder<T> decode,
-    required RequestOptions? options,
+    required WatchOptions? options,
   })  : _transport = transport,
         _revision = transport.sessionRevision,
         _path = path,
         _body = body,
         _decode = decode,
-        _options = options {
+        _settings = options ?? const WatchOptions() {
     _controller = StreamController<LiveSnapshot<T>>(onListen: _start, onCancel: _stop);
   }
 
@@ -81,7 +100,7 @@ final class _LiveWatch<T> {
   final String _path;
   final JsonMap _body;
   final DocumentDecoder<T> _decode;
-  final RequestOptions? _options;
+  final WatchOptions _settings;
   final math.Random _random = math.Random();
   final Completer<void> _stopped = Completer<void>();
   late final StreamController<LiveSnapshot<T>> _controller;
@@ -152,9 +171,10 @@ final class _LiveWatch<T> {
   }
 
   Future<void> _run() async {
-    var attempt = 0;
+    var failures = 0;
     while (_active) {
-      Duration delay;
+      final Duration delay;
+      TerraScaleError? lastError;
       try {
         final outcome = await _connect();
         if (outcome == null || !_active) {
@@ -166,19 +186,38 @@ final class _LiveWatch<T> {
           return;
         }
         if (outcome.receivedSnapshot) {
-          attempt = 0;
+          failures = 0;
         }
-        delay = outcome.retry ?? _backoff(attempt++);
+        failures++;
+        lastError = outcome.reconnectError ??
+            TerraScaleError(
+              kind: TerraScaleErrorKind.network,
+              code: 'stream_ended',
+              message: 'The live stream ended.',
+              retryable: true,
+            );
+        final limit = _settings.maxReconnectAttempts;
+        if (limit != null && failures > (limit < 0 ? 0 : limit)) {
+          _fail(lastError, StackTrace.current);
+          return;
+        }
+        delay = outcome.retry ?? _backoff(failures - 1);
       } on TerraScaleError catch (error, stackTrace) {
         if (!_active) {
           return;
         }
-        if (!error.isRetryable) {
+        if (!error.isRetryable || error.code == 'token_unavailable') {
+          _fail(error, stackTrace);
+          return;
+        }
+        failures++;
+        final limit = _settings.maxReconnectAttempts;
+        if (limit != null && failures > (limit < 0 ? 0 : limit)) {
           _fail(error, stackTrace);
           return;
         }
         final hinted = error.retryAfterSeconds;
-        delay = hinted != null && hinted >= 0 ? _cap(Duration(seconds: hinted)) : _backoff(attempt++);
+        delay = hinted != null && hinted >= 0 ? _cap(Duration(seconds: hinted)) : _backoff(failures - 1);
       } catch (error, stackTrace) {
         _fail(error, stackTrace);
         return;
@@ -189,16 +228,23 @@ final class _LiveWatch<T> {
   }
 
   Duration _backoff(int attempt) {
-    final shift = attempt > 16 ? 16 : attempt;
-    final ceiling = math.min(
-      maxLiveReconnectDelay.inMilliseconds,
-      defaultLiveReconnectDelay.inMilliseconds * (1 << shift),
-    );
+    final baseMs = _settings.reconnectDelay.inMilliseconds < 0 ? 0 : _settings.reconnectDelay.inMilliseconds;
+    final capMs = _settings.maxReconnectDelay.inMilliseconds < baseMs
+        ? baseMs
+        : _settings.maxReconnectDelay.inMilliseconds;
+    final shift = attempt > 16 ? 16 : (attempt < 0 ? 0 : attempt);
+    final ceiling = math.min(capMs, baseMs * (1 << shift));
     final half = ceiling ~/ 2;
     return Duration(milliseconds: half + _random.nextInt(ceiling - half + 1));
   }
 
-  Duration _cap(Duration value) => value > maxLiveReconnectDelay ? maxLiveReconnectDelay : value;
+  Duration _cap(Duration value) {
+    final maxDelay = _settings.maxReconnectDelay < Duration.zero ? Duration.zero : _settings.maxReconnectDelay;
+    if (value < Duration.zero) {
+      return Duration.zero;
+    }
+    return value > maxDelay ? maxDelay : value;
+  }
 
   Future<void> _sleep(Duration delay) {
     if (!_active || delay <= Duration.zero) {
@@ -216,26 +262,27 @@ final class _LiveWatch<T> {
   }
 
   Future<_Outcome?> _connect() async {
-    final pending = _transport.openEventStream(path: _path, jsonBody: _body, options: _options);
+    final pending = _transport.openEventStream(path: _path, jsonBody: _body, options: _settings.request);
     final response = await Future.any<http.StreamedResponse?>(<Future<http.StreamedResponse?>>[
       pending,
       _stopped.future.then((_) => null),
     ]);
     if (response == null || !_active) {
-      unawaited(
-        pending.then<void>(
-          (orphan) => orphan.stream.listen(null, onError: (Object _) {}).cancel(),
-          onError: (Object _) {},
-        ),
-      );
       if (response != null) {
-        unawaited(response.stream.listen(null, onError: (Object _) {}).cancel());
+        unawaited(response.stream.listen(null, onError: (Object _) {}).cancel().catchError((Object _) {}));
+      } else {
+        unawaited(
+          pending.then<void>(
+            (orphan) => orphan.stream.listen(null, onError: (Object _) {}).cancel().catchError((Object _) {}),
+            onError: (Object _) {},
+          ),
+        );
       }
       return null;
     }
-    final contentType = response.headers['content-type']?.toLowerCase() ?? '';
+    final contentType = (findHeaderValue(response.headers, 'content-type') ?? '').toLowerCase();
     if (!contentType.startsWith('text/event-stream')) {
-      unawaited(response.stream.listen(null, onError: (Object _) {}).cancel());
+      unawaited(response.stream.listen(null, onError: (Object _) {}).cancel().catchError((Object _) {}));
       return _Outcome(
         terminal: TerraScaleError(
           kind: TerraScaleErrorKind.parse,
@@ -245,8 +292,11 @@ final class _LiveWatch<T> {
         ),
       );
     }
+    final byteStream = _settings.idleTimeout > Duration.zero
+        ? response.stream.timeout(_settings.idleTimeout)
+        : response.stream;
     final lines = StreamIterator<String>(
-      response.stream.timeout(defaultLiveIdleTimeout).transform(utf8.decoder).transform(const LineSplitter()),
+      byteStream.transform(utf8.decoder).transform(const LineSplitter()),
     );
     _lines = lines;
     try {
@@ -267,7 +317,7 @@ final class _LiveWatch<T> {
     Duration? retry;
     var receivedSnapshot = false;
     for (;;) {
-      bool more;
+      final bool more;
       try {
         more = await lines.moveNext();
       } catch (_) {
@@ -289,7 +339,12 @@ final class _LiveWatch<T> {
           if (identical(action, _snapshotDelivered)) {
             receivedSnapshot = true;
           } else if (action != null) {
-            return _Outcome(terminal: action.terminal, retry: action.retry, receivedSnapshot: receivedSnapshot);
+            return _Outcome(
+              terminal: action.terminal,
+              retry: action.retry,
+              reconnectError: action.reconnectError,
+              receivedSnapshot: receivedSnapshot,
+            );
           }
         }
         event = '';
@@ -311,13 +366,14 @@ final class _LiveWatch<T> {
         case 'event':
           event = value;
         case 'data':
-          size += value.length + 1;
-          if (size > maxLiveEventBytes) {
+          final maxBytes = _settings.maxEventBytes < 1 ? 1 : _settings.maxEventBytes;
+          size += utf8.encode(value).length + 1;
+          if (size > maxBytes) {
             return _Outcome(
               terminal: TerraScaleError(
                 kind: TerraScaleErrorKind.parse,
                 code: 'live_event_too_large',
-                message: 'A live query event exceeded $maxLiveEventBytes bytes.',
+                message: 'A live query event exceeded $maxBytes bytes.',
               ),
             );
           }
@@ -352,15 +408,17 @@ final class _LiveWatch<T> {
         final body = _decodeObject(data);
         final code = body?['code'];
         final message = body?['message'];
-        return _Outcome(
-          terminal: TerraScaleError(
-            kind: TerraScaleErrorKind.http,
-            code: code is String && code.isNotEmpty ? code : 'live_error',
-            message: message is String && message.isNotEmpty ? message : 'The live query failed.',
-            retryable: false,
-            cause: body,
-          ),
+        final wireError = TerraScaleError(
+          kind: TerraScaleErrorKind.http,
+          code: code is String && code.isNotEmpty ? code : 'live_error',
+          message: message is String && message.isNotEmpty ? message : 'The live query failed.',
+          retryable: body?['retryable'] == true,
+          cause: body,
         );
+        if (body?['retryable'] == true) {
+          return _Outcome(retry: retry, reconnectError: wireError);
+        }
+        return _Outcome(terminal: wireError);
       case 'revoked':
         final reason = _reason(data, 'revoked');
         return _Outcome(
@@ -384,7 +442,16 @@ final class _LiveWatch<T> {
           ),
         );
       case 'shutdown':
-        return _Outcome(retry: retry ?? _defaultShutdownRetry);
+        final reason = _reason(data, 'shutdown');
+        return _Outcome(
+          retry: retry ?? _defaultShutdownRetry,
+          reconnectError: TerraScaleError(
+            kind: TerraScaleErrorKind.network,
+            code: 'server_shutting_down',
+            message: 'The server is shutting down ($reason).',
+            retryable: true,
+          ),
+        );
       default:
         return null;
     }

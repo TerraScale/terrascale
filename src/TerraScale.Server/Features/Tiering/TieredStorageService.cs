@@ -626,7 +626,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         }
 
         var snapshotKey = manifest.SnapshotKey is { Length: > 0 } recorded ? recorded : fallbackSnapshotKey;
-        _store.Invalidate(_store.LocalDocumentId(databaseKey));
         var state = await _store.GetAsync(databaseKey, cancellationToken);
         TierHydrateOutcome? mismatch = state switch
         {

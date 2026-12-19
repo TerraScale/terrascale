@@ -115,7 +115,6 @@ public sealed partial class TieredStorageService
             return null;
         }
 
-        _store.Invalidate(_store.LocalDocumentId(databaseKey));
         if (await _store.GetAsync(databaseKey, token) is not DatabaseStorageState latest || latest != state
             || await _backups.GetAuthoritativeEpochAsync(databaseKey, token) is not long epoch || epoch != state.RestoreEpoch)
         {

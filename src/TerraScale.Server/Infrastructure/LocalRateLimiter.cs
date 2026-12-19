@@ -26,10 +26,14 @@ public sealed class LocalRateLimiterMiddleware(RequestDelegate next, LocalRateLi
     {
         ArgumentNullException.ThrowIfNull(context);
         var rawPath = context.Request.Path.Value;
-        if (string.IsNullOrEmpty(rawPath)
-            || rawPath.Length < 6
-            || rawPath[0] != '/'
-            || rawPath[1] is not ('a' or 'A' or 'o' or 'O' or 'b' or 'B'))
+        if (string.IsNullOrEmpty(rawPath) || rawPath.Length < 6 || rawPath[0] != '/')
+        {
+            return next(context);
+        }
+
+        var first = rawPath[1];
+        if (first is not ('a' or 'A' or 'o' or 'O' or 'b' or 'B')
+            && !(first is 'p' or 'P' && rawPath.StartsWith("/projects/invites/", StringComparison.OrdinalIgnoreCase)))
         {
             return next(context);
         }
@@ -186,7 +190,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         }
 
         var first = rawPath[1];
-        if (first is not ('a' or 'A' or 'o' or 'O' or 'b' or 'B'))
+        if (first is not ('a' or 'A' or 'o' or 'O' or 'b' or 'B' or 'p' or 'P'))
         {
             return new NotRateLimited();
         }
@@ -195,16 +199,25 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         if (HttpMethods.IsPost(request.Method))
         {
             if (PathIs(path, "/auth/login")
+                || PathIs(path, "/auth/login/code")
+                || PathIs(path, "/auth/login/code/verify")
+                || PathIs(path, "/auth/login/magic")
+                || PathIs(path, "/auth/login/magic/verify")
                 || PathIs(path, "/auth/register")
                 || PathIs(path, "/auth/password")
                 || PathIs(path, "/auth/verify-email")
                 || PathIs(path, "/auth/resend-verification")
                 || PathIs(path, "/auth/forgot-password")
                 || PathIs(path, "/auth/reset-password")
+                || PathIs(path, "/auth/email-change")
+                || path.StartsWith("/auth/email-change/", StringComparison.OrdinalIgnoreCase)
+                || PathIs(path, "/auth/me/export")
+                || path.StartsWith("/auth/passkeys/", StringComparison.OrdinalIgnoreCase)
                 || PathIs(path, "/oauth/token")
                 || PathIs(path, "/oauth/revoke")
                 || PathIs(path, "/oauth/authorize")
-                || path.StartsWith("/auth/mfa/", StringComparison.OrdinalIgnoreCase))
+                || path.StartsWith("/auth/mfa/", StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith("/projects/invites/", StringComparison.OrdinalIgnoreCase))
             {
                 return new AuthRateLimit();
             }

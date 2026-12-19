@@ -56,6 +56,7 @@
   }
   const clocks=all('[data-clock]').map(el=>[el,new Intl.DateTimeFormat('en-GB',{timeZone:el.dataset.clock,hour:'2-digit',minute:'2-digit'})])
   function localTime(first){
+    if(first!==true&&document.hidden)return
     for(const [el,format] of clocks){
       const t=format.format(new Date())
       if(first===true)el.textContent=t
@@ -64,6 +65,7 @@
   }
   localTime(true)
   setInterval(localTime,5000)
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)localTime(true)})
   const coast=[
     '-168,65 -166,69 -156,71 -141,69 -136,69 -130,70 -124,69 -119,70 -113,68 -110,67 -106,68 -100,67 -96,69 -94,66 -91,69 -87,68 -90,65 -85,65 -82,62 -87,60 -91,58 -94,58 -95,56 -90,55 -88,53 -83,52 -82,50 -79,51 -78,54 -76,55 -77,59 -78,62 -73,62 -69,59 -66,60 -65,58 -61,56 -59,54 -56,52 -58,50 -64,50 -69,48 -65,48 -64,46 -62,47 -60,46 -64,44 -66,44 -65,46 -68,44 -70,43 -70,42 -69,41 -72,41 -74,40 -74,39 -76,38 -75,36 -76,35 -78,34 -81,31 -81,29 -80,26 -81,25 -82,26 -83,29 -85,30 -88,30 -90,29 -94,30 -97,27 -97,23 -96,19 -94,18 -91,19 -90,21 -87,21 -88,18 -88,16 -86,16 -83,15 -83,11 -82,9 -80,9 -79,10 -77,9 -77,7 -80,8 -82,8 -84,9 -86,11 -88,13 -91,14 -93,16 -96,16 -98,16 -103,19 -106,22 -108,25 -111,28 -114,31 -115,31 -112,27 -110,24 -110,23 -113,25 -115,29 -117,32 -120,34 -122,37 -124,40 -124,44 -125,48 -123,49 -126,50 -128,53 -131,55 -134,57 -137,59 -142,60 -147,61 -150,59 -153,60 -151,57 -157,55 -164,54 -159,58 -163,60 -166,63 -162,64',
     '-81,0 -80,2 -77,5 -77,8 -75,11 -72,12 -71,10 -68,12 -64,10 -61,10 -59,8 -54,5 -51,4 -50,1 -48,0 -48,-2 -44,-2 -40,-3 -38,-5 -35,-6 -35,-10 -39,-14 -39,-17 -41,-21 -44,-23 -47,-24 -49,-26 -49,-29 -52,-32 -54,-34 -57,-35 -58,-34 -57,-37 -60,-39 -62,-39 -62,-41 -65,-41 -65,-44 -68,-46 -66,-48 -69,-51 -69,-53 -66,-55 -71,-55 -74,-53 -76,-48 -75,-44 -73,-41 -74,-38 -71,-34 -71,-30 -70,-26 -70,-20 -71,-18 -76,-15 -77,-12 -80,-7 -81,-5 -80,-3',
@@ -116,7 +118,7 @@
     if(cls)p.setAttribute('class',cls)
     return p
   }
-  let origin='gru',read='fra',seq=48220,busy=false,queued=false
+  let origin='gru',seq=48220,busy=false,queued=false
   const paths={}
   function routes(duration,delay=0){
     const old=[...$('#routes').children]
@@ -266,7 +268,7 @@
   choose('region',value=>{
     if(value===origin)return
     origin=value
-    swap($('#replication'),'Active replication','')
+    swap($('#replication'),'Simulated replication','')
     routes(400,40)
     pulse(origin,.86)
     regions.forEach(r=>state(r,r===origin?'Write here':'Ready',r===origin?'source':'pending'))
@@ -277,15 +279,6 @@
       setTimeout(()=>{if(hovered===h)preview(h)},still()?0:460)
     }
   })
-  choose('read',value=>{
-    read=value
-    swap($('#read-city'),places[value].name)
-  })
-  function stamp(){
-    all('[data-order]').forEach(el=>el.textContent='ord_'+seq)
-    all('[data-bookmark]').forEach(el=>el.textContent=origin+':'+seq)
-  }
-  stamp()
   const label=text=>swap($('#send span'),text)
   async function write(){
     if(busy){
@@ -298,7 +291,7 @@
     pickers.forEach(b=>b.disabled=true)
     const from=origin,receivers=regions.filter(r=>r!==from)
     seq++
-    swap($('#replication'),'Replicating order','busy')
+    swap($('#replication'),'Simulating replication','busy')
     label('Writing…')
     $('#notice').textContent='Writing an order in '+places[from].name
     pulse(from,.72)
@@ -306,8 +299,6 @@
     receivers.forEach(r=>state(r,'Waiting','pending'))
     await wait(240)
     state(from,'Committed','source')
-    all('[data-order]').forEach(el=>el.textContent='ord_'+seq)
-    all('[data-bookmark]').forEach(el=>el.textContent=from+':'+seq)
     await wait(220)
     const flights=receivers.map(r=>{
       const probe=pathEl(paths[r],null,false)
@@ -333,7 +324,7 @@
     }))
     live()
     await wait(380)
-    swap($('#replication'),'All regions consistent','')
+    swap($('#replication'),'Simulated · all regions consistent','')
     $('#notice').textContent='Order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. Both replicas consistent. Live query updated. Webhook delivered.'
     pickers.forEach(b=>b.disabled=false)
     busy=false
@@ -361,7 +352,7 @@
       slot('path').textContent=act.path
       const status=slot('status')
       status.textContent=on?act.ok:kind==='session'?'403 insufficient_role':'403 insufficient_scope'
-      status.classList.toggle('err',!on)
+      status.classList.toggle('warn',!on)
       anim(req,[{opacity:.4,transform:'translateY(3px)'},{opacity:1,transform:'none'}],{duration:260,easing:E.out})
     }
     perm.querySelectorAll('tbody tr').forEach(tr=>{
@@ -406,4 +397,5 @@
     })
     swap($('#rule'),rules[mode])
   })
+  requestAnimationFrame(()=>document.dispatchEvent(new Event('ts-docs-navigated')))
 })()

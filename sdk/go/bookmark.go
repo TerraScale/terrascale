@@ -3,7 +3,14 @@ package terrascale
 import (
 	"math/bits"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
+)
+
+const (
+	DefaultBookmarkTTL = 10 * time.Second
+	maxScopedBookmarks = 1024
 )
 
 type ParsedBookmark struct {
@@ -136,68 +143,173 @@ func (b ParsedBookmark) NewerThan(other ParsedBookmark) bool {
 }
 
 type bookmarkEntry struct {
-	raw    string
-	parsed ParsedBookmark
+	raw       string
+	parsed    ParsedBookmark
+	expiresAt time.Time
+}
+
+func (e *bookmarkEntry) active(now time.Time) bool {
+	return e != nil && (e.expiresAt.IsZero() || now.Before(e.expiresAt))
 }
 
 type CausalBookmark struct {
 	current atomic.Pointer[bookmarkEntry]
+	mu      sync.RWMutex
+	pinned  *bookmarkEntry
+	scoped  map[string]*bookmarkEntry
+	ttl     time.Duration
 }
 
 func NewCausalBookmark(raw string) *CausalBookmark {
-	b := &CausalBookmark{}
+	b := &CausalBookmark{ttl: DefaultBookmarkTTL}
 	b.Set(raw)
 	return b
 }
 
+func (b *CausalBookmark) effectiveTTL() time.Duration {
+	if b.ttl > 0 {
+		return b.ttl
+	}
+	return DefaultBookmarkTTL
+}
+
 func (b *CausalBookmark) Get() string {
-	if e := b.current.Load(); e != nil {
+	now := time.Now()
+	if e := b.current.Load(); e.active(now) {
 		return e.raw
+	}
+	b.mu.RLock()
+	pinned := b.pinned
+	b.mu.RUnlock()
+	if pinned != nil {
+		return pinned.raw
 	}
 	return ""
 }
 
 func (b *CausalBookmark) Parsed() (ParsedBookmark, bool) {
-	if e := b.current.Load(); e != nil {
+	now := time.Now()
+	if e := b.current.Load(); e.active(now) {
 		return e.parsed, true
+	}
+	b.mu.RLock()
+	pinned := b.pinned
+	b.mu.RUnlock()
+	if pinned != nil {
+		return pinned.parsed, true
 	}
 	return ParsedBookmark{}, false
 }
 
 func (b *CausalBookmark) Set(raw string) {
 	parsed, ok := ParseBookmark(raw)
+	b.mu.Lock()
 	if !ok {
+		b.pinned = nil
+		b.scoped = nil
 		b.current.Store(nil)
+		b.mu.Unlock()
 		return
 	}
-	b.current.Store(&bookmarkEntry{raw: strings.TrimSpace(raw), parsed: parsed})
+	entry := &bookmarkEntry{raw: strings.TrimSpace(raw), parsed: parsed}
+	b.pinned = entry
+	b.current.Store(entry)
+	b.mu.Unlock()
 }
 
 func (b *CausalBookmark) Observe(raw string) bool {
-	if raw == "" {
-		return false
+	return b.observeScope("", raw, time.Now())
+}
+
+func (b *CausalBookmark) activeFor(scope string, now time.Time) string {
+	b.mu.RLock()
+	pinned := b.pinned
+	var scoped *bookmarkEntry
+	var global *bookmarkEntry
+	if b.scoped != nil {
+		scoped = b.scoped[scope]
+		if scope != "" {
+			global = b.scoped[""]
+		}
 	}
-	cur := b.current.Load()
-	if cur != nil && cur.raw == raw {
+	b.mu.RUnlock()
+	if (scoped != nil && !scoped.active(now)) || (global != nil && !global.active(now)) {
+		b.mu.Lock()
+		if scoped != nil && !scoped.active(now) {
+			if cur, ok := b.scoped[scope]; ok && !cur.active(now) {
+				delete(b.scoped, scope)
+			}
+			scoped = nil
+		}
+		if global != nil && !global.active(now) {
+			if cur, ok := b.scoped[""]; ok && !cur.active(now) {
+				delete(b.scoped, "")
+			}
+			global = nil
+		}
+		b.mu.Unlock()
+	}
+	best := newerEntry(newerEntry(scoped, global), pinned)
+	if best != nil {
+		return best.raw
+	}
+	return ""
+}
+
+func newerEntry(left, right *bookmarkEntry) *bookmarkEntry {
+	if left == nil {
+		return right
+	}
+	if right == nil || !right.parsed.NewerThan(left.parsed) {
+		return left
+	}
+	return right
+}
+
+func (b *CausalBookmark) observeScope(scope, raw string, now time.Time) bool {
+	if raw == "" {
 		return false
 	}
 	candidate, ok := ParseBookmark(raw)
 	if !ok {
 		return false
 	}
-	var next *bookmarkEntry
-	for {
-		if cur != nil && !candidate.NewerThan(cur.parsed) {
-			return false
-		}
-		if next == nil {
-			next = &bookmarkEntry{raw: strings.TrimSpace(raw), parsed: candidate}
-		}
-		if b.current.CompareAndSwap(cur, next) {
-			return true
-		}
-		cur = b.current.Load()
+	trimmed := strings.TrimSpace(raw)
+	expiresAt := now.Add(b.effectiveTTL())
+	next := &bookmarkEntry{raw: trimmed, parsed: candidate, expiresAt: expiresAt}
+
+	b.mu.Lock()
+	if b.scoped == nil {
+		b.scoped = make(map[string]*bookmarkEntry)
 	}
+	existing := b.scoped[scope]
+	updated := false
+	if existing != nil && existing.active(now) && existing.raw == trimmed {
+		b.scoped[scope] = next
+	} else if existing == nil || !existing.active(now) || candidate.NewerThan(existing.parsed) {
+		if existing == nil && len(b.scoped) >= maxScopedBookmarks {
+			for k, v := range b.scoped {
+				if !v.active(now) {
+					delete(b.scoped, k)
+				}
+			}
+			if len(b.scoped) >= maxScopedBookmarks {
+				clear(b.scoped)
+			}
+		}
+		b.scoped[scope] = next
+		updated = true
+	}
+
+	cur := b.current.Load()
+	if cur == nil || !cur.active(now) || candidate.NewerThan(cur.parsed) {
+		b.current.Store(next)
+		updated = true
+	} else if cur.raw == trimmed && !cur.expiresAt.IsZero() {
+		b.current.Store(next)
+	}
+	b.mu.Unlock()
+	return updated
 }
 
 func (b *CausalBookmark) Reached(target string) bool {

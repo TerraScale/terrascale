@@ -9,7 +9,7 @@ public static class DocsCatalog
     public static DocsPageEntry Overview { get; } = new(
         string.Empty,
         "Introduction",
-        "Getting Started",
+        "Getting started",
         "Document database with real foreign keys, live queries, webhooks, auth, files and billing on terrascale.tech.",
         typeof(DocsOverviewPage));
 
@@ -19,31 +19,31 @@ public static class DocsCatalog
         new(
             "quickstart",
             "Quickstart",
-            "Getting Started",
+            "Getting started",
             "Create a project and an API key, install an SDK for .NET, TypeScript, Go or Rust, then create, insert and query your first documents.",
             typeof(QuickstartPage)),
         new(
             "data-model",
-            "Data Model",
-            "Database Engine",
+            "Data model",
+            "Database engine",
             "Choose ordinary or per-tenant databases, publish versioned schemas, try changes in a schema branch from the CLI and connect collections with relationships.",
             typeof(DataModelPage)),
         new(
             "querying",
             "Querying",
-            "Database Engine",
-            "Every read, aggregation and search compiles to parameterized SQL with shorthand filters, cursor pagination, includes, FTS5 search and filtered vector search.",
+            "Database engine",
+            "Every read, aggregation and search compiles to parameterized SQL with shorthand filters, cursor pagination, includes, full-text search and filtered vector search.",
             typeof(QueryingPage)),
         new(
             "free-reads",
             "Free repeat reads",
-            "Database Engine",
+            "Database engine",
             "See how the Free Read CDN counts cache fills, verify a hit and estimate database operations on every hosted plan.",
             typeof(FreeReadsPage)),
         new(
             "realtime",
             "Realtime",
-            "Database Engine",
+            "Database engine",
             "Watch query results from every SDK, stream live query diffs or full snapshots, and follow resumable change feeds over Server-Sent Events.",
             typeof(RealtimePage)),
         new(
@@ -72,7 +72,7 @@ public static class DocsCatalog
             typeof(SdkRustPage)),
         new(
             "auth-and-billing",
-            "Auth & Billing",
+            "Auth & billing",
             "Platform",
             "Manage accounts, MFA, scoped API keys, OAuth/OIDC clients, team roles, audit logs and Stripe plans from one origin.",
             typeof(AuthAndBillingPage)),
@@ -86,7 +86,7 @@ public static class DocsCatalog
             "files",
             "Files",
             "Platform",
-            "Upload and download files in project buckets, verify SHA-256 checksums, stream ranges and manage object versions.",
+            "Upload and download files in project buckets, verify SHA-256 checksums, stream byte ranges and use conditional ETag requests.",
             typeof(FilesPage)),
         new(
             "webhooks",

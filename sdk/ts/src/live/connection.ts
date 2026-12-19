@@ -1,7 +1,7 @@
 import {
+  consumeEventStream,
   DEFAULT_RECONNECT_DELAY_MS,
   MAX_RECONNECT_DELAY_MS,
-  readEventStream,
   reconnectDelay,
   reconnects,
   resolveEventLimit,
@@ -28,6 +28,7 @@ export class LiveConnection {
   readonly #core: SessionCore;
   readonly #frames: LiveFrames;
   #scheduled = false;
+  #connectedOnce = false;
   #scheduleToken = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #cleanup: ReturnType<typeof setTimeout> | undefined;
@@ -55,7 +56,7 @@ export class LiveConnection {
       if (this.#core.closed || !this.#scheduled || token !== this.#scheduleToken) {
         return;
       }
-      const delay = nonNegative(this.#core.options.debounceMs, DEFAULT_DEBOUNCE_MS);
+      const delay = this.#connectedOnce ? nonNegative(this.#core.options.debounceMs, DEFAULT_DEBOUNCE_MS) : 0;
       if (delay === 0) {
         this.#scheduled = false;
         this.connect();
@@ -84,6 +85,7 @@ export class LiveConnection {
           this.connect();
         }
       }, RELEASE_CLEANUP_MS);
+      (this.#cleanup as { unref?: () => void }).unref?.();
     }
   }
 
@@ -101,6 +103,7 @@ export class LiveConnection {
     if (this.#core.closed || !this.#hasQueries()) {
       return;
     }
+    this.#connectedOnce = true;
     const controller = new AbortController();
     this.#controller = controller;
     void this.#loop(controller.signal);
@@ -249,35 +252,32 @@ export class LiveConnection {
   }
 
   async #consume(opened: OpenResponse, signal: AbortSignal, maxEventBytes: number): Promise<Outcome | null> {
-    const events = readEventStream(opened, signal, resolveIdle(this.#core.options.idleTimeoutMs), 'live stream', maxEventBytes, () => {
-      this.#activeAt = Date.now();
-    });
     let retryMs: number | undefined;
-    try {
-      for (;;) {
-        const step = await events.next();
-        if (step.done) {
-          const end = step.value;
-          switch (end.kind) {
-            case 'aborted':
-              return null;
-            case 'dropped':
-              return { kind: 'ended', error: end.error, retryMs, shutdown: false };
-            case 'oversized':
-              return { kind: 'ended', error: end.error, retryMs, shutdown: false, oversized: true };
-            case 'fatal':
-              return { kind: 'terminal', status: 'error', error: end.error };
-          }
-        }
-        const sse = step.value;
+    const end = await consumeEventStream<Outcome>(
+      opened,
+      signal,
+      resolveIdle(this.#core.options.idleTimeoutMs),
+      'live stream',
+      maxEventBytes,
+      (sse) => {
         retryMs = sse.retry ?? retryMs;
-        const outcome = this.#frames.event(sse.event, sse.data, retryMs);
-        if (outcome !== null) {
-          return outcome;
-        }
-      }
-    } finally {
-      await events.return({ kind: 'aborted' });
+        return this.#frames.event(sse.event, sse.data, retryMs);
+      },
+      () => {
+        this.#activeAt = Date.now();
+      },
+    );
+    switch (end.kind) {
+      case 'stopped':
+        return end.value;
+      case 'aborted':
+        return null;
+      case 'dropped':
+        return { kind: 'ended', error: end.error, retryMs, shutdown: false };
+      case 'oversized':
+        return { kind: 'ended', error: end.error, retryMs, shutdown: false, oversized: true };
+      case 'fatal':
+        return { kind: 'terminal', status: 'error', error: end.error };
     }
   }
 

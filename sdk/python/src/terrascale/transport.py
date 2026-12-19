@@ -17,6 +17,7 @@ import httpx
 from .cache import (
     AFFINITY_HEADER,
     BOOKMARK_HEADER,
+    DEFAULT_BOOKMARK_TTL_SECONDS,
     READ_TOKEN_HEADER,
     REGIONS_HEADER,
     AffinityState,
@@ -50,6 +51,26 @@ STREAM_READ_TIMEOUT_SECONDS = 60.0
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _BAD_HEADER_VALUE_RE = re.compile(r"[^\t\x20-\x7e\x80-\xff]")
 _UNSAFE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_READ_ONLY_POST_SUFFIXES: tuple[str, ...] = (
+    "/query",
+    "/search",
+    "/vector-search",
+    "/aggregate",
+    "/count",
+    "/database-directory/resolve",
+    "/invites/preview",
+)
+
+
+def _is_read_only_post_path(path: str) -> bool:
+    route = path.split("?", 1)[0]
+    return any(route.endswith(suffix) for suffix in _READ_ONLY_POST_SUFFIXES)
+
+
+def _is_mutating_call(method: str, path: str) -> bool:
+    if method not in _UNSAFE_METHODS:
+        return False
+    return not (method == "POST" and _is_read_only_post_path(path))
 
 
 @dataclass(frozen=True)
@@ -68,6 +89,7 @@ class TransportConfig:
     timeout: float | None = DEFAULT_TIMEOUT_SECONDS
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     forward_bookmarks: bool = True
+    bookmark_ttl: float = DEFAULT_BOOKMARK_TTL_SECONDS
     etag_cache_size: int = 256
     headers: Mapping[str, str] | None = None
     region_urls: Mapping[str, str] | None = None
@@ -164,7 +186,7 @@ class TransportState:
         self.max_attempts = max(1, int(config.max_attempts))
         self.forward_bookmarks = config.forward_bookmarks
         self.default_headers = _normalize_headers(config.headers)
-        self.bookmarks = BookmarkState()
+        self.bookmarks = BookmarkState(ttl_seconds=config.bookmark_ttl)
         self.affinity = AffinityState()
         self.read_tokens = ReadTokenCache()
         self.region_hints = RegionHintCache(self.root, config.region_urls)
@@ -317,15 +339,29 @@ class TransportState:
         cached_entry: CachedETagEntry | None,
     ) -> tuple[Any, ReadCacheInfo]:
         if call.revision == self.session_revision:
-            if call.method in _UNSAFE_METHODS:
+            if _is_mutating_call(call.method, call.path):
                 self.etag_cache.clear()
                 self.in_flight.clear()
             self.bookmarks.observe(response.headers.get(BOOKMARK_HEADER), call.scope)
             self.affinity.observe(call.method, response.headers.get(AFFINITY_HEADER))
             if call.db_key is not None and response.status_code < 500:
                 self.region_hints.observe(call.db_key, response.headers.get(REGIONS_HEADER))
-            if 200 <= response.status_code < 300 and not call.auth_override and self.auth_epoch == auth_epoch:
+            if (
+                (200 <= response.status_code < 300 or response.status_code == 304)
+                and not call.auth_override
+                and self.auth_epoch == auth_epoch
+            ):
                 self.read_tokens.observe(response.headers.get(READ_TOKEN_HEADER), call.inferred_project)
+            if response.status_code == 404:
+                self.etag_cache.delete(call.revision, url)
+            elif response.status_code in (401, 403):
+                self.etag_cache.clear()
+                self.in_flight.clear()
+                if not call.auth_override:
+                    if response.status_code == 401 and used_edge_token is not None and call.read_project_key is not None:
+                        self.read_tokens.evict(call.read_project_key, used_edge_token)
+                    else:
+                        self.read_tokens.clear()
 
         req_id = response.headers.get(REQUEST_ID_HEADER)
         if response.status_code == 304 and cached_entry is not None:
@@ -482,7 +518,7 @@ class SyncTransport:
             idempotent=idempotent,
             options=options,
         )
-        if call.method in _UNSAFE_METHODS:
+        if _is_mutating_call(call.method, call.path):
             self.state.etag_cache.clear()
         edge_token_failed = False
         pin_fallback = False
@@ -618,7 +654,7 @@ class AsyncTransport:
                 lambda pair: (copy.deepcopy(pair[0]), pair[1]),
             )
             return joined
-        if call.method in _UNSAFE_METHODS:
+        if _is_mutating_call(call.method, call.path):
             self.state.etag_cache.clear()
             self.state.in_flight.clear()
         return await self._send_prepared(call)

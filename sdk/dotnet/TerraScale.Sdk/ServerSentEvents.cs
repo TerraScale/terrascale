@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -44,7 +45,7 @@ internal sealed class ServerSentEventReader : IDisposable
 
     private const string DefaultEventType = "message";
 
-    private const int InitialBufferSize = 16 * 1024;
+    private const int InitialBufferSize = 32 * 1024;
 
     private const int MinimumReadSize = 4 * 1024;
 
@@ -52,7 +53,7 @@ internal sealed class ServerSentEventReader : IDisposable
     private readonly Action? _onActivity;
     private readonly int _maxEventBytes;
     private readonly PooledBufferWriter _data = new();
-    private byte[] _buffer = new byte[InitialBufferSize];
+    private byte[] _buffer = ArrayPool<byte>.Shared.Rent(InitialBufferSize);
     private int _start;
     private int _end;
     private int _scanned;
@@ -89,6 +90,12 @@ internal sealed class ServerSentEventReader : IDisposable
         _disposed = true;
         _stream.Dispose();
         _data.Dispose();
+        var buffer = _buffer;
+        _buffer = [];
+        if (buffer.Length > 0)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
@@ -190,14 +197,19 @@ internal sealed class ServerSentEventReader : IDisposable
         {
             return false;
         }
-        var target = _buffer;
         if (pending + MinimumReadSize > _buffer.Length)
         {
-            target = new byte[(int)Math.Min(Math.Max((long)_buffer.Length * 2, pending + MinimumReadSize), Math.Min((long)_maxEventBytes + MinimumReadSize, Array.MaxLength))];
+            var needed = (int)Math.Min(Math.Max((long)_buffer.Length * 2, pending + MinimumReadSize), Math.Min((long)_maxEventBytes + MinimumReadSize, Array.MaxLength));
+            var rented = ArrayPool<byte>.Shared.Rent(needed);
+            _buffer.AsSpan(_start, pending).CopyTo(rented);
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = rented;
         }
-        _buffer.AsSpan(_start, pending).CopyTo(target);
+        else if (_start > 0)
+        {
+            _buffer.AsSpan(_start, pending).CopyTo(_buffer);
+        }
         _scanned = Math.Max(_scanned - _start, 0);
-        _buffer = target;
         _start = 0;
         _end = pending;
         return true;
@@ -307,6 +319,27 @@ internal sealed class ServerSentEventReader : IDisposable
         {
             return null;
         }
+        if (line.StartsWith("data:"u8))
+        {
+            var payload = line[5..];
+            if (!payload.IsEmpty && payload[0] == (byte)' ')
+            {
+                payload = payload[1..];
+            }
+            var separator = _hasData ? 1 : 0;
+            if (_data.WrittenCount + separator + payload.Length > _maxEventBytes)
+            {
+                _overflow = true;
+                return null;
+            }
+            if (_hasData)
+            {
+                _data.Write(LineFeed);
+            }
+            _data.Write(payload);
+            _hasData = true;
+            return null;
+        }
         var colon = line.IndexOf((byte)':');
         var name = colon < 0 ? line : line[..colon];
         var value = colon < 0 ? ReadOnlySpan<byte>.Empty : line[(colon + 1)..];
@@ -353,6 +386,8 @@ internal sealed class ServerSentEventReader : IDisposable
         {
             [] => string.Empty,
             _ when value.SequenceEqual("message"u8) => DefaultEventType,
+            _ when value.SequenceEqual("live"u8) => LiveWire.LiveEvent,
+            _ when value.SequenceEqual("error"u8) => LiveWire.ErrorEvent,
             _ when value.SequenceEqual("insert"u8) => ChangeEventTypes.Insert,
             _ when value.SequenceEqual("update"u8) => ChangeEventTypes.Update,
             _ when value.SequenceEqual("delete"u8) => ChangeEventTypes.Delete,
@@ -390,11 +425,24 @@ internal sealed class ServerSentEventReader : IDisposable
         var eventType = sse.EventType is { Length: > 0 } named && named != DefaultEventType ? named : wire.EventType ?? DefaultEventType;
         var overflow = string.Equals(eventType, ChangeEventTypes.Overflow, StringComparison.Ordinal);
         var eventId = (overflow ? wire.LastEventId ?? sse.Id : sse.Id) ?? fallbackId ?? string.Empty;
-        var (idSeq, idHlc) = ParseEventId(eventId);
+        var seq = wire.Seq;
+        var hlc = wire.Hlc;
+        if (seq == 0 || hlc == 0)
+        {
+            var (idSeq, idHlc) = ParseEventId(eventId);
+            if (seq == 0)
+            {
+                seq = idSeq;
+            }
+            if (hlc == 0)
+            {
+                hlc = idHlc;
+            }
+        }
         return new CollectionChangeEvent(
             eventId,
-            wire.Seq != 0 ? wire.Seq : idSeq,
-            wire.Hlc != 0 ? wire.Hlc : idHlc,
+            seq,
+            hlc,
             wire.OpId ?? string.Empty,
             wire.OriginNode ?? string.Empty,
             eventType,

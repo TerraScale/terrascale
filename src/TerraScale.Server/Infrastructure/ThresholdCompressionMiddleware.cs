@@ -24,6 +24,9 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
     private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CompressibleMimeLookup =
         CompressibleMimeTypes.GetAlternateLookup<ReadOnlySpan<char>>();
 
+    [ThreadStatic]
+    private static ThresholdCompressionFeature? spareFeature;
+
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -45,7 +48,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return next(context);
         }
 
-        return InvokeWithCompressionAsync(context, original, kind, ResolveMinimumBytes(context));
+        return InvokeWithCompression(context, original, kind, ResolveMinimumBytes(context));
     }
 
     internal static int ResolveMinimumBytes(HttpContext context) =>
@@ -79,13 +82,87 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         return mime.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task InvokeWithCompressionAsync(HttpContext context, IHttpResponseBodyFeature original, ThresholdCompressionKind kind, int minimumBytes)
+    private static ThresholdCompressionFeature RentFeature(
+        HttpContext context,
+        IHttpResponseBodyFeature original,
+        ThresholdCompressionKind kind,
+        int minimumBytes)
     {
-        await using var feature = new ThresholdCompressionFeature(context, original, kind, minimumBytes);
+        if (spareFeature is not { } feature)
+        {
+            return new ThresholdCompressionFeature(context, original, kind, minimumBytes);
+        }
+
+        spareFeature = null;
+        feature.Init(context, original, kind, minimumBytes);
+        return feature;
+    }
+
+    private Task InvokeWithCompression(HttpContext context, IHttpResponseBodyFeature original, ThresholdCompressionKind kind, int minimumBytes)
+    {
+        var feature = RentFeature(context, original, kind, minimumBytes);
         context.Features.Set<IHttpResponseBodyFeature>(feature);
+        Task nextTask;
         try
         {
-            await next(context);
+            nextTask = next(context);
+            if (nextTask.IsCompletedSuccessfully)
+            {
+                var finish = feature.FinishAsync(context.RequestAborted);
+                if (finish.IsCompletedSuccessfully)
+                {
+                    context.Features.Set(original);
+                    var release = ReleaseFeatureAsync(feature);
+                    return release.IsCompletedSuccessfully ? Task.CompletedTask : AwaitValueTaskAsync(release);
+                }
+
+                return AwaitFinishAsync(context, original, feature, finish);
+            }
+        }
+        catch
+        {
+            context.Features.Set(original);
+            if (feature.TryReset())
+            {
+                spareFeature = feature;
+            }
+            else
+            {
+                feature.Dispose();
+            }
+
+            throw;
+        }
+
+        return AwaitCompressionAsync(context, original, feature, nextTask);
+    }
+
+    private static async Task AwaitFinishAsync(
+        HttpContext context,
+        IHttpResponseBodyFeature original,
+        ThresholdCompressionFeature feature,
+        ValueTask finish)
+    {
+        try
+        {
+            await finish;
+        }
+        finally
+        {
+            context.Features.Set(original);
+            await ReleaseFeatureAsync(feature);
+        }
+    }
+
+    private static async Task AwaitCompressionAsync(
+        HttpContext context,
+        IHttpResponseBodyFeature original,
+        ThresholdCompressionFeature feature,
+        Task nextTask)
+    {
+        try
+        {
+            await nextTask;
             var finish = feature.FinishAsync(context.RequestAborted);
             if (!finish.IsCompletedSuccessfully)
             {
@@ -95,8 +172,22 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         finally
         {
             context.Features.Set(original);
+            await ReleaseFeatureAsync(feature);
         }
     }
+
+    private static ValueTask ReleaseFeatureAsync(ThresholdCompressionFeature feature)
+    {
+        if (feature.TryReset())
+        {
+            spareFeature = feature;
+            return ValueTask.CompletedTask;
+        }
+
+        return feature.DisposeAsync();
+    }
+
+    private static async Task AwaitValueTaskAsync(ValueTask pending) => await pending;
 
     private static ThresholdCompressionKind SelectEncoding(HttpContext context)
     {

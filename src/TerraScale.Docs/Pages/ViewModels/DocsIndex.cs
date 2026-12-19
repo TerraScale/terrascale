@@ -1,7 +1,9 @@
+using System.Collections.Frozen;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Logging;
 using TerraScale.Docs.Pages.Models;
+using TerraScale.Docs.Pages.Views;
 
 namespace TerraScale.Docs.Pages.ViewModels;
 
@@ -11,33 +13,41 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
     private const int HeadingScore = 80;
 
     private readonly Lock _gate = new();
-    private Task<IReadOnlyList<DocsPageContent>>? _pages;
+    private Task<DocsIndexSnapshot>? _snapshot;
 
-    private Task<IReadOnlyList<DocsPageContent>> GetPagesAsync()
+    public void WarmUp()
+    {
+        var task = GetSnapshotAsync();
+        if (!task.IsCompleted)
+        {
+            _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    private Task<DocsIndexSnapshot> GetSnapshotAsync()
     {
         lock (_gate)
         {
-            if (_pages is null || _pages.IsFaulted || _pages.IsCanceled)
+            if (_snapshot is null || _snapshot.IsFaulted || _snapshot.IsCanceled)
             {
-                _pages = RenderAllAsync(scopes, loggerFactory);
+                _snapshot = RenderAllAsync(scopes, loggerFactory);
             }
 
-            return _pages;
+            return _snapshot;
         }
+    }
+
+    public async ValueTask<DocsPageContent?> GetAsync(DocsPageEntry page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        var snapshot = await GetSnapshotAsync();
+        return snapshot.BySlug.TryGetValue(page.Slug, out var content) ? content : null;
     }
 
     public async ValueTask<IReadOnlyList<DocsHeading>> HeadingsAsync(DocsPageEntry page)
     {
-        ArgumentNullException.ThrowIfNull(page);
-        foreach (var content in await GetPagesAsync())
-        {
-            if (string.Equals(content.Page.Slug, page.Slug, StringComparison.Ordinal))
-            {
-                return content.Headings;
-            }
-        }
-
-        return [];
+        var content = await GetAsync(page);
+        return content?.Headings ?? [];
     }
 
     public async ValueTask<IReadOnlyList<DocsSearchHit>> SearchAsync(string? rawQuery, int maxResults = 12)
@@ -48,8 +58,9 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
             return [];
         }
 
+        var snapshot = await GetSnapshotAsync();
         var scored = new List<(int Score, DocsSearchHit Hit)>();
-        foreach (var content in await GetPagesAsync())
+        foreach (var content in snapshot.Pages)
         {
             var page = content.Page;
             var pageScore = ScorePage(content, terms);
@@ -75,20 +86,39 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
             .ToArray();
     }
 
-    private static async Task<IReadOnlyList<DocsPageContent>> RenderAllAsync(IServiceScopeFactory scopes, ILoggerFactory loggerFactory) =>
-        await Task.WhenAll(DocsCatalog.All.Select(page => RenderOneAsync(scopes, loggerFactory, page)));
+    private static async Task<DocsIndexSnapshot> RenderAllAsync(IServiceScopeFactory scopes, ILoggerFactory loggerFactory)
+    {
+        var pages = await Task.WhenAll(DocsCatalog.All.Select(page => RenderOneAsync(scopes, loggerFactory, page)));
+        var bySlug = pages.ToFrozenDictionary(static content => content.Page.Slug, StringComparer.Ordinal);
+        return new DocsIndexSnapshot(pages, bySlug);
+    }
 
     private static async Task<DocsPageContent> RenderOneAsync(IServiceScopeFactory scopes, ILoggerFactory loggerFactory, DocsPageEntry page)
     {
         await using var scope = scopes.CreateAsyncScope();
         await using var renderer = new HtmlRenderer(scope.ServiceProvider, loggerFactory);
-        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        return await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var output = await renderer.RenderComponentAsync(page.ComponentType, ParameterView.Empty);
-            return output.ToHtmlString();
+            var bodyOutput = await renderer.RenderComponentAsync(page.ComponentType, ParameterView.Empty);
+            var bodyHtml = bodyOutput.ToHtmlString();
+            var (headings, text) = DocsText.Extract(bodyHtml);
+            var (previous, next) = DocsCatalog.Adjacent(page.Slug);
+            var bodyMarkup = new MarkupString(bodyHtml);
+            var articleParams = ParameterView.FromDictionary(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(DocsArticle.Page)] = page,
+                [nameof(DocsArticle.BodyHtml)] = bodyMarkup,
+                [nameof(DocsArticle.Previous)] = previous,
+                [nameof(DocsArticle.Next)] = next,
+            });
+            var articleHtml = (await renderer.RenderComponentAsync<DocsArticle>(articleParams)).ToHtmlString();
+            var tocParams = ParameterView.FromDictionary(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [nameof(DocsToc.Headings)] = headings,
+            });
+            var tocHtml = (await renderer.RenderComponentAsync<DocsToc>(tocParams)).ToHtmlString();
+            return new DocsPageContent(page, headings, text, bodyMarkup, articleHtml, tocHtml);
         });
-        var (headings, text) = DocsText.Extract(html);
-        return new DocsPageContent(page, headings, text);
     }
 
     private static string[] Terms(string? rawQuery)
@@ -159,7 +189,16 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
     private static string ExtractSnippet(DocsPageContent content, string[] terms)
     {
         var text = content.Text;
-        var index = text.IndexOf(terms[0], StringComparison.OrdinalIgnoreCase);
+        var index = -1;
+        foreach (var term in terms)
+        {
+            var found = text.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+            if (found >= 0 && (index < 0 || found < index))
+            {
+                index = found;
+            }
+        }
+
         if (index < 0)
         {
             return content.Page.Summary;
@@ -172,4 +211,6 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
         var suffix = start + length < text.Length ? "…" : string.Empty;
         return prefix + slice + suffix;
     }
+
+    private sealed record DocsIndexSnapshot(IReadOnlyList<DocsPageContent> Pages, FrozenDictionary<string, DocsPageContent> BySlug);
 }

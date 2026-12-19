@@ -4,9 +4,11 @@ import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
+import 'bookmark.dart';
 import 'errors.dart';
 import 'models.dart';
 import 'path.dart';
+import 'read_token.dart';
 import 'token.dart';
 
 const Duration defaultRequestTimeout = Duration(seconds: 30);
@@ -29,17 +31,45 @@ final class TerraScaleTransport {
     bool forwardBookmarks = true,
     http.Client? httpClient,
     bool ownsHttpClient = false,
-  })  : baseUrl = validateAndNormalizeBaseUrl(baseUrl),
-        _token = token,
+  }) : this._internal(
+          baseUrl: validateAndNormalizeBaseUrl(baseUrl),
+          token: token,
+          tokenSource: tokenSource,
+          exclusiveToken: exclusiveToken,
+          defaultHeaders: _validateAndCopyHeaders(headers),
+          timeout: timeout,
+          maxAttempts: maxAttempts < 1 ? 1 : maxAttempts,
+          bookmarks: BookmarkState(bookmark),
+          readTokens: ReadTokenCache(),
+          forwardBookmarks: forwardBookmarks,
+          httpClient: httpClient ?? http.Client(),
+          ownsHttpClient: httpClient == null ? true : ownsHttpClient,
+        );
+
+  TerraScaleTransport._internal({
+    required this.baseUrl,
+    required String? token,
+    required TokenSource? tokenSource,
+    required bool exclusiveToken,
+    required Map<String, String> defaultHeaders,
+    required Duration? timeout,
+    required int maxAttempts,
+    required BookmarkState bookmarks,
+    required ReadTokenCache readTokens,
+    required bool forwardBookmarks,
+    required http.Client httpClient,
+    required bool ownsHttpClient,
+  })  : _token = token,
         _tokenSource = tokenSource,
         _exclusiveToken = exclusiveToken,
-        _defaultHeaders = _validateAndCopyHeaders(headers),
+        _defaultHeaders = defaultHeaders,
         _timeout = timeout,
-        _maxAttempts = maxAttempts < 1 ? 1 : maxAttempts,
-        _bookmark = bookmark == null || bookmark.trim().isEmpty ? null : bookmark.trim(),
+        _maxAttempts = maxAttempts,
+        _bookmarks = bookmarks,
+        _readTokens = readTokens,
         _forwardBookmarks = forwardBookmarks,
-        _httpClient = httpClient ?? http.Client(),
-        _ownsHttpClient = httpClient == null ? true : ownsHttpClient,
+        _httpClient = httpClient,
+        _ownsHttpClient = ownsHttpClient,
         _random = math.Random();
 
   final String baseUrl;
@@ -49,7 +79,8 @@ final class TerraScaleTransport {
   final Map<String, String> _defaultHeaders;
   final Duration? _timeout;
   final int _maxAttempts;
-  String? _bookmark;
+  final BookmarkState _bookmarks;
+  final ReadTokenCache _readTokens;
   final bool _forwardBookmarks;
   final http.Client _httpClient;
   final bool _ownsHttpClient;
@@ -63,33 +94,36 @@ final class TerraScaleTransport {
 
   Stream<void> get sessionChanges => _sessionChanges.stream;
 
-  String? get bookmark => _bookmark;
+  String? get bookmark => _bookmarks.bookmark;
 
   void setBookmark(String? value) {
-    final trimmed = value?.trim();
-    _bookmark = trimmed == null || trimmed.isEmpty ? null : trimmed;
+    _bookmarks.setBookmark(value);
   }
 
   void setToken(String? value) {
     final changed = value != _token;
+    _readTokens.clear();
     if (changed) {
       _sessionRevision++;
+      _bookmarks.clear();
     }
     _token = value;
-    if (changed) {
+    if (changed && !_sessionChanges.isClosed) {
       _sessionChanges.add(null);
     }
   }
 
   TerraScaleTransport withToken(String? value) {
-    return TerraScaleTransport(
+    return TerraScaleTransport._internal(
       baseUrl: baseUrl,
       token: value,
+      tokenSource: null,
       exclusiveToken: true,
-      headers: _defaultHeaders,
+      defaultHeaders: _defaultHeaders,
       timeout: _timeout,
       maxAttempts: _maxAttempts,
-      bookmark: _bookmark,
+      bookmarks: BookmarkState(),
+      readTokens: ReadTokenCache(),
       forwardBookmarks: _forwardBookmarks,
       httpClient: _httpClient,
       ownsHttpClient: false,
@@ -103,15 +137,16 @@ final class TerraScaleTransport {
       merged.removeWhere((key, _) => key.toLowerCase() == entry.key.toLowerCase());
       merged[entry.key] = entry.value;
     }
-    return TerraScaleTransport(
+    return TerraScaleTransport._internal(
       baseUrl: baseUrl,
       token: _token,
       tokenSource: _tokenSource,
       exclusiveToken: _exclusiveToken,
-      headers: merged,
+      defaultHeaders: Map<String, String>.unmodifiable(merged),
       timeout: _timeout,
       maxAttempts: _maxAttempts,
-      bookmark: _bookmark,
+      bookmarks: _bookmarks,
+      readTokens: _readTokens,
       forwardBookmarks: _forwardBookmarks,
       httpClient: _httpClient,
       ownsHttpClient: false,
@@ -119,7 +154,9 @@ final class TerraScaleTransport {
   }
 
   void close() {
-    unawaited(_sessionChanges.close());
+    if (!_sessionChanges.isClosed) {
+      unawaited(_sessionChanges.close());
+    }
     if (_ownsHttpClient) {
       _httpClient.close();
     }
@@ -134,6 +171,7 @@ final class TerraScaleTransport {
     final hasAuthOverride = _hasHeader(requestHeaders, 'authorization');
     final hasBookmarkHeader = _hasHeader(requestHeaders, bookmarkHeader);
     final encodedBody = _encodeJsonBody(jsonBody);
+    final scope = bookmarkScope(path);
     final uri = Uri.parse(buildRequestUrl(baseUrl, path, null));
     final timeout = options?.timeout ?? _timeout;
     final startRevision = _sessionRevision;
@@ -167,7 +205,7 @@ final class TerraScaleTransport {
       if (!hasAuthOverride && resolvedAuth.token != null) {
         headers['authorization'] = 'Bearer ${resolvedAuth.token}';
       }
-      final currentBookmark = _bookmark;
+      final currentBookmark = _bookmarks.forScope(scope);
       if (_forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
         headers[bookmarkHeader] = currentBookmark;
       }
@@ -203,14 +241,14 @@ final class TerraScaleTransport {
           cause: cause,
         );
       }
-      final observedBookmark = response.headers[bookmarkHeader]?.trim();
-      if (observedBookmark != null && observedBookmark.isNotEmpty) {
-        _bookmark = observedBookmark;
+      final observedBookmark = findHeaderValue(response.headers, bookmarkHeader)?.trim();
+      if (_sessionRevision == startRevision && observedBookmark != null && observedBookmark.isNotEmpty) {
+        _bookmarks.observe(observedBookmark, scope);
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return response;
       }
-      String text;
+      final String text;
       try {
         final bytes = timeout == null || timeout <= Duration.zero
             ? await response.stream.toBytes()
@@ -243,17 +281,23 @@ final class TerraScaleTransport {
       return null;
     }
     final latest = source.last;
-    String? next;
+    final String? next;
     if (latest != null && latest != current) {
       next = latest;
     } else {
+      String? refreshedValue;
       try {
-        next = await source.refresh();
+        refreshedValue = await source.refresh();
       } on TerraScaleError {
-        next = null;
+        refreshedValue = null;
       }
+      next = refreshedValue;
     }
-    return next != null && next.isNotEmpty && next != current ? next : null;
+    final valid = next != null && next.isNotEmpty && next != current ? next : null;
+    if (valid != null) {
+      _readTokens.clear();
+    }
+    return valid;
   }
 
   Future<JsonMap> requestJsonObject({
@@ -296,15 +340,16 @@ final class TerraScaleTransport {
     final hasAccept = _hasHeader(requestHeaders, 'accept');
     final hasBookmarkHeader = _hasHeader(requestHeaders, bookmarkHeader);
     final encodedBody = jsonBody == null ? null : _encodeJsonBody(jsonBody);
-    final urlString = buildRequestUrl(baseUrl, path, query);
-    final uri = Uri.parse(urlString);
     final isIdempotent = idempotent ?? (method == 'GET' || method == 'HEAD');
+    final scope = bookmarkScope(path);
+    final inferredProject = isInferredProjectPath(path);
     final configuredAttempts = options?.maxAttempts ?? _maxAttempts;
     final maxAttempts = configuredAttempts < 1 ? 1 : configuredAttempts;
     final timeout = options?.timeout ?? _timeout;
-    final deadline = timeout == null || timeout <= Duration.zero ? null : DateTime.now().add(timeout);
+    final stopwatch = timeout == null || timeout <= Duration.zero ? null : (Stopwatch()..start());
     final startRevision = _sessionRevision;
 
+    var edgeTokenFailed = false;
     var refreshed = false;
     String? renewedToken;
 
@@ -316,7 +361,24 @@ final class TerraScaleTransport {
           message: 'Request was aborted because the session token changed.',
         );
       }
-      final resolvedAuth = await _resolveToken(renewedToken: renewedToken);
+      final currentBookmark = _forwardBookmarks && !hasBookmarkHeader ? _bookmarks.forScope(scope) : null;
+      final effectiveHasBookmark = hasBookmarkHeader || currentBookmark != null;
+      final readProjectKey = (hasAuthOverride || effectiveHasBookmark) ? null : eligibleReadProjectKey(method, path);
+      String? usedEdgeToken;
+      var attemptPath = path;
+      if (!edgeTokenFailed && readProjectKey != null) {
+        final cached = _readTokens.get(readProjectKey);
+        if (cached != null) {
+          usedEdgeToken = cached.token;
+          if (inferredProject) {
+            attemptPath = '/projects/${encodePathSegment(cached.projectId)}$path';
+          }
+        }
+      }
+      final uri = Uri.parse(buildRequestUrl(baseUrl, attemptPath, query));
+      final resolvedAuth = usedEdgeToken != null
+          ? _ResolvedToken(token: usedEdgeToken, fromProvider: false)
+          : await _resolveToken(renewedToken: renewedToken);
       if (resolvedAuth.token != null && !isValidHeaderValue(resolvedAuth.token!)) {
         throw TerraScaleError(
           kind: resolvedAuth.fromProvider ? TerraScaleErrorKind.network : TerraScaleErrorKind.invalid,
@@ -327,7 +389,7 @@ final class TerraScaleTransport {
         );
       }
 
-      final remaining = _remainingTimeout(deadline, timeout);
+      final remaining = _remainingTimeout(stopwatch, timeout);
       final headers = <String, String>{...requestHeaders};
       if (!hasAccept) {
         headers['accept'] = 'application/json';
@@ -338,8 +400,7 @@ final class TerraScaleTransport {
       if (!hasAuthOverride && resolvedAuth.token != null) {
         headers['authorization'] = 'Bearer ${resolvedAuth.token}';
       }
-      final currentBookmark = _bookmark;
-      if (_forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
+      if (currentBookmark != null) {
         headers[bookmarkHeader] = currentBookmark;
       }
 
@@ -352,9 +413,22 @@ final class TerraScaleTransport {
           remaining: remaining,
           configuredTimeout: timeout,
         );
-        final observedBookmark = response.headers[bookmarkHeader]?.trim();
-        if (observedBookmark != null && observedBookmark.isNotEmpty) {
-          _bookmark = observedBookmark;
+        final observedBookmark = findHeaderValue(response.headers, bookmarkHeader)?.trim();
+        if (_sessionRevision == startRevision) {
+          if (observedBookmark != null && observedBookmark.isNotEmpty) {
+            _bookmarks.observe(observedBookmark, scope);
+          }
+          if (!hasAuthOverride) {
+            if ((response.statusCode >= 200 && response.statusCode < 300) || response.statusCode == 304) {
+              _readTokens.observe(findHeaderValue(response.headers, readTokenHeader), inferredProject: inferredProject);
+            } else if (response.statusCode == 401 || response.statusCode == 403) {
+              if (response.statusCode == 401 && usedEdgeToken != null && readProjectKey != null) {
+                _readTokens.evict(readProjectKey, usedEdgeToken);
+              } else {
+                _readTokens.clear();
+              }
+            }
+          }
         }
         final text = utf8.decode(response.bodyBytes, allowMalformed: true);
         if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -369,28 +443,24 @@ final class TerraScaleTransport {
       } on TerraScaleError catch (error) {
         if (error.kind == TerraScaleErrorKind.http &&
             error.status == 401 &&
+            usedEdgeToken != null &&
+            readProjectKey != null) {
+          _readTokens.evict(readProjectKey, usedEdgeToken);
+          edgeTokenFailed = true;
+          attempt--;
+          continue;
+        }
+        if (error.kind == TerraScaleErrorKind.http &&
+            error.status == 401 &&
             resolvedAuth.fromProvider &&
             !hasAuthOverride &&
             !refreshed) {
           refreshed = true;
-          final source = _tokenSource;
-          if (source != null) {
-            final latest = source.last;
-            String? next;
-            if (latest != null && latest != resolvedAuth.token) {
-              next = latest;
-            } else {
-              try {
-                next = await source.refresh();
-              } on TerraScaleError {
-                next = null;
-              }
-            }
-            if (next != null && next.isNotEmpty && next != resolvedAuth.token) {
-              renewedToken = next;
-              attempt--;
-              continue;
-            }
+          final next = await _renewToken(resolvedAuth.token);
+          if (next != null) {
+            renewedToken = next;
+            attempt--;
+            continue;
           }
         }
         final verdict = _judgeRetry(error, isIdempotent);
@@ -405,7 +475,7 @@ final class TerraScaleTransport {
         if (delayMs == null) {
           throw annotated;
         }
-        if (deadline != null && DateTime.now().add(Duration(milliseconds: delayMs)).isAfter(deadline)) {
+        if (stopwatch != null && timeout != null && stopwatch.elapsed + Duration(milliseconds: delayMs) > timeout) {
           throw annotated;
         }
         if (delayMs > 0) {
@@ -441,18 +511,18 @@ final class TerraScaleTransport {
     return const _ResolvedToken(token: null, fromProvider: false);
   }
 
-  Duration? _remainingTimeout(DateTime? deadline, Duration? configuredTimeout) {
-    if (deadline == null) {
+  Duration? _remainingTimeout(Stopwatch? stopwatch, Duration? configuredTimeout) {
+    if (stopwatch == null || configuredTimeout == null) {
       return null;
     }
-    final diff = deadline.difference(DateTime.now());
+    final diff = configuredTimeout - stopwatch.elapsed;
     if (diff <= Duration.zero) {
-      final ms = configuredTimeout?.inMilliseconds ?? 0;
+      final ms = configuredTimeout.inMilliseconds;
       throw TerraScaleError(
         kind: TerraScaleErrorKind.timeout,
         code: 'timeout',
         message: 'Request timed out after ${ms}ms.',
-        retryable: true,
+        retryable: false,
       );
     }
     return diff;
@@ -636,4 +706,13 @@ bool _hasHeader(Map<String, String> headers, String lowerName) {
     }
   }
   return false;
+}
+
+String? findHeaderValue(Map<String, String> headers, String lowerName) {
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == lowerName) {
+      return entry.value;
+    }
+  }
+  return null;
 }

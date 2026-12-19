@@ -98,7 +98,7 @@ public sealed partial class WebhookEventBridge
 
     private void OnDatabaseOpened(DatabaseOpenedEvent opened)
     {
-        if (!string.Equals(opened.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (!PlatformStorage.IsPlatformEngineKey(opened.DatabaseKey))
         {
             _knownDatabases.TryAdd(opened.DatabaseKey, 0);
         }

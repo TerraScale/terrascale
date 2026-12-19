@@ -15,13 +15,27 @@
         @if (active.Slug.Length == 0)
         {
             <div class="docs-home-wrap">
-                <DynamicComponent Type="@active.ComponentType" />
+                @if (BodyHtml is { } cachedHome)
+                {
+                    @cachedHome
+                }
+                else
+                {
+                    <DynamicComponent Type="@active.ComponentType" />
+                }
             </div>
         }
         else
         {
             <article class="docs-prose">
-                <DynamicComponent Type="@active.ComponentType" />
+                @if (BodyHtml is { } cachedBody)
+                {
+                    @cachedBody
+                }
+                else
+                {
+                    <DynamicComponent Type="@active.ComponentType" />
+                }
             </article>
         }
 
@@ -65,6 +79,9 @@
 @code {
     [Parameter]
     public DocsPageEntry? Page { get; set; }
+
+    [Parameter]
+    public MarkupString? BodyHtml { get; set; }
 
     [Parameter]
     public DocsPageEntry? Previous { get; set; }

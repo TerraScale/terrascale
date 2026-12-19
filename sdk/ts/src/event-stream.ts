@@ -73,14 +73,21 @@ export function overflowError(parser: SseParser, label: string): SdkError {
   );
 }
 
-export async function* readEventStream(
+export type StreamConsumeResult<TStop> = StreamEnd | { readonly kind: 'stopped'; readonly value: TStop };
+
+export interface EventChunkReader {
+  nextChunk(): Promise<readonly ServerSentEvent[] | StreamEnd>;
+  close(): Promise<void>;
+}
+
+export function openEventChunks(
   opened: OpenResponse,
   signal: AbortSignal,
   idleMs: number | null,
   label: string,
   maxEventBytes: number,
   onChunk?: () => void,
-): AsyncGenerator<ServerSentEvent, StreamEnd, undefined> {
+): EventChunkReader | StreamEnd {
   const { response, release, classify } = opened;
   const body = response.body;
   if (body === null) {
@@ -101,6 +108,9 @@ export async function* readEventStream(
   };
   let idled = false;
   let reading = false;
+  let closed = false;
+  let pendingDone = false;
+  let pendingOverflow = false;
   let lastActivityAt = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const armIdleTimer = (delayMs: number): void => {
@@ -119,55 +129,131 @@ export async function* readEventStream(
     }, delayMs);
   };
   signal.addEventListener('abort', cancel, { once: true });
-  try {
-    for (;;) {
-      if (signal.aborted) {
-        return ABORTED;
-      }
-      if (idleMs !== null) {
-        lastActivityAt = Date.now();
-        reading = true;
-        if (timer === undefined) {
-          armIdleTimer(idleMs);
+  return {
+    async nextChunk(): Promise<readonly ServerSentEvent[] | StreamEnd> {
+      for (;;) {
+        if (signal.aborted) {
+          return ABORTED;
+        }
+        if (pendingOverflow) {
+          return { kind: 'oversized', error: overflowError(parser, label) };
+        }
+        if (pendingDone) {
+          return { kind: 'dropped', error: createSdkError('network', 'stream_ended', `The ${label} ended.`) };
+        }
+        if (idleMs !== null) {
+          lastActivityAt = Date.now();
+          reading = true;
+          if (timer === undefined) {
+            armIdleTimer(idleMs);
+          }
+        }
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (cause) {
+          return signal.aborted ? ABORTED : { kind: 'dropped', error: idled ? idleError(idleMs, label) : classify(cause) };
+        } finally {
+          reading = false;
+        }
+        if (signal.aborted) {
+          return ABORTED;
+        }
+        if (idled) {
+          return { kind: 'dropped', error: idleError(idleMs, label) };
+        }
+        if (idleMs !== null) {
+          lastActivityAt = Date.now();
+        }
+        onChunk?.();
+        const events = chunk.done ? parser.flush() : parser.push(chunk.value);
+        if (events.length > 0) {
+          pendingOverflow = parser.overflowed;
+          pendingDone = chunk.done;
+          return events;
+        }
+        if (parser.overflowed) {
+          return { kind: 'oversized', error: overflowError(parser, label) };
+        }
+        if (chunk.done) {
+          return { kind: 'dropped', error: createSdkError('network', 'stream_ended', `The ${label} ended.`) };
         }
       }
-      let chunk: ReadableStreamReadResult<Uint8Array>;
-      try {
-        chunk = await reader.read();
-      } catch (cause) {
-        return signal.aborted ? ABORTED : { kind: 'dropped', error: idled ? idleError(idleMs, label) : classify(cause) };
-      } finally {
-        reading = false;
+    },
+    async close(): Promise<void> {
+      if (closed) {
+        return;
       }
-      if (signal.aborted) {
-        return ABORTED;
+      closed = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
+      release();
+      await reader.cancel().catch(() => undefined);
+    },
+  };
+}
+
+export async function consumeEventStream<TStop>(
+  opened: OpenResponse,
+  signal: AbortSignal,
+  idleMs: number | null,
+  label: string,
+  maxEventBytes: number,
+  onEvent: (sse: ServerSentEvent) => TStop | null,
+  onChunk?: () => void,
+): Promise<StreamConsumeResult<TStop>> {
+  const stream = openEventChunks(opened, signal, idleMs, label, maxEventBytes, onChunk);
+  if ('kind' in stream) {
+    return stream;
+  }
+  try {
+    for (;;) {
+      const step = await stream.nextChunk();
+      if (!Array.isArray(step)) {
+        return step as StreamEnd;
       }
-      if (idled) {
-        return { kind: 'dropped', error: idleError(idleMs, label) };
-      }
-      if (idleMs !== null) {
-        lastActivityAt = Date.now();
-      }
-      onChunk?.();
-      const events = chunk.done ? parser.flush() : parser.push(chunk.value);
-      for (let index = 0; index < events.length; index++) {
-        yield events[index] as ServerSentEvent;
+      for (let index = 0; index < step.length; index++) {
+        const stop = onEvent(step[index] as ServerSentEvent);
+        if (stop !== null) {
+          return { kind: 'stopped', value: stop };
+        }
         if (signal.aborted) {
           return ABORTED;
         }
       }
-      if (parser.overflowed) {
-        return { kind: 'oversized', error: overflowError(parser, label) };
+    }
+  } finally {
+    await stream.close();
+  }
+}
+
+export async function* readEventStream(
+  opened: OpenResponse,
+  signal: AbortSignal,
+  idleMs: number | null,
+  label: string,
+  maxEventBytes: number,
+  onChunk?: () => void,
+): AsyncGenerator<ServerSentEvent, StreamEnd, undefined> {
+  const stream = openEventChunks(opened, signal, idleMs, label, maxEventBytes, onChunk);
+  if ('kind' in stream) {
+    return stream;
+  }
+  try {
+    for (;;) {
+      const step = await stream.nextChunk();
+      if (!Array.isArray(step)) {
+        return step as StreamEnd;
       }
-      if (chunk.done) {
-        return { kind: 'dropped', error: createSdkError('network', 'stream_ended', `The ${label} ended.`) };
+      for (let index = 0; index < step.length; index++) {
+        yield step[index] as ServerSentEvent;
+        if (signal.aborted) {
+          return ABORTED;
+        }
       }
     }
   } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', cancel);
-    release();
-    await reader.cancel().catch(() => undefined);
+    await stream.close();
   }
 }
 

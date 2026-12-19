@@ -24,8 +24,8 @@ public sealed class Composer : Component
     protected override UiNode Build()
     {
         var text = Text;
-        return Html.Form(Class("uk-composer"),
-            OnSubmit(_ => Send(text())),
+        return Html.Form(Class("uk-composer"), Attr("action", "#"),
+            OnSubmit(_ => { Send(text()); }),
             Textarea(Class("uk-composer-input"), Attr("rows", "1"), Attr("aria-label", Placeholder), Html.Placeholder(Placeholder),
                 Attr("maxlength", MaxLength.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 Html.Value(() => text().Value),
@@ -35,8 +35,11 @@ public sealed class Composer : Component
                 {
                     if (e.Key == "Enter" && !e.Shift && !e.IsComposing)
                     {
-                        swallowNewline = true;
-                        Send(text());
+                        swallowNewline = Send(text());
+                    }
+                    else
+                    {
+                        swallowNewline = false;
                     }
                 }, NetWasm.UI.Dom.ListenerFlags.None)),
             Button(Type("submit"), Class("uk-composer-send"), Html.Disabled(() => text().Value.Trim().Length == 0 || (Disabled?.Invoke() ?? false)), SendLabel));
@@ -47,6 +50,13 @@ public sealed class Composer : Component
         if (swallowNewline)
         {
             swallowNewline = false;
+            if (text.Peek().Length == 0)
+            {
+                text.Value = string.Empty;
+                text.Touch();
+                return;
+            }
+
             var index = value.LastIndexOf('\n');
             if (index >= 0)
             {
@@ -61,15 +71,16 @@ public sealed class Composer : Component
         text.Value = value;
     }
 
-    private void Send(Signal<string> text)
+    private bool Send(Signal<string> text)
     {
         var message = text.Peek().Trim();
         if (message.Length == 0 || (Disabled?.Invoke() ?? false))
         {
-            return;
+            return false;
         }
 
         text.Value = string.Empty;
         OnSend(message);
+        return true;
     }
 }

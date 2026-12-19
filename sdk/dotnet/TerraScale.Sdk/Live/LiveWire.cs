@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -69,7 +70,8 @@ internal static class LiveWire
 
     private const byte PresentTag = 1;
 
-    private const int StackTextBytes = 512;
+    private static readonly IReadOnlyDictionary<string, long> EmptyVector =
+        new Dictionary<string, long>(StringComparer.Ordinal);
 
     public static readonly JsonElement NullElement = JsonElement.Parse("null");
 
@@ -77,7 +79,11 @@ internal static class LiveWire
 
     private static readonly JsonElement FalseElement = JsonElement.Parse("false");
 
-    public static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data)
+    internal delegate IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? AggregateReuser(string queryName, ReadOnlySpan<byte> rawAggregate);
+
+    public static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data) => ParseFrame(data, null);
+
+    internal static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data, AggregateReuser? reuseAggregate)
     {
         if (ParseDocument(data) is not { } document)
         {
@@ -85,7 +91,7 @@ internal static class LiveWire
         }
         using (document)
         {
-            var reader = new FrameReader();
+            var reader = new FrameReader(reuseAggregate);
             var frame = reader.Frame(document.RootElement);
             if (reader.Error is { } error || frame is null)
             {
@@ -170,87 +176,79 @@ internal static class LiveWire
 
     public static string Digest(long? total, IReadOnlyList<KeyValuePair<string, string>> rows)
     {
-        using var hash = BeginDigest(total, rows.Count);
-        for (var i = 0; i < rows.Count; i++)
+        var buffer = SdkBuffers.Rent();
+        try
         {
-            AppendText(hash, rows[i].Key);
-            AppendText(hash, rows[i].Value);
+            AppendDigestHeader(buffer, total, rows.Count);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                AppendText(buffer, rows[i].Key);
+                AppendText(buffer, rows[i].Value);
+            }
+            return EndDigest(buffer.WrittenSpan);
         }
-        return EndDigest(hash);
+        finally
+        {
+            SdkBuffers.Return(buffer);
+        }
     }
 
     public static string Digest(long? total, IReadOnlyList<LiveSlot> rows)
     {
-        using var hash = BeginDigest(total, rows.Count);
-        for (var i = 0; i < rows.Count; i++)
-        {
-            AppendText(hash, rows[i].Id);
-            AppendText(hash, rows[i].Hash);
-        }
-        return EndDigest(hash);
-    }
-
-    private static IncrementalHash BeginDigest(long? total, int rows)
-    {
-        var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        AppendByte(hash, DigestTag);
-        if (total is { } count)
-        {
-            AppendByte(hash, PresentTag);
-            AppendInt64(hash, count);
-        }
-        else
-        {
-            AppendByte(hash, AbsentTag);
-        }
-        AppendInt64(hash, rows);
-        return hash;
-    }
-
-    private static string EndDigest(IncrementalHash hash)
-    {
-        Span<byte> sha = stackalloc byte[SHA256.HashSizeInBytes];
-        hash.GetHashAndReset(sha);
-        return Base64Url.EncodeToString(sha[..DigestBytes]);
-    }
-
-    private static void AppendByte(IncrementalHash hash, byte value)
-    {
-        Span<byte> buffer = stackalloc byte[1];
-        buffer[0] = value;
-        hash.AppendData(buffer);
-    }
-
-    private static void AppendInt64(IncrementalHash hash, long value)
-    {
-        Span<byte> buffer = stackalloc byte[sizeof(long)];
-        BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
-        hash.AppendData(buffer);
-    }
-
-    private static void AppendText(IncrementalHash hash, string value)
-    {
-        AppendByte(hash, PresentTag);
-        var max = Encoding.UTF8.GetMaxByteCount(value.Length);
-        if (max <= StackTextBytes)
-        {
-            Span<byte> buffer = stackalloc byte[StackTextBytes];
-            var written = Encoding.UTF8.GetBytes(value, buffer);
-            AppendInt64(hash, written);
-            hash.AppendData(buffer[..written]);
-            return;
-        }
-        var rented = ArrayPool<byte>.Shared.Rent(max);
+        var buffer = SdkBuffers.Rent();
         try
         {
-            var written = Encoding.UTF8.GetBytes(value, rented);
-            AppendInt64(hash, written);
-            hash.AppendData(rented.AsSpan(0, written));
+            AppendDigestHeader(buffer, total, rows.Count);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var slot = rows[i];
+                AppendText(buffer, slot.Id);
+                AppendText(buffer, slot.Hash);
+            }
+            return EndDigest(buffer.WrittenSpan);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            SdkBuffers.Return(buffer);
         }
+    }
+
+    private static void AppendDigestHeader(ArrayBufferWriter<byte> buffer, long? total, int rows)
+    {
+        if (total is { } count)
+        {
+            var span = buffer.GetSpan(2 + sizeof(long) * 2);
+            span[0] = DigestTag;
+            span[1] = PresentTag;
+            BinaryPrimitives.WriteInt64LittleEndian(span.Slice(2, sizeof(long)), count);
+            BinaryPrimitives.WriteInt64LittleEndian(span.Slice(2 + sizeof(long), sizeof(long)), rows);
+            buffer.Advance(2 + sizeof(long) * 2);
+        }
+        else
+        {
+            var span = buffer.GetSpan(2 + sizeof(long));
+            span[0] = DigestTag;
+            span[1] = AbsentTag;
+            BinaryPrimitives.WriteInt64LittleEndian(span.Slice(2, sizeof(long)), rows);
+            buffer.Advance(2 + sizeof(long));
+        }
+    }
+
+    private static string EndDigest(ReadOnlySpan<byte> payload)
+    {
+        Span<byte> sha = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(payload, sha);
+        return Base64Url.EncodeToString(sha[..DigestBytes]);
+    }
+
+    private static void AppendText(ArrayBufferWriter<byte> buffer, string value)
+    {
+        var max = Encoding.UTF8.GetMaxByteCount(value.Length);
+        var span = buffer.GetSpan(1 + sizeof(long) + max);
+        span[0] = PresentTag;
+        var written = Encoding.UTF8.GetBytes(value, span[(1 + sizeof(long))..]);
+        BinaryPrimitives.WriteInt64LittleEndian(span.Slice(1, sizeof(long)), written);
+        buffer.Advance(1 + sizeof(long) + written);
     }
 
     private static JsonDocument? ParseDocument(ReadOnlyMemory<byte> data)
@@ -276,10 +274,8 @@ internal static class LiveWire
     private static string? TextOf(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private sealed class FrameReader
+    private struct FrameReader(AggregateReuser? reuseAggregate)
     {
-        private bool _aggregateNamesValid;
-
         public string? Error { get; private set; }
 
         public LiveFrame? Frame(JsonElement root)
@@ -299,7 +295,7 @@ internal static class LiveWire
             }
             var cuts = watermark is not null && root.TryGetProperty("c", out var c) ? Cuts(c, watermark) : null;
             var streamId = TextOf(root, "sid") is { Length: > 0 } sid ? sid : null;
-            var queries = new List<KeyValuePair<string, LiveQueryFrame>>();
+            List<KeyValuePair<string, LiveQueryFrame>>? queries = null;
             if (root.TryGetProperty("q", out var q) && q.ValueKind != JsonValueKind.Null)
             {
                 if (q.ValueKind != JsonValueKind.Object)
@@ -308,14 +304,15 @@ internal static class LiveWire
                 }
                 foreach (var property in q.EnumerateObject())
                 {
-                    if (Query(property.Value) is not { } frame)
+                    var queryName = property.Name;
+                    if (Query(queryName, property.Value) is not { } frame)
                     {
                         return null;
                     }
-                    queries.Add(new(property.Name, frame));
+                    (queries ??= []).Add(new(queryName, frame));
                 }
             }
-            return new LiveFrame(watermark, cuts, streamId, queries);
+            return new LiveFrame(watermark, cuts, streamId, queries is null ? Array.Empty<KeyValuePair<string, LiveQueryFrame>>() : queries);
         }
 
         private static Dictionary<string, LiveWatermark>? Cuts(JsonElement c, LiveWatermark watermark)
@@ -385,7 +382,7 @@ internal static class LiveWire
             {
                 return Fail<LiveWatermark>("The live watermark must be an object.");
             }
-            var vector = new Dictionary<string, long>(StringComparer.Ordinal);
+            Dictionary<string, long>? vector = null;
             if (w.TryGetProperty("vv", out var vv) && vv.ValueKind != JsonValueKind.Null)
             {
                 if (vv.ValueKind != JsonValueKind.Object)
@@ -398,15 +395,17 @@ internal static class LiveWire
                     {
                         return Fail<LiveWatermark>($"The version vector entry '{entry.Name}' must be an integer.");
                     }
-                    vector[entry.Name] = seq;
+                    (vector ??= new Dictionary<string, long>(StringComparer.Ordinal))[entry.Name] = seq;
                 }
             }
             var epoch = Int64(w, "e");
             var seqValue = Int64(w, "s");
-            return epoch is { } e && seqValue is { } s ? new LiveWatermark(e, TextOf(w, "n") ?? string.Empty, s, vector) : null;
+            return epoch is { } e && seqValue is { } s
+                ? new LiveWatermark(e, TextOf(w, "n") ?? string.Empty, s, vector is null ? EmptyVector : vector)
+                : null;
         }
 
-        private LiveQueryFrame? Query(JsonElement q)
+        private LiveQueryFrame? Query(string queryName, JsonElement q)
         {
             if (q.ValueKind != JsonValueKind.Object)
             {
@@ -422,11 +421,11 @@ internal static class LiveWire
                 }
                 total = count;
             }
-            var removed = Items(q, "rm", RemovedId);
-            var changed = Items(q, "chg", Change);
-            var put = Items(q, "put", Row);
-            var moved = Items(q, "mv", Move);
-            var aggregate = q.TryGetProperty("agg", out var agg) && agg.ValueKind != JsonValueKind.Null ? Aggregate(agg) : null;
+            var removed = ReadRemoved(q);
+            var changed = ReadChanged(q);
+            var put = ReadPut(q);
+            var moved = ReadMoved(q);
+            var aggregate = q.TryGetProperty("agg", out var agg) && agg.ValueKind != JsonValueKind.Null ? Aggregate(queryName, agg) : null;
             if (Error is not null || removed is null || changed is null || put is null || moved is null)
             {
                 return null;
@@ -443,29 +442,108 @@ internal static class LiveWire
                 aggregate);
         }
 
-        private List<T>? Items<T>(JsonElement owner, string name, Func<JsonElement, T?> read)
-            where T : class
+        private IReadOnlyList<string>? ReadRemoved(JsonElement owner)
         {
-            if (!owner.TryGetProperty(name, out var array) || array.ValueKind == JsonValueKind.Null)
+            if (!owner.TryGetProperty("rm", out var array) || array.ValueKind == JsonValueKind.Null)
             {
-                return [];
+                return Array.Empty<string>();
             }
-            return Elements(array, name, read);
-        }
-
-        private List<T>? Elements<T>(JsonElement array, string name, Func<JsonElement, T?> read)
-            where T : class
-        {
             if (array.ValueKind != JsonValueKind.Array)
             {
-                return Fail<List<T>>($"The live query '{name}' member must be an array.");
+                return Fail<IReadOnlyList<string>>("The live query 'rm' member must be an array.");
             }
-            var items = new List<T>(array.GetArrayLength());
+            var length = array.GetArrayLength();
+            if (length == 0)
+            {
+                return Array.Empty<string>();
+            }
+            var items = new List<string>(length);
             foreach (var element in array.EnumerateArray())
             {
-                if (read(element) is not { } item)
+                if (RemovedId(element) is not { } item)
                 {
-                    return Error is null ? Fail<List<T>>($"The live query '{name}' member contains an invalid entry.") : null;
+                    return Error is null ? Fail<IReadOnlyList<string>>("The live query 'rm' member contains an invalid entry.") : null;
+                }
+                items.Add(item);
+            }
+            return items;
+        }
+
+        private IReadOnlyList<LiveRowChange>? ReadChanged(JsonElement owner)
+        {
+            if (!owner.TryGetProperty("chg", out var array) || array.ValueKind == JsonValueKind.Null)
+            {
+                return Array.Empty<LiveRowChange>();
+            }
+            if (array.ValueKind != JsonValueKind.Array)
+            {
+                return Fail<IReadOnlyList<LiveRowChange>>("The live query 'chg' member must be an array.");
+            }
+            var length = array.GetArrayLength();
+            if (length == 0)
+            {
+                return Array.Empty<LiveRowChange>();
+            }
+            var items = new List<LiveRowChange>(length);
+            foreach (var element in array.EnumerateArray())
+            {
+                if (Change(element) is not { } item)
+                {
+                    return Error is null ? Fail<IReadOnlyList<LiveRowChange>>("The live query 'chg' member contains an invalid entry.") : null;
+                }
+                items.Add(item);
+            }
+            return items;
+        }
+
+        private IReadOnlyList<LiveWireRow>? ReadPut(JsonElement owner)
+        {
+            if (!owner.TryGetProperty("put", out var array) || array.ValueKind == JsonValueKind.Null)
+            {
+                return Array.Empty<LiveWireRow>();
+            }
+            if (array.ValueKind != JsonValueKind.Array)
+            {
+                return Fail<IReadOnlyList<LiveWireRow>>("The live query 'put' member must be an array.");
+            }
+            var length = array.GetArrayLength();
+            if (length == 0)
+            {
+                return Array.Empty<LiveWireRow>();
+            }
+            var items = new List<LiveWireRow>(length);
+            foreach (var element in array.EnumerateArray())
+            {
+                if (Row(element) is not { } item)
+                {
+                    return Error is null ? Fail<IReadOnlyList<LiveWireRow>>("The live query 'put' member contains an invalid entry.") : null;
+                }
+                items.Add(item);
+            }
+            return items;
+        }
+
+        private IReadOnlyList<LiveRowMove>? ReadMoved(JsonElement owner)
+        {
+            if (!owner.TryGetProperty("mv", out var array) || array.ValueKind == JsonValueKind.Null)
+            {
+                return Array.Empty<LiveRowMove>();
+            }
+            if (array.ValueKind != JsonValueKind.Array)
+            {
+                return Fail<IReadOnlyList<LiveRowMove>>("The live query 'mv' member must be an array.");
+            }
+            var length = array.GetArrayLength();
+            if (length == 0)
+            {
+                return Array.Empty<LiveRowMove>();
+            }
+            var items = new List<LiveRowMove>(length);
+            foreach (var element in array.EnumerateArray())
+            {
+                if (Move(element) is not { } item)
+                {
+                    return Error is null ? Fail<IReadOnlyList<LiveRowMove>>("The live query 'mv' member contains an invalid entry.") : null;
                 }
                 items.Add(item);
             }
@@ -592,19 +670,34 @@ internal static class LiveWire
                 : Fail<LiveRowMove>($"The move target of row '{id}' must be a string or null.");
         }
 
-        private List<IReadOnlyDictionary<string, JsonElement>>? Aggregate(JsonElement agg)
+        private IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? Aggregate(string queryName, JsonElement agg)
         {
-            _aggregateNamesValid = agg.ValueKind == JsonValueKind.Array && LiveAggregateRow.NamesValid(agg);
-            return Elements(agg, "agg", AggregateRow);
-        }
-
-        private IReadOnlyDictionary<string, JsonElement>? AggregateRow(JsonElement row)
-        {
-            if (row.ValueKind != JsonValueKind.Object)
+            if (agg.ValueKind != JsonValueKind.Array)
             {
-                return Fail<IReadOnlyDictionary<string, JsonElement>>("Each aggregate row must be an object.");
+                return Fail<IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>>("The live query 'agg' member must be an array.");
             }
-            return LiveAggregateRow.Create(row, _aggregateNamesValid);
+            if (reuseAggregate is not null && reuseAggregate(queryName, JsonMarshal.GetRawUtf8Value(agg)) is { } reused)
+            {
+                return reused;
+            }
+            var count = agg.GetArrayLength();
+            if (count == 0)
+            {
+                return Array.Empty<IReadOnlyDictionary<string, JsonElement>>();
+            }
+            var namesValid = LiveAggregateRow.NamesValid(agg);
+            foreach (var row in agg.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object)
+                {
+                    return Fail<IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>>("Each aggregate row must be an object.");
+                }
+                if (!namesValid)
+                {
+                    LiveAggregateRow.ValidateNames(row);
+                }
+            }
+            return new LiveAggregateRows(agg.Clone(), count);
         }
 
         private long? Int64(JsonElement owner, string name)

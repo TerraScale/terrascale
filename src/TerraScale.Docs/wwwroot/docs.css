@@ -119,6 +119,7 @@
     gap: 8px;
     width: 224px;
     min-height: 36px;
+    height: 36px;
     padding: 0 8px 0 12px;
     border: 1px solid var(--ts-control-line);
     border-radius: var(--ts-r-md);
@@ -158,11 +159,17 @@
   .docs-header-theme.ts-theme-toggle-icon {
     width: 36px;
     min-height: 36px;
+    height: 36px;
     padding: 0;
     border: 1px solid var(--ts-line);
     border-radius: var(--ts-r-md);
     background: var(--ts-surface);
     color: var(--ts-muted);
+  }
+
+  .docs-header-actions .ts-btn {
+    min-height: 36px;
+    height: 36px;
   }
 
   .docs-header-theme.ts-theme-toggle-icon:hover {
@@ -470,6 +477,10 @@
     overflow-wrap: break-word;
   }
 
+  .docs-prose :not(pre) > code {
+    white-space: nowrap;
+  }
+
   .docs-prose strong {
     color: var(--ts-ink);
     font-weight: var(--ts-w-emphasis);
@@ -513,6 +524,10 @@
     margin-bottom: 0;
   }
 
+  .docs-prose [id] {
+    scroll-margin-top: 76px;
+  }
+
   .docs-heading {
     position: relative;
     display: flex;
@@ -530,6 +545,12 @@
     font-weight: var(--ts-w-medium);
     line-height: 1.28;
     letter-spacing: -0.02em;
+  }
+
+  .docs-task-links + .docs-heading-2 {
+    margin-top: 8px;
+    padding-top: 0;
+    border-top: 0;
   }
 
   .docs-heading-3 {
@@ -1071,11 +1092,11 @@
   }
 
   .docs-diagram {
-    padding: 20px;
+    overflow-x: auto;
+    padding: 16px 20px;
     border: 1px solid var(--ts-line);
     border-radius: var(--ts-r-lg);
     background: var(--ts-surface);
-    overflow-x: auto;
   }
 
   .docs-plan-grid {
@@ -1204,12 +1225,6 @@
 
   .docs-block h2 {
     scroll-margin-top: calc(var(--docs-header-h) + 20px);
-  }
-
-  .docs-diagram {
-    overflow-x: auto;
-    padding-block: 12px;
-    border-block: 1px solid var(--ts-line);
   }
 
   .docs-diagram > svg {
@@ -1736,6 +1751,21 @@
     padding: 10px;
   }
 
+  .docs-search-results {
+    transition: opacity var(--ts-m-in) var(--ts-ease);
+  }
+
+  .docs-search-results.is-searching {
+    opacity: 0.65;
+  }
+
+  .docs-search-loading {
+    padding: 20px 16px;
+    color: var(--ts-muted);
+    font-size: var(--ts-t-label);
+    text-align: center;
+  }
+
   .docs-search-summary,
   .docs-search-quick-title {
     padding: 4px 10px 8px;
@@ -2123,8 +2153,14 @@
     .docs-header-search {
       width: 44px;
       min-height: 44px;
+      height: 44px;
       padding: 0;
       justify-content: center;
+    }
+
+    .docs-header-actions .ts-btn {
+      min-height: 44px;
+      height: 44px;
     }
 
     .docs-header-search-label,
@@ -2211,6 +2247,11 @@
     .docs-brand-badge,
     .docs-header-cta {
       display: none;
+    }
+
+    .docs-prose :not(pre) > code {
+      white-space: normal;
+      overflow-wrap: break-word;
     }
 
     .docs-home {

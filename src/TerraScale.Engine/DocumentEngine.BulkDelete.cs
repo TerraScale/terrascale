@@ -1,4 +1,7 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Query;
@@ -12,7 +15,148 @@ public sealed partial class DocumentEngine
 {
     private const int DeleteBatchChunkSize = 500;
 
-    private readonly record struct BulkIdRow(string Id, long Rowid);
+    private readonly record struct BulkIdRow(string Id, long Rowid, IReadOnlyDictionary<string, string>? Refs);
+
+    private sealed class RefDeletePlan(FieldDefinition[] refFields, string refColumnsT0Sql, string deleteReturningRefsPositionalSql)
+    {
+        public readonly FieldDefinition[] RefFields = refFields;
+        public readonly string RefColumnsT0Sql = refColumnsT0Sql;
+        public readonly string DeleteReturningRefsPositionalSql = deleteReturningRefsPositionalSql;
+    }
+
+    private static readonly ConditionalWeakTable<CompiledCollection, RefDeletePlan> RefDeletePlans = new();
+
+    private static RefDeletePlan GetOrBuildRefDeletePlan(CompiledCollection compiled) =>
+        RefDeletePlans.GetValue(compiled, static c => BuildRefDeletePlan(c));
+
+    private static RefDeletePlan BuildRefDeletePlan(CompiledCollection compiled)
+    {
+        var refFields = compiled.Schema.Fields.Where(static f => f.Type == FieldType.Ref).ToArray();
+        var t0Cols = new StringBuilder();
+        var retCols = new StringBuilder("DELETE FROM ").Append(compiled.QuotedTable).Append(" WHERE id = ?1 RETURNING rowid");
+        for (var i = 0; i < refFields.Length; i++)
+        {
+            var q = Identifiers.Quote(Identifiers.FieldColumn(refFields[i].Name));
+            t0Cols.Append(", t0.").Append(q);
+            retCols.Append(", ").Append(q);
+        }
+        retCols.Append(';');
+        return new RefDeletePlan(refFields, t0Cols.ToString(), retCols.ToString());
+    }
+
+    private bool TryBulkDeleteRawWithSlot(
+        DbLeaseSlot slot,
+        string databaseKey,
+        string collectionName,
+        FilterNode where,
+        Func<int, bool>? tryReserve,
+        ref DeferredCommitBuffer deferredCommits,
+        CancellationToken cancellationToken,
+        out BulkWriteOutcome outcome)
+    {
+        if (slot.Catalog is not { } catalog) { outcome = default; return false; }
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
+
+        var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
+        if (compiledWhere is QueryCompileError whereError) { outcome = new EngineValidationFailure(whereError.Message); return true; }
+        var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
+
+        if (compiled.HasCascadeChildren || compiled.HasDeleteChildren || (compiled.HasUniqueGroups && slot.DisplacedUniquesState != 1))
+        {
+            outcome = default;
+            return false;
+        }
+
+        var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
+        var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
+        if ((!hasEpoch && opLogEnabled) || !TryRentDedicatedRawWriter(slot, out var writer)) { outcome = default; return false; }
+
+        using (writer)
+        {
+            var db = writer.Handle;
+            var state = writer.State;
+            var hasDeadline = BeginFastDeadline(db, state, SqliteAdapter.ReadCommandTimeout, cancellationToken);
+            try
+            {
+                if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
+                var committed = false;
+                try
+                {
+                    var selected = SelectBulkDeleteRowsRaw(db, compiled, clause, out var rows, cancellationToken);
+                    if (hasDeadline && EndFastDeadline(state)) { hasDeadline = false; outcome = StorageFailure.WriteTimedOut(SqliteAdapter.ReadCommandTimeout); return true; }
+                    if (selected is { } selectErr) { outcome = selectErr; return true; }
+                    if (rows.Count > MaxBulkDocuments) { outcome = new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."); return true; }
+                    if (rows.Count == 0) { outcome = new BulkWriteResponse(0, 0, []); return true; }
+                    if (tryReserve is not null && !tryReserve(rows.Count)) { outcome = new BulkWriteLimitExceeded(); return true; }
+
+                    var applied = ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out var utcNow, cancellationToken);
+                    if (applied.Outcome is not BulkWriteResponse response) { outcome = applied.Outcome; return true; }
+
+                    Span<byte> nowBuf = stackalloc byte[28];
+                    var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+                    var commit = CommitBatchWriteRaw(
+                        db, state, slot, databaseKey, applied.Ops, hasEpoch ? cachedEpoch : CollectionEpoch.None, null,
+                        utcNow.ToUnixTimeMilliseconds(), nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                    if (commit is int) { committed = true; outcome = response; return true; }
+                    outcome = MapBulkWriteError(commit);
+                    return true;
+                }
+                finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
+            }
+            finally { if (hasDeadline) { EndFastDeadline(state); } }
+        }
+    }
+
+    private static BulkWriteOutcome? SelectBulkDeleteRowsRaw(
+        sqlite3 db,
+        CompiledCollection compiled,
+        CompiledWhere clause,
+        out List<BulkIdRow> rows,
+        CancellationToken cancellationToken)
+    {
+        rows = new List<BulkIdRow>(64);
+        var refPlan = compiled.HasRefFields ? GetOrBuildRefDeletePlan(compiled) : null;
+        var sql = $"SELECT t0.id, t0.rowid{refPlan?.RefColumnsT0Sql} FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;";
+        if (SqliteRaw.Prepare(db, sql, out var stmt) is { } prepErr) { return MapBulkWriteError(prepErr); }
+        try
+        {
+            SqliteRaw.BindNamedParameters(stmt, clause.Parameters);
+            var limitIdx = raw.sqlite3_bind_parameter_index(stmt, "@bulkLimit");
+            if (limitIdx > 0) { raw.sqlite3_bind_int64(stmt, limitIdx, MaxBulkDocuments + 1); }
+
+            int rc;
+            while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+            {
+                if ((rows.Count & 63) == 0 && rows.Count > 0) { cancellationToken.ThrowIfCancellationRequested(); }
+                var id = Encoding.UTF8.GetString(raw.sqlite3_column_blob(stmt, 0));
+                var rowid = raw.sqlite3_column_int64(stmt, 1);
+                IReadOnlyDictionary<string, string>? refs = null;
+                if (refPlan is not null)
+                {
+                    refs = ReadRawRefValues(stmt, 0, refPlan.RefFields, startOrdinal: 2);
+                }
+                rows.Add(new BulkIdRow(id, rowid, refs));
+            }
+            if (rc == raw.SQLITE_DONE) { return null; }
+            return MapBulkWriteError(SqliteRaw.MapError(db, rc));
+        }
+        finally { stmt.Dispose(); }
+    }
+
+    private static Dictionary<string, string>? ReadRawRefValues(sqlite3_stmt stmt, nint pStmt, FieldDefinition[] refFields, int startOrdinal)
+    {
+        Dictionary<string, string>? values = null;
+        for (var i = 0; i < refFields.Length; i++)
+        {
+            var col = startOrdinal + i;
+            if ((pStmt != 0 ? NativeSqlite.ColumnType(pStmt, col) : raw.sqlite3_column_type(stmt, col)) != raw.SQLITE_NULL)
+            {
+                var span = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, col) : raw.sqlite3_column_blob(stmt, col);
+                (values ??= new Dictionary<string, string>(refFields.Length, StringComparer.Ordinal))[refFields[i].Name] = Encoding.UTF8.GetString(span);
+            }
+        }
+        return values;
+    }
 
     private async ValueTask<BulkWriteOutcome> RunBulkDeleteOnConnectionAsync(
         SqliteConnection conn,
@@ -20,37 +164,20 @@ public sealed partial class DocumentEngine
         string collectionName,
         FilterNode where,
         Func<int, bool>? tryReserve,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool disposeConnection = true)
     {
-        await using (conn)
+        try
         {
             var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (loaded is StorageFailure loadFailure)
-            {
-                return loadFailure;
-            }
-
-            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled))
-            {
-                return new CollectionNotFound(collectionName);
-            }
+            if (loaded is StorageFailure loadFailure) { return loadFailure; }
+            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
 
             var compiledWhere = QueryCompiler.CompileWhere(compiled.Schema, where, catalog.Schemas, "t0");
-            if (compiledWhere is QueryCompileError whereError)
-            {
-                return new EngineValidationFailure(whereError.Message);
-            }
+            if (compiledWhere is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
+            var clause = compiledWhere switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
 
-            var clause = compiledWhere switch
-            {
-                CompiledWhere w => w,
-                QueryCompileError => new CompiledWhere("1 = 0", []),
-            };
-
-            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-            {
-                return refused;
-            }
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
 
             var slot = _hot.Peek(databaseKey);
             await using var tx = opened;
@@ -58,7 +185,7 @@ public sealed partial class DocumentEngine
             var applied = await WithinDeadlineAsync(
                 conn,
                 SqliteAdapter.ReadCommandTimeout,
-                token => SelectAndApplyBulkDeleteAsync(conn, tx, slot, catalog, compiled, clause, token),
+                token => SelectAndApplyBulkDeleteAsync(conn, tx, slot, databaseKey, catalog, compiled, clause, token),
                 static budget => new BulkApplied(StorageFailure.WriteTimedOut(budget), []),
                 cancellationToken).ConfigureAwait(false);
             if (applied.Outcome is not BulkWriteResponse response)
@@ -66,13 +193,11 @@ public sealed partial class DocumentEngine
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return applied.Outcome;
             }
-
             if (applied.Ops.Count == 0)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return response;
             }
-
             if (tryReserve is not null && !tryReserve(response.Affected))
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -90,45 +215,41 @@ public sealed partial class DocumentEngine
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
+        finally { if (disposeConnection) { await conn.DisposeAsync().ConfigureAwait(false); } }
     }
 
     private async ValueTask<BulkApplied> SelectAndApplyBulkDeleteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         CompiledWhere clause,
         CancellationToken cancellationToken)
     {
-        List<(string Name, object? Value)> selectParams =
-        [
-            .. clause.Parameters,
-            ("@bulkLimit", MaxBulkDocuments + 1),
-        ];
-        var selected = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            $"SELECT t0.id, t0.rowid FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;",
-            selectParams,
-            static reader => new BulkIdRow(reader.GetString(0), reader.GetInt64(1)),
-            cancellationToken).ConfigureAwait(false);
-
-        return selected switch
+        var db = SqliteRaw.GetHandle(conn);
+        if (SelectBulkDeleteRowsRaw(db, compiled, clause, out var rows, cancellationToken) is { } err)
         {
-            IReadOnlyList<BulkIdRow> rows when rows.Count > MaxBulkDocuments =>
-                new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []),
-            IReadOnlyList<BulkIdRow> { Count: 0 } => new BulkApplied(new BulkWriteResponse(0, 0, []), []),
-            IReadOnlyList<BulkIdRow> rows => await ApplyBulkDeleteAsync(conn, tx, slot, catalog, compiled, rows, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new BulkApplied(StorageFailure.Busy(b.Detail), []),
-            SqliteStorageFailure f => new BulkApplied(new StorageFailure(f.Detail), []),
-        };
+            return new BulkApplied(err, []);
+        }
+        if (rows.Count > MaxBulkDocuments)
+        {
+            return new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []);
+        }
+        if (rows.Count == 0)
+        {
+            return new BulkApplied(new BulkWriteResponse(0, 0, []), []);
+        }
+
+        return await ApplyBulkDeleteAsync(conn, tx, slot, databaseKey, catalog, compiled, rows, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<BulkApplied> ApplyBulkDeleteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         IReadOnlyList<BulkIdRow> rows,
@@ -140,23 +261,21 @@ public sealed partial class DocumentEngine
             var check = await OpLogApplier.HasDisplacedUniquesAsync(conn, tx, slot, cancellationToken).ConfigureAwait(false);
             switch (check)
             {
-                case bool present:
-                    needReinstate = present;
-                    break;
-                case StorageFailure f:
-                    return new BulkApplied(f, []);
+                case bool present: needReinstate = present; break;
+                case StorageFailure f: return new BulkApplied(f, []);
             }
         }
 
-        if (!compiled.HasCascadeChildren && !needReinstate && !compiled.HasRefFields)
+        if (!compiled.HasCascadeChildren && !needReinstate)
         {
-            if (!compiled.HasDeleteChildren) { return ApplyBulkDeleteFast(conn, tx, compiled, rows, cancellationToken); }
+            var db = SqliteRaw.GetHandle(conn);
+            if (!compiled.HasDeleteChildren) { return ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out _, cancellationToken); }
 
             var refresh = new FtsIndex.PendingRefresh();
             var failure = await refresh.CollectBulkAsync(conn, tx, compiled, rows.Select(static row => row.Id), cancellationToken).ConfigureAwait(false);
             if (failure is { } error) { return new BulkApplied(MapBulkWriteError(error), []); }
 
-            var result = ApplyBulkDeleteFast(conn, tx, compiled, rows, cancellationToken);
+            var result = ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out _, cancellationToken);
             if (result.Outcome is not BulkWriteResponse) { return result; }
 
             var refreshed = await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false);
@@ -168,7 +287,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < rows.Count; i++)
         {
             var deleteHlc = Clock.Next();
-            var outcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, rows[i].Id, deleteHlc, cancellationToken, knownRowid: rows[i].Rowid).ConfigureAwait(false);
+            var outcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, rows[i].Id, deleteHlc, cancellationToken, knownRowid: rows[i].Rowid, databaseKey: databaseKey).ConfigureAwait(false);
             switch (outcome)
             {
                 case DocumentDeleted done:
@@ -189,11 +308,12 @@ public sealed partial class DocumentEngine
         return new BulkApplied(new BulkWriteResponse(rows.Count, deleted.Count, deleted), pending);
     }
 
-    private BulkApplied ApplyBulkDeleteFast(
-        SqliteConnection conn,
-        SqliteTransaction tx,
+    private BulkApplied ApplyBulkDeleteFastRaw(
+        sqlite3 db,
+        string databaseKey,
         CompiledCollection compiled,
         IReadOnlyList<BulkIdRow> rows,
+        out DateTimeOffset utcNow,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -203,35 +323,36 @@ public sealed partial class DocumentEngine
             var count = Math.Min(DeleteBatchChunkSize, rows.Count - offset);
             if (compiled.HasSearchableFields)
             {
-                var ftsOutcome = ExecuteBatchDeleteIn(conn, tx, compiled.QuotedFtsTable, "rowid", rows, offset, count, useRowid: true);
-                if (ftsOutcome is not int)
+                if (ExecuteBatchDeleteInRaw(db, compiled.QuotedFtsTable, "rowid", rows, offset, count, useRowid: true) is { } ftsErr)
                 {
-                    return new BulkApplied(MapBulkWriteError(ftsOutcome), []);
+                    utcNow = default;
+                    return new BulkApplied(MapBulkWriteError(ftsErr), []);
                 }
             }
 
-            var tableOutcome = ExecuteBatchDeleteIn(conn, tx, compiled.QuotedTable, "id", rows, offset, count, useRowid: false);
-            if (tableOutcome is not int)
+            if (ExecuteBatchDeleteInRaw(db, compiled.QuotedTable, "id", rows, offset, count, useRowid: false) is { } tableErr)
             {
-                return new BulkApplied(MapBulkWriteError(tableOutcome), []);
+                utcNow = default;
+                return new BulkApplied(MapBulkWriteError(tableErr), []);
             }
         }
 
+        utcNow = NextWriteTimestamp(databaseKey, db);
+        var firstHlc = rows.Count > 0 ? Clock.NextBatch(rows.Count, utcNow.ToUnixTimeMilliseconds()) : 0L;
         var pending = new List<PendingOp>(rows.Count);
         var deleted = new List<string>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
         {
-            var id = rows[i].Id;
-            pending.Add(DocumentDeleteOp(compiled.Schema.Name, new DocumentDeleted(compiled.Schema.Name, id), Clock.Next()));
-            deleted.Add(id);
+            var row = rows[i];
+            pending.Add(DocumentDeleteOp(compiled.Schema.Name, new DocumentDeleted(compiled.Schema.Name, row.Id) { Refs = row.Refs }, firstHlc + i));
+            deleted.Add(row.Id);
         }
 
         return new BulkApplied(new BulkWriteResponse(rows.Count, deleted.Count, deleted), pending);
     }
 
-    private static SqliteWriteOutcome ExecuteBatchDeleteIn(
-        SqliteConnection conn,
-        SqliteTransaction tx,
+    private static SqliteWriteOutcome? ExecuteBatchDeleteInRaw(
+        sqlite3 db,
         string quotedTable,
         string columnName,
         IReadOnlyList<BulkIdRow> rows,
@@ -239,31 +360,26 @@ public sealed partial class DocumentEngine
         int count,
         bool useRowid)
     {
+        var sb = new StringBuilder(quotedTable.Length + columnName.Length + 24 + (count * 5));
+        sb.Append("DELETE FROM ").Append(quotedTable).Append(" WHERE ").Append(columnName).Append(" IN (");
+        for (var i = 0; i < count; i++)
+        {
+            if (i > 0) { sb.Append(','); }
+            sb.Append('?').Append(i + 1);
+        }
+        sb.Append(");");
+
+        if (SqliteRaw.Prepare(db, sb.ToString(), out var stmt) is { } prepErr) { return prepErr; }
         try
         {
-            var sb = new StringBuilder();
-            sb.Append("DELETE FROM ").Append(quotedTable).Append(" WHERE ").Append(columnName).Append(" IN (");
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandTimeout = SqliteAdapter.CommandTimeoutSeconds;
             for (var i = 0; i < count; i++)
             {
-                if (i > 0)
-                {
-                    sb.Append(", ");
-                }
-                var name = $"@k{i}";
-                sb.Append(name);
-                cmd.Parameters.AddWithValue(name, useRowid ? rows[offset + i].Rowid : rows[offset + i].Id);
+                if (useRowid) { raw.sqlite3_bind_int64(stmt, i + 1, rows[offset + i].Rowid); }
+                else { raw.sqlite3_bind_text(stmt, i + 1, rows[offset + i].Id); }
             }
-            sb.Append(");");
-            cmd.CommandText = sb.ToString();
-            return cmd.ExecuteNonQuery();
+            return SqliteRaw.StepDone(db, stmt);
         }
-        catch (SqliteException ex)
-        {
-            return SqliteAdapter.MapWriteError(ex);
-        }
+        finally { stmt.Dispose(); }
     }
 
     private static async ValueTask<DeletedRefsOutcome> ReadDeletedRefsAsync(
@@ -274,10 +390,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var refFields = schema.Fields.Where(static f => f.Type == FieldType.Ref).ToArray();
-        if (refFields.Length == 0)
-        {
-            return new DeletedRefs(null);
-        }
+        if (refFields.Length == 0) { return new DeletedRefs(null); }
 
         var columns = string.Join(", ", refFields.Select(static f => Identifiers.Quote(Identifiers.FieldColumn(f.Name))));
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
@@ -301,12 +414,8 @@ public sealed partial class DocumentEngine
         var values = new Dictionary<string, string>(refFields.Length, StringComparer.Ordinal);
         for (var i = 0; i < refFields.Length; i++)
         {
-            if (!reader.IsDBNull(i))
-            {
-                values[refFields[i].Name] = reader.GetString(i);
-            }
+            if (!reader.IsDBNull(i)) { values[refFields[i].Name] = reader.GetString(i); }
         }
-
         return values;
     }
 
@@ -317,98 +426,366 @@ public sealed partial class DocumentEngine
         long? knownRowid,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         var db = SqliteRaw.GetHandle(conn);
-        if (knownRowid is { } providedRowid)
+        return ExecuteSingleDeleteRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, id, knownRowid, cancellationToken);
+    }
+
+    private static DeleteDocumentOutcome ExecuteSingleDeleteRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        CompiledCollection compiled,
+        string id,
+        long? knownRowid,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!compiled.HasRefFields && knownRowid is { } providedRowid)
         {
-            if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, providedRowid) is { } ftsErr)
-            {
-                return MapDeleteError(ftsErr);
-            }
-            if (ExecuteDeleteByIdRaw(db, compiled, id, out _) is { } deleteErr)
-            {
-                return MapDeleteError(deleteErr);
-            }
+            if (ExecuteDeleteByIdRaw(db, state, compiled, id, out var changes) is { } deleteErr) { return MapDeleteError(deleteErr); }
+            if (changes == 0) { return new DocumentNotFound(compiled.Schema.Name, id); }
+            if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, state, compiled, providedRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
             return new DocumentDeleted(compiled.Schema.Name, id);
         }
 
-        if (!compiled.HasSearchableFields)
+        if (!compiled.HasRefFields && !compiled.HasSearchableFields)
         {
-            if (ExecuteDeleteByIdRaw(db, compiled, id, out var changes) is { } deleteErr)
-            {
-                return MapDeleteError(deleteErr);
-            }
+            if (ExecuteDeleteByIdRaw(db, state, compiled, id, out var changes) is { } deleteErr) { return MapDeleteError(deleteErr); }
             return changes > 0 ? new DocumentDeleted(compiled.Schema.Name, id) : new DocumentNotFound(compiled.Schema.Name, id);
         }
 
-        if (SqliteRaw.RentStatement(db, compiled.DeleteReturningRowidPositionalSql, out var lease) is { } prepErr)
-        {
-            return MapDeleteError(prepErr);
-        }
-
+        var refPlan = compiled.HasRefFields ? GetOrBuildRefDeletePlan(compiled) : null;
+        var sql = refPlan is not null ? refPlan.DeleteReturningRefsPositionalSql : compiled.DeleteReturningRowidPositionalSql;
+        var useFastStep = state is { HasProgressHandler: false };
         long rowid = 0;
+        IReadOnlyDictionary<string, string>? deletedRefs = null;
         var found = false;
-        var healthy = false;
-        try
+
+        if (state is { IsExclusiveHot: true })
         {
-            var stmt = lease.Stmt!;
-            raw.sqlite3_bind_text(stmt, 1, id);
-            var rc = raw.sqlite3_step(stmt);
-            if (rc == raw.SQLITE_ROW)
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return MapDeleteError(prepErr); }
+            var healthy = false;
+            try
             {
-                rowid = raw.sqlite3_column_int64(stmt, 0);
-                found = true;
-                healthy = raw.sqlite3_step(stmt) == raw.SQLITE_DONE;
+                if (StepDeleteReturning(db, stmt, pStmt, useFastStep, id, refPlan, out found, out rowid, out deletedRefs) is { } stepErr) { return MapDeleteError(stepErr); }
+                healthy = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
             }
-            else if (rc == raw.SQLITE_DONE)
-            {
-                healthy = true;
-            }
-            else
-            {
-                return MapDeleteError(SqliteRaw.MapError(db, rc));
-            }
+            finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
         }
-        finally
+        else
         {
-            lease.Return(healthy);
+            if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return MapDeleteError(prepErr); }
+            var healthy = false; var wasReset = false; var added = false;
+            try
+            {
+                var stmt = lease.Stmt!;
+                var pStmt = lease.StmtPtr;
+                if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                if (StepDeleteReturning(db, stmt, pStmt, useFastStep, id, refPlan, out found, out rowid, out deletedRefs) is { } stepErr) { return MapDeleteError(stepErr); }
+                if (pStmt != 0) { healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; wasReset = healthy; }
+                else { healthy = true; }
+            }
+            finally { if (added) { lease.Stmt!.DangerousRelease(); } lease.Return(healthy, alreadyReset: wasReset); }
         }
 
-        if (!found)
-        {
-            return new DocumentNotFound(compiled.Schema.Name, id);
-        }
-
-        return ExecuteFtsDeleteRaw(db, compiled, rowid) is { } ftsFail
-            ? MapDeleteError(ftsFail)
-            : new DocumentDeleted(compiled.Schema.Name, id);
+        if (!found) { return new DocumentNotFound(compiled.Schema.Name, id); }
+        if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, state, compiled, rowid) is { } ftsFail) { return MapDeleteError(ftsFail); }
+        return new DocumentDeleted(compiled.Schema.Name, id) { Refs = deletedRefs };
     }
 
-    private static SqliteWriteOutcome? ExecuteDeleteByIdRaw(sqlite3 db, CompiledCollection compiled, string id, out int changes)
+    private static SqliteWriteOutcome? StepDeleteReturning(
+        sqlite3 db, sqlite3_stmt stmt, nint pStmt, bool useFastStep, string id, RefDeletePlan? refPlan,
+        out bool found, out long rowid, out IReadOnlyDictionary<string, string>? deletedRefs)
+    {
+        found = false; rowid = 0; deletedRefs = null;
+        if (pStmt != 0)
+        {
+            Span<byte> idBuf = stackalloc byte[128];
+            if (id.Length <= 128 && Ascii.FromUtf16(id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
+            else { NativeSqlite.BindText(pStmt, 1, id); }
+            var rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                rowid = NativeSqlite.ColumnInt64(pStmt, 0);
+                if (refPlan is not null) { deletedRefs = ReadRawRefValues(stmt, pStmt, refPlan.RefFields, startOrdinal: 1); }
+                found = true;
+                var doneRc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                return doneRc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, doneRc);
+            }
+            return rc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, rc);
+        }
+
+        raw.sqlite3_bind_text(stmt, 1, id);
+        var fallbackRc = raw.sqlite3_step(stmt);
+        if (fallbackRc == raw.SQLITE_ROW)
+        {
+            rowid = raw.sqlite3_column_int64(stmt, 0);
+            if (refPlan is not null) { deletedRefs = ReadRawRefValues(stmt, 0, refPlan.RefFields, startOrdinal: 1); }
+            found = true;
+            var doneRc = raw.sqlite3_step(stmt);
+            return doneRc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, doneRc);
+        }
+        return fallbackRc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, fallbackRc);
+    }
+
+    private bool TryDeleteDocumentRawFast(string databaseKey, string collectionName, string id, CancellationToken cancellationToken, out DeleteDocumentOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+
+        var pinnedGate = slot.PinnedGate;
+        KeyedGatePool.FastGateLease fallbackGate = default;
+        if (!(pinnedGate is not null ? _gates.TryEnterPinned(pinnedGate) : _gates.TryAcquireFast(databaseKey, out fallbackGate)))
+        {
+            slot.ExitReader();
+            outcome = default;
+            return false;
+        }
+
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
+        try
+        {
+            try { succeeded = TryDeleteDocumentRawWithSlot(slot, databaseKey, collectionName, id, ref deferredCommits, cancellationToken, out outcome); }
+            finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
+        }
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
+    }
+
+    private bool TryDeleteDocumentRawWithSlot(
+        DbLeaseSlot slot, string databaseKey, string collectionName, string id,
+        ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out DeleteDocumentOutcome outcome)
+    {
+        if (slot.Catalog is not { } catalog) { outcome = default; return false; }
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
+        if (!Identifiers.IsValidDocumentId(id)) { outcome = new DocumentNotFound(collectionName, id); return true; }
+        if (compiled.HasDeleteChildren || (compiled.HasUniqueGroups && slot.DisplacedUniquesState != 1)) { outcome = default; return false; }
+
+        var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
+        var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
+        if ((!hasEpoch && opLogEnabled) || !TryRentDedicatedRawWriter(slot, out var writer)) { outcome = default; return false; }
+
+        using (writer)
+        {
+            var db = writer.Handle;
+            var state = writer.State;
+            if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
+            var committed = false;
+            try
+            {
+                var deleted = ExecuteSingleDeleteRaw(db, state, compiled, id, knownRowid: null, cancellationToken);
+                if (deleted is not DocumentDeleted done) { outcome = deleted; return true; }
+
+                var utcNow = NextWriteTimestamp(databaseKey, db);
+                var nowMs = utcNow.ToUnixTimeMilliseconds();
+                Span<byte> nowBuf = stackalloc byte[28];
+                var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+                var pendingOp = DocumentDeleteOp(compiled.Schema.Name, done, Clock.Next());
+                var commit = CommitSingleWriteRaw(db, state, slot, databaseKey, in pendingOp, hasEpoch ? cachedEpoch : CollectionEpoch.None, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                if (commit is int) { committed = true; outcome = done; return true; }
+                outcome = MapDeleteError(commit);
+                return true;
+            }
+            finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
+        }
+    }
+
+    private static SqliteWriteOutcome? ExecuteDeleteByIdRaw(sqlite3 db, CompiledCollection compiled, string id, out int changes) =>
+        ExecuteDeleteByIdRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, id, out changes);
+
+    private static SqliteWriteOutcome? ExecuteDeleteByIdRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, string id, out int changes)
     {
         changes = 0;
-        if (SqliteRaw.RentStatement(db, compiled.DeleteByIdPositionalSql, out var lease) is { } prepErr)
-        {
-            return prepErr;
-        }
+        if (SqliteRaw.RentStatement(db, state, compiled.DeleteByIdPositionalSql, out var lease) is { } prepErr) { return prepErr; }
 
         var healthy = false;
         try
         {
             var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
-            if (SqliteRaw.StepDone(db, stmt) is { } stepErr)
-            {
-                return stepErr;
-            }
+            if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return stepErr; }
 
             changes = raw.sqlite3_changes(db);
             healthy = true;
             return null;
         }
-        finally
+        finally { lease.Return(healthy); }
+    }
+
+    private bool TryUpsertDocumentRawFast(string databaseKey, string collectionName, string id, JsonElement payload, CancellationToken cancellationToken, out WriteDocumentOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+
+        var pinnedGate = slot.PinnedGate;
+        KeyedGatePool.FastGateLease fallbackGate = default;
+        if (!(pinnedGate is not null ? _gates.TryEnterPinned(pinnedGate) : _gates.TryAcquireFast(databaseKey, out fallbackGate)))
         {
-            lease.Return(healthy);
+            slot.ExitReader();
+            outcome = default;
+            return false;
         }
+
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
+        try
+        {
+            try { succeeded = TryUpsertDocumentRawWithSlot(slot, databaseKey, collectionName, id, payload, ref deferredCommits, cancellationToken, out outcome); }
+            finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
+        }
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
+    }
+
+    private bool TryUpsertDocumentRawWithSlot(
+        DbLeaseSlot slot, string databaseKey, string collectionName, string id, JsonElement payload,
+        ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out WriteDocumentOutcome outcome)
+    {
+        if (slot.Catalog is not { } catalog) { outcome = default; return false; }
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
+        if (compiled.Schema.Mode == CollectionMode.Schemaless || (compiled.HasUniqueGroups && slot.DisplacedUniquesState != 1)) { outcome = default; return false; }
+        if (CheckPayloadText(payload) is { } badText) { outcome = badText; return true; }
+
+        var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, id, payload, isPartialUpdate: false, existingData: null, timeProvider);
+        if (preparedOutcome is DocumentValidationError invalid) { outcome = new EngineValidationFailure(invalid.Message); return true; }
+        var prepared = preparedOutcome is PreparedDocument ready ? ready : default;
+        if (!prepared.TextValidated && CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul) { outcome = nul; return true; }
+
+        var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
+        var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
+        if ((!hasEpoch && opLogEnabled) || !TryRentDedicatedRawWriter(slot, out var writer)) { outcome = default; return false; }
+
+        using (writer)
+        {
+            var db = writer.Handle;
+            var state = writer.State;
+            if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
+            var committed = false;
+            try
+            {
+                if (ProbeExistsRaw(db, state, compiled, id, out var exists) is { } probeErr) { outcome = MapWriteError(probeErr); return true; }
+                var utcNow = NextWriteTimestamp(databaseKey, db);
+                var nowMs = utcNow.ToUnixTimeMilliseconds();
+                Span<byte> nowBuf = stackalloc byte[28];
+                var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+                var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
+
+                StoredDocument doc;
+                PendingOp pendingOp;
+                if (!exists)
+                {
+                    var insertOutcome = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken);
+                    if (insertOutcome is not StoredDocument inserted) { outcome = insertOutcome; return true; }
+                    var opOut = BuildPendingWriteOp(OpLogKinds.DocumentUpsert, compiled.Schema.Name, inserted, snapshotUtf8, dataBytes, nowUtf8);
+                    if (opOut is not PendingOp op) { outcome = opOut switch { EngineValidationFailure v => v, PendingOp => new StorageFailure("Unexpected write op state.") }; return true; }
+                    doc = inserted;
+                    pendingOp = op;
+                }
+                else
+                {
+                    var updateOutcome = ExecuteUpsertOverwriteRaw(db, state, compiled, prepared, nowUtf8, cancellationToken);
+                    if (updateOutcome is not StoredDocument updated) { outcome = updateOutcome; return true; }
+                    ObserveWriteTimestamp(databaseKey, updated.UpdatedAt);
+                    var opOut = DocumentWriteOp(OpLogKinds.DocumentUpsert, compiled.Schema.Name, updated);
+                    if (opOut is not PendingOp op) { outcome = opOut switch { EngineValidationFailure v => v, PendingOp => new StorageFailure("Unexpected write op state.") }; return true; }
+                    doc = updated;
+                    pendingOp = op;
+                }
+
+                var commit = CommitSingleWriteRaw(db, state, slot, databaseKey, in pendingOp, epoch, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                if (commit is int) { committed = true; outcome = doc; return true; }
+                outcome = MapWriteError(commit);
+                return true;
+            }
+            finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
+        }
+    }
+
+    private static SqliteWriteOutcome? ProbeExistsRaw(sqlite3 db, RawHandleState state, CompiledCollection compiled, string id, out bool exists)
+    {
+        exists = false;
+        if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.SelectCreatedAtPositionalSql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return prepErr; }
+        var healthy = false;
+        try
+        {
+            int rc;
+            if (pStmt != 0)
+            {
+                Span<byte> idBuf = stackalloc byte[128];
+                if (id.Length <= 128 && Ascii.FromUtf16(id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
+                else { NativeSqlite.BindText(pStmt, 1, id); }
+                rc = state.HasProgressHandler ? NativeSqlite.Step(pStmt) : NativeSqlite.StepFast(pStmt);
+                if (rc == raw.SQLITE_ROW) { exists = true; healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return null; }
+                if (rc == raw.SQLITE_DONE) { healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return null; }
+                return SqliteRaw.MapError(db, rc);
+            }
+            raw.sqlite3_bind_text(stmt, 1, id);
+            rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW) { exists = true; healthy = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return null; }
+            if (rc == raw.SQLITE_DONE) { healthy = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return null; }
+            return SqliteRaw.MapError(db, rc);
+        }
+        finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.SelectCreatedAtPositionalSql); } }
+    }
+
+    private static unsafe WriteDocumentOutcome ExecuteUpsertOverwriteRaw(
+        sqlite3 db, RawHandleState state, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.UpdateReturningPositionalSql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return MapWriteError(prepErr); }
+        StoredDocument? stored = null;
+        long rowid = 0;
+        var healthy = false;
+        try
+        {
+            if (pStmt != 0)
+            {
+                Span<byte> idBuf = stackalloc byte[128];
+                var rawUtf8 = prepared.GetSourceUtf8Span();
+                var useFastStep = !state.HasProgressHandler;
+                fixed (byte* pRaw = rawUtf8)
+                fixed (byte* pNow = nowUtf8)
+                {
+                    _ = pRaw; _ = pNow;
+                    if (prepared.Id.Length <= 128 && Ascii.FromUtf16(prepared.Id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
+                    else { NativeSqlite.BindText(pStmt, 1, prepared.Id); }
+                    NativeSqlite.BindUtf8Static(pStmt, 2, nowUtf8);
+                    BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 3);
+                    var rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                    if (rc == raw.SQLITE_ROW)
+                    {
+                        stored = DocumentCodec.ReadRowRaw(compiled, stmt, pStmt);
+                        rowid = NativeSqlite.ColumnInt64(pStmt, compiled.SelectColumnCount);
+                        var doneRc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                        if (doneRc != raw.SQLITE_DONE) { return MapWriteError(SqliteRaw.MapError(db, doneRc)); }
+                    }
+                    else if (rc != raw.SQLITE_DONE) { return MapWriteError(SqliteRaw.MapError(db, rc)); }
+                }
+                healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+            }
+            else
+            {
+                raw.sqlite3_bind_text(stmt, 1, prepared.Id);
+                SqliteRaw.BindUtf8(stmt, 2, nowUtf8);
+                BindPreparedColumns(stmt, compiled, prepared, startIndex: 3);
+                if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
+                healthy = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
+            }
+        }
+        finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.UpdateReturningPositionalSql); } }
+
+        if (stored is null) { return new StorageFailure("Document update did not return the stored row."); }
+        if (compiled.HasSearchableFields && rowid != 0)
+        {
+            var ftsErr = prepared.SearchTextUtf8Length > 0
+                ? ExecuteFtsUpsertRawUtf8(db, state, compiled, rowid, prepared.Id, prepared.SearchTextUtf8.AsSpan(0, prepared.SearchTextUtf8Length))
+                : prepared.SearchText.Length == 0
+                    ? ExecuteFtsDeleteRaw(db, state, compiled, rowid)
+                    : ExecuteFtsUpsertRaw(db, state, compiled, rowid, prepared.Id, prepared.SearchText);
+            if (ftsErr is { } err) { return MapWriteError(err); }
+        }
+        return stored;
     }
 }

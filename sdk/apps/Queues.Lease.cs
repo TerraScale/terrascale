@@ -82,7 +82,15 @@ public static partial class Queues
                 write = DeadLetterWrite(collection, record, QueueFields.ReasonMaxAttempts, record.LastError, now);
                 if (!Fits(ref bytes, write))
                 {
-                    continue;
+                    if (writes.Count > 0)
+                    {
+                        continue;
+                    }
+                    write = CompactDeadLetterWrite(collection, record, QueueFields.ReasonMaxAttempts, record.LastError, now);
+                    if (!Fits(ref bytes, write))
+                    {
+                        continue;
+                    }
                 }
                 exhausted.Add(new QueueExhausted(record.Id, record.Attempts));
                 writes.Add(write);
@@ -162,12 +170,38 @@ public static partial class Queues
 
     private static readonly string[] LeaseFields = [QueueFields.LeaseOwner, QueueFields.LeaseId];
 
+    private static readonly string[] LeaseAndErrorFields = [QueueFields.LeaseOwner, QueueFields.LeaseId, QueueFields.LastError];
+
+    private static readonly string[] LeaseAndPayloadFields = [QueueFields.LeaseOwner, QueueFields.LeaseId, QueueFields.Payload, QueueFields.LastError];
+
+    private static QueueWrite CompactDeadLetterWrite(string collection, QueueRecord record, string reason, string? error, long now)
+    {
+        if (error is not null)
+        {
+            var withoutError = record.Rewrite(collection, LeaseAndErrorFields,
+                (QueueFields.State, QueueFields.Dead),
+                (QueueFields.DeadReason, reason),
+                (QueueFields.FinishedAt, now));
+            if (WriteBytes(withoutError) <= MaxWriteBytes)
+            {
+                return withoutError;
+            }
+        }
+        return record.Rewrite(collection, LeaseAndPayloadFields,
+            (QueueFields.State, QueueFields.Dead),
+            (QueueFields.DeadReason, reason),
+            (QueueFields.FinishedAt, now));
+    }
+
     private static long? Expiry(long now, TimeSpan timeout) =>
         timeout < TimeSpan.FromSeconds(1) ? null : After(now, timeout);
 
+    private static int WriteBytes(QueueWrite write) =>
+        write.Json is null ? 0 : Encoding.UTF8.GetByteCount(write.Json);
+
     private static bool Fits(ref int bytes, QueueWrite write)
     {
-        var size = write.Json is null ? 0 : Encoding.UTF8.GetByteCount(write.Json);
+        var size = WriteBytes(write);
         if (bytes + size > MaxWriteBytes)
         {
             return false;

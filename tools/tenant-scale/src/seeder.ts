@@ -51,7 +51,7 @@ export type SeedSpec = {
   readonly secondaryTemplateVersion?: number;
 };
 
-const DB_SPECS = [
+export const DB_SPECS = [
   { name: "app", environment: "production", service: "core" },
   { name: "analytics", environment: "staging", service: "events" },
   { name: "billing", environment: "production", service: "ledger" },
@@ -409,17 +409,21 @@ export function verifyStoreSeparation(dataDir: string, sampleTenantEngineKey: st
   const dashboardDbPath = findDbFileByPrefix(dbsDir, "_dashboard") ?? "";
   const metricsDbPath = path.join(dataDir, "_metrics.db");
   const sampleTenantDbPath = findDbFileByPrefix(dbsDir, sampleTenantEngineKey) ?? "";
-  const allPaths = [systemDbPath, authDbPath, dashboardDbPath, metricsDbPath, sampleTenantDbPath];
-  const existing = allPaths.filter((p) => p.length > 0 && fs.existsSync(p));
-  const unique = new Set(existing.map((p) => path.resolve(p)));
+  const requiredPaths = [systemDbPath, authDbPath, metricsDbPath, sampleTenantDbPath];
+  const existingRequired = requiredPaths.filter((p) => p.length > 0 && fs.existsSync(p));
+  const existingAll =
+    dashboardDbPath.length > 0 && fs.existsSync(dashboardDbPath)
+      ? [...existingRequired, dashboardDbPath]
+      : existingRequired;
+  const unique = new Set(existingAll.map((p) => path.resolve(p)));
   return {
-    platformSplit: authDbPath.length > 0 && dashboardDbPath.length > 0,
+    platformSplit: authDbPath.length > 0,
     systemDbPath: systemDbPath.length > 0 ? path.relative(dataDir, systemDbPath) : "missing",
     authDbPath: authDbPath.length > 0 ? path.relative(dataDir, authDbPath) : "missing",
-    dashboardDbPath: dashboardDbPath.length > 0 ? path.relative(dataDir, dashboardDbPath) : "missing",
+    dashboardDbPath: dashboardDbPath.length > 0 ? path.relative(dataDir, dashboardDbPath) : "retired",
     metricsDbPath: fs.existsSync(metricsDbPath) ? path.relative(dataDir, metricsDbPath) : "missing",
     sampleTenantDbPath: sampleTenantDbPath.length > 0 ? path.relative(dataDir, sampleTenantDbPath) : "missing",
-    distinctFiles: existing.length === 5 && unique.size === 5,
+    distinctFiles: existingRequired.length === 4 && unique.size === existingAll.length,
   };
 }
 

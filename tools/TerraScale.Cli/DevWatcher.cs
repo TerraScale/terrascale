@@ -4,7 +4,7 @@ internal static class DevWatcher
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(200);
 
-    internal static async Task WatchAsync(string directory, bool rebuildFirst, Func<CancellationToken, Task> rebuild, CancellationToken ct)
+    internal static async Task WatchAsync(string directory, bool rebuildFirst, Func<CancellationToken, Task<bool>> rebuild, CancellationToken ct)
     {
         var root = Path.GetFullPath(directory);
         try
@@ -23,13 +23,14 @@ internal static class DevWatcher
 
                 var changed = previous is not null && !current.SetEquals(previous);
                 previous = current;
+                var needsRebuild = false;
                 if (pending && !changed)
                 {
                     ct.ThrowIfCancellationRequested();
-                    await rebuild(ct);
+                    needsRebuild = await rebuild(ct);
                 }
 
-                pending = changed;
+                pending = changed || needsRebuild;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

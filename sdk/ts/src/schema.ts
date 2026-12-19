@@ -81,7 +81,11 @@ export type SystemFieldKey = 'id' | 'createdAt' | 'updatedAt';
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
 export type FieldValue<F extends FieldSpec> = F['type'] extends 'text' | 'datetime' | 'ref'
-  ? string
+  ? F extends { readonly allowedValues: readonly (infer V extends string)[] }
+    ? [V] extends [never]
+      ? string
+      : V
+    : string
   : F['type'] extends 'whole' | 'real'
     ? number
     : F['type'] extends 'bool'
@@ -90,6 +94,20 @@ export type FieldValue<F extends FieldSpec> = F['type'] extends 'text' | 'dateti
 
 type RequiredFieldKeys<TFields extends FieldsSpec> = {
   [K in keyof TFields]-?: TFields[K] extends { readonly required: true } ? K : never;
+}[keyof TFields] &
+  string;
+
+type RequiredInsertKeys<TFields extends FieldsSpec> = {
+  [K in keyof TFields]-?: TFields[K] extends { readonly required: true }
+    ? TFields[K] extends { readonly defaultValue: string }
+      ? never
+      : K
+    : never;
+}[keyof TFields] &
+  string;
+
+type DefaultedRequiredKeys<TFields extends FieldsSpec> = {
+  [K in keyof TFields]-?: TFields[K] extends { readonly required: true; readonly defaultValue: string } ? K : never;
 }[keyof TFields] &
   string;
 
@@ -121,6 +139,14 @@ export type InferFieldsData<TFields extends FieldsSpec> = Simplify<
   }
 >;
 
+export type InferFieldsInsert<TFields extends FieldsSpec> = Simplify<
+  { -readonly [K in RequiredInsertKeys<TFields>]: FieldValue<TFields[K]> } & {
+    -readonly [K in DefaultedRequiredKeys<TFields>]?: FieldValue<TFields[K]> | undefined;
+  } & {
+    -readonly [K in OptionalFieldKeys<TFields>]?: FieldValue<TFields[K]> | null | undefined;
+  }
+>;
+
 export type InferFieldsUpdate<TFields extends FieldsSpec> = Simplify<
   { -readonly [K in RequiredFieldKeys<TFields>]?: FieldValue<TFields[K]> } & {
     -readonly [K in OptionalFieldKeys<TFields>]?: FieldValue<TFields[K]> | null | undefined;
@@ -134,9 +160,9 @@ export type InferCollectionData<TDef extends AnyCollectionDef> = TDef['mode'] ex
     : Record<string, unknown>;
 
 export type InferInsertInput<TDef extends AnyCollectionDef> = TDef['mode'] extends 'schema'
-  ? Simplify<InferFieldsData<TDef['fields']> & { id?: string }>
+  ? Simplify<InferFieldsInsert<TDef['fields']> & { id?: string }>
   : TDef['mode'] extends 'hybrid'
-    ? InferFieldsData<TDef['fields']> & { id?: string } & Record<string, unknown>
+    ? InferFieldsInsert<TDef['fields']> & { id?: string } & Record<string, unknown>
     : Record<string, unknown>;
 
 export type InferUpdateInput<TDef extends AnyCollectionDef> = TDef['mode'] extends 'schema'

@@ -123,6 +123,10 @@ internal static class FilterJson
     private static bool IsCanonical(JsonElement element)
     {
         var hasOp = false;
+        var parsedOp = FilterOperator.And;
+        var hasField = false;
+        var hasChildren = false;
+        var hasRelationName = false;
         foreach (var property in element.EnumerateObject())
         {
             if (!CanonicalProperties.Contains(property.Name))
@@ -130,10 +134,42 @@ internal static class FilterJson
                 return false;
             }
 
-            hasOp |= Is(property.Name, "op");
+            if (Is(property.Name, "op"))
+            {
+                if (property.Value.ValueKind != JsonValueKind.String
+                    || property.Value.GetString()?.Trim() is not { } text
+                    || !CanonicalOperators.TryGetValue(text, out parsedOp))
+                {
+                    return false;
+                }
+
+                hasOp = true;
+            }
+            else if (Is(property.Name, "field"))
+            {
+                hasField = true;
+            }
+            else if (Is(property.Name, "children"))
+            {
+                hasChildren = true;
+            }
+            else if (Is(property.Name, "relationName"))
+            {
+                hasRelationName = true;
+            }
         }
 
-        return hasOp;
+        if (!hasOp)
+        {
+            return false;
+        }
+
+        return parsedOp switch
+        {
+            FilterOperator.And or FilterOperator.Or or FilterOperator.Not => hasChildren,
+            FilterOperator.Relation => hasRelationName,
+            _ => hasField,
+        };
     }
 
     private static FilterNode ParseCanonical(JsonElement element, int depth, ref Budget budget)

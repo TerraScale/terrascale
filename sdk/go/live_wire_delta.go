@@ -376,12 +376,13 @@ func (d *deltaMoves) UnmarshalJSON(b []byte) error {
 }
 
 type deltaAggregates struct {
-	ok      bool
-	fast    bool
-	changed bool
-	v       []LiveAggregateRow
-	src     []byte
-	spans   [][2]int
+	ok       bool
+	fast     bool
+	changed  bool
+	allExact bool
+	v        []LiveAggregateRow
+	src      []byte
+	spans    [][2]int
 }
 
 func (d *deltaAggregates) UnmarshalJSON(b []byte) error {

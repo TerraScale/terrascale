@@ -48,6 +48,10 @@ func (a *regionAffinity) observe(raw string) {
 	}
 }
 
+func (a *regionAffinity) empty() bool {
+	return a.current.Load() == nil
+}
+
 func (a *regionAffinity) header(now time.Time) []string {
 	cur := a.current.Load()
 	if cur == nil {

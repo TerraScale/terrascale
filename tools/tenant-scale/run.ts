@@ -3,19 +3,21 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { runReplicationScaleCheck } from "./src/replication.ts";
 import { runScaleTier } from "./src/scenarios.ts";
+import { DB_SPECS } from "./src/seeder.ts";
 import type { BenchConfig, FullBenchReport, ScaleTierReport } from "./src/types.ts";
 
 const toolRoot = path.resolve(import.meta.dirname);
 const repoRoot = path.resolve(toolRoot, "..", "..");
 const defaultServerDll = path.join(repoRoot, "src", "TerraScale.Server", "bin", "Release", "net11.0", "terrascale.dll");
 
-function parseIntArg(raw: string | undefined, fallback: number, name: string, min: number): number {
+function parseIntArg(raw: string | undefined, fallback: number, name: string, min: number, max?: number): number {
   if (raw === undefined) {
     return fallback;
   }
   const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value < min) {
-    throw new Error(`Invalid --${name}: expected integer >= ${min}, got '${raw}'`);
+  if (!Number.isFinite(value) || value < min || (max !== undefined && value > max)) {
+    const range = max !== undefined ? `${min}..${max}` : `>= ${min}`;
+    throw new Error(`Invalid --${name}: expected integer ${range}, got '${raw}'`);
   }
   return value;
 }
@@ -48,7 +50,7 @@ function parseConfig(): BenchConfig {
     serverDll,
     smallTenants: parseIntArg(values.small, 1_000, "small", 10),
     largeTenants: parseIntArg(values.large, 100_000, "large", 100),
-    dbsPerTenant: parseIntArg(values["dbs-per-tenant"], 2, "dbs-per-tenant", 1),
+    dbsPerTenant: parseIntArg(values["dbs-per-tenant"], 2, "dbs-per-tenant", 1, DB_SPECS.length),
     ordinaryDbs: parseIntArg(values["ordinary-dbs"], 60, "ordinary-dbs", 1),
     samples: parseIntArg(values.samples, 25, "samples", 1),
     warmup: parseIntArg(values.warmup, 3, "warmup", 0),

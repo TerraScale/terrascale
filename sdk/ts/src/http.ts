@@ -1,5 +1,5 @@
 import { AffinityState } from './affinity.js';
-import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
+import { activeMark, bookmarkScope, newerMark, resolveBookmarkTtlMs, toMark, type BookmarkMark } from './bookmark.js';
 import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, type ReadDiagnosticsSnapshot } from './diagnostics.js';
 import { abortedError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 import { trimTrailingSlashes, type RequestPath } from './http-path.js';
@@ -55,6 +55,7 @@ export interface TransportConfig {
   readonly progressTimeoutMs?: number | null | undefined;
   readonly maxAttempts?: number | undefined;
   readonly forwardBookmarks?: boolean | undefined;
+  readonly bookmarkTtlMs?: number | undefined;
   readonly readBatching?: boolean | ReadBatchingOptions | undefined;
   readonly readCache?: boolean | ReadCacheOptions | undefined;
   readonly diagnostics?: ReadDiagnosticsOptions | undefined;
@@ -116,6 +117,7 @@ export class Transport {
   readonly #defaultBookmark: boolean;
   readonly #defaultIfNoneMatch: boolean;
   readonly #defaultAuth: string | null;
+  readonly #bookmarkTtlMs: number;
   readonly #marks: Map<string, BookmarkMark>;
   readonly #affinity: AffinityState;
   readonly #reads = new InFlightReads();
@@ -162,6 +164,7 @@ export class Transport {
     this.#defaultBookmark = parsedHeaders.defaultBookmark;
     this.#defaultIfNoneMatch = parsedHeaders.defaultIfNoneMatch;
     this.#defaultAuth = parsedHeaders.defaultAuth;
+    this.#bookmarkTtlMs = resolveBookmarkTtlMs(config.bookmarkTtlMs);
     this.#marks = new Map(marks);
     this.#pinned = toMark(auth.bookmark);
     auth.bookmark = this.#pinned?.raw ?? null;
@@ -172,25 +175,14 @@ export class Transport {
     this.#latest = latest;
   }
 
-  get bookmark(): string | null {
-    return this.#latest?.raw ?? null;
-  }
-
-  get authEpoch(): number {
-    return this.#authEpoch;
-  }
-
-  get writeGeneration(): number {
-    return this.#writeGeneration;
-  }
-
-  get readBatcher(): ReadBatcher | null {
-    return this.#batcher;
-  }
-
-  get hasReadCache(): boolean {
-    return this.#readCache !== null;
-  }
+  get bookmark(): string | null { return this.#latest?.raw ?? null; }
+  get authEpoch(): number { return this.#authEpoch; }
+  get writeGeneration(): number { return this.#writeGeneration; }
+  get readBatcher(): ReadBatcher | null { return this.#batcher; }
+  get hasReadCache(): boolean { return this.#readCache !== null; }
+  getReadDiagnostics(): ReadDiagnosticsSnapshot { return this.#diagnostics.snapshot(); }
+  resetReadDiagnostics(): void { this.#diagnostics.reset(); }
+  flushReadBatches(): void { this.#batcher?.flushAll(); }
 
   activeBookmarkFor(path: string): string | null {
     if (this.#defaultBookmark) {
@@ -199,19 +191,13 @@ export class Transport {
     if (this.#config.forwardBookmarks === false) {
       return null;
     }
-    return newerMark(this.#marks.get(bookmarkScope(path)), this.#pinned)?.raw ?? null;
-  }
-
-  getReadDiagnostics(): ReadDiagnosticsSnapshot {
-    return this.#diagnostics.snapshot();
-  }
-
-  resetReadDiagnostics(): void {
-    this.#diagnostics.reset();
-  }
-
-  flushReadBatches(): void {
-    this.#batcher?.flushAll();
+    const scope = bookmarkScope(path);
+    const scoped = this.#marks.get(scope);
+    const active = activeMark(scoped, Date.now());
+    if (scoped !== undefined && active === null) {
+      this.#marks.delete(scope);
+    }
+    return newerMark(active, this.#pinned)?.raw ?? null;
   }
 
   async clearReadCache(): Promise<void> {
@@ -251,10 +237,17 @@ export class Transport {
   }
 
   async storeDecomposedDocument(routeKey: string, data: unknown, meta: ReadCacheEntryMeta): Promise<void> {
-    if (this.#readCache === null || !meta.cacheable || this.#writeGeneration !== meta.writeGeneration) {
-      return;
+    const rev = meta.sessionRevision ?? this.sessionRevision;
+    if (this.#readCache !== null && meta.cacheable && this.#writeGeneration === meta.writeGeneration && this.sessionRevision === rev) {
+      await this.#readCache.storeDecomposedDocument(meta.scopeHash, routeKey, data, meta, undefined, () => this.#writeGeneration !== meta.writeGeneration || this.sessionRevision !== rev);
     }
-    await this.#readCache.storeDecomposedDocument(meta.scopeHash, routeKey, data, meta);
+  }
+
+  async storeDecomposedDocuments(entries: readonly { readonly routeKey: string; readonly data: unknown }[], meta: ReadCacheEntryMeta): Promise<void> {
+    const rev = meta.sessionRevision ?? this.sessionRevision;
+    if (this.#readCache !== null && meta.cacheable && entries.length > 0 && this.#writeGeneration === meta.writeGeneration && this.sessionRevision === rev) {
+      await this.#readCache.storeDecomposedDocuments(meta.scopeHash, entries, meta, undefined, () => this.#writeGeneration !== meta.writeGeneration || this.sessionRevision !== rev);
+    }
   }
 
   async deleteCachedRoute(routeKey: string): Promise<void> {
@@ -282,32 +275,26 @@ export class Transport {
     if (raw === null) {
       return;
     }
-    const current = this.#marks.get(scope);
+    const now = Date.now();
+    const expiresAt = this.#bookmarkTtlMs > 0 ? now + this.#bookmarkTtlMs : undefined;
+    const current = activeMark(this.#marks.get(scope), now);
     if (raw === current?.raw) {
+      if (expiresAt !== undefined) {
+        this.#marks.set(scope, { raw: current.raw, parsed: current.parsed, expiresAt });
+      }
       return;
     }
-    const mark = toMark(raw);
+    const mark = toMark(raw, expiresAt);
     if (mark !== null && newerMark(current, mark) === mark) {
       this.#marks.set(scope, mark);
       this.#latest = newerMark(this.#latest, mark);
     }
   }
 
-  get baseUrl(): string {
-    return this.#config.baseUrl;
-  }
-
-  get filesBaseUrl(): string {
-    return this.#filesRoot;
-  }
-
-  get token(): string | null {
-    return this.#auth.token;
-  }
-
-  get refreshable(): boolean {
-    return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined;
-  }
+  get baseUrl(): string { return this.#config.baseUrl; }
+  get filesBaseUrl(): string { return this.#filesRoot; }
+  get token(): string | null { return this.#auth.token; }
+  get refreshable(): boolean { return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined; }
 
   setToken(token: string | null): void {
     this.#batcher?.flushAll();
@@ -552,7 +539,11 @@ export class Transport {
 
     for (let attempt = 1; ; attempt++) {
       const pinnedOrigin = !pinFallback && request.dbKey !== null ? this.#regionHints.get(request.dbKey) : null;
-      request.url = `${pinnedOrigin ?? request.defaultRoot}${request.pathWithQuery}`;
+      if (pinnedOrigin !== null) {
+        request.url = `${pinnedOrigin}${request.pathWithQuery}`;
+      } else if (attempt > 1) {
+        request.url = `${request.defaultRoot}${request.pathWithQuery}`;
+      }
       const authEpoch = this.#authEpoch;
       const authStep = resolveAttemptAuthSync(
         this.#auth,
@@ -715,14 +706,7 @@ export class Transport {
   }
 
   async #resolveCacheScope(external: AbortSignal | undefined): Promise<ResolvedCacheScope | null> {
-    const resolved = await resolveTransportCacheScope(
-      this.#readCache,
-      this.#root,
-      this.#auth,
-      this.#defaultAuth,
-      this.#defaultHeaders,
-      external,
-    );
+    const resolved = await resolveTransportCacheScope(this.#readCache, this.#root, this.#auth, this.#defaultAuth, this.#defaultHeaders, external);
     if (resolved !== null) {
       this.#lastAuthScopeHash = resolved.scopeHash;
     }

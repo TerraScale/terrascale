@@ -79,6 +79,8 @@ public static partial class Queues
 
     private const int MaxCollectionLength = 63;
 
+    private const int MaxRecordBytes = 56 * 1024;
+
     private static readonly SearchValues<char> NameChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.:");
 
@@ -149,6 +151,10 @@ public static partial class Queues
         {
             return new QueueRejected("delay", "Use a shorter delay.");
         }
+        if (payloadJson is null)
+        {
+            return new QueueRejected("payload", "Use a valid JSON payload.");
+        }
         JsonElement payload;
         try
         {
@@ -162,6 +168,10 @@ public static partial class Queues
         var key = options.IdempotencyKey;
         var id = key is null ? RandomId() : DocumentIdFor(options.Tenant, queue, key);
         var json = Record(options.Tenant, queue, key, payload, options.MaxAttempts, now, visibleAt);
+        if (Encoding.UTF8.GetByteCount(json) > MaxRecordBytes)
+        {
+            return new QueueRejected("payload", $"Keep the queued message within {MaxRecordBytes} bytes.");
+        }
         return new QueueMessage(options.Collection, id, options.Tenant, queue, key, options.MaxAttempts, now, visibleAt, json);
     }
 

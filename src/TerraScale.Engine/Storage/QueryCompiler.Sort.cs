@@ -239,7 +239,8 @@ internal static partial class QueryCompiler
         var index = 0;
         foreach (var item in values.EnumerateArray())
         {
-            if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.True or JsonValueKind.False)
+            if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.True or JsonValueKind.False
+                || !IsFiniteOrNonNumeric(item))
             {
                 return new QueryCompileError("Cursor is invalid.");
             }

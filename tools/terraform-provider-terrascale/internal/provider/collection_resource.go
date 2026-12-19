@@ -86,6 +86,13 @@ func (r *collectionResource) ModifyPlan(ctx context.Context, req resource.Modify
 			return
 		}
 		plan.ProjectID = types.StringValue(r.data.defaultProjectID)
+	} else if !config.ProjectID.IsUnknown() && strings.TrimSpace(config.ProjectID.ValueString()) == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("project_id"),
+			"Invalid project_id",
+			"project_id must not be empty or whitespace when set. Omit project_id to inherit the provider default.",
+		)
+		return
 	}
 
 	if req.State.Raw.IsNull() {
@@ -147,7 +154,7 @@ func (r *collectionResource) ModifyPlan(ctx context.Context, req resource.Modify
 		return
 	}
 
-	if !plan.Fields.IsUnknown() && !state.Fields.IsUnknown() {
+	if !plan.Fields.IsUnknown() && !state.Fields.IsUnknown() && !mapHasUnknownElement(plan.Fields) {
 		stateFields, d := extractFieldsMap(ctx, state.Fields)
 		resp.Diagnostics.Append(d...)
 		planFields, d := extractFieldsMap(ctx, plan.Fields)
@@ -172,7 +179,7 @@ func (r *collectionResource) ModifyPlan(ctx context.Context, req resource.Modify
 				}
 				continue
 			}
-			if !collectionFieldsEqual(oldField, newField) {
+			if !collectionFieldsCompatibleForPlan(oldField, newField) {
 				resp.Diagnostics.AddAttributeError(
 					path.Root("fields").AtMapKey(name),
 					"Cannot modify existing field in place",
@@ -181,7 +188,7 @@ func (r *collectionResource) ModifyPlan(ctx context.Context, req resource.Modify
 			}
 		}
 
-		if len(droppedFields) > 0 && (plan.AllowFieldDrop.IsNull() || !plan.AllowFieldDrop.ValueBool()) {
+		if len(droppedFields) > 0 && !plan.AllowFieldDrop.IsUnknown() && (plan.AllowFieldDrop.IsNull() || !plan.AllowFieldDrop.ValueBool()) {
 			resp.Diagnostics.AddAttributeError(
 				path.Root("fields"),
 				"Field drop is blocked by allow_field_drop",
@@ -198,14 +205,17 @@ func (r *collectionResource) ModifyPlan(ctx context.Context, req resource.Modify
 				continue
 			}
 			added := planFields[name]
-			if added.Required.ValueBool() && added.DefaultValue.IsNull() {
+			if !added.Required.IsUnknown() && added.Required.ValueBool() && added.DefaultValue.IsNull() {
 				resp.Diagnostics.AddAttributeError(
 					path.Root("fields").AtMapKey(name).AtName("default_value"),
 					"New required field requires default_value",
 					fmt.Sprintf("Adding required field %q to existing collection %q requires a non-null default_value.", name, state.Name.ValueString()),
 				)
 			}
-			if added.Type.ValueString() == string(terrascale.FieldRef) && !added.DefaultValue.IsNull() {
+			if !added.Type.IsUnknown() &&
+				added.Type.ValueString() == string(terrascale.FieldRef) &&
+				!added.DefaultValue.IsNull() &&
+				!added.DefaultValue.IsUnknown() {
 				resp.Diagnostics.AddAttributeError(
 					path.Root("fields").AtMapKey(name).AtName("default_value"),
 					"New Ref field cannot declare default_value",
@@ -542,4 +552,65 @@ func (r *collectionResource) ImportState(ctx context.Context, req resource.Impor
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), name)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("deletion_protection"), true)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("allow_field_drop"), false)...)
+}
+
+func mapHasUnknownElement(m types.Map) bool {
+	for _, elem := range m.Elements() {
+		if elem.IsUnknown() {
+			return true
+		}
+	}
+	return false
+}
+
+func listHasUnknownElement(l types.List) bool {
+	if l.IsUnknown() {
+		return true
+	}
+	for _, elem := range l.Elements() {
+		if elem.IsUnknown() {
+			return true
+		}
+	}
+	return false
+}
+
+func collectionFieldsCompatibleForPlan(oldField, newField collectionFieldModel) bool {
+	if !oldField.Type.IsUnknown() && !newField.Type.IsUnknown() && !oldField.Type.Equal(newField.Type) {
+		return false
+	}
+	if !oldField.Required.IsUnknown() && !newField.Required.IsUnknown() && !oldField.Required.Equal(newField.Required) {
+		return false
+	}
+	if !oldField.Unique.IsUnknown() && !newField.Unique.IsUnknown() && !oldField.Unique.Equal(newField.Unique) {
+		return false
+	}
+	if !oldField.RefCollection.IsUnknown() && !newField.RefCollection.IsUnknown() && !oldField.RefCollection.Equal(newField.RefCollection) {
+		return false
+	}
+	if !oldField.OnDelete.IsUnknown() && !newField.OnDelete.IsUnknown() && !oldField.OnDelete.Equal(newField.OnDelete) {
+		return false
+	}
+	if !oldField.DefaultValue.IsUnknown() && !newField.DefaultValue.IsUnknown() && !oldField.DefaultValue.Equal(newField.DefaultValue) {
+		return false
+	}
+	if !oldField.Searchable.IsUnknown() && !newField.Searchable.IsUnknown() && !oldField.Searchable.Equal(newField.Searchable) {
+		return false
+	}
+	if !oldField.Min.IsUnknown() && !newField.Min.IsUnknown() && !oldField.Min.Equal(newField.Min) {
+		return false
+	}
+	if !oldField.Max.IsUnknown() && !newField.Max.IsUnknown() && !oldField.Max.Equal(newField.Max) {
+		return false
+	}
+	if !oldField.MinLength.IsUnknown() && !newField.MinLength.IsUnknown() && !oldField.MinLength.Equal(newField.MinLength) {
+		return false
+	}
+	if !oldField.MaxLength.IsUnknown() && !newField.MaxLength.IsUnknown() && !oldField.MaxLength.Equal(newField.MaxLength) {
+		return false
+	}
+	if !listHasUnknownElement(oldField.AllowedValues) && !listHasUnknownElement(newField.AllowedValues) && !oldField.AllowedValues.Equal(newField.AllowedValues) {
+		return false
+	}
+	return true
 }

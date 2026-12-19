@@ -68,6 +68,7 @@ public sealed class HotDatabaseCache
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<string, DbLeaseSlot> _slots = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, WriteClockCell> _writeClocks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> _coldWriteEpochs = new(StringComparer.Ordinal);
     private readonly LinkedList<DbLeaseSlot> _lru = new();
     private readonly TimeProvider _timeProvider;
     private readonly bool _isSystemTime;
@@ -105,6 +106,36 @@ public sealed class HotDatabaseCache
         var cell = _writeClocks.GetOrAdd(databaseKey, static key => new WriteClockCell(key));
         Volatile.Write(ref _lastWriteClock, cell);
         return cell;
+    }
+
+    internal long GetWriteEpoch(string databaseKey)
+    {
+        if (Peek(databaseKey) is { } slot)
+        {
+            return slot.WriteEpoch;
+        }
+
+        return _coldWriteEpochs.TryGetValue(databaseKey, out var cold) ? cold : 0L;
+    }
+
+    internal void BumpWriteEpoch(string databaseKey)
+    {
+        if (Peek(databaseKey) is { } slot)
+        {
+            slot.BumpWriteEpoch();
+            return;
+        }
+
+        _coldWriteEpochs.AddOrUpdate(databaseKey, 1L, static (_, current) => current + 1L);
+    }
+
+    private void RecordColdWriteEpoch(DbLeaseSlot slot)
+    {
+        var epoch = slot.WriteEpoch;
+        if (epoch > 0)
+        {
+            _coldWriteEpochs.AddOrUpdate(slot.DatabaseKey, static (_, next) => next, static (_, current, next) => Math.Max(current, next), epoch);
+        }
     }
 
     public bool IsHot(string databaseKey) =>
@@ -206,6 +237,10 @@ public sealed class HotDatabaseCache
             if (!_slots.TryGetValue(databaseKey, out slot!))
             {
                 slot = new DbLeaseSlot(databaseKey, path);
+                if (_coldWriteEpochs.TryGetValue(databaseKey, out var priorEpoch) && priorEpoch > 0)
+                {
+                    slot.SeedWriteEpoch(priorEpoch);
+                }
                 slot.Node = _lru.AddFirst(slot);
                 _slots[databaseKey] = slot;
                 Volatile.Write(ref _lruHead, slot);
@@ -287,13 +322,14 @@ public sealed class HotDatabaseCache
 
             slot.MarkNotHot();
             slot.State = finalState;
+            RecordColdWriteEpoch(slot);
             ClearLastSlot(slot);
             slot.ResetTransientState();
         }
 
-        if (Volatile.Read(ref _gates) is { } gates && slot.TakePinnedGate() is { } gate)
+        if (Volatile.Read(ref _gates) is { } gates)
         {
-            gates.UnpinEntry(databaseKey, gate);
+            slot.RequestUnpinWhenDrained(gates);
         }
 
         return slot;
@@ -356,9 +392,9 @@ public sealed class HotDatabaseCache
             return;
         }
 
-        if (slot.State != HotState.Hot && slot.TakePinnedGate() is { } stale)
+        if (slot.State != HotState.Hot)
         {
-            gates.UnpinEntry(slot.DatabaseKey, stale);
+            slot.RequestUnpinWhenDrained(gates);
         }
     }
 
@@ -366,11 +402,7 @@ public sealed class HotDatabaseCache
     {
         for (var i = startIndex; i < evicted.Count; i++)
         {
-            var slot = evicted[i];
-            if (slot.TakePinnedGate() is { } gate)
-            {
-                gates.UnpinEntry(slot.DatabaseKey, gate);
-            }
+            evicted[i].RequestUnpinWhenDrained(gates);
         }
     }
 
@@ -397,6 +429,7 @@ public sealed class HotDatabaseCache
                 candidate.Node = null;
                 _slots.TryRemove(candidate.DatabaseKey, out _);
                 candidate.State = HotState.Unknown;
+                RecordColdWriteEpoch(candidate);
                 ClearLastSlot(candidate);
                 candidate.ResetTransientState();
                 evicted.Add(candidate);

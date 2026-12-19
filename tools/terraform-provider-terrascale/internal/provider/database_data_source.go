@@ -56,6 +56,9 @@ func (d *databaseDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 				Optional:    true,
 				Computed:    true,
 				Description: "Owning TerraScale project ID. Defaults to provider project_id or TERRASCALE_PROJECT_ID.",
+				Validators: []validator.String{
+					projectIDValidator(),
+				},
 			},
 			"name": schema.StringAttribute{
 				Required:    true,

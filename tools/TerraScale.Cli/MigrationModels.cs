@@ -51,7 +51,7 @@ internal sealed record MigrationOptions(
 
 internal sealed record MigrationHelpRequest;
 
-internal sealed record MigrationError(string Message, int ExitCode = 1);
+internal sealed record MigrationError(string Message, int ExitCode = 1, string Code = "migration_error", string? RequestId = null);
 
 internal sealed record MigrationSuccess;
 
@@ -72,6 +72,7 @@ internal sealed record MigrationCollectionSummary(
     long SkippedNulls,
     long WrappedScalars,
     long EncodedBlobs,
+    long DroppedIdFields,
     IReadOnlyList<string> SampleIds);
 
 internal sealed record MigrationReport(

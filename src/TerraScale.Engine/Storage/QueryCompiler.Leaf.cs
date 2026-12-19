@@ -8,6 +8,7 @@ namespace TerraScale.Engine.Storage;
 internal static partial class QueryCompiler
 {
     private const string JsonExtractPrefix = "json_extract(";
+    private const string JsonTypePrefix = "json_type(";
 
     private readonly record struct FilterScalar(object? Value);
 
@@ -23,8 +24,7 @@ internal static partial class QueryCompiler
     {
         if (node.Op == FilterOperator.IsNull)
         {
-            var expectNull = node.Value is not { ValueKind: JsonValueKind.False };
-            return new CompiledSql(expectNull ? $"{expr} IS NULL" : $"{expr} IS NOT NULL");
+            return CompileIsNull(node, expr);
         }
 
         if (node.Op == FilterOperator.Exists)
@@ -60,6 +60,24 @@ internal static partial class QueryCompiler
         return new QueryCompileError($"Operator '{node.Op}' is not supported on a field.");
     }
 
+    private static CompileFragmentOutcome CompileIsNull(FilterNode node, string expr)
+    {
+        var isNull = node.Value switch
+        {
+            null => (bool?)true,
+            { ValueKind: JsonValueKind.True } => true,
+            { ValueKind: JsonValueKind.False } => false,
+            { ValueKind: JsonValueKind.Null } => true,
+            { } => null,
+        };
+        if (isNull is not { } expectNull)
+        {
+            return new QueryCompileError("IsNull operator requires a boolean value.");
+        }
+
+        return new CompiledSql(expectNull ? $"{expr} IS NULL" : $"{expr} IS NOT NULL");
+    }
+
     private static CompileFragmentOutcome CompileExists(FilterNode node, string expr)
     {
         var present = node.Value switch
@@ -76,7 +94,7 @@ internal static partial class QueryCompiler
         }
 
         var target = expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal)
-            ? $"json_type({expr[JsonExtractPrefix.Length..]}"
+            ? $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}"
             : expr;
         return new CompiledSql(expectPresent ? $"{target} IS NOT NULL" : $"{target} IS NULL");
     }
@@ -116,6 +134,22 @@ internal static partial class QueryCompiler
                 : new QueryCompileError($"Operator '{op}' cannot compare null.");
         }
 
+        var isJsonExtract = expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal);
+        if (isJsonExtract && val.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            var jsonType = $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}";
+            var boolType = val.ValueKind == JsonValueKind.True ? "'true'" : "'false'";
+            if (op == FilterOperator.Eq)
+            {
+                var boolInt = val.ValueKind == JsonValueKind.True ? "1" : "0";
+                return new CompiledSql($"({expr} = {boolInt} AND {jsonType} = {boolType})");
+            }
+            if (op == FilterOperator.Neq)
+            {
+                return new CompiledSql($"({jsonType} IS NULL OR {jsonType} <> {boolType})");
+            }
+        }
+
         if (parameters.Count + 1 > QueryLimits.MaxParameters)
         {
             return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
@@ -123,6 +157,36 @@ internal static partial class QueryCompiler
 
         var param = counter.NextParam();
         parameters.Add((param, resolved.Value));
+        if (isJsonExtract)
+        {
+            var jsonType = $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}";
+            if (val.ValueKind == JsonValueKind.Number)
+            {
+                var numSql = op == FilterOperator.Eq ? $"({expr} = {param} AND {jsonType} IN ('integer', 'real'))"
+                    : op == FilterOperator.Neq ? $"({expr} IS NULL OR {jsonType} NOT IN ('integer', 'real') OR {expr} <> {param})"
+                    : op == FilterOperator.Gt ? $"({expr} > {param} AND {jsonType} IN ('integer', 'real'))"
+                    : op == FilterOperator.Gte ? $"({expr} >= {param} AND {jsonType} IN ('integer', 'real'))"
+                    : op == FilterOperator.Lt ? $"({expr} < {param} AND {jsonType} IN ('integer', 'real'))"
+                    : $"({expr} <= {param} AND {jsonType} IN ('integer', 'real'))";
+                return new CompiledSql(numSql);
+            }
+            if (val.ValueKind == JsonValueKind.String)
+            {
+                var strSql = op == FilterOperator.Eq ? $"({expr} = {param} AND {jsonType} = 'text')"
+                    : op == FilterOperator.Neq ? $"({expr} IS NULL OR {jsonType} <> 'text' OR {expr} <> {param})"
+                    : op == FilterOperator.Gt ? $"({expr} > {param} AND {jsonType} = 'text')"
+                    : op == FilterOperator.Gte ? $"({expr} >= {param} AND {jsonType} = 'text')"
+                    : op == FilterOperator.Lt ? $"({expr} < {param} AND {jsonType} = 'text')"
+                    : $"({expr} <= {param} AND {jsonType} = 'text')";
+                return new CompiledSql(strSql);
+            }
+            if (val.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                var ordOp = op == FilterOperator.Gt ? ">" : op == FilterOperator.Gte ? ">=" : op == FilterOperator.Lt ? "<" : "<=";
+                return new CompiledSql($"({jsonType} IN ('true', 'false') AND {expr} {ordOp} {param})");
+            }
+        }
+
         var sql = op == FilterOperator.Eq ? $"{expr} = {param}"
             : op == FilterOperator.Neq ? $"({expr} IS NULL OR {expr} <> {param})"
             : op == FilterOperator.Gt ? $"{expr} > {param}"
@@ -152,6 +216,11 @@ internal static partial class QueryCompiler
         if (parameters.Count + count > QueryLimits.MaxParameters)
         {
             return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
+        }
+
+        if (expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+        {
+            return CompileJsonExtractMembership(node.Op, expr, fieldPath, type, arr, parameters, counter);
         }
 
         var placeholders = new List<string>(count);
@@ -194,6 +263,105 @@ internal static partial class QueryCompiler
             return new CompiledSql(placeholders.Count > 0 ? $"({expr} IS NOT NULL AND {expr} NOT IN ({list}))" : $"{expr} IS NOT NULL");
         }
         return new CompiledSql(placeholders.Count > 0 ? $"({expr} IS NULL OR {expr} NOT IN ({list}))" : "1 = 1");
+    }
+
+    private static CompileFragmentOutcome CompileJsonExtractMembership(
+        FilterOperator op,
+        string expr,
+        string fieldPath,
+        FieldType? type,
+        JsonElement arr,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        var hasNull = false;
+        var hasTrue = false;
+        var hasFalse = false;
+        List<string>? numPlaceholders = null;
+        List<string>? strPlaceholders = null;
+        List<string>? otherPlaceholders = null;
+
+        foreach (var item in arr.EnumerateArray())
+        {
+            var scalarOutcome = NormalizeScalar(item, fieldPath, type);
+            switch (scalarOutcome)
+            {
+                case QueryCompileError err:
+                    return err;
+                case FilterScalar { Value: null }:
+                    hasNull = true;
+                    break;
+                case FilterScalar scalar:
+                    if (item.ValueKind == JsonValueKind.True)
+                    {
+                        hasTrue = true;
+                    }
+                    else if (item.ValueKind == JsonValueKind.False)
+                    {
+                        hasFalse = true;
+                    }
+                    else
+                    {
+                        var pName = counter.NextParam();
+                        parameters.Add((pName, scalar.Value));
+                        if (item.ValueKind == JsonValueKind.Number)
+                        {
+                            (numPlaceholders ??= []).Add(pName);
+                        }
+                        else if (item.ValueKind == JsonValueKind.String)
+                        {
+                            (strPlaceholders ??= []).Add(pName);
+                        }
+                        else
+                        {
+                            (otherPlaceholders ??= []).Add(pName);
+                        }
+                    }
+                    break;
+            }
+        }
+
+        var jsonType = $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}";
+        var parts = new List<string>(6);
+        if (hasTrue)
+        {
+            parts.Add($"({expr} = 1 AND {jsonType} = 'true')");
+        }
+        if (hasFalse)
+        {
+            parts.Add($"({expr} = 0 AND {jsonType} = 'false')");
+        }
+        if (numPlaceholders is { Count: > 0 })
+        {
+            parts.Add($"({expr} IN ({string.Join(", ", numPlaceholders)}) AND {jsonType} IN ('integer', 'real'))");
+        }
+        if (strPlaceholders is { Count: > 0 })
+        {
+            parts.Add($"({expr} IN ({string.Join(", ", strPlaceholders)}) AND {jsonType} = 'text')");
+        }
+        if (otherPlaceholders is { Count: > 0 })
+        {
+            parts.Add($"({expr} IN ({string.Join(", ", otherPlaceholders)}))");
+        }
+
+        if (op == FilterOperator.In)
+        {
+            if (hasNull)
+            {
+                parts.Add($"{expr} IS NULL");
+            }
+            return new CompiledSql(parts.Count == 0 ? "1 = 0" : $"({string.Join(" OR ", parts)})");
+        }
+
+        if (parts.Count == 0)
+        {
+            return new CompiledSql(hasNull ? $"{expr} IS NOT NULL" : "1 = 1");
+        }
+
+        var matchAny = string.Join(" OR ", parts);
+        return new CompiledSql(hasNull
+            ? $"({expr} IS NOT NULL AND COALESCE(NOT ({matchAny}), 1))"
+            : $"COALESCE(NOT ({matchAny}), 1)");
     }
 
     private static CompileFragmentOutcome CompileText(
@@ -246,10 +414,37 @@ internal static partial class QueryCompiler
             return new QueryCompileError("Numeric filter values must be finite.");
         }
 
-        var pName = counter.NextParam();
-        parameters.Add((pName, ToSqliteScalar(val)));
-        var safe = $"CASE WHEN json_valid({expr}) AND json_type({expr}) = 'array' THEN {expr} ELSE '[]' END";
-        return new CompiledSql($"EXISTS (SELECT 1 FROM json_each({safe}) je WHERE je.value = {pName})");
+        string jePredicate;
+        if (val.ValueKind == JsonValueKind.True)
+        {
+            jePredicate = "je.type = 'true'";
+        }
+        else if (val.ValueKind == JsonValueKind.False)
+        {
+            jePredicate = "je.type = 'false'";
+        }
+        else
+        {
+            if (parameters.Count + 1 > QueryLimits.MaxParameters)
+            {
+                return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
+            }
+            var pName = counter.NextParam();
+            parameters.Add((pName, ToSqliteScalar(val)));
+            jePredicate = val.ValueKind == JsonValueKind.Number
+                ? $"je.type IN ('integer', 'real') AND je.value = {pName}"
+                : $"je.type = 'text' AND je.value = {pName}";
+        }
+
+        if (expr.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+        {
+            var jsonType = $"{JsonTypePrefix}{expr[JsonExtractPrefix.Length..]}";
+            var safe = $"CASE WHEN {jsonType} = 'array' THEN {expr} ELSE '[]' END";
+            return new CompiledSql($"({jsonType} = 'array' AND EXISTS (SELECT 1 FROM json_each({safe}) je WHERE {jePredicate}))");
+        }
+
+        var colSafe = $"CASE WHEN json_valid({expr}) AND json_type({expr}) = 'array' THEN {expr} ELSE '[]' END";
+        return new CompiledSql($"EXISTS (SELECT 1 FROM json_each({colSafe}) je WHERE {jePredicate})");
     }
 
     private static FilterScalarOutcome NormalizeScalar(JsonElement value, string fieldPath, FieldType? type)

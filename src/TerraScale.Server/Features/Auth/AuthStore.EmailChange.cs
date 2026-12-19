@@ -124,33 +124,31 @@ public sealed partial class AuthStore
         StoredDocument doc,
         AuthenticatedUser caller,
         string code,
+        CancellationToken cancellationToken) =>
+        await ReserveCodeAttemptAsync(EmailChangeTokensCol, doc, MaxEmailChangeAttempts, cancellationToken) switch
+        {
+            CodeAttemptReserved reserved => await VerifyReservedEmailChangeAsync(reserved, caller, code, cancellationToken),
+            CodeAttemptRejected => InvalidEmailChangeCode,
+            SystemStorageError s => s,
+        };
+
+    private async ValueTask<EmailChangeConfirmOutcome> VerifyReservedEmailChangeAsync(
+        CodeAttemptReserved reserved,
+        AuthenticatedUser caller,
+        string code,
         CancellationToken cancellationToken)
     {
-        var attempts = ReadCount(doc, FailedAttemptsField);
-        if (GetOptionalString(doc, UsedAtField) is not null || IsExpired(doc) || attempts >= MaxEmailChangeAttempts)
-        {
-            return InvalidEmailChangeCode;
-        }
-
-        var currentEmail = GetString(doc, "current_email");
-        var newEmail = GetString(doc, "new_email");
-        var storedHash = GetString(doc, "code_hash");
+        var currentEmail = GetString(reserved.Document, "current_email");
+        var newEmail = GetString(reserved.Document, "new_email");
+        var storedHash = GetString(reserved.Document, "code_hash");
         var expectedHash = EmailChangeCodeHash(caller.UserId, newEmail, code);
         if (!FixedTimeEqualsHex(storedHash, expectedHash))
         {
-            var nextAttempts = attempts + 1;
-            _ = await UpdateAsync(
-                EmailChangeTokensCol,
-                doc.Id,
-                Payload(writer =>
-                {
-                    writer.WriteNumber(FailedAttemptsField, nextAttempts);
-                    if (nextAttempts >= MaxEmailChangeAttempts)
-                    {
-                        writer.WriteString(UsedAtField, FormatTimestamp(timeProvider.GetUtcNow()));
-                    }
-                }),
-                cancellationToken);
+            if (reserved.AttemptNumber >= MaxEmailChangeAttempts)
+            {
+                await MarkCodeExhaustedAsync(EmailChangeTokensCol, reserved.Document, cancellationToken);
+            }
+
             return InvalidEmailChangeCode;
         }
 
@@ -161,7 +159,7 @@ public sealed partial class AuthStore
 
         try
         {
-            return await CommitEmailChangeAsync(doc, caller, currentEmail, newEmail, storedHash, cancellationToken);
+            return await CommitEmailChangeAsync(reserved.Document, caller, currentEmail, newEmail, storedHash, cancellationToken);
         }
         finally
         {

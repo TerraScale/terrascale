@@ -526,7 +526,7 @@ internal static class DirectJson
     {
         var etag = ReadCacheHeaders.ComputeWeakEtag(written);
         var response = httpContext.Response;
-        ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
+        ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags, config.AllowedOrigins);
         if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
         {
             response.StatusCode = StatusCodes.Status304NotModified;

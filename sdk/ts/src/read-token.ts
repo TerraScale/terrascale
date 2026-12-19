@@ -5,8 +5,6 @@ export const READ_TOKEN_HEADER = 'x-terrascale-read-token';
 
 export const EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS = 30;
 
-const ELIGIBLE_READ_PATH = /^(?:\/projects\/([^/?]+))?\/databases\/[^/?]+\/collections\/[^/?]+\/(?:documents(?:\/[^/?]+)?|count|search)$/;
-
 const FILES_HOST = 'files.terrascale.tech';
 
 const TEXT_DECODER = new TextDecoder();
@@ -82,12 +80,16 @@ export function parseEdgeReadToken(raw: string | null): ParsedReadToken | null {
 export class ReadTokenCache {
   readonly #entries = new Map<string, CachedReadToken>();
 
-  get(projectKey: string, nowSeconds = Date.now() / 1000): CachedReadToken | null {
+  get(projectKey: string, nowSeconds?: number): CachedReadToken | null {
+    if (this.#entries.size === 0) {
+      return null;
+    }
     const entry = this.#entries.get(projectKey);
     if (entry === undefined) {
       return null;
     }
-    if (entry.expiresAt > nowSeconds + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
+    const now = nowSeconds ?? Date.now() / 1000;
+    if (entry.expiresAt > now + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
       return entry;
     }
     this.#entries.delete(projectKey);
@@ -140,20 +142,55 @@ export function eligibleReadProjectKey(method: string, path: string): string | n
   if (method !== 'GET') {
     return null;
   }
-  const queryIndex = path.indexOf('?');
-  const route = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
-  const match = ELIGIBLE_READ_PATH.exec(route);
-  if (match === null) {
+  let end = path.indexOf('?');
+  if (end < 0) {
+    end = path.length;
+  }
+  let pos = 0;
+  let projectSegment: string | undefined;
+  if (path.startsWith('/projects/')) {
+    const pEnd = path.indexOf('/', 10);
+    if (pEnd <= 10 || pEnd >= end) {
+      return null;
+    }
+    projectSegment = path.slice(10, pEnd);
+    pos = pEnd;
+  }
+  if (!path.startsWith('/databases/', pos)) {
     return null;
   }
-  const segment = match[1];
-  if (segment === undefined) {
+  const dbStart = pos + 11;
+  const dbEnd = path.indexOf('/', dbStart);
+  if (dbEnd <= dbStart || dbEnd >= end || !path.startsWith('/collections/', dbEnd)) {
+    return null;
+  }
+  const colStart = dbEnd + 13;
+  const colEnd = path.indexOf('/', colStart);
+  if (colEnd <= colStart || colEnd >= end) {
+    return null;
+  }
+  const tailStart = colEnd + 1;
+  const tailLen = end - tailStart;
+  const eligible =
+    (tailLen === 9 && path.startsWith('documents', tailStart)) ||
+    (tailLen === 5 && path.startsWith('count', tailStart)) ||
+    (tailLen === 6 && path.startsWith('search', tailStart)) ||
+    (tailLen > 10 &&
+      path.startsWith('documents/', tailStart) &&
+      (path.indexOf('/', tailStart + 10) < 0 || path.indexOf('/', tailStart + 10) >= end));
+  if (!eligible) {
+    return null;
+  }
+  if (projectSegment === undefined) {
     return '';
   }
+  if (projectSegment.indexOf('%') === -1) {
+    return projectSegment;
+  }
   try {
-    return decodeURIComponent(segment);
+    return decodeURIComponent(projectSegment);
   } catch {
-    return segment;
+    return projectSegment;
   }
 }
 

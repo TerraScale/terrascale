@@ -16,6 +16,7 @@ public enum ReadCacheKind : byte
     SearchPost = 4,
     SearchGet = 5,
     QueryPost = 6,
+    Count = 7,
 }
 
 public readonly struct ReadCacheKey(
@@ -174,7 +175,7 @@ public sealed class ReadCacheEntry(
         var joinedTags = ReferenceEquals(tags, Volatile.Read(ref _cacheTags)) && Volatile.Read(ref _joinedCacheTags) is { } cachedJoined
             ? cachedJoined
             : ReadCacheHeaders.JoinTags(tags);
-        var created = new ReadResponseCache.CacheableCachedReadResult(this, ttl, swr, tags, cdnControl, etag, joinedTags);
+        var created = new ReadResponseCache.CacheableCachedReadResult(this, ttl, swr, tags, cdnControl, etag, joinedTags, config.AllowedOrigins);
         Volatile.Write(ref _cacheableResult, created);
         return created;
     }
@@ -712,7 +713,8 @@ public sealed class ReadResponseCache
         string[] tags,
         string cdnCacheControl,
         string formattedEtag,
-        string joinedTags) : IResult
+        string joinedTags,
+        IReadOnlyList<string> allowedOrigins) : IResult
     {
         public bool Matches(int ttl, int swr, string[] requestedTags) =>
             ttlSeconds == ttl && swrSeconds == swr && ReferenceEquals(tags, requestedTags);
@@ -721,7 +723,7 @@ public sealed class ReadResponseCache
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             var response = httpContext.Response;
-            ReadCacheHeaders.ApplyPreformattedCacheableRead(response, cdnCacheControl, formattedEtag, joinedTags);
+            ReadCacheHeaders.ApplyPreformattedCacheableRead(response, cdnCacheControl, formattedEtag, joinedTags, allowedOrigins);
             if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, formattedEtag))
             {
                 response.StatusCode = StatusCodes.Status304NotModified;

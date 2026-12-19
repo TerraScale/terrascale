@@ -25,6 +25,8 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
 
     private const string CallerItem = "ts.auth.caller";
 
+    internal AuthCache AuthCache => authCache;
+
     public ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -158,16 +160,17 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         }
 
         var rule = ProjectAccessPolicy.For(context);
+        var requestId = context.TraceIdentifier;
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason))),
+                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason, requestId))),
             AuthenticatedApiKey key when key.ProjectId != projectId => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project."))),
-            AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired()),
-            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing)),
-            AuthenticatedApiKey => LookupProjectForKeyAsync(projectId, cancellationToken),
-            AuthenticatedUser user => LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, cancellationToken),
+                new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.", requestId))),
+            AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
+            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing, requestId)),
+            AuthenticatedApiKey => LookupProjectForKeyAsync(projectId, requestId, cancellationToken),
+            AuthenticatedUser user => LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, requestId, cancellationToken),
         };
     }
 
@@ -177,33 +180,35 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         CancellationToken cancellationToken)
     {
         var rule = ProjectAccessPolicy.For(context);
+        var requestId = context.TraceIdentifier;
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason))),
+                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason, requestId))),
             AuthenticatedUser => ValueTask.FromResult<ProjectAccessOutcome>(new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError(
                     "api_key_required",
-                    "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session."))),
-            AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired()),
-            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing)),
-            AuthenticatedApiKey key => LookupProjectForKeyAsync(key.ProjectId, cancellationToken),
+                    "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session.",
+                    requestId))),
+            AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
+            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing, requestId)),
+            AuthenticatedApiKey key => LookupProjectForKeyAsync(key.ProjectId, requestId, cancellationToken),
         };
     }
 
     private static ApiKeyScopes? MissingScope(ProjectAccessRule rule, AuthenticatedApiKey key) =>
         (key.Scopes & rule.KeyScope) == rule.KeyScope ? null : rule.KeyScope;
 
-    private static AccessDenied InsufficientScope(ApiKeyScopes missing) =>
+    private static AccessDenied InsufficientScope(ApiKeyScopes missing, string? requestId = null) =>
         new(
             StatusCodes.Status403Forbidden,
-            new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation."));
+            new ApiError("insufficient_scope", $"This API key lacks the '{ApiKeyScopePolicy.Describe(missing)}' scope required for this operation.", requestId));
 
-    private static AccessDenied SessionRequired() =>
+    private static AccessDenied SessionRequired(string? requestId = null) =>
         new(
             StatusCodes.Status403Forbidden,
-            new ApiError("owner_session_required", "This operation requires a signed-in project member's user session; project API keys are not accepted."));
+            new ApiError("owner_session_required", "This operation requires a signed-in project member's user session; project API keys are not accepted.", requestId));
 
     public static void MarkAuthorizedProject(HttpContext context, string projectId)
     {
@@ -369,21 +374,105 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         ErrorResult(StatusCodes.Status409Conflict, "collection_exists", $"Collection '{exists.Name}' already exists.");
 
     public static IResult MapEngineError(EngineValidationFailure v) =>
-        ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message);
+        ErrorResult(StatusCodes.Status400BadRequest, "validation_error", SanitizeValidationMessage(v.Message));
 
     public static IResult MapEngineError(UniqueConstraintFailure u) =>
         ErrorResult(StatusCodes.Status409Conflict, "unique_violation", "A document with this unique value already exists.");
 
     public static IResult MapEngineError(ForeignKeyFailure fk) =>
-        ErrorResult(StatusCodes.Status409Conflict, "foreign_key_violation", fk.Detail);
+        ErrorResult(StatusCodes.Status409Conflict, "foreign_key_violation", SanitizeForeignKeyMessage(fk.Detail));
 
     public static IResult MapEngineError(StorageFailure s) =>
         new StorageFailureResult(s);
+
+    internal static string SanitizeValidationMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return "The request is invalid.";
+        }
+
+        if (message.Contains("NOT NULL constraint failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return ExtractConstraintFieldName(message) is { } field
+                ? $"Field '{field}' is required."
+                : "A required field is missing or null.";
+        }
+
+        if (message.Contains("CHECK constraint failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "A field value violates a collection constraint.";
+        }
+
+        if (message.Contains("FOREIGN KEY constraint failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "A referenced document does not exist or is still referenced by another document.";
+        }
+
+        if (message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "A document with this unique value already exists.";
+        }
+
+        if (ContainsInternalStorageDetail(message))
+        {
+            var dropIdx = message.IndexOf("cannot be dropped:", StringComparison.OrdinalIgnoreCase);
+            if (dropIdx >= 0)
+            {
+                return $"{message[..dropIdx]}cannot be dropped because an index or constraint still depends on it.";
+            }
+
+            return "The request violated a schema or storage constraint.";
+        }
+
+        return message;
+    }
+
+    internal static string SanitizeForeignKeyMessage(string? detail)
+    {
+        if (string.IsNullOrWhiteSpace(detail)
+            || detail.Contains("constraint failed", StringComparison.OrdinalIgnoreCase)
+            || ContainsInternalStorageDetail(detail))
+        {
+            return "A referenced document does not exist or is still referenced by another document.";
+        }
+
+        return detail;
+    }
+
+    internal static string SanitizeStorageDetail(string? detail) =>
+        string.IsNullOrWhiteSpace(detail) || ContainsInternalStorageDetail(detail)
+            ? ApiErrorResult.InternalStorageMessage
+            : detail;
+
+    private static bool ContainsInternalStorageDetail(string message) =>
+        message.Contains("sqlite", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("ts_c_", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("_ts_", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ExtractConstraintFieldName(string message)
+    {
+        var marker = message.IndexOf(".f_", StringComparison.Ordinal);
+        if (marker < 0)
+        {
+            return null;
+        }
+
+        var start = marker + 3;
+        var end = start;
+        while (end < message.Length && (char.IsAsciiLetterOrDigit(message[end]) || message[end] == '_'))
+        {
+            end++;
+        }
+
+        return end > start ? message[start..end] : null;
+    }
 
     private sealed record CachedCaller(CallerIdentity Identity);
 
     private ValueTask<ProjectAccessOutcome> LookupProjectForKeyAsync(
         string projectId,
+        string? requestId,
         CancellationToken cancellationToken)
     {
         if (systemStore.TryGetCachedProject(projectId, out var project))
@@ -391,19 +480,20 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
             return ValueTask.FromResult<ProjectAccessOutcome>(new AuthorizedProjectAccess(project));
         }
 
-        return LookupProjectForKeySlowAsync(projectId, cancellationToken);
+        return LookupProjectForKeySlowAsync(projectId, requestId, cancellationToken);
     }
 
     private async ValueTask<ProjectAccessOutcome> LookupProjectForKeySlowAsync(
         string projectId,
+        string? requestId,
         CancellationToken cancellationToken)
     {
         var lookup = await systemStore.GetProjectAsync(projectId, cancellationToken);
         return lookup switch
         {
             ProjectInfo project => new AuthorizedProjectAccess(project),
-            SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message)),
-            SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
+            SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message, requestId)),
+            SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", SanitizeStorageDetail(s.Message), requestId)),
         };
     }
 }

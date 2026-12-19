@@ -131,6 +131,7 @@ export async function runDirectoryAndCountBenchmarks(input: DirectoryBenchInput)
   );
 
   let deepCursor = firstPageCursor;
+  let deepBenchCursor = firstPageCursor;
   let prevTenantIds = firstTenantIds;
   for (let step = 0; step < 5 && deepCursor.length > 0; step++) {
     const next = expectJson(
@@ -145,21 +146,28 @@ export async function runDirectoryAndCountBenchmarks(input: DirectoryBenchInput)
     }
     pagedTenantsChecked += items.length;
     prevTenantIds = ids;
-    deepCursor = typeof next["nextCursor"] === "string" ? next["nextCursor"] : deepCursor;
+    const nextCursor = typeof next["nextCursor"] === "string" && next["nextCursor"].length > 0 ? next["nextCursor"] : "";
+    if (nextCursor.length === 0) {
+      break;
+    }
+    deepCursor = nextCursor;
+    deepBenchCursor = nextCursor;
   }
 
-  httpStats["tenants_deep_cursor"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-    const page = expectJson(
-      await http.get(`/projects/${projectId}/tenants?limit=50&cursor=${encodeURIComponent(deepCursor)}`, token),
-      200,
-      "tenants deep cursor",
-    );
-    const items = asObjectArray(page["items"]);
-    if (!validateTenantItems(items, config.dbsPerTenant)) {
-      pagedTenantsHaveCountsAndNames = false;
-    }
-    return items.length;
-  });
+  if (deepBenchCursor.length > 0) {
+    httpStats["tenants_deep_cursor"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
+      const page = expectJson(
+        await http.get(`/projects/${projectId}/tenants?limit=50&cursor=${encodeURIComponent(deepBenchCursor)}`, token),
+        200,
+        "tenants deep cursor",
+      );
+      const items = asObjectArray(page["items"]);
+      if (!validateTenantItems(items, config.dbsPerTenant)) {
+        pagedTenantsHaveCountsAndNames = false;
+      }
+      return items.length;
+    });
+  }
 
   const expectedPersonPageSize = Math.min(50, expectedPeople);
   let personRowsChecked = 0;
@@ -352,6 +360,7 @@ export async function runDirectoryAndCountBenchmarks(input: DirectoryBenchInput)
   );
 
   let crossTenantDeepCursor = crossTenantFirstCursor;
+  let crossTenantBenchCursor = crossTenantFirstCursor;
   let prevCrossNames = crossTenantFirstNames;
   for (let step = 0; step < 5 && crossTenantDeepCursor.length > 0; step++) {
     const next = expectJson(
@@ -376,34 +385,41 @@ export async function runDirectoryAndCountBenchmarks(input: DirectoryBenchInput)
     }
     crossTenantRowsChecked += items.length;
     prevCrossNames = names;
-    crossTenantDeepCursor = typeof next["nextCursor"] === "string" ? next["nextCursor"] : crossTenantDeepCursor;
+    const nextCursor = typeof next["nextCursor"] === "string" && next["nextCursor"].length > 0 ? next["nextCursor"] : "";
+    if (nextCursor.length === 0) {
+      break;
+    }
+    crossTenantDeepCursor = nextCursor;
+    crossTenantBenchCursor = nextCursor;
   }
 
-  httpStats["directory_cross_tenant_deep_cursor"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-    const page = expectJson(
-      await http.get(
-        `/projects/${projectId}/database-directory?acrossTenants=true&limit=50&cursor=${encodeURIComponent(crossTenantDeepCursor)}`,
-        token,
-      ),
-      200,
-      "database-directory cross-tenant deep cursor",
+  if (crossTenantBenchCursor.length > 0) {
+    httpStats["directory_cross_tenant_deep_cursor"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
+      const page = expectJson(
+        await http.get(
+          `/projects/${projectId}/database-directory?acrossTenants=true&limit=50&cursor=${encodeURIComponent(crossTenantBenchCursor)}`,
+          token,
+        ),
+        200,
+        "database-directory cross-tenant deep cursor",
+      );
+      const items = asObjectArray(page["items"]);
+      const check = validateCrossTenantEntries(items, {});
+      if (!check.filtersOk) {
+        crossTenantFiltersMatched = false;
+      }
+      if (!check.namesOk) {
+        crossTenantEntriesHaveHumanNames = false;
+      }
+      if (!check.summariesOk) {
+        summariesAndStorageStatesValid = false;
+      }
+      return items.length;
+    });
+    console.error(
+      `[${label}] directory_cross_tenant_deep_cursor: p50=${httpStats["directory_cross_tenant_deep_cursor"]?.p50Ms}ms p95=${httpStats["directory_cross_tenant_deep_cursor"]?.p95Ms}ms`,
     );
-    const items = asObjectArray(page["items"]);
-    const check = validateCrossTenantEntries(items, {});
-    if (!check.filtersOk) {
-      crossTenantFiltersMatched = false;
-    }
-    if (!check.namesOk) {
-      crossTenantEntriesHaveHumanNames = false;
-    }
-    if (!check.summariesOk) {
-      summariesAndStorageStatesValid = false;
-    }
-    return items.length;
-  });
-  console.error(
-    `[${label}] directory_cross_tenant_deep_cursor: p50=${httpStats["directory_cross_tenant_deep_cursor"]?.p50Ms}ms p95=${httpStats["directory_cross_tenant_deep_cursor"]?.p95Ms}ms`,
-  );
+  }
 
   const runFilteredCrossTenant = async (
     key: string,

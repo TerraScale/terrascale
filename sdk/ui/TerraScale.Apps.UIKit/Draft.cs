@@ -174,7 +174,7 @@ public sealed class Draft<T>
         });
         try
         {
-            var saved = await save(value.Peek(), cancellationToken).ConfigureAwait(false);
+            var saved = await save(value.Peek(), cancellationToken);
             MarkSaved(saved);
             return true;
         }
@@ -236,12 +236,22 @@ public sealed class DraftStore<TKey>
         {
             draft = new Signal<string>(string.Empty);
             drafts[key] = draft;
+            version.Value = version.Peek() + 1;
         }
 
         return draft;
     }
 
-    public bool HasDraft(TKey key) => drafts.TryGetValue(key, out var draft) && draft.Value.Length > 0;
+    public bool HasDraft(TKey key)
+    {
+        if (drafts.TryGetValue(key, out var draft))
+        {
+            return draft.Value.Length > 0;
+        }
+
+        _ = version.Value;
+        return false;
+    }
 
     public string Take(TKey key)
     {
@@ -252,14 +262,14 @@ public sealed class DraftStore<TKey>
 
         var text = draft.Peek();
         draft.Value = string.Empty;
-        version.Value++;
+        version.Value = version.Peek() + 1;
         return text;
     }
 
     public void Set(TKey key, string text)
     {
         For(key).Value = text ?? string.Empty;
-        version.Value++;
+        version.Value = version.Peek() + 1;
     }
 
     public IReadOnlyDictionary<TKey, string> Snapshot()

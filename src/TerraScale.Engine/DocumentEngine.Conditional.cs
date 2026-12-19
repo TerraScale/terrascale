@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
@@ -59,7 +61,7 @@ public sealed partial class DocumentEngine
 
     private readonly union PreconditionCheck(StoredDocument, DocumentNotFound, PreconditionFailed, StorageFailure);
 
-    public async ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalAsync(
+    public ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalAsync(
         string databaseKey,
         string collectionName,
         string id,
@@ -68,55 +70,135 @@ public sealed partial class DocumentEngine
         string? expectedUpdatedAt,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new EngineValidationFailure("Invalid document id.");
-        }
-
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<ConditionalWriteOutcome>(new EngineValidationFailure("Invalid document id.")); }
         var expected = ParseExpectedVersion(expectedUpdatedAt);
-        if (expected is EngineValidationFailure invalid)
+        if (expected is EngineValidationFailure invalid) { return ValueTask.FromResult<ConditionalWriteOutcome>(invalid); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<ConditionalWriteOutcome>(cancellationToken); }
+        if (partial && TryConditionalUpdateRawFast(databaseKey, collectionName, id, payload, expected, cancellationToken, out var fastOutcome))
         {
-            return invalid;
+            return ValueTask.FromResult(fastOutcome);
         }
-
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunConditionalUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, expected, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+        return UpdateDocumentConditionalSlowAsync(databaseKey, collectionName, id, payload, partial, expected, cancellationToken);
     }
 
-    public async ValueTask<ConditionalDeleteOutcome> DeleteDocumentConditionalAsync(
+    private async ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalSlowAsync(
+        string databaseKey,
+        string collectionName,
+        string id,
+        JsonElement payload,
+        bool partial,
+        ExpectedVersionOutcome? expected,
+        CancellationToken cancellationToken)
+    {
+        var deferredCommits = default(DeferredCommitBuffer);
+        ConditionalWriteOutcome? outcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
+        {
+            if (partial && !cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try
+                {
+                    if (TryConditionalUpdateRawWithSlot(slot, databaseKey, collectionName, id, payload, expected, ref deferredCommits, cancellationToken, out var rawOutcome))
+                    {
+                        outcome = rawOutcome;
+                    }
+                }
+                finally { slot.ExitReader(); }
+            }
+
+            if (outcome is null)
+            {
+                if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
+                {
+                    using (hot)
+                    {
+                        outcome = await RunConditionalUpdateAsync(hot.Connection, databaseKey, collectionName, id, payload, partial, expected, cancellationToken, disposeConnection: false).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                    outcome = openOutcome switch
+                    {
+                        DatabaseAbsent => new CollectionNotFound(collectionName),
+                        SqliteConnection conn => await RunConditionalUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, expected, cancellationToken, disposeConnection: true).ConfigureAwait(false),
+                        SqliteBusy b => StorageFailure.Busy(b.Detail),
+                        SqliteStorageFailure f => new StorageFailure(f.Detail),
+                    };
+                }
+            }
+        }
+
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        return outcome.Value;
+    }
+
+    public ValueTask<ConditionalDeleteOutcome> DeleteDocumentConditionalAsync(
         string databaseKey,
         string collectionName,
         string id,
         string? expectedUpdatedAt,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new DocumentNotFound(collectionName, id ?? string.Empty);
-        }
-
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<ConditionalDeleteOutcome>(new DocumentNotFound(collectionName, id ?? string.Empty)); }
         var expected = ParseExpectedVersion(expectedUpdatedAt);
-        if (expected is EngineValidationFailure invalid)
+        if (expected is EngineValidationFailure invalid) { return ValueTask.FromResult<ConditionalDeleteOutcome>(invalid); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<ConditionalDeleteOutcome>(cancellationToken); }
+        if (TryConditionalDeleteRawFast(databaseKey, collectionName, id, expected, cancellationToken, out var fastOutcome))
         {
-            return invalid;
+            return ValueTask.FromResult(fastOutcome);
+        }
+        return DeleteDocumentConditionalSlowAsync(databaseKey, collectionName, id, expected, cancellationToken);
+    }
+
+    private async ValueTask<ConditionalDeleteOutcome> DeleteDocumentConditionalSlowAsync(
+        string databaseKey,
+        string collectionName,
+        string id,
+        ExpectedVersionOutcome? expected,
+        CancellationToken cancellationToken)
+    {
+        var deferredCommits = default(DeferredCommitBuffer);
+        ConditionalDeleteOutcome? outcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
+        {
+            if (!cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try
+                {
+                    if (TryConditionalDeleteRawWithSlot(slot, databaseKey, collectionName, id, expected, ref deferredCommits, cancellationToken, out var rawOutcome))
+                    {
+                        outcome = rawOutcome;
+                    }
+                }
+                finally { slot.ExitReader(); }
+            }
+
+            if (outcome is null)
+            {
+                if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
+                {
+                    using (hot)
+                    {
+                        outcome = await RunConditionalDeleteAsync(hot.Connection, databaseKey, collectionName, id, expected, cancellationToken, disposeConnection: false).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+                    outcome = openOutcome switch
+                    {
+                        DatabaseAbsent => new CollectionNotFound(collectionName),
+                        SqliteConnection conn => await RunConditionalDeleteAsync(conn, databaseKey, collectionName, id, expected, cancellationToken, disposeConnection: true).ConfigureAwait(false),
+                        SqliteBusy b => StorageFailure.Busy(b.Detail),
+                        SqliteStorageFailure f => new StorageFailure(f.Detail),
+                    };
+                }
+            }
         }
 
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunConditionalDeleteAsync(conn, databaseKey, collectionName, id, expected, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        return outcome.Value;
     }
 
     private async ValueTask<TransactionOutcome> ExecuteTransactionOperationsAsync(
@@ -354,7 +436,7 @@ public sealed partial class DocumentEngine
         }
 
         trimmed = trimmed.Trim('"');
-        return DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
+        return DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
             ? parsed
             : new EngineValidationFailure("expectedUpdatedAt / If-Match must be the document's ISO-8601 updatedAt value.");
     }
@@ -367,36 +449,22 @@ public sealed partial class DocumentEngine
         JsonElement payload,
         bool partial,
         ExpectedVersionOutcome? expected,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool disposeConnection = true)
     {
-        await using (conn)
+        try
         {
             var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (loaded is StorageFailure loadFailure)
-            {
-                return loadFailure;
-            }
-
-            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled))
-            {
-                return new CollectionNotFound(collectionName);
-            }
-
-            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-            {
-                return refused;
-            }
+            if (loaded is StorageFailure loadFailure) { return loadFailure; }
+            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
 
             await using var tx = opened;
             var slot = _hot.Peek(databaseKey);
             var check = CheckPreconditionInTransaction(conn, compiled, id, expected, cancellationToken);
             if (check is not StoredDocument existing)
             {
-                if (check is PreconditionFailed failed)
-                {
-                    ObserveWriteTimestamp(databaseKey, failed.CurrentUpdatedAt);
-                }
-
+                if (check is PreconditionFailed failed) { ObserveWriteTimestamp(databaseKey, failed.CurrentUpdatedAt); }
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return check switch
                 {
@@ -409,17 +477,9 @@ public sealed partial class DocumentEngine
 
             var written = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken, databaseKey).ConfigureAwait(false);
             var committed = await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
-            return committed switch
-            {
-                StoredDocument doc => doc,
-                CollectionNotFound nf => nf,
-                DocumentNotFound dnf => dnf,
-                EngineValidationFailure v => v,
-                UniqueConstraintFailure u => u,
-                ForeignKeyFailure fk => fk,
-                StorageFailure f => f,
-            };
+            return WidenWriteOutcome(committed);
         }
+        finally { if (disposeConnection) { await conn.DisposeAsync().ConfigureAwait(false); } }
     }
 
     private async ValueTask<ConditionalDeleteOutcome> RunConditionalDeleteAsync(
@@ -428,25 +488,15 @@ public sealed partial class DocumentEngine
         string collectionName,
         string id,
         ExpectedVersionOutcome? expected,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool disposeConnection = true)
     {
-        await using (conn)
+        try
         {
             var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
-            if (loaded is StorageFailure loadFailure)
-            {
-                return loadFailure;
-            }
-
-            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled))
-            {
-                return new CollectionNotFound(collectionName);
-            }
-
-            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-            {
-                return refused;
-            }
+            if (loaded is StorageFailure loadFailure) { return loadFailure; }
+            if (loaded is not CompiledSchemaCatalog catalog || !catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
 
             await using var tx = opened;
             var slot = _hot.Peek(databaseKey);
@@ -495,6 +545,7 @@ public sealed partial class DocumentEngine
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
+        finally { if (disposeConnection) { await conn.DisposeAsync().ConfigureAwait(false); } }
     }
 
     private static PreconditionCheck CheckPreconditionInTransaction(
@@ -545,45 +596,64 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private static FetchVersionAndRowidOutcome FetchVersionAndRowidRaw(SqliteConnection conn, CompiledCollection compiled, string id, CancellationToken cancellationToken)
+    {
+        var db = SqliteRaw.GetHandle(conn);
+        return FetchVersionAndRowidRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, id, cancellationToken);
+    }
+
     private static FetchVersionAndRowidOutcome FetchVersionAndRowidRaw(
-        SqliteConnection conn,
-        CompiledCollection compiled,
-        string id,
-        CancellationToken cancellationToken)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, string id, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.RentStatement(db, compiled.SelectVersionAndRowidPositionalSql, out var lease) is { } prepErr)
+        if (state is { IsExclusiveHot: true })
         {
-            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.SelectVersionAndRowidPositionalSql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr)
+            {
+                return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            }
+            var healthy = false;
+            try
+            {
+                int rc;
+                if (pStmt != 0)
+                {
+                    Span<byte> idBuf = stackalloc byte[128];
+                    if (id.Length <= 128 && Ascii.FromUtf16(id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
+                    else { NativeSqlite.BindText(pStmt, 1, id); }
+                    rc = state.HasProgressHandler ? NativeSqlite.Step(pStmt) : NativeSqlite.StepFast(pStmt);
+                    if (rc == raw.SQLITE_ROW) { var res = new VersionAndRowid(QueryCompiler.ParseTimestampUtf8(NativeSqlite.ColumnBlobSpan(pStmt, 0)), NativeSqlite.ColumnInt64(pStmt, 1)); healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return res; }
+                    if (rc == raw.SQLITE_DONE) { healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return new DocumentNotFound(compiled.Schema.Name, id); }
+                }
+                else
+                {
+                    raw.sqlite3_bind_text(stmt, 1, id);
+                    rc = raw.sqlite3_step(stmt);
+                    if (rc == raw.SQLITE_ROW) { var res = new VersionAndRowid(QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0)), raw.sqlite3_column_int64(stmt, 1)); healthy = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return res; }
+                    if (rc == raw.SQLITE_DONE) { healthy = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return new DocumentNotFound(compiled.Schema.Name, id); }
+                }
+                var mapped = SqliteRaw.MapError(db, rc);
+                return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+            }
+            finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, compiled.SelectVersionAndRowidPositionalSql); } }
         }
 
-        var healthy = false;
+        if (SqliteRaw.RentStatement(db, state, compiled.SelectVersionAndRowidPositionalSql, out var lease) is { } rentErr)
+        {
+            return rentErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(rentErr));
+        }
+        var rentHealthy = false;
         try
         {
             var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
             var rc = raw.sqlite3_step(stmt);
-            if (rc == raw.SQLITE_ROW)
-            {
-                var updatedAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0));
-                var rowid = raw.sqlite3_column_int64(stmt, 1);
-                healthy = true;
-                return new VersionAndRowid(updatedAt, rowid);
-            }
-            if (rc == raw.SQLITE_DONE)
-            {
-                healthy = true;
-                return new DocumentNotFound(compiled.Schema.Name, id);
-            }
-
+            if (rc == raw.SQLITE_ROW) { var res = new VersionAndRowid(QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0)), raw.sqlite3_column_int64(stmt, 1)); rentHealthy = true; return res; }
+            if (rc == raw.SQLITE_DONE) { rentHealthy = true; return new DocumentNotFound(compiled.Schema.Name, id); }
             var mapped = SqliteRaw.MapError(db, rc);
             return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
         }
-        finally
-        {
-            lease.Return(healthy);
-        }
+        finally { lease.Return(rentHealthy); }
     }
 
     private static bool MatchesUpdatedAt(DateTimeOffset current, DateTimeOffset expected) =>

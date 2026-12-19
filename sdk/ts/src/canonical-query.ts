@@ -136,12 +136,12 @@ function encodeSelect(select: readonly string[] | undefined): string | null | un
   return select.join(',');
 }
 
-function fitsGetLimit(params: QueryParams): boolean {
+function encodeIfFits(params: QueryParams): string | null {
   const encoded = appendQuery('', params);
-  return encoded.length === 0 || encoded.length - 1 <= MAX_GET_QUERY_LENGTH;
+  return encoded.length === 0 || encoded.length - 1 <= MAX_GET_QUERY_LENGTH ? encoded : null;
 }
 
-export function tryQueryGetParams(request: QueryRequest): QueryParams | null {
+function buildQueryParams(request: QueryRequest): QueryParams | null {
   const include = encodeIncludes(request.include);
   if (include === null) {
     return null;
@@ -172,7 +172,7 @@ export function tryQueryGetParams(request: QueryRequest): QueryParams | null {
   const includeTotal = request.includeTotal === false ? 'false' : undefined;
   const limit = request.limit !== undefined && request.limit !== DEFAULT_QUERY_LIMIT ? String(request.limit) : undefined;
   const offset = request.offset !== undefined && request.offset !== 0 ? String(request.offset) : undefined;
-  const params: QueryParams = {
+  return {
     cursor,
     include,
     includeTotal,
@@ -182,10 +182,19 @@ export function tryQueryGetParams(request: QueryRequest): QueryParams | null {
     sort,
     where,
   };
-  return fitsGetLimit(params) ? params : null;
 }
 
-export function trySearchGetParams(request: SearchRequest): QueryParams | null {
+export function tryQueryGetQuery(request: QueryRequest): string | null {
+  const params = buildQueryParams(request);
+  return params === null ? null : encodeIfFits(params);
+}
+
+export function tryQueryGetParams(request: QueryRequest): QueryParams | null {
+  const params = buildQueryParams(request);
+  return params !== null && encodeIfFits(params) !== null ? params : null;
+}
+
+function buildSearchParams(request: SearchRequest): QueryParams | null {
   const include = encodeIncludes(request.include);
   if (include === null) {
     return null;
@@ -211,7 +220,7 @@ export function trySearchGetParams(request: SearchRequest): QueryParams | null {
   const includeTotal = request.includeTotal === false ? 'false' : undefined;
   const limit = request.limit !== undefined && request.limit !== DEFAULT_SEARCH_LIMIT ? String(request.limit) : undefined;
   const offset = request.offset !== undefined && request.offset !== 0 ? String(request.offset) : undefined;
-  const params: QueryParams = {
+  return {
     include,
     includeTotal,
     limit,
@@ -220,7 +229,27 @@ export function trySearchGetParams(request: SearchRequest): QueryParams | null {
     select,
     where,
   };
-  return fitsGetLimit(params) ? params : null;
+}
+
+export function trySearchGetQuery(request: SearchRequest): string | null {
+  const params = buildSearchParams(request);
+  return params === null ? null : encodeIfFits(params);
+}
+
+export function trySearchGetParams(request: SearchRequest): QueryParams | null {
+  const params = buildSearchParams(request);
+  return params !== null && encodeIfFits(params) !== null ? params : null;
+}
+
+export function tryCountGetQuery(where: FilterNode | undefined): string | null {
+  if (where === undefined) {
+    return '';
+  }
+  const serialized = canonicalJson(where);
+  if (serialized === null) {
+    return null;
+  }
+  return encodeIfFits({ where: serialized });
 }
 
 export function tryCountGetParams(where: FilterNode | undefined): QueryParams | null {
@@ -232,5 +261,5 @@ export function tryCountGetParams(where: FilterNode | undefined): QueryParams | 
     return null;
   }
   const params: QueryParams = { where: serialized };
-  return fitsGetLimit(params) ? params : null;
+  return encodeIfFits(params) !== null ? params : null;
 }

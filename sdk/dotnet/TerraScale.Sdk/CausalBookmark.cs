@@ -12,6 +12,8 @@ public readonly record struct CausalBookmark(string OriginNode, long Seq, long H
 
     public const string StatusHeaderName = "X-TerraScale-Bookmark-Status";
 
+    public static readonly TimeSpan DefaultForwardTtl = TimeSpan.FromSeconds(10);
+
     private const int MaxSafeDigits = 18;
 
     private const long TenToTheEighteenth = 1_000_000_000_000_000_000L;
@@ -203,14 +205,81 @@ internal sealed class BookmarkEntry(CausalBookmark parsed, string source)
 
 internal sealed class BookmarkTracker
 {
+    private const int MaxScopedEntries = 1024;
+
+    private readonly record struct ScopedBookmark(BookmarkEntry Entry, long ExpiresAtMs);
+
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, ScopedBookmark> _scoped = new(StringComparer.Ordinal);
+    private readonly TimeProvider _timeProvider;
+    private readonly long _ttlMs;
+    private BookmarkEntry? _pinned;
     private BookmarkEntry? _latest;
+    private long _latestExpiresAtMs;
     private string? _lastStatus;
 
-    public BookmarkTracker(string? initial) => Set(initial);
+    public BookmarkTracker(string? initial, TimeProvider? timeProvider = null, TimeSpan? ttl = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        var resolvedTtl = ttl ?? CausalBookmark.DefaultForwardTtl;
+        _ttlMs = resolvedTtl > TimeSpan.Zero ? (long)resolvedTtl.TotalMilliseconds : 0L;
+        Set(initial);
+    }
 
-    public string? Current => Volatile.Read(ref _latest)?.Text;
+    public string? Current
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var pinned = _pinned;
+                var latest = _latest;
+                if (latest is null)
+                {
+                    return pinned?.Text;
+                }
+
+                if (_latestExpiresAtMs == 0 || _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < _latestExpiresAtMs)
+                {
+                    return Newer(latest, pinned)?.Text;
+                }
+
+                _latest = pinned;
+                _latestExpiresAtMs = 0;
+                return pinned?.Text;
+            }
+        }
+    }
 
     public string? LastStatus => Volatile.Read(ref _lastStatus);
+
+    public string? CurrentFor(string? scope, TimeProvider? clock = null)
+    {
+        var nowMs = (clock ?? _timeProvider).GetUtcNow().ToUnixTimeMilliseconds();
+        var key = scope ?? string.Empty;
+        lock (_gate)
+        {
+            var scopedEntry = ActiveScopedLocked(key, nowMs);
+            var globalEntry = key.Length > 0 ? ActiveScopedLocked(string.Empty, nowMs) : null;
+            return Newer(Newer(scopedEntry, globalEntry), _pinned)?.Text;
+        }
+    }
+
+    private BookmarkEntry? ActiveScopedLocked(string key, long nowMs)
+    {
+        if (!_scoped.TryGetValue(key, out var found))
+        {
+            return null;
+        }
+
+        if (found.ExpiresAtMs == 0 || nowMs < found.ExpiresAtMs)
+        {
+            return found.Entry;
+        }
+
+        _scoped.Remove(key);
+        return null;
+    }
 
     public void ObserveStatus(string? status)
     {
@@ -220,41 +289,103 @@ internal sealed class BookmarkTracker
         }
     }
 
-    public void Observe(string? raw)
+    public void Observe(string? raw) => Observe(raw, null, null);
+
+    public void Observe(string? raw, string? scope, TimeProvider? clock = null)
     {
-        if (raw is null)
+        if (raw is null || !CausalBookmark.TryParse(raw, out var candidate))
         {
             return;
         }
-        var current = Volatile.Read(ref _latest);
-        if (current is not null && string.Equals(raw, current.Source, StringComparison.Ordinal))
-        {
-            return;
-        }
-        if (!CausalBookmark.TryParse(raw, out var candidate))
-        {
-            return;
-        }
-        if (current is not null && !candidate.IsNewerThan(current.Parsed))
-        {
-            return;
-        }
+
+        var nowMs = (clock ?? _timeProvider).GetUtcNow().ToUnixTimeMilliseconds();
+        var expiresAtMs = _ttlMs > 0 ? nowMs + _ttlMs : 0L;
+        var key = scope ?? string.Empty;
         var entry = new BookmarkEntry(candidate, raw);
-        while (true)
+        lock (_gate)
         {
-            var seen = Interlocked.CompareExchange(ref _latest, entry, current);
-            if (ReferenceEquals(seen, current))
+            if (_scoped.TryGetValue(key, out var existing))
             {
-                return;
+                var active = existing.ExpiresAtMs == 0 || nowMs < existing.ExpiresAtMs;
+                if (active && string.Equals(raw, existing.Entry.Source, StringComparison.Ordinal))
+                {
+                    _scoped[key] = new ScopedBookmark(existing.Entry, expiresAtMs);
+                }
+                else if (!active || candidate.IsNewerThan(existing.Entry.Parsed))
+                {
+                    _scoped[key] = new ScopedBookmark(entry, expiresAtMs);
+                }
             }
-            current = seen;
-            if (current is not null && !candidate.IsNewerThan(current.Parsed))
+            else
             {
-                return;
+                if (_scoped.Count >= MaxScopedEntries)
+                {
+                    PruneExpiredLocked(nowMs);
+                    if (_scoped.Count >= MaxScopedEntries)
+                    {
+                        _scoped.Clear();
+                    }
+                }
+
+                _scoped[key] = new ScopedBookmark(entry, expiresAtMs);
+            }
+
+            var latestActive = _latest is not null && (_latestExpiresAtMs == 0 || nowMs < _latestExpiresAtMs);
+            if (!latestActive || candidate.IsNewerThan(_latest!.Parsed))
+            {
+                _latest = entry;
+                _latestExpiresAtMs = expiresAtMs;
+            }
+            else if (string.Equals(raw, _latest.Source, StringComparison.Ordinal) && _latestExpiresAtMs != 0)
+            {
+                _latestExpiresAtMs = expiresAtMs;
             }
         }
     }
 
-    public void Set(string? raw) =>
-        Volatile.Write(ref _latest, CausalBookmark.TryParse(raw, out var parsed) ? new BookmarkEntry(parsed, raw!) : null);
+    public void Set(string? raw)
+    {
+        var entry = CausalBookmark.TryParse(raw, out var parsed) ? new BookmarkEntry(parsed, raw!) : null;
+        lock (_gate)
+        {
+            _pinned = entry;
+            _latest = entry;
+            _latestExpiresAtMs = 0;
+            if (entry is null)
+            {
+                _scoped.Clear();
+            }
+        }
+    }
+
+    private void PruneExpiredLocked(long nowMs)
+    {
+        List<string>? expired = null;
+        foreach (var pair in _scoped)
+        {
+            if (pair.Value.ExpiresAtMs != 0 && nowMs >= pair.Value.ExpiresAtMs)
+            {
+                expired ??= [];
+                expired.Add(pair.Key);
+            }
+        }
+
+        if (expired is not null)
+        {
+            for (var i = 0; i < expired.Count; i++)
+            {
+                _scoped.Remove(expired[i]);
+            }
+        }
+    }
+
+    private static BookmarkEntry? Newer(BookmarkEntry? left, BookmarkEntry? right)
+    {
+        if (left is null)
+        {
+            return right;
+        }
+
+        return right is null || !right.Parsed.IsNewerThan(left.Parsed) ? left : right;
+    }
 }

@@ -116,29 +116,29 @@ struct EventIdParts<'a> {
 
 fn event_id_parts(event_id: &str) -> Option<EventIdParts<'_>> {
     let trimmed = event_id.trim();
-    let colons = trimmed.bytes().filter(|&b| b == b':').count();
-    if colons >= 3 {
-        let mut parts = trimmed.rsplitn(4, ':');
-        let hlc = parts.next()?;
-        let seq = parts.next()?;
-        let epoch = parts.next()?;
-        let node = parts.next()?;
-        if node.is_empty() || !all_digits(epoch) || !all_digits(seq) || !all_digits(hlc) {
-            return None;
-        }
-        return Some(EventIdParts { node: Some(node), epoch: Some(epoch), seq, hlc: Some(hlc) });
-    }
-    if colons == 2 {
-        return None;
-    }
-    let (seq, hlc) = match trimmed.split_once(':') {
-        Some((seq, hlc)) => (seq, Some(hlc)),
-        None => (trimmed, None),
+    let Some(c3) = trimmed.rfind(':') else {
+        return all_digits(trimmed).then_some(EventIdParts { node: None, epoch: None, seq: trimmed, hlc: None });
     };
-    if !all_digits(seq) || hlc.is_some_and(|h| !all_digits(h)) {
+    let last = trimmed.get(c3 + 1..)?;
+    if !all_digits(last) {
         return None;
     }
-    Some(EventIdParts { node: None, epoch: None, seq, hlc })
+    let prefix1 = trimmed.get(..c3)?;
+    let Some(c2) = prefix1.rfind(':') else {
+        return all_digits(prefix1).then_some(EventIdParts { node: None, epoch: None, seq: prefix1, hlc: Some(last) });
+    };
+    let seq = prefix1.get(c2 + 1..)?;
+    if !all_digits(seq) {
+        return None;
+    }
+    let prefix2 = prefix1.get(..c2)?;
+    let c1 = prefix2.rfind(':')?;
+    let epoch = prefix2.get(c1 + 1..)?;
+    let node = prefix2.get(..c1)?;
+    if node.is_empty() || !all_digits(epoch) {
+        return None;
+    }
+    Some(EventIdParts { node: Some(node), epoch: Some(epoch), seq, hlc: Some(last) })
 }
 
 pub fn parse_event_id(event_id: &str) -> Option<ParsedEventId> {
@@ -218,11 +218,6 @@ pub fn to_change_event<T: DeserializeOwned>(sse: &ServerSentEvent, fallback_id: 
     decode_change(&sse.data, || (sse.event.clone(), sse.id.clone()), fallback_id)
 }
 
-pub(crate) fn into_change_event<T: DeserializeOwned>(sse: ServerSentEvent, fallback_id: Option<&str>) -> Option<ChangeEvent<T>> {
-    let ServerSentEvent { id, event, data, .. } = sse;
-    decode_change(&data, move || (event, id), fallback_id)
-}
-
 fn decode_change<T: DeserializeOwned, F: FnOnce() -> (String, Option<String>)>(data: &str, names: F, fallback_id: Option<&str>) -> Option<ChangeEvent<T>> {
     if data.trim().is_empty() {
         return None;
@@ -293,14 +288,18 @@ struct RawTermination<'a> {
     last_event_id: Option<&'a RawValue>,
 }
 
-pub(crate) fn termination(sse: &ServerSentEvent) -> Option<Termination> {
-    if !matches!(sse.event.as_str(), "shutdown" | "revoked" | "closed") {
+pub(crate) fn termination_ref(event: &str, data: &str) -> Option<Termination> {
+    if !matches!(event, "shutdown" | "revoked" | "closed") {
         return None;
     }
-    let raw: RawTermination<'_> = serde_json::from_str(&sse.data).unwrap_or_default();
-    let reason = Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| sse.event.clone());
+    let raw: RawTermination<'_> = serde_json::from_str(data).unwrap_or_default();
+    let reason = Some(raw_text(raw.reason)).filter(|r| !r.is_empty()).unwrap_or_else(|| event.to_owned());
     let last_event_id = Some(raw_text(raw.last_event_id)).filter(|r| !r.is_empty());
-    Some(Termination { event: sse.event.clone(), reason, last_event_id })
+    Some(Termination { event: event.to_owned(), reason, last_event_id })
+}
+
+pub(crate) fn termination(sse: &ServerSentEvent) -> Option<Termination> {
+    termination_ref(&sse.event, &sse.data)
 }
 
 pub(crate) fn overflow_reason(sse: &ServerSentEvent) -> Option<String> {
@@ -376,6 +375,13 @@ fn remember(slot: &mut Option<String>, id: &str) {
     }
 }
 
+fn recycle_data(pool: &mut Vec<String>, mut data: String) {
+    if pool.len() < 64 && data.capacity() <= 65_536 {
+        data.clear();
+        pool.push(data);
+    }
+}
+
 pub struct ChangeSubscription<T> {
     transport: Transport,
     path: String,
@@ -387,7 +393,7 @@ pub struct ChangeSubscription<T> {
     body: Option<ResponseBody>,
     parser: SseParser,
     queue: VecDeque<ServerSentEvent>,
-    scratch: Vec<ServerSentEvent>,
+    free_data: Vec<String>,
     pending_end: Option<SdkError>,
     attempts: u32,
     delay: Duration,
@@ -423,7 +429,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
             body: None,
             parser,
             queue: VecDeque::new(),
-            scratch: Vec::new(),
+            free_data: Vec::new(),
             pending_end: None,
             attempts: 0,
             delay,
@@ -453,6 +459,7 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
         self.closed = true;
         self.body = None;
         self.queue.clear();
+        self.free_data.clear();
         self.pending_end = None;
         self.resync = None;
     }
@@ -567,14 +574,19 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                     self.delay = Duration::from_millis(retry);
                 }
                 let step = if let Some(term) = termination(&sse) {
+                    recycle_data(&mut self.free_data, sse.data);
                     self.terminated(term).await
                 } else if let Some(reason) = overflow_reason(&sse) {
+                    recycle_data(&mut self.free_data, sse.data);
                     self.overflow(reason).await
                 } else {
-                    if let Some(id) = sse.id.as_deref().filter(|id| !id.is_empty()) {
+                    let ServerSentEvent { id, event, data, .. } = sse;
+                    if let Some(id) = id.as_deref().filter(|id| !id.is_empty()) {
                         remember(&mut self.last_event_id, id);
                     }
-                    let Some(change) = into_change_event::<T>(sse, self.last_event_id.as_deref()) else {
+                    let change = decode_change::<T, _>(&data, move || (event, id), self.last_event_id.as_deref());
+                    recycle_data(&mut self.free_data, data);
+                    let Some(change) = change else {
                         continue;
                     };
                     self.reauthed = false;
@@ -643,10 +655,22 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                 }
             },
         };
-        let mut events = std::mem::take(&mut self.scratch);
+        let queue = &mut self.queue;
+        let free_data = &mut self.free_data;
+        let push_event = |sse: crate::sse::EventRef<'_>| {
+            let mut data = free_data.pop().unwrap_or_default();
+            data.clear();
+            data.push_str(sse.data);
+            queue.push_back(ServerSentEvent {
+                id: sse.id.map(str::to_owned),
+                event: sse.event.to_owned(),
+                data,
+                retry: sse.retry,
+            });
+        };
         match next {
             Some(Ok(chunk)) => {
-                self.parser.push(&chunk, &mut events);
+                self.parser.push_each(&chunk, push_event);
                 if self.parser.overflowed() {
                     self.body = None;
                     self.pending_end = Some(SdkError::event_too_large(self.parser.limit()));
@@ -659,12 +683,10 @@ impl<T: DeserializeOwned> ChangeSubscription<T> {
                 self.pending_end = Some(error);
             }
             None => {
-                self.parser.flush(&mut events);
+                self.parser.flush_each(push_event);
                 self.body = None;
                 self.pending_end = Some(SdkError::stream_ended("event stream").classify(true));
             }
         }
-        self.queue.extend(events.drain(..));
-        self.scratch = events;
     }
 }

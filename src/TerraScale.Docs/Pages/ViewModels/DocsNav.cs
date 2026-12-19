@@ -31,8 +31,23 @@ public static class DocsNav
 
     private const string ResetSearch = $"window.__tsDocsSearch?.abort(), ${QuerySignal} = '', ${SearchFailedSignal} = false, ${SearchOpenSignal} = false";
 
+    public const string LinkAttr = "data-docs-nav";
+
     public static readonly string Link =
         $"{DashboardNav.PlainClick} && (evt.preventDefault(), el.closest('details')?.removeAttribute('open'), ${NavSignal} = false, {ResetSearch}, ${LoadingSignal} = true, history.pushState(null, '', el.getAttribute('href')), {NavigateTo("el.getAttribute('href')")})";
+
+    public static readonly string DelegatedLink =
+        $"const a = evt.target?.closest?.('a[{LinkAttr}]');"
+        + $" if (!a || evt.defaultPrevented || evt.button !== 0 || evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.altKey || a.hasAttribute('download') || (a.target && a.target !== '_self')) return;"
+        + $" const href = a.getAttribute('href');"
+        + $" if (!href) return;"
+        + $" evt.preventDefault();"
+        + $" a.closest('details')?.removeAttribute('open');"
+        + $" ${NavSignal} = false;"
+        + $" {ResetSearch};"
+        + $" ${LoadingSignal} = true;"
+        + $" history.pushState(null, '', href);"
+        + $" {NavigateTo("href")};";
 
     public static readonly string PopState =
         $"((location.pathname === '{DashboardUrls.Docs}' || location.pathname.startsWith('{DashboardUrls.Docs}/')) && location.pathname.replace(/^\\/docs\\/?/, '').replace(/\\/$/, '') !== ${SlugSignal}) && ({ResetSearch}, ${LoadingSignal} = true, {NavigateTo("location.pathname + location.hash")})";

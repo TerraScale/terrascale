@@ -13,7 +13,7 @@ function updateSection() {
     if (headings[middle].getBoundingClientRect().top <= 112) start = middle + 1;
     else end = middle;
   }
-  const id = headings[start - 1]?.id;
+  const id = (headings[start - 1] ?? headings[0])?.id;
   if (current === id) return;
   current = id;
   for (const link of links) {

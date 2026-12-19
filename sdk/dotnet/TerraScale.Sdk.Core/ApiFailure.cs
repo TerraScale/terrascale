@@ -1,6 +1,6 @@
 namespace TerraScale.Sdk;
 
-public readonly record struct ValidationFailed(string Code, string Message, string? RequestId = null)
+public readonly record struct ValidationFailed(string Code, string Message, string? RequestId = null, int StatusCode = 400)
 {
     public string? Region { get; init; }
 
@@ -256,7 +256,7 @@ public static class ApiFailureExtensions
     {
         public int? StatusCode => failure switch
         {
-            ValidationFailed => 400,
+            ValidationFailed v => v.StatusCode,
             Unauthorized => 401,
             PlanLimitExceeded => 402,
             Forbidden => 403,
@@ -444,14 +444,13 @@ public static class ApiFailureExtensions
         string? region,
         IReadOnlyList<string>? failover) => status switch
     {
-        400 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
+        400 or 422 => new ValidationFailed(code, message, requestId, status) { Region = region, Failover = failover },
         401 => new Unauthorized(code, message, requestId) { Region = region, Failover = failover },
         402 => new PlanLimitExceeded(code, message, requestId) { Region = region, Failover = failover },
         403 => new Forbidden(code, message, requestId) { Region = region, Failover = failover },
         404 => new NotFound(code, message, requestId) { Region = region, Failover = failover },
         409 or 412 => new Conflict(code, message, requestId, status) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
-        422 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
         503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code)) { Region = region, Failover = failover },
         >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !NeverRetryable(code)) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },

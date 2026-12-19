@@ -2,7 +2,10 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Landing.Pages.Landing.ViewModels;
 
-public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider timeProvider)
+public sealed class LandingHealthCache(
+    IHttpClientFactory httpClientFactory,
+    DashboardOptions options,
+    TimeProvider timeProvider)
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(15);
 
@@ -10,6 +13,11 @@ public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider tim
 
     public static readonly TimeSpan PlansLifetime = TimeSpan.FromSeconds(30);
 
+    private readonly Uri apiBaseUri = options.ApiBaseUri;
+    private readonly Dictionary<string, string> defaultHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [DashboardOptions.ConsoleHeader] = options.ConsoleSecret,
+    };
     private readonly Lock gate = new();
     private ServiceStatus? snapshot;
     private DateTimeOffset snapshotExpiresAt;
@@ -30,7 +38,7 @@ public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider tim
                 return ValueTask.FromResult(cached);
             }
 
-            healthInFlight ??= RefreshHealthAsync(sdk.Anonymous(context));
+            healthInFlight ??= RefreshHealthAsync();
             task = healthInFlight;
         }
 
@@ -49,17 +57,27 @@ public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider tim
                 return ValueTask.FromResult<ListBillingPlansOutcome>(cached);
             }
 
-            plansInFlight ??= RefreshPlansAsync(sdk.Anonymous(context));
+            plansInFlight ??= RefreshPlansAsync();
             task = plansInFlight;
         }
 
         return new ValueTask<ListBillingPlansOutcome>(task.WaitAsync(cancellationToken));
     }
 
-    private async Task<ServiceStatus> RefreshHealthAsync(TerraScaleClient client)
+    private TerraScaleClient CreateClient(HttpClient http) => new(new TerraScaleClientOptions
+    {
+        BaseUrl = apiBaseUri,
+        HttpClient = http,
+        DefaultHeaders = defaultHeaders,
+        TimeProvider = timeProvider,
+    });
+
+    private async Task<ServiceStatus> RefreshHealthAsync()
     {
         try
         {
+            using var http = httpClientFactory.CreateClient(DashboardSdkFactory.HttpClientName);
+            using var client = CreateClient(http);
             var fresh = await ServiceStatus.CheckAsync(client, timeProvider, CancellationToken.None);
             lock (gate)
             {
@@ -81,10 +99,12 @@ public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider tim
         }
     }
 
-    private async Task<ListBillingPlansOutcome> RefreshPlansAsync(TerraScaleClient client)
+    private async Task<ListBillingPlansOutcome> RefreshPlansAsync()
     {
         try
         {
+            using var http = httpClientFactory.CreateClient(DashboardSdkFactory.HttpClientName);
+            using var client = CreateClient(http);
             var outcome = await client.Billing.ListPlansAsync(CancellationToken.None);
             lock (gate)
             {

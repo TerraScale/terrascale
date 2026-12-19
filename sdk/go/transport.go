@@ -249,20 +249,23 @@ func (c *call) idempotent() bool {
 }
 
 type reqCtl struct {
-	parent          context.Context
-	ctx             context.Context
-	cancel          context.CancelCauseFunc
-	timer           *time.Timer
-	timeout         time.Duration
-	deadline        time.Time
-	watch           *progressWatch
-	attempts        int
-	override        bool
-	useReadToken    bool
-	readProject     string
-	inferredProject bool
-	dbKey           string
-	pinnedOrigin    string
+	parent               context.Context
+	ctx                  context.Context
+	cancel               context.CancelCauseFunc
+	timer                *time.Timer
+	timeout              time.Duration
+	deadline             time.Time
+	watch                *progressWatch
+	attempts             int
+	override             bool
+	useReadToken         bool
+	checkedReadToken     bool
+	initialReadToken     *cachedReadToken
+	readProject          string
+	rewrittenReadProject string
+	inferredProject      bool
+	dbKey                string
+	pinnedOrigin         string
 }
 
 func (r *reqCtl) stopTimer() {
@@ -323,6 +326,25 @@ func (t *transport) resolveAttempts(opts *RequestOptions) int {
 	return DefaultMaxAttempts
 }
 
+func ensureNow(now *time.Time) time.Time {
+	if now.IsZero() {
+		*now = time.Now()
+	}
+	return *now
+}
+
+func applyCallHeaders(dst, src http.Header, override *bool) error {
+	for name, values := range src {
+		if err := checkHeader(name, values); err != nil {
+			return err
+		}
+		canon := http.CanonicalHeaderKey(name)
+		dst[canon] = values
+		*override = *override || canon == "Authorization"
+	}
+	return nil
+}
+
 func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.Request, *reqCtl, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -346,6 +368,7 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	} else if c.body != nil {
 		body = c.body
 	}
+	var now time.Time
 	ctl := &reqCtl{parent: ctx, ctx: ctx, attempts: t.resolveAttempts(opts)}
 	timeout := t.resolveTimeout(opts, c.long)
 	if timeout > 0 || c.long {
@@ -354,8 +377,9 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		ctl.cancel = cancel
 	}
 	if timeout > 0 {
+		now = time.Now()
 		ctl.timeout = timeout
-		ctl.deadline = time.Now().Add(timeout)
+		ctl.deadline = now.Add(timeout)
 		ctl.timer = time.AfterFunc(timeout, func() { ctl.cancel(errRequestTimeout) })
 	}
 	if c.long {
@@ -368,14 +392,31 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		root = t.cfg.filesRoot
 	} else {
 		dbKey = databaseRouteKey(c.path)
-		if dbKey != "" {
-			if pinned := t.regionHints.get(dbKey, time.Now()); pinned != "" {
-				root = pinned
-				pinnedOrigin = pinned
+		if dbKey != "" && !t.regionHints.empty() {
+			if pinned := t.regionHints.get(dbKey, ensureNow(&now)); pinned != "" {
+				root, pinnedOrigin = pinned, pinned
 			}
 		}
 	}
-	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(root, c.path, c.query), body)
+	bm := ""
+	if t.cfg.forwardBookmarks && !t.cfg.hasBookmark {
+		bm = t.bookmark.activeFor(dbKey, ensureNow(&now))
+	}
+	inferredProject := isInferredProjectPath(c.path)
+	reqPath := c.path
+	if c.readToken && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
+		ctl.checkedReadToken = true
+		if !t.readTokens.empty() {
+			if tok := t.readTokens.get(c.readProject, ensureNow(&now)); tok != nil {
+				ctl.initialReadToken = tok
+				if !c.files && dbKey != "" && c.readProject == "" && inferredProject {
+					ctl.rewrittenReadProject = tok.projectID
+					reqPath = "/projects/" + url.PathEscape(tok.projectID) + reqPath
+				}
+			}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(root, reqPath, c.query), body)
 	if err != nil {
 		ctl.release()
 		return nil, nil, invalidRequestError("Failed to prepare request: "+err.Error(), err)
@@ -389,7 +430,11 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	if ctl.watch != nil {
 		ctl.watch.wrapRequest(req)
 	}
-	h := make(http.Header, len(t.cfg.headers)+6)
+	h := req.Header
+	if h == nil || len(t.cfg.headers) > 2 {
+		h = make(http.Header, len(t.cfg.headers)+6)
+		req.Header = h
+	}
 	for name, values := range t.cfg.headers {
 		h[name] = values
 	}
@@ -403,35 +448,23 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 			h["Accept"] = []string{accept}
 		}
 	}
-	if t.cfg.forwardBookmarks && !t.cfg.hasBookmark {
-		if bm := t.bookmark.Get(); bm != "" {
-			h[canonBookmark] = []string{bm}
-		}
+	if bm != "" {
+		h[canonBookmark] = []string{bm}
 	}
-	if !t.cfg.hasAffinity {
-		if value := t.affinity.header(time.Now()); value != nil {
+	if !t.cfg.hasAffinity && !t.affinity.empty() {
+		if value := t.affinity.header(ensureNow(&now)); value != nil {
 			h[canonAffinity] = value
 		}
 	}
 	if opts != nil {
-		for name, values := range opts.Headers {
-			if err := checkHeader(name, values); err != nil {
-				ctl.release()
-				return nil, nil, err
-			}
-			canon := http.CanonicalHeaderKey(name)
-			h[canon] = values
-			ctl.override = ctl.override || canon == "Authorization"
-		}
-	}
-	for name, values := range c.headers {
-		if err := checkHeader(name, values); err != nil {
+		if err := applyCallHeaders(h, opts.Headers, &ctl.override); err != nil {
 			ctl.release()
 			return nil, nil, err
 		}
-		canon := http.CanonicalHeaderKey(name)
-		h[canon] = values
-		ctl.override = ctl.override || canon == "Authorization"
+	}
+	if err := applyCallHeaders(h, c.headers, &ctl.override); err != nil {
+		ctl.release()
+		return nil, nil, err
 	}
 	if c.accept != "" {
 		h["Accept"] = []string{c.accept}
@@ -445,10 +478,9 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		}
 		h["Content-Type"] = []string{ct}
 	}
-	req.Header = h
 	ctl.useReadToken = c.readToken && !ctl.override && len(h[canonBookmark]) == 0
 	ctl.readProject = c.readProject
-	ctl.inferredProject = isInferredProjectPath(c.path)
+	ctl.inferredProject = inferredProject
 	ctl.dbKey = dbKey
 	ctl.pinnedOrigin = pinnedOrigin
 	return req, ctl, nil
@@ -464,25 +496,40 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 	refreshed := false
 	readTokenExhausted := false
 	pinFallback := false
+	rewrittenReadProject := ctl.rewrittenReadProject
 	var renewed *bearer
 	for attempt, sends := 1, 1; ; attempt, sends = attempt+1, sends+1 {
+		var attemptNow time.Time
 		var usedReadToken *cachedReadToken
 		if ctl.useReadToken && !readTokenExhausted {
-			usedReadToken = t.readTokens.get(ctl.readProject, time.Now())
+			if sends == 1 && ctl.checkedReadToken {
+				usedReadToken = ctl.initialReadToken
+			} else if !t.readTokens.empty() {
+				attemptNow = time.Now()
+				usedReadToken = t.readTokens.get(ctl.readProject, attemptNow)
+			}
 		}
 		if !c.files && ctl.dbKey != "" {
 			desiredRoot := t.cfg.root
 			desiredPin := ""
-			if !pinFallback {
-				if pinned := t.regionHints.get(ctl.dbKey, time.Now()); pinned != "" {
-					desiredRoot = pinned
-					desiredPin = pinned
+			if sends == 1 {
+				desiredPin = ctl.pinnedOrigin
+				if desiredPin != "" {
+					desiredRoot = desiredPin
+				}
+			} else if !pinFallback && !t.regionHints.empty() {
+				if pinned := t.regionHints.get(ctl.dbKey, ensureNow(&attemptNow)); pinned != "" {
+					desiredRoot, desiredPin = pinned, pinned
 				}
 			}
-			if desiredPin != ctl.pinnedOrigin || (ctl.useReadToken && ctl.readProject == "") {
+			targetReadProject := ""
+			if usedReadToken != nil && ctl.readProject == "" && ctl.inferredProject {
+				targetReadProject = usedReadToken.projectID
+			}
+			if desiredPin != ctl.pinnedOrigin || targetReadProject != rewrittenReadProject {
 				path := c.path
-				if usedReadToken != nil && ctl.readProject == "" {
-					path = "/projects/" + url.PathEscape(usedReadToken.projectID) + path
+				if targetReadProject != "" {
+					path = "/projects/" + url.PathEscape(targetReadProject) + path
 				}
 				parsed, parseErr := url.Parse(buildURL(desiredRoot, path, c.query))
 				if parseErr != nil {
@@ -492,6 +539,7 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 				req.URL = parsed
 				req.Host = ""
 				ctl.pinnedOrigin = desiredPin
+				rewrittenReadProject = targetReadProject
 			}
 		}
 		var cur bearer
@@ -514,6 +562,7 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 			return resp, ctl, nil
 		}
 		fallback := ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure)
+		firstPinFallback := fallback && !pinFallback
 		if fallback {
 			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
 			pinFallback = true
@@ -532,15 +581,20 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 				continue
 			}
 		}
+		if firstPinFallback && idem && replay {
+			attempt--
+		}
 		wait, again := ctl.retryWait(failure, attempt, replay, fallback && idem)
 		if !again {
 			ctl.release()
 			return nil, nil, failure
 		}
-		if err := ctl.sleep(wait); err != nil {
-			sdkErr := ctl.classify(err)
-			ctl.release()
-			return nil, nil, sdkErr
+		if wait > 0 {
+			if err := ctl.sleep(wait); err != nil {
+				sdkErr := ctl.classify(err)
+				ctl.release()
+				return nil, nil, sdkErr
+			}
 		}
 	}
 }
@@ -566,20 +620,21 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 		failure.unreached = probe.unreached()
 		return nil, failure.markOutcome(idem)
 	}
+	var respNow time.Time
 	if values := resp.Header[canonBookmark]; len(values) > 0 {
-		t.bookmark.Observe(values[0])
+		t.bookmark.observeScope(ctl.dbKey, values[0], ensureNow(&respNow))
 	}
 	if values := resp.Header[canonAffinity]; len(values) > 0 {
 		t.affinity.observe(values[0])
 	}
 	if ctl.dbKey != "" {
 		if values := resp.Header[canonRegions]; len(values) > 0 {
-			t.regionHints.observe(ctl.dbKey, values[0], time.Now())
+			t.regionHints.observe(ctl.dbKey, values[0], ensureNow(&respNow))
 		}
 	}
 	if !ctl.override && resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		if values := resp.Header[canonReadToken]; len(values) > 0 {
-			t.readTokens.observe(values[0], ctl.inferredProject, time.Now())
+			t.readTokens.observe(values[0], ctl.inferredProject, ensureNow(&respNow))
 		}
 	}
 	if ctl.watch != nil {

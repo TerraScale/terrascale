@@ -18,6 +18,7 @@ AFFINITY_HEADER = "x-terrascale-affinity"
 READ_TOKEN_HEADER = "x-terrascale-read-token"
 REGIONS_HEADER = "x-terrascale-regions"
 
+DEFAULT_BOOKMARK_TTL_SECONDS = 10.0
 EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS = 30.0
 REGION_HINT_TTL_SECONDS = 300.0
 REGION_HINT_MAX_ENTRIES = 1024
@@ -43,6 +44,7 @@ class ParsedBookmark:
 class BookmarkMark:
     raw: str
     parsed: ParsedBookmark
+    expires_at: float | None = None
 
 
 def parse_bookmark(raw: str | None) -> ParsedBookmark | None:
@@ -60,11 +62,11 @@ def is_newer_bookmark(candidate: ParsedBookmark, current: ParsedBookmark | None)
     return candidate.hlc > current.hlc or (candidate.hlc == current.hlc and candidate.seq > current.seq)
 
 
-def to_bookmark_mark(raw: str | None) -> BookmarkMark | None:
+def to_bookmark_mark(raw: str | None, expires_at: float | None = None) -> BookmarkMark | None:
     parsed = parse_bookmark(raw)
     if parsed is None or raw is None:
         return None
-    return BookmarkMark(raw.strip(), parsed)
+    return BookmarkMark(raw.strip(), parsed, expires_at)
 
 
 def newer_mark(left: BookmarkMark | None, right: BookmarkMark | None) -> BookmarkMark | None:
@@ -83,8 +85,9 @@ def bookmark_scope(path: str) -> str:
 
 
 class BookmarkState:
-    def __init__(self, initial: str | None = None) -> None:
+    def __init__(self, initial: str | None = None, ttl_seconds: float = DEFAULT_BOOKMARK_TTL_SECONDS) -> None:
         self._marks: dict[str, BookmarkMark] = {}
+        self._ttl_seconds = ttl_seconds
         self._pinned: BookmarkMark | None = to_bookmark_mark(initial)
         self._latest: BookmarkMark | None = self._pinned
 
@@ -99,17 +102,29 @@ class BookmarkState:
         if mark is None:
             self._marks.clear()
 
-    def for_scope(self, scope: str) -> str | None:
-        mark = newer_mark(self._marks.get(scope), self._pinned)
+    def for_scope(self, scope: str, now: float | None = None) -> str | None:
+        current_time = time.monotonic() if now is None else now
+        scoped = self._marks.get(scope)
+        if scoped is not None and scoped.expires_at is not None and current_time >= scoped.expires_at:
+            self._marks.pop(scope, None)
+            scoped = None
+        mark = newer_mark(scoped, self._pinned)
         return mark.raw if mark is not None else None
 
-    def observe(self, raw: str | None, scope: str) -> None:
+    def observe(self, raw: str | None, scope: str, now: float | None = None) -> None:
         if not raw:
             return
+        current_time = time.monotonic() if now is None else now
+        expires_at = (current_time + self._ttl_seconds) if self._ttl_seconds > 0 else None
         current = self._marks.get(scope)
+        if current is not None and current.expires_at is not None and current_time >= current.expires_at:
+            self._marks.pop(scope, None)
+            current = None
         if current is not None and raw == current.raw:
+            if expires_at is not None:
+                self._marks[scope] = BookmarkMark(current.raw, current.parsed, expires_at)
             return
-        mark = to_bookmark_mark(raw)
+        mark = to_bookmark_mark(raw, expires_at)
         if mark is not None and newer_mark(current, mark) is mark:
             self._marks[scope] = mark
             self._latest = newer_mark(self._latest, mark)
@@ -142,7 +157,7 @@ class AffinityState:
         if dot <= 0 or dot == len(header_value) - 1:
             return
         tail = header_value[dot + 1 :]
-        if not tail.isdigit():
+        if not (tail.isascii() and tail.isdigit()):
             return
         self._mark = AffinityMark(header_value, int(tail))
 
@@ -374,9 +389,20 @@ class ETagReadCache:
         self._entries.clear()
 
 
+def _consume_task_exception(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+@dataclass
+class _PendingRead:
+    task: asyncio.Task[Any]
+    waiters: int = 0
+
+
 class InFlightReads:
     def __init__(self) -> None:
-        self._pending: dict[tuple[int, str], asyncio.Future[Any]] = {}
+        self._pending: dict[tuple[int, str], _PendingRead] = {}
 
     def clear(self) -> None:
         self._pending.clear()
@@ -389,23 +415,31 @@ class InFlightReads:
         clone: Callable[[Any], Any],
     ) -> Any:
         key = (revision, url)
-        existing = self._pending.get(key)
-        if existing is not None:
-            result = await asyncio.shield(existing)
-            return clone(result)
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[Any] = loop.create_future()
-        self._pending[key] = future
+        entry = self._pending.get(key)
+        if entry is None:
+            task: asyncio.Task[Any] = asyncio.create_task(self._run(key, send))
+            task.add_done_callback(_consume_task_exception)
+            entry = _PendingRead(task=task)
+            self._pending[key] = entry
+        entry.waiters += 1
         try:
-            result = await send()
-        except BaseException as exc:
-            if not future.done():
-                future.set_exception(exc)
-            raise
-        else:
-            if not future.done():
-                future.set_result(result)
-            return result
+            result = await asyncio.shield(entry.task)
+            return clone(result)
         finally:
-            if self._pending.get(key) is future:
+            entry.waiters -= 1
+            if entry.waiters <= 0 and not entry.task.done():
+                if self._pending.get(key) is entry:
+                    self._pending.pop(key, None)
+                entry.task.cancel()
+
+    async def _run(
+        self,
+        key: tuple[int, str],
+        send: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        try:
+            return await send()
+        finally:
+            current = self._pending.get(key)
+            if current is not None and current.task is asyncio.current_task():
                 self._pending.pop(key, None)

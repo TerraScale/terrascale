@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type cachedReadToken struct {
 }
 
 type readTokenCache struct {
+	nonEmpty        atomic.Bool
 	mu              sync.Mutex
 	entries         map[string]*cachedReadToken
 	inferredProject string
@@ -41,6 +43,10 @@ type readTokenCache struct {
 
 func newReadTokenCache() *readTokenCache {
 	return &readTokenCache{}
+}
+
+func (c *readTokenCache) empty() bool {
+	return c == nil || !c.nonEmpty.Load()
 }
 
 func parseReadToken(raw string) (string, readTokenClaims, bool) {
@@ -111,6 +117,7 @@ func (c *readTokenCache) observe(raw string, inferred bool, now time.Time) bool 
 		header:    []string{"Bearer " + trimmed},
 		exp:       claims.Exp,
 	}
+	c.nonEmpty.Store(true)
 	if inferred {
 		c.inferredProject = claims.ProjectID
 	}
@@ -118,6 +125,9 @@ func (c *readTokenCache) observe(raw string, inferred bool, now time.Time) bool 
 }
 
 func (c *readTokenCache) get(projectID string, now time.Time) *cachedReadToken {
+	if c == nil || !c.nonEmpty.Load() {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := projectID
@@ -136,6 +146,9 @@ func (c *readTokenCache) get(projectID string, now time.Time) *cachedReadToken {
 		if c.inferredProject == key {
 			c.inferredProject = ""
 		}
+		if len(c.entries) == 0 {
+			c.nonEmpty.Store(false)
+		}
 		return nil
 	}
 	return entry
@@ -152,6 +165,9 @@ func (c *readTokenCache) evict(projectID, raw string) {
 		if c.inferredProject == projectID {
 			c.inferredProject = ""
 		}
+		if len(c.entries) == 0 {
+			c.nonEmpty.Store(false)
+		}
 	}
 }
 
@@ -160,6 +176,7 @@ func (c *readTokenCache) clear() {
 	defer c.mu.Unlock()
 	c.entries = nil
 	c.inferredProject = ""
+	c.nonEmpty.Store(false)
 }
 
 func isInferredProjectPath(path string) bool {

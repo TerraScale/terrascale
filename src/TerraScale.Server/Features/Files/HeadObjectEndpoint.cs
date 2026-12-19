@@ -27,7 +27,15 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
     {
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        var key = DatabaseAccess.RouteValue(HttpContext, "key");
+        return ObjectKeys.ValidateRequest(HttpContext) switch
+        {
+            InvalidObjectKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
+            ValidObjectKey key => await AuthorizeAndHeadAsync(projectId, bucketName, key.Value, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> AuthorizeAndHeadAsync(string projectId, string bucketName, string key, CancellationToken cancellationToken)
+    {
         var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
         return access switch
         {
@@ -49,10 +57,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
         switch (ObjectHttp.EvaluatePreconditions(HttpContext.Request, meta))
         {
             case PreconditionEvaluation.PreconditionFailed:
-                return RequestAuth.ErrorResult(
-                    StatusCodes.Status412PreconditionFailed,
-                    "precondition_failed",
-                    $"Precondition failed for object '{meta.Key}'.");
+                return Results.StatusCode(StatusCodes.Status412PreconditionFailed);
             case PreconditionEvaluation.NotModified:
                 return Results.StatusCode(StatusCodes.Status304NotModified);
             case PreconditionEvaluation.Proceed:

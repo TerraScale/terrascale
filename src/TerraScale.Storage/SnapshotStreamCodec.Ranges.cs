@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using ZstdSharp;
@@ -99,17 +100,46 @@ public sealed record SnapshotRanges(int FrameBytes, int Levels, SnapshotBlock Ro
 
 public sealed partial class SnapshotStreamCodec
 {
+    private const int SeekableLevel = 3;
+    private static readonly ConcurrentBag<Compressor> SeekableCompressorPool = [];
+    private static int _pooledSeekableCompressors;
+
+    private static Compressor RentSeekableCompressor()
+    {
+        if (SeekableCompressorPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledSeekableCompressors);
+            return pooled;
+        }
+
+        var compressor = new Compressor(SeekableLevel);
+        compressor.SetParameter(ZSTD_cParameter.ZSTD_c_contentSizeFlag, 0);
+        return compressor;
+    }
+
+    private static void ReturnSeekableCompressor(Compressor compressor)
+    {
+        if (Interlocked.Increment(ref _pooledSeekableCompressors) <= MaxPooledCompressors)
+        {
+            SeekableCompressorPool.Add(compressor);
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledSeekableCompressors);
+        compressor.Dispose();
+    }
+
     private static async Task<ProducerResult> ProduceRangesAsync(string path, PipeWriter writer, CancellationTokenSource stop)
     {
         var token = stop.Token;
         var buffer = ArrayPool<byte>.Shared.Rent(SnapshotFramePlanner.WindowBytes);
+        var compressor = RentSeekableCompressor();
+        var returnToPool = true;
         try
         {
             await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            using var compressor = new Compressor(3);
-            compressor.SetParameter(ZSTD_cParameter.ZSTD_c_contentSizeFlag, 0);
             var frames = new RangeWriter(writer, compressor);
             long total = 0;
             while (true)
@@ -141,12 +171,23 @@ public sealed partial class SnapshotStreamCodec
             await writer.CompleteAsync(ex).ConfigureAwait(false);
             return new ProducerResult(0, string.Empty, null);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ZstdException or InvalidDataException)
+        catch (ZstdException ex)
+        {
+            returnToPool = false;
+            compressor.Dispose();
+            return await FailProducerAsync(writer, stop, ex.Message).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return await FailProducerAsync(writer, stop, ex.Message).ConfigureAwait(false);
         }
         finally
         {
+            if (returnToPool)
+            {
+                ReturnSeekableCompressor(compressor);
+            }
+
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }

@@ -17,6 +17,7 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
     private const int CopyBufferBytes = 81920;
 
     private readonly IAsyncDisposable? _owner;
+    private readonly bool _preVerified;
     private Stream? _content;
 
     public BackupDownload(Stream content, long length, string sha256, string fileName, IAsyncDisposable? owner = null)
@@ -28,17 +29,24 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
         _owner = owner;
     }
 
-    private BackupDownload(string localFilePath, long length, string sha256, string fileName, IAsyncDisposable? owner)
+    private BackupDownload(string localFilePath, long length, string sha256, string fileName, IAsyncDisposable? owner, bool preVerified)
     {
         LocalFilePath = localFilePath;
         Length = length;
         Sha256 = sha256;
         FileName = fileName;
         _owner = owner;
+        _preVerified = preVerified;
     }
 
-    public static BackupDownload ForLocalFile(string localFilePath, long length, string sha256, string fileName, IAsyncDisposable? owner = null) =>
-        new(localFilePath, length, sha256, fileName, owner);
+    public static BackupDownload ForLocalFile(
+        string localFilePath,
+        long length,
+        string sha256,
+        string fileName,
+        IAsyncDisposable? owner = null,
+        bool preVerified = false) =>
+        new(localFilePath, length, sha256, fileName, owner, preVerified);
 
     public long Length { get; }
 
@@ -62,7 +70,7 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
         {
             if (LocalFilePath is { } localPath)
             {
-                if (!await VerifyLocalFileAsync(localPath, Length, Sha256, httpContext.RequestAborted))
+                if (!_preVerified && !await VerifyLocalFileAsync(localPath, Length, Sha256, httpContext.RequestAborted))
                 {
                     Verified = false;
                     await RequestAuth.ErrorResult(
@@ -72,13 +80,13 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
                     return;
                 }
 
-                ApplyResponseHeaders(httpContext.Response);
+                ApplyResponseHeaders(httpContext.Response, includeContentLength: true);
                 await LocalFileResponseWriter.WriteAsync(httpContext, localPath, 0, Length, httpContext.RequestAborted);
                 Verified = true;
                 return;
             }
 
-            ApplyResponseHeaders(httpContext.Response);
+            ApplyResponseHeaders(httpContext.Response, includeContentLength: false);
             Verified = await CopyVerifiedAsync(httpContext.Response.Body, httpContext.RequestAborted);
             if (Verified != true)
             {
@@ -87,11 +95,14 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
         }
     }
 
-    private void ApplyResponseHeaders(HttpResponse response)
+    private void ApplyResponseHeaders(HttpResponse response, bool includeContentLength)
     {
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = ContentType;
-        response.ContentLength = Length;
+        if (includeContentLength)
+        {
+            response.ContentLength = Length;
+        }
         response.Headers[Sha256Header] = Sha256;
         response.Headers.CacheControl = "no-store";
         response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";

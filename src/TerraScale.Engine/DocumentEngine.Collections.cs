@@ -59,9 +59,10 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunAddFieldAsync(conn, databaseKey, collectionName, field, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -75,9 +76,10 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunAddRelationAsync(conn, databaseKey, collectionName, relation, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -91,9 +93,10 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunCreateIndexAsync(conn, databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -112,9 +115,10 @@ public sealed partial class DocumentEngine
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunDropIndexAsync(conn, databaseKey, collectionName, indexName, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -127,9 +131,10 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteConnection conn => await RunDropCollectionAsync(conn, databaseKey, collectionName, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -225,7 +230,12 @@ public sealed partial class DocumentEngine
         }
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
 
         var createHlc = Clock.Next();
         var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, createHlc, nodeId, cancellationToken).ConfigureAwait(false);
@@ -300,7 +310,7 @@ public sealed partial class DocumentEngine
         }
         if (schema.Mode == CollectionMode.Schemaless)
         {
-            return new EngineValidationFailure("Cannot add typed SQL columns to a Schemaless collection; create a Schema or Hybrid collection.");
+            return new EngineValidationFailure("Cannot add typed fields to a Schemaless collection; create a Schema or Hybrid collection.");
         }
         if (field.Required && field.DefaultValue is null)
         {
@@ -327,7 +337,12 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
         var ddl = await ApplyAddFieldDdlAsync(conn, tx, updated, field, now, cancellationToken).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
@@ -435,7 +450,12 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
         var ddl = await ApplyAddRelationDdlAsync(conn, tx, updated, now, cancellationToken).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
@@ -473,9 +493,14 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> existing,
         CancellationToken cancellationToken)
     {
-        if (request is null || SchemaCompiler.ValidateIndexShape(new IndexDefinition(request.Name, request.Fields, request.Unique)) is { } shapeError)
+        if (request is null)
         {
-            return new EngineValidationFailure("Index requires a name and a non-empty list of field names.");
+            return new EngineValidationFailure("Index request body is required.");
+        }
+
+        if (SchemaCompiler.ValidateIndexShape(new IndexDefinition(request.Name, request.Fields, request.Unique)) is { } shapeError)
+        {
+            return new EngineValidationFailure(shapeError.Message);
         }
 
         if (!existing.TryGetValue(collectionName, out var schema))
@@ -507,7 +532,12 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
         var ddl = await ApplyCreateIndexDdlAsync(conn, tx, updated, index, now, cancellationToken).ConfigureAwait(false);
         return await CommitSchemaChangeAsync(
             conn,
@@ -558,7 +588,12 @@ public sealed partial class DocumentEngine
 
         var updated = schema with { Indexes = remaining };
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
 
         var ddl = await ApplyDropIndexDdlAsync(conn, tx, updated, indexName, now, cancellationToken).ConfigureAwait(false);
         if (MapDropIndexError(ddl) is { } ddlErr)
@@ -619,7 +654,12 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName);
         }
 
-        await using var tx = conn.BeginTransaction();
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+        {
+            return refused;
+        }
+
+        await using var tx = opened;
 
         var ddl = await ApplyDropCollectionDdlAsync(conn, tx, existing, collectionName, cancellationToken).ConfigureAwait(false);
         if (MapDropCollectionError(ddl) is { } ddlErr)

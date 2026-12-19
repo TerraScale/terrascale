@@ -1,6 +1,7 @@
 use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,6 +39,8 @@ struct ReadTokenState {
 #[derive(Clone, Default)]
 pub(crate) struct ReadTokenCache {
     state: Arc<Mutex<ReadTokenState>>,
+    epoch: Arc<AtomicU64>,
+    has_entries: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for ReadTokenCache {
@@ -126,7 +129,7 @@ impl ReadTokenCache {
     }
 
     pub fn epoch(&self) -> u64 {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).epoch
+        self.epoch.load(Ordering::Acquire)
     }
 
     pub fn observe_for_epoch(&self, raw: &str, inferred: bool, expected_epoch: u64) -> bool {
@@ -160,20 +163,29 @@ impl ReadTokenCache {
         if inferred {
             guard.inferred_project = Some(project_id);
         }
+        self.has_entries.store(true, Ordering::Release);
         true
     }
 
     pub fn get(&self, project_id: Option<&str>) -> Option<CachedReadToken> {
+        if !self.has_entries.load(Ordering::Acquire) {
+            return None;
+        }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let key: Arc<str> = match project_id.filter(|p| !p.is_empty()) {
-            Some(id) => Arc::from(id),
-            None => guard.inferred_project.clone()?,
+        let entry = {
+            let key = match project_id.filter(|p| !p.is_empty()) {
+                Some(id) => id,
+                None => guard.inferred_project.as_deref()?,
+            };
+            guard.entries.get(key)?.clone()
         };
-        let entry = guard.entries.get(key.as_ref())?.clone();
         if entry.exp.saturating_sub(unix_now_seconds()) <= READ_TOKEN_MARGIN_SECONDS {
-            guard.entries.remove(key.as_ref());
-            if guard.inferred_project.as_deref() == Some(key.as_ref()) {
+            guard.entries.remove(entry.project_id.as_ref());
+            if guard.inferred_project.as_deref() == Some(entry.project_id.as_ref()) {
                 guard.inferred_project = None;
+            }
+            if guard.entries.is_empty() {
+                self.has_entries.store(false, Ordering::Release);
             }
             return None;
         }
@@ -181,11 +193,17 @@ impl ReadTokenCache {
     }
 
     pub fn evict(&self, project_id: &str, raw: &str) {
+        if !self.has_entries.load(Ordering::Acquire) {
+            return;
+        }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.entries.get(project_id).is_some_and(|entry| entry.raw.as_ref() == raw) {
             guard.entries.remove(project_id);
             if guard.inferred_project.as_deref() == Some(project_id) {
                 guard.inferred_project = None;
+            }
+            if guard.entries.is_empty() {
+                self.has_entries.store(false, Ordering::Release);
             }
         }
     }
@@ -195,6 +213,8 @@ impl ReadTokenCache {
         guard.entries.clear();
         guard.inferred_project = None;
         guard.epoch = guard.epoch.wrapping_add(1);
+        self.epoch.store(guard.epoch, Ordering::Release);
+        self.has_entries.store(false, Ordering::Release);
     }
 }
 

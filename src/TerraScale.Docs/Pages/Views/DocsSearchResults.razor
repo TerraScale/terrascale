@@ -1,54 +1,64 @@
-<div id="@DocsNav.SearchResultsId" class="docs-search-results" role="region" aria-label="Search results" aria-live="polite" style="display: none" data-query="@Query" data-show="@($"!${DocsNav.SearchFailedSignal} && ${DocsNav.QuerySignal}.trim().length > 0 && ${DocsNav.QuerySignal}.trim() === el.dataset.query")">
-    @if (HasQuery)
+<div id="@DocsNav.SearchResultsId"
+     class="docs-search-results"
+     role="region"
+     aria-label="Search results"
+     aria-live="polite"
+     style="display: none"
+     data-query="@Query"
+     data-show="@($"!${DocsNav.SearchFailedSignal} && ${DocsNav.QuerySignal}.trim().length > 0")"
+     data-class:is-searching="@($"${DocsNav.QuerySignal}.trim() !== el.dataset.query")"
+     data-attr:aria-busy="@($"${DocsNav.QuerySignal}.trim() !== el.dataset.query ? 'true' : 'false'")">
+    @if (!HasQuery)
     {
-        @if (Hits.Count == 0)
-        {
-            <div class="docs-search-empty">
-                <p class="docs-search-empty-title">No documentation matches "@Query"</p>
-                <p class="docs-search-empty-hint">Try a shorter term such as “queries”, “webhooks” or “Go”.</p>
-                <button type="button" class="ts-btn ts-btn-secondary" data-on:click="@DocsNav.ShowGuides">Clear search and show guides</button>
-            </div>
-        }
-        else
-        {
-            <div class="docs-search-summary">
-                <span class="tabular-nums">@Hits.Count @(Hits.Count == 1 ? "result" : "results")</span>
-            </div>
-            <div id="docs-match-list" class="docs-search-list" role="listbox" aria-label="Matching documentation">
-                @for (var i = 0; i < Hits.Count; i++)
-                {
-                    var hit = Hits[i];
-                    var isFirst = i == 0;
-                    <a id="@($"docs-hit-{i}")"
-                       class="@(isFirst ? "docs-search-hit is-active" : "docs-search-hit")"
-                       role="option"
-                       aria-selected="@(isFirst ? "true" : "false")"
-                       href="@hit.Href"
-                       data-on:click="@DocsNav.Link">
-                        <span class="docs-search-hit-body">
-                            <span class="docs-search-hit-head">
-                                <span class="docs-search-hit-title">@hit.Title</span>
-                                <span class="docs-search-hit-meta">@hit.Section</span>
-                            </span>
-                            <span class="docs-search-hit-snippet">
-                                @foreach (var segment in HighlightSnippet(hit.Snippet))
-                                {
-                                    if (segment.Highlight)
-                                    {
-                                        <mark>@segment.Text</mark>
-                                    }
-                                    else
-                                    {
-                                        @segment.Text
-                                    }
-                                }
-                            </span>
+        <div class="docs-search-loading" role="status">Searching documentation…</div>
+    }
+    else if (Hits.Count == 0)
+    {
+        <div class="docs-search-empty">
+            <p class="docs-search-empty-title">No documentation matches "@Query"</p>
+            <p class="docs-search-empty-hint">Try a shorter term such as “queries”, “webhooks” or “Go”.</p>
+            <button type="button" class="ts-btn ts-btn-secondary" data-on:click="@DocsNav.ShowGuides">Clear search and show guides</button>
+        </div>
+    }
+    else
+    {
+        <div class="docs-search-summary">
+            <span class="tabular-nums">@Hits.Count @(Hits.Count == 1 ? "result" : "results")</span>
+        </div>
+        <div id="docs-match-list" class="docs-search-list" role="listbox" aria-label="Matching documentation">
+            @for (var i = 0; i < Hits.Count; i++)
+            {
+                var hit = Hits[i];
+                var isFirst = i == 0;
+                <a id="@($"docs-hit-{i}")"
+                   class="@(isFirst ? "docs-search-hit is-active" : "docs-search-hit")"
+                   role="option"
+                   aria-selected="@(isFirst ? "true" : "false")"
+                   href="@hit.Href"
+                   data-docs-nav>
+                    <span class="docs-search-hit-body">
+                        <span class="docs-search-hit-head">
+                            <span class="docs-search-hit-title">@hit.Title</span>
+                            <span class="docs-search-hit-meta">@hit.Section</span>
                         </span>
-                        <span class="docs-search-hit-arrow" aria-hidden="true">@UiIcons.Svg("ChevronRight", 15)</span>
-                    </a>
-                }
-            </div>
-        }
+                        <span class="docs-search-hit-snippet">
+                            @foreach (var segment in HighlightSnippet(hit.Snippet))
+                            {
+                                if (segment.Highlight)
+                                {
+                                    <mark>@segment.Text</mark>
+                                }
+                                else
+                                {
+                                    @segment.Text
+                                }
+                            }
+                        </span>
+                    </span>
+                    <span class="docs-search-hit-arrow" aria-hidden="true">@UiIcons.Svg("ChevronRight", 15)</span>
+                </a>
+            }
+        </div>
     }
 </div>
 

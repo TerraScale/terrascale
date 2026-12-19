@@ -26,7 +26,7 @@
 
     <LegalSection Id="encryption" Number="2" Title="Encryption">
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap" tabindex="0">
+            <div class="ts-table-wrap" role="region" tabindex="0" aria-label="Encryption controls across transport, secrets, and backups">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Encryption controls across transport, secrets, and backups</caption>
                     <thead>
@@ -57,7 +57,7 @@
     <LegalSection Id="webhooks" Number="3" Title="Signed webhooks">
         <p>Every webhook delivery is signed with HMAC-SHA256 over a timestamp and the raw request body so receivers can reject forged or replayed requests. When you rotate a signing secret, deliveries are signed with both the new and the previous secret during a grace period so you can update receivers without dropping events.</p>
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap" tabindex="0">
+            <div class="ts-table-wrap" role="region" tabindex="0" aria-label="Webhook verification headers">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Webhook verification headers</caption>
                     <thead>

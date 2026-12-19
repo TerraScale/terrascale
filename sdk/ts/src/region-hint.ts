@@ -16,23 +16,43 @@ interface RegionHintEntry {
 }
 
 export function databaseRouteKey(path: string): string | null {
-  const queryIndex = path.indexOf('?');
-  const route = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
-  const trimmed = route.startsWith('/') ? route.slice(1) : route;
-  if (trimmed === '') {
+  let end = path.indexOf('?');
+  if (end < 0) {
+    end = path.length;
+  }
+  const start = path.charCodeAt(0) === 47 ? 1 : 0;
+  if (start >= end) {
     return null;
   }
-  const parts = trimmed.split('/');
-  if (parts[0] === 'databases') {
-    const db = parts[1];
-    return db !== undefined && db !== '' ? `/${decodeSegment(db)}` : null;
+  if (path.startsWith('databases/', start)) {
+    const dbStart = start + 10;
+    let dbEnd = path.indexOf('/', dbStart);
+    if (dbEnd < 0 || dbEnd > end) {
+      dbEnd = end;
+    }
+    if (dbEnd <= dbStart) {
+      return null;
+    }
+    const db = path.slice(dbStart, dbEnd);
+    return `/${db.indexOf('%') === -1 ? db : decodeSegment(db)}`;
   }
-  if (parts[0] === 'projects' && parts[2] === 'databases') {
-    const project = parts[1];
-    const db = parts[3];
-    return project !== undefined && project !== '' && db !== undefined && db !== ''
-      ? `${decodeSegment(project)}/${decodeSegment(db)}`
-      : null;
+  if (path.startsWith('projects/', start)) {
+    const projectStart = start + 9;
+    const projectEnd = path.indexOf('/', projectStart);
+    if (projectEnd <= projectStart || projectEnd >= end || !path.startsWith('/databases/', projectEnd)) {
+      return null;
+    }
+    const dbStart = projectEnd + 11;
+    let dbEnd = path.indexOf('/', dbStart);
+    if (dbEnd < 0 || dbEnd > end) {
+      dbEnd = end;
+    }
+    if (dbEnd <= dbStart) {
+      return null;
+    }
+    const project = path.slice(projectStart, projectEnd);
+    const db = path.slice(dbStart, dbEnd);
+    return `${project.indexOf('%') === -1 ? project : decodeSegment(project)}/${db.indexOf('%') === -1 ? db : decodeSegment(db)}`;
   }
   return null;
 }
@@ -114,12 +134,15 @@ export class RegionHintCache {
     this.#regionUrls = normalized;
   }
 
-  get(dbKey: string, now = Date.now()): string | null {
+  get(dbKey: string, now?: number): string | null {
+    if (this.#entries.size === 0) {
+      return null;
+    }
     const entry = this.#entries.get(dbKey);
     if (entry === undefined) {
       return null;
     }
-    if (entry.expiresAt > now) {
+    if (entry.expiresAt > (now ?? Date.now())) {
       return entry.origin;
     }
     this.#entries.delete(dbKey);

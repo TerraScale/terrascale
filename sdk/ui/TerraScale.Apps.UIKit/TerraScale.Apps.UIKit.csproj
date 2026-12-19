@@ -17,6 +17,6 @@
     <PackageReference Include="NwUi" />
   </ItemGroup>
   <ItemGroup>
-    <NwUiAsset Include="styles\uikit.css" />
+    <NwUiAsset Include="styles/uikit.css" />
   </ItemGroup>
 </Project>

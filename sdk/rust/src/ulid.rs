@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,11 +10,25 @@ const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 static LAST: Mutex<(u64, [u8; 16])> = Mutex::new((u64::MAX, [0; 16]));
 
-pub(crate) fn random_u64() -> u64 {
+fn seed_u64() -> u64 {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
     hasher.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     hasher.finish()
+}
+
+thread_local! {
+    static RNG_STATE: Cell<u64> = Cell::new(seed_u64());
+}
+
+pub(crate) fn random_u64() -> u64 {
+    RNG_STATE.with(|cell| {
+        let mut z = cell.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
+        cell.set(z);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    })
 }
 
 fn now_millis() -> u64 {

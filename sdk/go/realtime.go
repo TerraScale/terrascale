@@ -310,11 +310,13 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 	overflowed := false
 	var drop *SdkError
 	var strings rtStrings
+	lastID := s.LastEventID()
 	pumpErr := pumpSSE(ctx, resp.Body, parser, guard, func(ev sseEvent) bool {
 		if ev.HasRetry {
 			*delay = ev.Retry
 		}
-		if ev.HasID && ev.ID != "" {
+		if ev.HasID && ev.ID != "" && ev.ID != lastID {
+			lastID = ev.ID
 			s.setLastEventID(ev.ID)
 		}
 		switch ev.Event {
@@ -323,19 +325,21 @@ func (s *CollectionSubscription[T]) attempt(ctx context.Context, parser *ssePars
 		}
 		if term, ok := rtToTermination(ev); ok {
 			if term.lastEventID != "" {
+				lastID = term.lastEventID
 				s.setLastEventID(term.lastEventID)
 			}
 			drop = rtTerminationError(term)
 			terminal = term.event != "shutdown"
 			return false
 		}
-		change, ok, docErr := toChangeEventData[T](ev, parser.eventData(&ev), s.LastEventID(), &strings)
+		change, ok, docErr := toChangeEventData[T](ev, parser.eventData(&ev), lastID, &strings)
 		if !ok {
 			return true
 		}
 		if change.EventType == EventOverflow {
 			if !s.resync || !s.reconnect || s.maxAttempts == 0 {
 				if change.EventID != "" {
+					lastID = change.EventID
 					s.setLastEventID(change.EventID)
 				}
 				terminal = true

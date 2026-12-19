@@ -87,7 +87,26 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         return null;
     }
 
-    public bool TryGetCached(string projectId, out WebhookRecord[] records) => _cache.TryGet(projectId, out records);
+    public bool TryGetCached(string projectId, out WebhookRecord[] records)
+    {
+        if (!_cache.TryGet(projectId, out var cached))
+        {
+            records = default!;
+            return false;
+        }
+
+        for (var i = 0; i < cached.Length; i++)
+        {
+            if (revoked.IsWebhookRevoked(cached[i].Id))
+            {
+                records = cached.Where(record => !revoked.IsWebhookRevoked(record.Id)).ToArray();
+                return true;
+            }
+        }
+
+        records = cached;
+        return true;
+    }
 
     public bool TryGetCachedById(string webhookId, [NotNullWhen(true)] out WebhookRecord? record)
     {
@@ -114,28 +133,6 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             }
 
             _revealedSecrets[secretEnc] = secret;
-        }
-    }
-
-    public void Invalidate(string projectId)
-    {
-        lock (_cacheGate)
-        {
-            _cacheVersion++;
-            _cache.Remove(projectId);
-            _byIdCache.Clear();
-            _revealedSecrets.Clear();
-        }
-    }
-
-    public void InvalidateAll()
-    {
-        lock (_cacheGate)
-        {
-            _cacheVersion++;
-            _cache.Clear();
-            _byIdCache.Clear();
-            _revealedSecrets.Clear();
         }
     }
 
@@ -463,69 +460,6 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             ForeignKeyFailure fk => new WebhookStorageFailure(fk.Detail),
             StorageFailure s => new WebhookStorageFailure(s.Detail),
         };
-    }
-
-    private WebhookRecordsOutcome CacheProject(string projectId, long version, IReadOnlyList<WebhookRecord> records)
-    {
-        WebhookRecord[] snapshot = [.. records];
-        lock (_cacheGate)
-        {
-            if (version == _cacheVersion)
-            {
-                _cache.Set(projectId, snapshot);
-                for (var i = 0; i < snapshot.Length; i++)
-                {
-                    _byIdCache.Set(snapshot[i].Id, snapshot[i]);
-                }
-            }
-        }
-
-        return snapshot;
-    }
-
-    private void CacheById(long version, WebhookRecord record)
-    {
-        lock (_cacheGate)
-        {
-            if (version == _cacheVersion)
-            {
-                _byIdCache.Set(record.Id, record);
-            }
-        }
-    }
-
-    private void CacheAll(long version, IReadOnlyList<WebhookRecord> records)
-    {
-        var grouped = new Dictionary<string, List<WebhookRecord>>(StringComparer.Ordinal);
-        for (var i = 0; i < records.Count; i++)
-        {
-            var record = records[i];
-            if (!grouped.TryGetValue(record.ProjectId, out var list))
-            {
-                list = [];
-                grouped[record.ProjectId] = list;
-            }
-
-            list.Add(record);
-        }
-
-        lock (_cacheGate)
-        {
-            if (version != _cacheVersion)
-            {
-                return;
-            }
-
-            foreach (var (projectId, list) in grouped)
-            {
-                _cache.Set(projectId, [.. list]);
-            }
-
-            for (var i = 0; i < records.Count; i++)
-            {
-                _byIdCache.Set(records[i].Id, records[i]);
-            }
-        }
     }
 
     private async ValueTask<WebhookStorageFailure?> EnsureAsync(CreateCollectionRequest request, CancellationToken cancellationToken)

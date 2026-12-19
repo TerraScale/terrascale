@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Protocol
 
 from mcp.server.mcpserver import MCPServer
@@ -262,40 +263,57 @@ def register_tenancy_tools(
             )
             project_id = await runtime.resolve_project_id()
             client = runtime.require_client()
-            raw_tenant = await client._transport.json(
-                "GET",
-                path_of("projects", project_id, "tenants", checked_tenant_id),
-            )
-            tenant = _expect_object(raw_tenant, "tenant response")
-            payload: dict[str, Any] = {
-                "projectId": project_id,
-                "tenant": tenant,
-            }
             if checked_include and checked_db_limit is not None:
-                raw_databases = await client._transport.json(
-                    "GET",
-                    path_of("projects", project_id, "database-directory"),
-                    query={
-                        "tenantId": checked_tenant_id,
-                        "limit": str(checked_db_limit),
-                    },
+                tenant_result, databases_result = await asyncio.gather(
+                    client._transport.json(
+                        "GET",
+                        path_of("projects", project_id, "tenants", checked_tenant_id),
+                    ),
+                    client._transport.json(
+                        "GET",
+                        path_of("projects", project_id, "database-directory"),
+                        query={
+                            "tenantId": checked_tenant_id,
+                            "limit": str(checked_db_limit),
+                        },
+                    ),
+                    return_exceptions=True,
                 )
-                payload["databases"] = _build_directory_payload(raw_databases)
+                if isinstance(tenant_result, BaseException):
+                    raise tenant_result
+                if isinstance(databases_result, BaseException):
+                    raise databases_result
+                tenant = _expect_object(tenant_result, "tenant response")
+                payload: dict[str, Any] = {
+                    "projectId": project_id,
+                    "tenant": tenant,
+                    "databases": _build_directory_payload(databases_result),
+                }
+            else:
+                raw_tenant = await client._transport.json(
+                    "GET",
+                    path_of("projects", project_id, "tenants", checked_tenant_id),
+                )
+                tenant = _expect_object(raw_tenant, "tenant response")
+                payload = {
+                    "projectId": project_id,
+                    "tenant": tenant,
+                }
             return tool_ok(payload, config)
         except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
             return tool_error(exc, config)
 
-    if not config.read_only:
+    if config.allow_provisioning:
 
-        def _require_writable() -> None:
-            if config.read_only:
-                raise ValueError("Server is running in read-only mode.")
+        def _require_provisioning() -> None:
+            if not config.allow_provisioning:
+                raise ValueError("Server provisioning tools are disabled (enable --allow-provisioning).")
 
         @server.tool(
             name="ensure_tenant",
             description=(
                 "Idempotently create or return a tenant by type and external_id in the scoped project "
-                "(requires --allow-writes and project admin permissions on the server)."
+                "(requires --allow-provisioning and project admin permissions on the server)."
             ),
             annotations=_ENSURE_ANNOTATIONS,
             structured_output=False,
@@ -307,7 +325,7 @@ def register_tenancy_tools(
             attributes: dict[str, str] | None = None,
         ) -> CallToolResult:
             try:
-                _require_writable()
+                _require_provisioning()
                 checked_type = validate_scope_key(type, "type", lowercase=False)
                 checked_external_id = validate_bounded_text(external_id, "external_id", MAX_EXTERNAL_ID_CHARS)
                 checked_display_name = validate_bounded_text(display_name, "display_name", MAX_DISPLAY_NAME_CHARS)
@@ -336,7 +354,7 @@ def register_tenancy_tools(
             name="ensure_tenant_database",
             description=(
                 "Idempotently create or return a database for a tenant in the scoped project "
-                "(requires --allow-writes and project admin permissions on the server)."
+                "(requires --allow-provisioning and project admin permissions on the server)."
             ),
             annotations=_ENSURE_ANNOTATIONS,
             structured_output=False,
@@ -351,7 +369,7 @@ def register_tenancy_tools(
             regions: list[str] | None = None,
         ) -> CallToolResult:
             try:
-                _require_writable()
+                _require_provisioning()
                 checked_tenant_id = validate_tenant_id(tenant_id)
                 checked_name = validate_identifier_name(name, "name")
                 checked_env = validate_scope_key(environment, "environment", lowercase=False)

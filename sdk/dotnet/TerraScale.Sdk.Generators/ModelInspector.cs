@@ -108,30 +108,33 @@ internal sealed partial class ModelInspector
             return Fail(key, DocumentCodecGenerator.UnsupportedId, display, shapeProblem, location);
         }
 
-        if (!TrySelectConstructor(type, out var constructor, out var constructorProblem))
+        if (!TrySelectConstructor(type, out var constructor, out var fallbackConstructor, out var constructorProblem))
         {
             return Fail(key, DocumentCodecGenerator.UnsupportedId, display, constructorProblem, location);
         }
 
-        var setsRequired = constructor is not null
-            && SymbolFacts.HasAttribute(constructor, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute");
-        var drafts = new List<MemberDraft>();
-        foreach (var symbol in CollectMembers(type))
+        if (!TryCollectDrafts(type, constructor, out var drafts, out var memberProblem))
         {
-            if (!TryCreateDraft(symbol, setsRequired, out var draft, out var memberProblem))
-            {
-                return Fail(key, DocumentCodecGenerator.UnsupportedId, display, memberProblem, location);
-            }
-
-            if (draft is not null)
-            {
-                drafts.Add(draft);
-            }
+            return Fail(key, DocumentCodecGenerator.UnsupportedId, display, memberProblem, location);
         }
 
         if (!TryBindParameters(constructor, drafts, out var bindings, out var bindingProblem))
         {
-            return Fail(key, DocumentCodecGenerator.UnsupportedId, display, bindingProblem, location);
+            if (fallbackConstructor is null)
+            {
+                return Fail(key, DocumentCodecGenerator.UnsupportedId, display, bindingProblem, location);
+            }
+
+            constructor = fallbackConstructor;
+            if (!TryCollectDrafts(type, constructor, out drafts, out memberProblem))
+            {
+                return Fail(key, DocumentCodecGenerator.UnsupportedId, display, memberProblem, location);
+            }
+
+            if (!TryBindParameters(constructor, drafts, out bindings, out bindingProblem))
+            {
+                return Fail(key, DocumentCodecGenerator.UnsupportedId, display, bindingProblem, location);
+            }
         }
 
         var members = drafts
@@ -167,6 +170,19 @@ internal sealed partial class ModelInspector
 
             CollectDependencies(shape, dependencies);
             models.Add(member.ToModel(shape, bindings.TryGetValue(member, out var parameterIndex) ? parameterIndex : -1, cancellationToken));
+        }
+
+        if (type.IsValueType
+            && models.Any(static model => model.CanWrite)
+            && !models.Any(static model => model.CanRead)
+            && type.InstanceConstructors.Any(static item => !item.IsStatic && item.Parameters.Length > 0))
+        {
+            return Fail(
+                key,
+                DocumentCodecGenerator.UnsupportedId,
+                display,
+                "struct members cannot be populated from JSON; annotate a matching constructor with [JsonConstructor]",
+                location);
         }
 
         var parameters = new List<ParameterModel>();
@@ -283,9 +299,36 @@ internal sealed partial class ModelInspector
             : null;
     }
 
-    private bool TrySelectConstructor(INamedTypeSymbol type, out IMethodSymbol? constructor, out string problem)
+    private bool TryCollectDrafts(INamedTypeSymbol type, IMethodSymbol? constructor, out List<MemberDraft> drafts, out string problem)
+    {
+        drafts = [];
+        problem = string.Empty;
+        var setsRequired = constructor is not null
+            && SymbolFacts.HasAttribute(constructor, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute");
+        foreach (var symbol in CollectMembers(type))
+        {
+            if (!TryCreateDraft(symbol, setsRequired, out var draft, out problem))
+            {
+                return false;
+            }
+
+            if (draft is not null)
+            {
+                drafts.Add(draft);
+            }
+        }
+
+        return true;
+    }
+
+    private bool TrySelectConstructor(
+        INamedTypeSymbol type,
+        out IMethodSymbol? constructor,
+        out IMethodSymbol? fallbackConstructor,
+        out string problem)
     {
         constructor = null;
+        fallbackConstructor = null;
         problem = string.Empty;
         var candidates = type.InstanceConstructors.Where(static item => !item.IsStatic).ToList();
         var annotated = candidates.Where(static item => SymbolFacts.HasAttribute(item, SymbolFacts.JsonSerializationNamespace, "JsonConstructorAttribute")).ToList();
@@ -308,7 +351,27 @@ internal sealed partial class ModelInspector
         }
 
         var parameterless = candidates.FirstOrDefault(static item => item.Parameters.Length == 0 && item.DeclaredAccessibility == Accessibility.Public);
-        if (type.IsValueType || parameterless is not null)
+        if (type.IsValueType)
+        {
+            if (parameterless is { IsImplicitlyDeclared: false })
+            {
+                constructor = parameterless;
+                return true;
+            }
+
+            var parameterized = candidates.Where(static item => item.Parameters.Length > 0 && item.DeclaredAccessibility == Accessibility.Public).ToList();
+            if (parameterized.Count == 1)
+            {
+                constructor = parameterized[0];
+                fallbackConstructor = parameterless;
+                return true;
+            }
+
+            constructor = parameterless;
+            return true;
+        }
+
+        if (parameterless is not null)
         {
             constructor = parameterless;
             return true;

@@ -134,7 +134,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
             method: "DELETE",
             path: try appendPathSegment(try documentsPath(), segment: id),
             query: query,
-            idempotent: options?.expectedUpdatedAt == nil,
+            idempotent: false,
             options: options?.request,
             as: DeletedResponse.self
         )
@@ -186,6 +186,10 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
                 handle.watchQuery(request, options: options)
             }
         )
+    }
+
+    public func watch(options: WatchOptions? = nil) -> AsyncThrowingStream<QuerySnapshot<T>, Error> {
+        query().watch(options: options)
     }
 
     public func watchQuery(_ request: QueryRequest, options: WatchOptions? = nil) -> AsyncThrowingStream<QuerySnapshot<T>, Error> {

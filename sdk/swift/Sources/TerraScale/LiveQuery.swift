@@ -89,23 +89,40 @@ private func runWatch<T: Codable & Sendable>(
     collection: String,
     request: QueryRequest,
     options: WatchOptions,
-    emit: @escaping (QuerySnapshot<T>) -> Void,
+    emit: @escaping @Sendable (QuerySnapshot<T>) -> Void,
     as type: T.Type
 ) async throws {
     let path = try buildScopedPath(projectId: projectId, segments: ["databases", database, "live"])
     let body = try encodeWatchBody(collection: collection, request: request)
+    let startRevision = transport.sessionBox.revision
     var failures = 0
     while !Task.isCancelled {
+        if transport.sessionBox.revision != startRevision {
+            throw sessionChangedWatchError()
+        }
         let end: WatchEnd
         do {
             let connection = try await transport.connectEventStream(
                 path: path,
                 bodyData: body,
                 headers: options.headers,
-                idleTimeout: options.idleTimeout
+                idleTimeout: options.idleTimeout,
+                expectedRevision: startRevision
             )
+            let unregister = transport.sessionBox.onSessionChange {
+                connection.cancel()
+            }
+            defer {
+                unregister()
+                connection.cancel()
+            }
+            if transport.sessionBox.revision != startRevision {
+                throw sessionChangedWatchError()
+            }
             end = try await pumpWatch(
                 connection: connection,
+                transport: transport,
+                startRevision: startRevision,
                 maxEventBytes: options.maxEventBytes,
                 onSnapshot: { snapshot in
                     failures = 0
@@ -113,8 +130,10 @@ private func runWatch<T: Codable & Sendable>(
                 },
                 as: T.self
             )
-            connection.cancel()
         } catch let error as TerraScaleError {
+            if transport.sessionBox.revision != startRevision {
+                throw sessionChangedWatchError()
+            }
             if Task.isCancelled || error.kind == .aborted {
                 return
             }
@@ -122,6 +141,9 @@ private func runWatch<T: Codable & Sendable>(
                 throw error
             }
             end = .reconnect(error, retryAfter: error.retryAfterSeconds.map { TimeInterval($0) })
+        }
+        if transport.sessionBox.revision != startRevision {
+            throw sessionChangedWatchError()
         }
         guard case .reconnect(let error, let retryAfter) = end else {
             return
@@ -131,16 +153,27 @@ private func runWatch<T: Codable & Sendable>(
             throw error
         }
         let delay = reconnectDelay(failures: failures, retryAfter: retryAfter, options: options)
+        let safeDelay = min(max(0, delay.isFinite ? delay : 0), 86_400)
         do {
-            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            try await Task.sleep(nanoseconds: UInt64(safeDelay * 1_000_000_000))
         } catch {
             return
         }
     }
 }
 
+private func sessionChangedWatchError() -> TerraScaleError {
+    TerraScaleError(
+        kind: .aborted,
+        code: "aborted",
+        message: "The live query was stopped because the session token changed."
+    )
+}
+
 private func pumpWatch<T: Codable & Sendable>(
     connection: EventStreamConnection,
+    transport: TerraScaleTransport,
+    startRevision: UInt64,
     maxEventBytes: Int,
     onSnapshot: (QuerySnapshot<T>) -> Void,
     as type: T.Type
@@ -151,6 +184,9 @@ private func pumpWatch<T: Codable & Sendable>(
         do {
             chunk = try await connection.nextChunk()
         } catch let error as TerraScaleError {
+            if transport.sessionBox.revision != startRevision {
+                throw sessionChangedWatchError()
+            }
             if Task.isCancelled || error.kind == .aborted {
                 return .cancelled
             }
@@ -158,6 +194,9 @@ private func pumpWatch<T: Codable & Sendable>(
                 return .reconnect(error, retryAfter: nil)
             }
             throw error
+        }
+        if transport.sessionBox.revision != startRevision {
+            throw sessionChangedWatchError()
         }
         if Task.isCancelled {
             return .cancelled
@@ -175,7 +214,11 @@ private func pumpWatch<T: Codable & Sendable>(
                     onSnapshot(snapshot)
                 }
             case "error":
-                throw liveEventError(event.data)
+                let error = liveEventError(event.data)
+                if error.isRetryable {
+                    return .reconnect(error, retryAfter: parser.retryMs.map { TimeInterval($0) / 1000 })
+                }
+                throw error
             case "revoked":
                 let reason = liveEventReason(event.data, fallback: "revoked")
                 throw TerraScaleError(
@@ -202,7 +245,7 @@ private func pumpWatch<T: Codable & Sendable>(
                         code: "server_shutting_down",
                         message: "The server is shutting down (\(reason))."
                     ),
-                    retryAfter: parser.retryMs.map { TimeInterval($0) / 1000 }
+                    retryAfter: parser.retryMs.map { TimeInterval($0) / 1000 } ?? 5
                 )
             default:
                 continue
@@ -214,7 +257,7 @@ private func pumpWatch<T: Codable & Sendable>(
 private func isReconnectable(_ error: TerraScaleError) -> Bool {
     switch error.kind {
     case .network, .timeout:
-        return true
+        return error.code != "token_unavailable"
     case .http:
         return error.isRetryable
     case .aborted, .parse, .invalid:

@@ -185,10 +185,14 @@ export function networkError(cause: unknown): SdkError {
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
-const BAD_HEADER_VALUE = /[^\t\x20-\x7e\x80-\xff]/;
-
 export function isHeaderValue(value: string): boolean {
-  return !BAD_HEADER_VALUE.test(value);
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if ((code < 0x20 && code !== 0x09) || code === 0x7f || code > 0xff) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function headerPairs(init: unknown): [string, string][] {

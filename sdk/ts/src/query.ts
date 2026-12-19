@@ -5,7 +5,7 @@ import {
   type ComparisonOperator,
   type SortDirection,
 } from './enums.js';
-import { combine, comparison, resolveFilter, type FilterInput, type FilterValue } from './filter.js';
+import { combine, comparison, resolveFilter, toFilterValue, type FilterInput, type FilterValue } from './filter.js';
 import type { RequestOptions } from './http.js';
 import type { CachedLiveSubscription, LiveCacheDatabase, LiveQueryCache } from './live/cache.js';
 import { watchSourceOf, type LiveCacheIdentity } from './live/identity.js';
@@ -83,7 +83,23 @@ export interface QueryState {
   readonly includeTotal?: boolean | undefined;
 }
 
-type Draft = { -readonly [K in keyof QueryState]: QueryState[K] };
+interface FilterLink {
+  readonly node: FilterNode;
+  readonly prev: FilterLink | undefined;
+  readonly count: number;
+}
+
+interface SortLink {
+  readonly spec: SortSpec;
+  readonly prev: SortLink | undefined;
+  readonly count: number;
+}
+
+interface IncludeLink {
+  readonly spec: IncludeSpec;
+  readonly prev: IncludeLink | undefined;
+  readonly count: number;
+}
 
 const EMPTY_STATE: QueryState = {
   where: undefined,
@@ -93,6 +109,58 @@ const EMPTY_STATE: QueryState = {
   limit: undefined,
   offset: undefined,
 };
+
+function materializeWhere(head: FilterLink): FilterNode {
+  if (head.count === 1) {
+    return head.node;
+  }
+  let root = head;
+  while (root.prev !== undefined) {
+    root = root.prev;
+  }
+  const rootChildren = root.node.op === 'And' ? root.node.children : undefined;
+  if (rootChildren !== undefined) {
+    const baseLen = rootChildren.length;
+    const total = baseLen + head.count - 1;
+    const children = new Array<FilterNode>(total);
+    for (let index = 0; index < baseLen; index++) {
+      children[index] = rootChildren[index] as FilterNode;
+    }
+    let cursor: FilterLink | undefined = head;
+    for (let index = total - 1; index >= baseLen; index--) {
+      children[index] = (cursor as FilterLink).node;
+      cursor = (cursor as FilterLink).prev;
+    }
+    return { op: 'And', children };
+  }
+  const children = new Array<FilterNode>(head.count);
+  let cursor: FilterLink | undefined = head;
+  for (let index = head.count - 1; index >= 0; index--) {
+    children[index] = (cursor as FilterLink).node;
+    cursor = (cursor as FilterLink).prev;
+  }
+  return { op: 'And', children };
+}
+
+function materializeSort(head: SortLink): SortSpec[] {
+  const result = new Array<SortSpec>(head.count);
+  let cursor: SortLink | undefined = head;
+  for (let index = head.count - 1; index >= 0; index--) {
+    result[index] = (cursor as SortLink).spec;
+    cursor = (cursor as SortLink).prev;
+  }
+  return result;
+}
+
+function materializeInclude(head: IncludeLink): IncludeSpec[] {
+  const result = new Array<IncludeSpec>(head.count);
+  let cursor: IncludeLink | undefined = head;
+  for (let index = head.count - 1; index >= 0; index--) {
+    result[index] = (cursor as IncludeLink).spec;
+    cursor = (cursor as IncludeLink).prev;
+  }
+  return result;
+}
 
 export function toSortSpec(input: SortInput): SortSpec {
   if (typeof input !== 'string') {
@@ -201,19 +269,71 @@ function noopCleanup(): void {}
 
 type MutableRequest = { -readonly [K in keyof QueryRequest]: QueryRequest[K] };
 
+type WatchSourceInput<TShape extends CollectionShape> = QueryWatchSource<TShape> | (() => QueryWatchSource<TShape>);
+
+let forkParent: QueryBuilder<CollectionShape, object> | null = null;
+
 export class QueryBuilder<TShape extends CollectionShape, TIncluded extends object = {}> {
   readonly #execute: QueryExecutor;
-  readonly #state: QueryState;
-  readonly #source: QueryWatchSource<TShape> | undefined;
+  readonly #source: WatchSourceInput<TShape> | undefined;
+  #where: FilterLink | undefined;
+  #sort: SortLink | undefined;
+  #include: IncludeLink | undefined;
+  #select: readonly string[] | undefined;
+  #limit: number | undefined;
+  #offset: number | undefined;
+  #cursor: string | undefined;
+  #includeTotal: boolean | undefined;
 
-  constructor(execute: QueryExecutor, state: QueryState = EMPTY_STATE, source?: QueryWatchSource<TShape>) {
+  constructor(execute: QueryExecutor, state?: QueryState, source?: WatchSourceInput<TShape>) {
+    if (forkParent !== null) {
+      const parent = forkParent;
+      forkParent = null;
+      this.#execute = parent.#execute;
+      this.#source = parent.#source as WatchSourceInput<TShape> | undefined;
+      this.#where = parent.#where;
+      this.#sort = parent.#sort;
+      this.#include = parent.#include;
+      this.#select = parent.#select;
+      this.#limit = parent.#limit;
+      this.#offset = parent.#offset;
+      this.#cursor = parent.#cursor;
+      this.#includeTotal = parent.#includeTotal;
+      return;
+    }
     this.#execute = execute;
-    this.#state = state;
     this.#source = source;
+    if (state !== undefined && state !== EMPTY_STATE) {
+      if (state.where !== undefined) {
+        this.#where = { node: state.where, prev: undefined, count: 1 };
+      }
+      const sort = state.sort;
+      if (sort.length > 0) {
+        let head: SortLink | undefined;
+        for (let index = 0; index < sort.length; index++) {
+          head = { spec: sort[index] as SortSpec, prev: head, count: index + 1 };
+        }
+        this.#sort = head;
+      }
+      const include = state.include;
+      if (include.length > 0) {
+        let head: IncludeLink | undefined;
+        for (let index = 0; index < include.length; index++) {
+          head = { spec: include[index] as IncludeSpec, prev: head, count: index + 1 };
+        }
+        this.#include = head;
+      }
+      this.#select = state.select;
+      this.#limit = state.limit;
+      this.#offset = state.offset;
+      this.#cursor = state.cursor;
+      this.#includeTotal = state.includeTotal;
+    }
   }
 
   get [watchSourceOf](): QueryWatchSource<TShape> | undefined {
-    return this.#source;
+    const source = this.#source;
+    return typeof source === 'function' ? source() : source;
   }
 
   where(filter: FilterInput<TShape['field'], TShape['relation']>): QueryBuilder<TShape, TIncluded>;
@@ -243,7 +363,10 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
     ...value: WhereValueArgs<TShape['data'], K, O>
   ): QueryBuilder<TShape, TIncluded>;
   or(...args: unknown[]): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ where: combine('Or', this.#state.where, toNode(args)) });
+    const left = this.#where === undefined ? undefined : materializeWhere(this.#where);
+    const next = this.#fork();
+    next.#where = { node: combine('Or', left, toNode(args)), prev: undefined, count: 1 };
+    return next;
   }
 
   not(filter: FilterInput<TShape['field'], TShape['relation']>): QueryBuilder<TShape, TIncluded> {
@@ -260,27 +383,27 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   whereEq<K extends TShape['field']>(field: K, value: FilterValueFor<TShape['data'], K> | null): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'eq', value));
+    return this.#and({ op: 'Eq', field, value: toFilterValue(value) });
   }
 
   whereNeq<K extends TShape['field']>(field: K, value: FilterValueFor<TShape['data'], K> | null): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'neq', value));
+    return this.#and({ op: 'Neq', field, value: toFilterValue(value) });
   }
 
   whereGt<K extends TShape['field']>(field: K, value: FilterValueFor<TShape['data'], K>): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'gt', value));
+    return this.#and({ op: 'Gt', field, value: toFilterValue(value) });
   }
 
   whereGte<K extends TShape['field']>(field: K, value: FilterValueFor<TShape['data'], K>): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'gte', value));
+    return this.#and({ op: 'Gte', field, value: toFilterValue(value) });
   }
 
   whereLt<K extends TShape['field']>(field: K, value: FilterValueFor<TShape['data'], K>): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'lt', value));
+    return this.#and({ op: 'Lt', field, value: toFilterValue(value) });
   }
 
   whereLte<K extends TShape['field']>(field: K, value: FilterValueFor<TShape['data'], K>): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'lte', value));
+    return this.#and({ op: 'Lte', field, value: toFilterValue(value) });
   }
 
   whereIn<K extends TShape['field']>(field: K, values: readonly FilterValueFor<TShape['data'], K>[]): QueryBuilder<TShape, TIncluded> {
@@ -292,83 +415,98 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   whereContains<K extends TShape['field']>(field: K, value: string): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'contains', value));
+    return this.#and({ op: 'Contains', field, value });
   }
 
   whereStartsWith<K extends TShape['field']>(field: K, value: string): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'startsWith', value));
+    return this.#and({ op: 'StartsWith', field, value });
   }
 
   whereEndsWith<K extends TShape['field']>(field: K, value: string): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'endsWith', value));
+    return this.#and({ op: 'EndsWith', field, value });
   }
 
   whereIsNull<K extends TShape['field']>(field: K): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'isNull'));
+    return this.#and({ op: 'IsNull', field });
   }
 
   whereIsNotNull<K extends TShape['field']>(field: K): QueryBuilder<TShape, TIncluded> {
-    return this.#and(comparison(field, 'isNull', false));
+    return this.#and({ op: 'IsNull', field, value: false });
   }
 
   include<R extends TShape['relation'], A extends string = R>(
     relation: R,
     options?: IncludeOptions<A>,
   ): QueryBuilder<TShape, TIncluded & IncludedRelation<A>> {
-    const state: QueryState = { ...this.#state, include: [...this.#state.include, buildInclude(relation, options ?? {})] };
-    return new QueryBuilder<TShape, TIncluded & IncludedRelation<A>>(this.#execute, state, this.#source);
+    const next = this.#fork() as unknown as QueryBuilder<TShape, TIncluded & IncludedRelation<A>>;
+    const prev = this.#include;
+    next.#include = { spec: buildInclude(relation, options ?? {}), prev, count: prev === undefined ? 1 : prev.count + 1 };
+    return next;
   }
 
   sort(field: TShape['field'], direction: SortDirection = 'asc'): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ sort: [...this.#state.sort, { field, direction: sortDirectionToWire[direction] }] });
+    const next = this.#fork();
+    const prev = this.#sort;
+    const wire = direction === 'desc' ? 'Desc' : direction === 'asc' ? 'Asc' : sortDirectionToWire[direction];
+    next.#sort = { spec: { field, direction: wire }, prev, count: prev === undefined ? 1 : prev.count + 1 };
+    return next;
   }
 
   select(...fields: readonly TShape['field'][]): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ select: [...fields] });
+    const next = this.#fork();
+    next.#select = [...fields];
+    return next;
   }
 
   limit(limit: number): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ limit });
+    const next = this.#fork();
+    next.#limit = limit;
+    return next;
   }
 
   offset(offset: number): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ offset });
+    const next = this.#fork();
+    next.#offset = offset;
+    return next;
   }
 
   cursor(cursor: string | null | undefined): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ cursor: cursor === null || cursor === '' ? undefined : cursor });
+    const next = this.#fork();
+    next.#cursor = cursor === null || cursor === '' ? undefined : cursor;
+    return next;
   }
 
   includeTotal(includeTotal: boolean = true): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ includeTotal });
+    const next = this.#fork();
+    next.#includeTotal = includeTotal;
+    return next;
   }
 
   toRequest(): QueryRequest {
-    const state = this.#state;
     const request: MutableRequest = {};
-    if (state.where !== undefined) {
-      request.where = state.where;
+    if (this.#where !== undefined) {
+      request.where = materializeWhere(this.#where);
     }
-    if (state.sort.length > 0) {
-      request.sort = state.sort.slice();
+    if (this.#sort !== undefined) {
+      request.sort = materializeSort(this.#sort);
     }
-    if (state.include.length > 0) {
-      request.include = state.include.slice();
+    if (this.#include !== undefined) {
+      request.include = materializeInclude(this.#include);
     }
-    if (state.select !== undefined) {
-      request.select = state.select.slice();
+    if (this.#select !== undefined) {
+      request.select = this.#select.slice();
     }
-    if (state.limit !== undefined) {
-      request.limit = state.limit;
+    if (this.#limit !== undefined) {
+      request.limit = this.#limit;
     }
-    if (state.offset !== undefined) {
-      request.offset = state.offset;
+    if (this.#offset !== undefined) {
+      request.offset = this.#offset;
     }
-    if (state.cursor !== undefined) {
-      request.cursor = state.cursor;
+    if (this.#cursor !== undefined) {
+      request.cursor = this.#cursor;
     }
-    if (state.includeTotal !== undefined) {
-      request.includeTotal = state.includeTotal;
+    if (this.#includeTotal !== undefined) {
+      request.includeTotal = this.#includeTotal;
     }
     return request;
   }
@@ -378,17 +516,26 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   async first(options?: RequestOptions): Promise<SdkResult<StoredDocument<TShape['data'] & TIncluded> | null>> {
-    const result = await this.#with({ limit: 1, includeTotal: false }).run(options);
+    const next = this.#fork();
+    next.#limit = 1;
+    next.#includeTotal = false;
+    const result = await next.run(options);
     return result.ok ? ok(result.data.items[0] ?? null) : result;
   }
 
   async *streamPages(options?: RequestOptions): AsyncGenerator<SdkResult<QueryResponse<TShape['data'] & TIncluded>>, void, void> {
     let first = true;
     yield* streamCursorPages<StoredDocument<TShape['data'] & TIncluded>, QueryResponse<TShape['data'] & TIncluded>>((cursor) => {
-      const builder = first ? this : this.#with({ offset: undefined, cursor, includeTotal: false });
-      first = false;
-      return builder.run(options);
-    }, this.#state.cursor);
+      if (first) {
+        first = false;
+        return this.run(options);
+      }
+      const next = this.#fork();
+      next.#offset = undefined;
+      next.#cursor = cursor;
+      next.#includeTotal = false;
+      return next.run(options);
+    }, this.#cursor);
   }
 
   async *streamItems(options?: RequestOptions): AsyncGenerator<SdkResult<StoredDocument<TShape['data'] & TIncluded>>, void, void> {
@@ -404,7 +551,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   watch(options?: LiveSessionOptions): LiveQueryHandle<TShape['data'] & TIncluded> {
-    const source = this.#source;
+    const source = this[watchSourceOf];
     if (source === undefined) {
       throw missingWatchSource('watch()');
     }
@@ -412,7 +559,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   subscribe(listener: QuerySnapshotListener<TShape['data'] & TIncluded>, options?: QuerySubscribeOptions): () => void {
-    const source = this.#source;
+    const source = this[watchSourceOf];
     if (source === undefined) {
       throw missingWatchSource('subscribe()');
     }
@@ -454,10 +601,14 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   #and(node: FilterNode): QueryBuilder<TShape, TIncluded> {
-    return this.#with({ where: combine('And', this.#state.where, node) });
+    const next = this.#fork();
+    const prev = this.#where;
+    next.#where = { node, prev, count: prev === undefined ? 1 : prev.count + 1 };
+    return next;
   }
 
-  #with(changes: Partial<Draft>): QueryBuilder<TShape, TIncluded> {
-    return new QueryBuilder<TShape, TIncluded>(this.#execute, { ...this.#state, ...changes }, this.#source);
+  #fork(): QueryBuilder<TShape, TIncluded> {
+    forkParent = this as unknown as QueryBuilder<CollectionShape, object>;
+    return new QueryBuilder<TShape, TIncluded>(this.#execute);
   }
 }

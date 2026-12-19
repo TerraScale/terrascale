@@ -1,24 +1,44 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.ContainerDeployments;
 
+internal sealed class RegistryRouteFeature(string[] parts)
+{
+    internal string[] Parts { get; } = parts;
+}
+
 internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth auth, PlatformProductAccess products)
 {
     internal static readonly object Route = new();
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context) =>
+        context.Request.Path.StartsWithSegments("/v2", StringComparison.Ordinal)
+            ? InvokeRegistryAsync(context)
+            : next(context);
+
+    internal static string[]? TryGetRouteParts(HttpContext context)
     {
-        var request = context.Request;
-        if (!request.Path.StartsWithSegments("/v2", StringComparison.Ordinal))
+        if (context.Features.Get<RegistryRouteFeature>() is { } feature)
         {
-            await next(context);
-            return;
+            return feature.Parts;
         }
 
+        return context.Features.Get<IItemsFeature>()?.Items is { Count: > 0 } items
+            && items.TryGetValue(Route, out var value)
+            && value is string[] parts
+                ? parts
+                : null;
+    }
+
+    private async Task InvokeRegistryAsync(HttpContext context)
+    {
+        var request = context.Request;
         var response = context.Response;
         ReadCacheHeaders.ApplyNoStore(response);
         response.Headers["Docker-Distribution-Api-Version"] = "registry/2.0";
@@ -51,7 +71,7 @@ internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth a
             return;
         }
 
-        context.Items[Route] = parts;
+        context.Features.Set(new RegistryRouteFeature(parts));
         await next(context);
     }
 
@@ -102,14 +122,16 @@ internal sealed class RegistryAuthentication(RequestDelegate next, RequestAuth a
 
 internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth, SystemStore store, TimeProvider time, PlatformProductAccess products)
 {
-    public async Task InvokeAsync(HttpContext context)
-    {
-        if (context.Items[RegistryAuthentication.Route] is not string[] parts)
-        {
-            await next(context);
-            return;
-        }
+    private const int MaxManifestBytes = 4 * 1024 * 1024;
+    private static readonly RegistryFailure ManifestTooLarge = new(StatusCodes.Status413PayloadTooLarge, "SIZE_INVALID", "Manifest exceeds the 4 MiB size limit.");
 
+    public Task InvokeAsync(HttpContext context) =>
+        RegistryAuthentication.TryGetRouteParts(context) is { } parts
+            ? InvokeRegistryAsync(context, parts)
+            : next(context);
+
+    private async Task InvokeRegistryAsync(HttpContext context, string[] parts)
+    {
         var project = parts[3].ToUpperInvariant();
         var result = await OwnerSessionAccess.AuthorizeAsync(auth, store, context, project, context.RequestAborted) switch
         {
@@ -157,9 +179,13 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
 
         if (parts.Length == 7 && parts[5] == "manifests" && method == "PUT")
         {
-            using var bytes = new MemoryStream();
-            await request.Body.CopyToAsync(bytes, ct);
-            return repo.Publish(parts[6], bytes.ToArray(), request.ContentType, now) switch
+            var body = await ReadManifestBodyAsync(request, ct);
+            if (body is null)
+            {
+                return ManifestTooLarge.Result();
+            }
+
+            return repo.Publish(parts[6], body, request.ContentType, now) switch
             {
                 PublishedImage published => Created(response, prefix + "/manifests/", published.Digest),
                 RegistryFailure failure => failure.Result(),
@@ -216,6 +242,41 @@ internal sealed class RegistryMiddleware(RequestDelegate next, RequestAuth auth,
         response.Headers["Docker-Upload-UUID"] = id;
         response.Headers["Range"] = "0-" + Math.Max(0, size - 1).ToString(CultureInfo.InvariantCulture);
         return Results.StatusCode(status);
+    }
+
+    private static async ValueTask<byte[]?> ReadManifestBodyAsync(HttpRequest request, CancellationToken ct)
+    {
+        if (request.ContentLength > MaxManifestBytes)
+        {
+            return null;
+        }
+
+        var initialCapacity = request.ContentLength is > 0 and <= MaxManifestBytes ? (int)request.ContentLength.Value : 4096;
+        using var bytes = new MemoryStream(initialCapacity);
+        var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        try
+        {
+            var total = 0;
+            int read;
+            while ((read = await request.Body.ReadAsync(buffer, ct)) > 0)
+            {
+                total += read;
+                if (total > MaxManifestBytes)
+                {
+                    return null;
+                }
+
+                bytes.Write(buffer, 0, read);
+            }
+
+            return bytes.TryGetBuffer(out var segment) && segment.Offset == 0 && segment.Count == segment.Array!.Length
+                ? segment.Array
+                : bytes.ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static IResult Created(HttpResponse response, string prefix, string digest)

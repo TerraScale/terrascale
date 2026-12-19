@@ -83,32 +83,32 @@ function segmentProblem(segment: string): string | null {
   if (segment === '.' || segment === '..') {
     return "'.' and '..' path segments are not allowed.";
   }
-  if (segment.includes('\\')) {
-    return 'backslashes are not allowed.';
-  }
-  if (/[\u0000-\u001f\u007f]/.test(segment)) {
-    return 'control characters are not allowed.';
-  }
-  if (hasLoneSurrogate(segment)) {
-    return 'lone UTF-16 surrogates are not allowed.';
-  }
-  return null;
-}
-
-function hasLoneSurrogate(segment: string): boolean {
+  let hasControl = false;
+  let hasLone = false;
   const length = segment.length;
   for (let index = 0; index < length; index++) {
     const code = segment.charCodeAt(index);
-    if (code < 0xd800 || code > 0xdfff) {
-      continue;
+    if (code === 92) {
+      return 'backslashes are not allowed.';
     }
-    const trail = code <= 0xdbff && index + 1 < length ? segment.charCodeAt(index + 1) : 0;
-    if (trail < 0xdc00 || trail > 0xdfff) {
-      return true;
+    if (code <= 0x1f || code === 0x7f) {
+      hasControl = true;
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      const trail = code <= 0xdbff && index + 1 < length ? segment.charCodeAt(index + 1) : 0;
+      if (trail < 0xdc00 || trail > 0xdfff) {
+        hasLone = true;
+      } else {
+        index++;
+      }
     }
-    index++;
   }
-  return false;
+  if (hasControl) {
+    return 'control characters are not allowed.';
+  }
+  if (hasLone) {
+    return 'lone UTF-16 surrogates are not allowed.';
+  }
+  return null;
 }
 
 function invalidPath(message: string): InvalidPath {
@@ -145,16 +145,33 @@ export function appendQuery(url: string, query: QueryParams | undefined): string
   return search === '' ? url : `${url}${search}`;
 }
 
-const FORM_SAFE = /^[A-Za-z0-9*._-]*$/;
-
 const FORM_UNSAFE = /%20|[!'()~]/g;
 
 function formEscape(match: string): string {
   return match === '%20' ? '+' : `%${match.charCodeAt(0).toString(16).toUpperCase()}`;
 }
 
+function isFormSafe(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 42 ||
+      code === 45 ||
+      code === 46 ||
+      code === 95
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 function formEncode(value: string): string {
-  if (FORM_SAFE.test(value)) {
+  if (isFormSafe(value)) {
     return value;
   }
   let encoded: string;

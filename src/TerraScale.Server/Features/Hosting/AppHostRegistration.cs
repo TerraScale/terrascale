@@ -143,11 +143,14 @@ internal static class AppHostRegistration
             }
             else if (routes is not null)
             {
-                host = request.Host.Host.TrimEnd('.').ToLowerInvariant();
-                if (routes.IsPlatform(host))
+                var hostSpan = ExtractHostSpan(request.Host, out var hasPort);
+                var trimmed = hostSpan.TrimEnd('.');
+                if (routes.IsPlatform(trimmed))
                 {
                     return next(context);
                 }
+
+                host = NormalizeHost(request.Host, hostSpan, trimmed, hasPort);
                 var match = routes.Resolve(host, request.Path.Value ?? "/", out known);
                 key = match?.Key;
                 mount = match?.Prefix ?? "";
@@ -228,6 +231,79 @@ internal static class AppHostRegistration
 
         host = colon >= 0 ? hostString.Host : value;
         return true;
+    }
+
+    private static ReadOnlySpan<char> ExtractHostSpan(HostString hostString, out bool hasPort)
+    {
+        var value = hostString.Value;
+        if (string.IsNullOrEmpty(value))
+        {
+            hasPort = false;
+            return ReadOnlySpan<char>.Empty;
+        }
+
+        var span = value.AsSpan();
+        if (span[0] == '[')
+        {
+            var close = span.IndexOf(']');
+            if (close > 0)
+            {
+                hasPort = close + 1 < span.Length;
+                return span[..(close + 1)];
+            }
+
+            hasPort = false;
+            return span;
+        }
+
+        var colon = span.IndexOf(':');
+        if (colon >= 0)
+        {
+            var portSpan = span[(colon + 1)..];
+            if (!portSpan.IsEmpty && IsAsciiDigits(portSpan))
+            {
+                hasPort = true;
+                return span[..colon];
+            }
+        }
+
+        hasPort = false;
+        return span;
+    }
+
+    private static string NormalizeHost(HostString hostString, ReadOnlySpan<char> hostSpan, ReadOnlySpan<char> trimmed, bool hasPort)
+    {
+        var needsLower = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            if (char.IsUpper(trimmed[i]))
+            {
+                needsLower = true;
+                break;
+            }
+        }
+
+        if (!hasPort && !needsLower && trimmed.Length == hostSpan.Length)
+        {
+            return hostString.Value ?? string.Empty;
+        }
+
+        if (!needsLower)
+        {
+            return new string(trimmed);
+        }
+
+        if (trimmed.Length <= 256)
+        {
+            Span<char> lower = stackalloc char[trimmed.Length];
+            var written = trimmed.ToLowerInvariant(lower);
+            if (written >= 0)
+            {
+                return new string(lower[..written]);
+            }
+        }
+
+        return new string(trimmed).ToLowerInvariant();
     }
 
     private static bool IsAsciiDigits(ReadOnlySpan<char> value)

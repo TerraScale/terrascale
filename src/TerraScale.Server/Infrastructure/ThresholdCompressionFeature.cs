@@ -5,13 +5,11 @@ using Microsoft.AspNetCore.Http.Features;
 
 namespace TerraScale.Server.Infrastructure;
 
-internal sealed class ThresholdCompressionFeature(
-    HttpContext context,
-    IHttpResponseBodyFeature original,
-    ThresholdCompressionKind kind,
-    int minimumBytes = ThresholdCompressionMiddleware.MinimumBytes) : IHttpResponseBodyFeature, IAsyncDisposable, IDisposable
+internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IAsyncDisposable, IDisposable
 {
     private const int InitialBufferSize = 4096;
+
+    private static readonly StreamPipeWriterOptions CompressorWriterOptions = new(leaveOpen: true, minimumBufferSize: 16384);
 
     private enum FeatureState : byte
     {
@@ -20,8 +18,11 @@ internal sealed class ThresholdCompressionFeature(
         Compressing,
     }
 
-    private readonly IHttpResponseBodyFeature _original = original;
-    private FeatureState _state = FeatureState.Buffering;
+    private HttpContext _context;
+    private IHttpResponseBodyFeature _original;
+    private ThresholdCompressionKind _kind;
+    private int _minimumBytes;
+    private FeatureState _state;
     private byte[]? _buffer;
     private int _bufferedLength;
     private ThresholdPipeWriter? _writer;
@@ -31,9 +32,50 @@ internal sealed class ThresholdCompressionFeature(
     private bool _isEventStream;
     private bool _finished;
 
-    internal ThresholdCompressionKind Kind => kind;
+    internal ThresholdCompressionFeature(
+        HttpContext context,
+        IHttpResponseBodyFeature original,
+        ThresholdCompressionKind kind,
+        int minimumBytes = ThresholdCompressionMiddleware.MinimumBytes)
+    {
+        _context = context;
+        _original = original;
+        _kind = kind;
+        _minimumBytes = minimumBytes;
+    }
 
-    internal int MinimumBytes => minimumBytes;
+    internal void Init(HttpContext context, IHttpResponseBodyFeature original, ThresholdCompressionKind kind, int minimumBytes)
+    {
+        _context = context;
+        _original = original;
+        _kind = kind;
+        _minimumBytes = minimumBytes;
+        _state = FeatureState.Buffering;
+        _bufferedLength = 0;
+        _isEventStream = false;
+        _finished = false;
+    }
+
+    internal bool TryReset()
+    {
+        ReleaseBuffer();
+        if (_compressorStream is not null || _compressorWriter is not null)
+        {
+            return false;
+        }
+
+        _state = FeatureState.Buffering;
+        _bufferedLength = 0;
+        _isEventStream = false;
+        _finished = false;
+        _context = null!;
+        _original = null!;
+        return true;
+    }
+
+    internal ThresholdCompressionKind Kind => _kind;
+
+    internal int MinimumBytes => _minimumBytes;
 
     public Stream Stream
     {
@@ -46,8 +88,8 @@ internal sealed class ThresholdCompressionFeature(
 
             if (_state == FeatureState.Buffering
                 && _bufferedLength == 0
-                && context.Response.ContentLength is { } contentLength
-                && contentLength < minimumBytes)
+                && _context.Response.ContentLength is { } contentLength
+                && contentLength < _minimumBytes)
             {
                 _state = FeatureState.Passthrough;
                 return _original.Stream;
@@ -68,8 +110,8 @@ internal sealed class ThresholdCompressionFeature(
 
             if (_state == FeatureState.Buffering
                 && _bufferedLength == 0
-                && context.Response.ContentLength is { } contentLength
-                && contentLength < minimumBytes)
+                && _context.Response.ContentLength is { } contentLength
+                && contentLength < _minimumBytes)
             {
                 _state = FeatureState.Passthrough;
                 return _original.Writer;
@@ -118,7 +160,7 @@ internal sealed class ThresholdCompressionFeature(
 
     public async Task CompleteAsync()
     {
-        await FinishAsync(context.RequestAborted);
+        await FinishAsync(_context.RequestAborted);
         await _original.CompleteAsync();
     }
 
@@ -138,15 +180,15 @@ internal sealed class ThresholdCompressionFeature(
                 return ValueTask.CompletedTask;
             }
 
-            if ((_bufferedLength >= minimumBytes || IsCompressibleEventStream())
+            if ((_bufferedLength >= _minimumBytes || IsCompressibleEventStream())
                 && IsCompressible(requireKnownLargeLength: false))
             {
                 return FinishBufferedCompressionAsync(cancellationToken);
             }
 
-            if (!context.Response.HasStarted && context.Response.ContentLength is null)
+            if (!_context.Response.HasStarted && _context.Response.ContentLength is null)
             {
-                context.Response.ContentLength = _bufferedLength;
+                _context.Response.ContentLength = _bufferedLength;
             }
 
             SwitchToPassthroughSync();
@@ -195,25 +237,13 @@ internal sealed class ThresholdCompressionFeature(
         if (_compressorWriter is { } writer)
         {
             _compressorWriter = null;
-            try
-            {
-                await writer.CompleteAsync();
-            }
-            catch
-            {
-            }
+            try { await writer.CompleteAsync(); } catch { }
         }
 
         if (_compressorStream is { } stream)
         {
             _compressorStream = null;
-            try
-            {
-                await stream.DisposeAsync();
-            }
-            catch
-            {
-            }
+            try { await stream.DisposeAsync(); } catch { }
         }
     }
 
@@ -226,7 +256,7 @@ internal sealed class ThresholdCompressionFeature(
 
     private bool IsCompressible(bool requireKnownLargeLength)
     {
-        var response = context.Response;
+        var response = _context.Response;
         if (response.HasStarted)
         {
             return false;
@@ -246,7 +276,7 @@ internal sealed class ThresholdCompressionFeature(
 
         if (response.ContentLength is { } contentLength)
         {
-            if (contentLength < minimumBytes)
+            if (contentLength < _minimumBytes)
             {
                 return false;
             }
@@ -260,7 +290,7 @@ internal sealed class ThresholdCompressionFeature(
     }
 
     private bool IsCompressibleEventStream() =>
-        ThresholdCompressionMiddleware.IsEventStreamMimeType(context.Response.ContentType)
+        ThresholdCompressionMiddleware.IsEventStreamMimeType(_context.Response.ContentType)
         && IsCompressible(requireKnownLargeLength: false);
 
     private Memory<byte> GetBufferMemory(int sizeHint)
@@ -385,12 +415,12 @@ internal sealed class ThresholdCompressionFeature(
     private (byte[] Buffer, int Length)? PrepareCompressing()
     {
         _state = FeatureState.Compressing;
-        _isEventStream = ThresholdCompressionMiddleware.IsEventStreamMimeType(context.Response.ContentType);
-        var headers = context.Response.Headers;
+        _isEventStream = ThresholdCompressionMiddleware.IsEventStreamMimeType(_context.Response.ContentType);
+        var headers = _context.Response.Headers;
         headers.ContentLength = null;
-        headers.ContentEncoding = kind == ThresholdCompressionKind.Brotli ? "br" : "gzip";
+        headers.ContentEncoding = _kind == ThresholdCompressionKind.Brotli ? "br" : "gzip";
         AppendVaryAcceptEncoding(headers);
-        _compressorStream = kind == ThresholdCompressionKind.Brotli
+        _compressorStream = _kind == ThresholdCompressionKind.Brotli
             ? new BrotliStream(_original.Stream, CompressionLevel.Fastest, leaveOpen: true)
             : new GZipStream(_original.Stream, CompressionLevel.Fastest, leaveOpen: true);
         if (_buffer is not { } buffer || _bufferedLength == 0)
@@ -426,7 +456,7 @@ internal sealed class ThresholdCompressionFeature(
     }
 
     private PipeWriter EnsureCompressorWriter() =>
-        _compressorWriter ??= PipeWriter.Create(_compressorStream!, new StreamPipeWriterOptions(leaveOpen: true, minimumBufferSize: 16384));
+        _compressorWriter ??= PipeWriter.Create(_compressorStream!, CompressorWriterOptions);
 
     private sealed class ThresholdPipeWriter(ThresholdCompressionFeature owner) : PipeWriter
     {
@@ -633,13 +663,9 @@ internal sealed class ThresholdCompressionFeature(
     private sealed class ThresholdStream(ThresholdCompressionFeature owner) : Stream
     {
         public override bool CanRead => false;
-
         public override bool CanSeek => false;
-
         public override bool CanWrite => true;
-
         public override long Length => throw new NotSupportedException();
-
         public override long Position
         {
             get => throw new NotSupportedException();
@@ -648,14 +674,8 @@ internal sealed class ThresholdCompressionFeature(
 
         public override void Flush()
         {
-            if (owner._state == FeatureState.Passthrough)
-            {
-                owner._original.Stream.Flush();
-            }
-            else if (owner._state == FeatureState.Compressing && owner._isEventStream)
-            {
-                owner._compressorStream!.Flush();
-            }
+            if (owner._state == FeatureState.Passthrough) { owner._original.Stream.Flush(); }
+            else if (owner._state == FeatureState.Compressing && owner._isEventStream) { owner._compressorStream!.Flush(); }
         }
 
         public override async Task FlushAsync(CancellationToken cancellationToken)
@@ -668,11 +688,7 @@ internal sealed class ThresholdCompressionFeature(
 
             if (owner._state == FeatureState.Compressing)
             {
-                if (owner._isEventStream)
-                {
-                    await owner._compressorStream!.FlushAsync(cancellationToken);
-                }
-
+                if (owner._isEventStream) { await owner._compressorStream!.FlushAsync(cancellationToken); }
                 return;
             }
 
@@ -686,21 +702,14 @@ internal sealed class ThresholdCompressionFeature(
             if (owner._bufferedLength >= owner.MinimumBytes || owner.IsCompressibleEventStream())
             {
                 await owner.SwitchToCompressingAsync(cancellationToken);
-                if (owner._isEventStream)
-                {
-                    await owner._compressorStream!.FlushAsync(cancellationToken);
-                }
+                if (owner._isEventStream) { await owner._compressorStream!.FlushAsync(cancellationToken); }
             }
         }
 
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
         public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) =>
-            Write(buffer.AsSpan(offset, count));
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
         public override void Write(ReadOnlySpan<byte> buffer)
         {

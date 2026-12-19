@@ -19,7 +19,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var scope = new ReadScope(conn, null, cancellationToken);
-        var fetched = await FetchQueryRowsAsync(scope, plan, request with { IncludeTotal = false }, catalog.Schemas, cancellationToken).ConfigureAwait(false);
+        var fetched = await FetchQueryRowsAsync(scope, plan, request with { IncludeTotal = false }, catalog.Schemas, catalog, cancellationToken).ConfigureAwait(false);
         return fetched switch
         {
             CollectionNotFound nf => nf,
@@ -106,8 +106,8 @@ public sealed partial class DocumentEngine
     {
         writer.WriteStartObject();
         writer.WriteString("id"u8, doc.Id);
-        writer.WriteString("createdAt"u8, doc.CreatedAt);
-        writer.WriteString("updatedAt"u8, doc.UpdatedAt);
+        writer.WriteString("createdAt"u8, doc.CreatedAt.ToUniversalTime());
+        writer.WriteString("updatedAt"u8, doc.UpdatedAt.ToUniversalTime());
         writer.WritePropertyName("data"u8);
         writer.WriteStartObject();
         foreach (var kvp in doc.Data)

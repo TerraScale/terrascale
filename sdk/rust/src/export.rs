@@ -97,6 +97,7 @@ impl<T> Collection<T> {
         }
         let sort: Vec<String> = options.sort.iter().map(SortSpec::shorthand).collect();
         let call = Call::get(self.path(&["export"])?, Some(&options.request))
+            .long_running()
             .query("format", Some(format.as_str().to_owned()))
             .query("where", filter_json(options.filter.as_ref())?)
             .query("sort", joined(&sort))

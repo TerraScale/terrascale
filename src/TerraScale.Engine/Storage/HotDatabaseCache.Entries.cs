@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Replication;
@@ -14,9 +15,7 @@ internal sealed record CleanHydratedBaseline(uint ChangeCounter, uint SchemaCook
 internal sealed class LiveConnectionEntry(SqliteConnection connection, sqlite3 handle, RawHandleState state)
 {
     public SqliteConnection Connection { get; } = connection;
-
     public sqlite3 Handle { get; } = handle;
-
     public RawHandleState State { get; } = state;
 }
 
@@ -40,28 +39,16 @@ internal sealed class RawHotEntry : IDisposable
     }
 
     public sqlite3 Handle { get; }
-
     public RawHandleState State { get; }
-
     public nint DbPtr { get; }
-
     internal int SchemaVersion;
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-        {
-            return;
-        }
-
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) { return; }
         State.DisposeAllStatements();
         State.DbPtr = 0;
-        if (_dbAdded)
-        {
-            _dbAdded = false;
-            Handle.DangerousRelease();
-        }
-
+        if (_dbAdded) { _dbAdded = false; Handle.DangerousRelease(); }
         Handle.Dispose();
     }
 }
@@ -75,13 +62,27 @@ public sealed partial class DbLeaseSlot
     private const int RawSlotContendedSpins = 16;
     private const int MaxLiveOverflow = 3;
 
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct PaddedCounters
+    {
+        [FieldOffset(64)] public int LeaseState;
+        [FieldOffset(68)] public int RawActive;
+        [FieldOffset(72)] public int LastTouchTick;
+        [FieldOffset(80)] public long LastAccessTimestamp;
+        [FieldOffset(128)] public long LastWriteTick;
+        [FieldOffset(136)] public long LastGroupBatchTick;
+        [FieldOffset(144)] public int LastGroupBatchSize;
+        [FieldOffset(148)] public int GroupLeaderActive;
+        [FieldOffset(192)] public long LocalMaxSeq;
+        [FieldOffset(200)] public long LocalMaxHlc;
+        [FieldOffset(208)] public long WriteEpoch;
+    }
+
     [ThreadStatic]
     private static int _rawPoolStartPlusOne;
 
-    private int _leaseState = NotHotBit;
+    private PaddedCounters _counters;
     private int _state = (int)HotState.Unknown;
-    private int _lastTouchTick;
-    private long _lastAccessTimestamp;
     private long _diskBytes;
     private long _restoreEpoch;
     private CompiledSchemaCatalog? _catalog;
@@ -93,84 +94,68 @@ public sealed partial class DbLeaseSlot
     private int _overflowCount;
     private readonly Lock _poolLock = new();
     private readonly RawHotEntry?[] _rawPool = new RawHotEntry?[MaxRawPool];
-    private int _rawActive;
     private RawHotEntry? _rawWriter;
-    private long _lastWriteTick;
-    private long _lastGroupBatchTick;
-    private int _lastGroupBatchSize;
     private KeyedGatePool.GateEntry? _pinnedGate;
+    private KeyedGatePool? _deferredUnpinGates;
     private CollectionHistoryCache? _collectionHistories;
     private string? _localOriginNode;
-    private long _localMaxSeq;
-    private long _localMaxHlc;
     private ConcurrentDictionary<string, (long MaxSeq, long MaxHlc)>? _originWatermarks;
     private readonly Lock _tombstoneLock = new();
     private ConcurrentDictionary<string, DatabaseTombstone>? _tombstones;
     private long _tombstoneVersion;
-    private int _groupLeaderActive;
     private CleanHydratedBaseline? _cleanHydrated;
 
     internal readonly ConcurrentQueue<PendingGroupWrite> GroupWrites = new();
 
     internal DbLeaseSlot(string databaseKey, string path)
     {
+        _counters.LeaseState = NotHotBit;
         DatabaseKey = databaseKey;
         Path = path;
         ConnectionString = SqliteAdapter.BuildPooledConnectionString(path);
     }
 
     public string DatabaseKey { get; }
-
     public string Path { get; }
-
     internal string ConnectionString { get; }
-
-    public HotState State
-    {
-        get => (HotState)Volatile.Read(ref _state);
-        internal set => Volatile.Write(ref _state, (int)value);
-    }
-
-    public int ActiveReaders => Volatile.Read(ref _leaseState) & ReaderCountMask;
-
-    public long LastAccessTimestamp => Interlocked.Read(ref _lastAccessTimestamp);
-
+    public HotState State { get => (HotState)Volatile.Read(ref _state); internal set => Volatile.Write(ref _state, (int)value); }
+    public int ActiveReaders => Volatile.Read(ref _counters.LeaseState) & ReaderCountMask;
+    public long LastAccessTimestamp => Interlocked.Read(ref _counters.LastAccessTimestamp);
     public long DiskBytes => Interlocked.Read(ref _diskBytes);
-
     public long RestoreEpoch => Interlocked.Read(ref _restoreEpoch);
-
+    internal long WriteEpoch => Volatile.Read(ref _counters.WriteEpoch);
+    internal long BumpWriteEpoch() => Interlocked.Increment(ref _counters.WriteEpoch);
+    internal void SeedWriteEpoch(long floor) => UpdateMax(ref _counters.WriteEpoch, floor);
     internal LinkedListNode<DbLeaseSlot>? Node { get; set; }
-
     internal KeyedGatePool.GateEntry? PinnedGate => Volatile.Read(ref _pinnedGate);
-
     internal void SetPinnedGate(KeyedGatePool.GateEntry gate) => Volatile.Write(ref _pinnedGate, gate);
-
-    internal bool TrySetPinnedGate(KeyedGatePool.GateEntry gate) =>
-        Interlocked.CompareExchange(ref _pinnedGate, gate, null) is null;
-
+    internal bool TrySetPinnedGate(KeyedGatePool.GateEntry gate) => Interlocked.CompareExchange(ref _pinnedGate, gate, null) is null;
     internal KeyedGatePool.GateEntry? TakePinnedGate() => Interlocked.Exchange(ref _pinnedGate, null);
 
-    internal CompiledSchemaCatalog? Catalog => Volatile.Read(ref _catalog);
-
-    internal int SchemaVersion => Volatile.Read(ref _schemaVersion);
-
-    internal int DisplacedUniquesState => Volatile.Read(ref _displacedUniquesState);
-
-    internal DeferredOpsState DeferredOpsState => (DeferredOpsState)Volatile.Read(ref _deferredOpsState);
-
-    internal ConcurrentDictionary<string, DatabaseTombstone>? Tombstones => Volatile.Read(ref _tombstones);
-
-    internal long TombstoneVersion => Interlocked.Read(ref _tombstoneVersion);
-
-    internal CleanHydratedBaseline? CleanHydrated => Volatile.Read(ref _cleanHydrated);
-
-    internal void SetCleanHydrated(CleanHydratedBaseline? baseline) => Volatile.Write(ref _cleanHydrated, baseline);
-
-    internal CollectionHistoryCache? CollectionHistories
+    internal void RequestUnpinWhenDrained(KeyedGatePool gates)
     {
-        get => Volatile.Read(ref _collectionHistories);
-        set => Volatile.Write(ref _collectionHistories, value);
+        Interlocked.Exchange(ref _deferredUnpinGates, gates);
+        TryUnpinIfDrained();
     }
+
+    private void TryUnpinIfDrained()
+    {
+        var state = Volatile.Read(ref _counters.LeaseState);
+        if ((state & NotHotBit) != 0 && (state & ReaderCountMask) == 0 && Volatile.Read(ref _deferredUnpinGates) is { } gates && TakePinnedGate() is { } gate)
+        {
+            gates.UnpinEntry(DatabaseKey, gate);
+        }
+    }
+
+    internal CompiledSchemaCatalog? Catalog => Volatile.Read(ref _catalog);
+    internal int SchemaVersion => Volatile.Read(ref _schemaVersion);
+    internal int DisplacedUniquesState => Volatile.Read(ref _displacedUniquesState);
+    internal DeferredOpsState DeferredOpsState => (DeferredOpsState)Volatile.Read(ref _deferredOpsState);
+    internal ConcurrentDictionary<string, DatabaseTombstone>? Tombstones => Volatile.Read(ref _tombstones);
+    internal long TombstoneVersion => Interlocked.Read(ref _tombstoneVersion);
+    internal CleanHydratedBaseline? CleanHydrated => Volatile.Read(ref _cleanHydrated);
+    internal void SetCleanHydrated(CleanHydratedBaseline? baseline) => Volatile.Write(ref _cleanHydrated, baseline);
+    internal CollectionHistoryCache? CollectionHistories { get => Volatile.Read(ref _collectionHistories); set => Volatile.Write(ref _collectionHistories, value); }
 
     internal CollectionHistoryCache GetOrCreateCollectionHistories()
     {
@@ -193,33 +178,33 @@ public sealed partial class DbLeaseSlot
         CancelPendingGroupWrites();
     }
 
-    internal bool IsGroupLeaderActive => Volatile.Read(ref _groupLeaderActive) != 0;
+    internal bool IsGroupLeaderActive => Volatile.Read(ref _counters.GroupLeaderActive) != 0;
 
-    internal long LastWriteTick => Volatile.Read(ref _lastWriteTick);
+    internal long LastWriteTick => Volatile.Read(ref _counters.LastWriteTick);
 
-    internal void TouchWrite() => Volatile.Write(ref _lastWriteTick, Environment.TickCount64);
+    internal void TouchWrite() => Volatile.Write(ref _counters.LastWriteTick, Environment.TickCount64);
 
     internal void RecordGroupBatchSize(int batchSize)
     {
         if (batchSize > 1)
         {
-            Volatile.Write(ref _lastGroupBatchTick, Environment.TickCount64);
+            Volatile.Write(ref _counters.LastGroupBatchTick, Environment.TickCount64);
         }
 
-        Volatile.Write(ref _lastGroupBatchSize, batchSize);
+        Volatile.Write(ref _counters.LastGroupBatchSize, batchSize);
     }
 
     internal bool HasRecentGroupPressure(long nowTick, long windowMs) =>
-        Volatile.Read(ref _lastGroupBatchSize) > 1
-        && (nowTick - Volatile.Read(ref _lastGroupBatchTick)) <= windowMs;
+        Volatile.Read(ref _counters.LastGroupBatchSize) > 1
+        && (nowTick - Volatile.Read(ref _counters.LastGroupBatchTick)) <= windowMs;
 
     internal void EnterGroupLeader()
     {
         TouchWrite();
-        Interlocked.Exchange(ref _groupLeaderActive, 1);
+        Interlocked.Exchange(ref _counters.GroupLeaderActive, 1);
     }
 
-    internal void ExitGroupLeader() => Interlocked.Exchange(ref _groupLeaderActive, 0);
+    internal void ExitGroupLeader() => Interlocked.Exchange(ref _counters.GroupLeaderActive, 0);
 
     internal void CancelPendingGroupWrites()
     {
@@ -240,8 +225,8 @@ public sealed partial class DbLeaseSlot
         var local = Volatile.Read(ref _localOriginNode);
         if (local is not null && (ReferenceEquals(local, originNode) || string.Equals(local, originNode, StringComparison.Ordinal)))
         {
-            var seq = Volatile.Read(ref _localMaxSeq);
-            var hlc = Volatile.Read(ref _localMaxHlc);
+            var seq = Volatile.Read(ref _counters.LocalMaxSeq);
+            var hlc = Volatile.Read(ref _counters.LocalMaxHlc);
             if (seq > 0 || hlc > 0)
             {
                 watermark = (seq, hlc);
@@ -271,7 +256,7 @@ public sealed partial class DbLeaseSlot
 
         if (ReferenceEquals(local, originNode) || string.Equals(local, originNode, StringComparison.Ordinal))
         {
-            if (UpdateMax(ref _localMaxSeq, maxSeq) | UpdateMax(ref _localMaxHlc, maxHlc))
+            if (UpdateMax(ref _counters.LocalMaxSeq, maxSeq) | UpdateMax(ref _counters.LocalMaxHlc, maxHlc))
             {
                 TouchWrite();
             }
@@ -304,8 +289,8 @@ public sealed partial class DbLeaseSlot
         var local = Volatile.Read(ref _localOriginNode);
         if (local is not null)
         {
-            var seq = Volatile.Read(ref _localMaxSeq);
-            var hlc = Volatile.Read(ref _localMaxHlc);
+            var seq = Volatile.Read(ref _counters.LocalMaxSeq);
+            var hlc = Volatile.Read(ref _counters.LocalMaxHlc);
             if (seq > 0 || hlc > 0)
             {
                 result[local] = (seq, hlc);
@@ -325,8 +310,8 @@ public sealed partial class DbLeaseSlot
 
     internal void ClearOriginWatermarks()
     {
-        Volatile.Write(ref _localMaxSeq, 0);
-        Volatile.Write(ref _localMaxHlc, 0);
+        Volatile.Write(ref _counters.LocalMaxSeq, 0);
+        Volatile.Write(ref _counters.LocalMaxHlc, 0);
         Volatile.Write(ref _localOriginNode, null);
         Volatile.Read(ref _originWatermarks)?.Clear();
         ClearConfirmedRemoteBookmarks();
@@ -396,9 +381,9 @@ public sealed partial class DbLeaseSlot
         ClearTombstones();
         Volatile.Write(ref _collectionHistories, null);
         Volatile.Write(ref _cleanHydrated, null);
-        Volatile.Write(ref _lastWriteTick, 0);
-        Volatile.Write(ref _lastGroupBatchTick, 0);
-        Volatile.Write(ref _lastGroupBatchSize, 0);
+        Volatile.Write(ref _counters.LastWriteTick, 0);
+        Volatile.Write(ref _counters.LastGroupBatchTick, 0);
+        Volatile.Write(ref _counters.LastGroupBatchSize, 0);
         CancelPendingGroupWrites();
     }
 
@@ -452,7 +437,7 @@ public sealed partial class DbLeaseSlot
         var pooled = false;
         if (IsLiveEntryReusable(entry)
             && State == HotState.Hot
-            && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+            && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
         {
             if (Interlocked.CompareExchange(ref _fastLive, entry, null) is null)
             {
@@ -464,7 +449,7 @@ public sealed partial class DbLeaseSlot
                 {
                     if (_overflowCount < _overflowPool.Length
                         && State == HotState.Hot
-                        && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+                        && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
                     {
                         _overflowPool[_overflowCount++] = entry;
                         pooled = true;
@@ -472,7 +457,7 @@ public sealed partial class DbLeaseSlot
                 }
             }
 
-            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _leaseState) & NotHotBit) != 0))
+            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _counters.LeaseState) & NotHotBit) != 0))
             {
                 DrainLivePool();
             }
@@ -542,14 +527,14 @@ public sealed partial class DbLeaseSlot
         var pooled = false;
         if (IsRawEntryReusableForReturn(entry)
             && State == HotState.Hot
-            && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+            && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
         {
             if (Interlocked.CompareExchange(ref _rawWriter, entry, null) is null)
             {
                 pooled = true;
             }
 
-            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _leaseState) & NotHotBit) != 0))
+            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _counters.LeaseState) & NotHotBit) != 0))
             {
                 DrainLivePool();
             }
@@ -578,19 +563,16 @@ public sealed partial class DbLeaseSlot
     {
         while (true)
         {
-            var current = Volatile.Read(ref _rawActive);
+            var current = Volatile.Read(ref _counters.RawActive);
             if (current >= MaxRawPool) { break; }
-            if (Interlocked.CompareExchange(ref _rawActive, current + 1, current) == current) { return true; }
+            if (Interlocked.CompareExchange(ref _counters.RawActive, current + 1, current) == current) { return true; }
         }
         return TryAcquireRawSlotContended();
     }
 
     private bool TryAcquireRawSlotContended()
     {
-        if (Environment.ProcessorCount <= 1)
-        {
-            return false;
-        }
+        if (Environment.ProcessorCount <= 1) { return false; }
 
         var spin = new SpinWait();
         for (var i = 0; i < RawSlotContendedSpins; i++)
@@ -598,16 +580,16 @@ public sealed partial class DbLeaseSlot
             spin.SpinOnce(-1);
             while (true)
             {
-                var current = Volatile.Read(ref _rawActive);
+                var current = Volatile.Read(ref _counters.RawActive);
                 if (current >= MaxRawPool) { break; }
-                if (Interlocked.CompareExchange(ref _rawActive, current + 1, current) == current) { return true; }
+                if (Interlocked.CompareExchange(ref _counters.RawActive, current + 1, current) == current) { return true; }
             }
         }
 
         return false;
     }
 
-    internal void ReleaseRawSlot() => Interlocked.Decrement(ref _rawActive);
+    internal void ReleaseRawSlot() => Interlocked.Decrement(ref _counters.RawActive);
 
     internal bool TryPopRawLive([NotNullWhen(true)] out RawHotEntry? entry)
     {
@@ -637,7 +619,7 @@ public sealed partial class DbLeaseSlot
         var pooled = false;
         if (IsRawEntryReusableForReturn(entry)
             && State == HotState.Hot
-            && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+            && (Volatile.Read(ref _counters.LeaseState) & NotHotBit) == 0)
         {
             var start = GetRawPoolStart();
             for (var offset = 0; offset < MaxRawPool; offset++)
@@ -650,7 +632,7 @@ public sealed partial class DbLeaseSlot
                 }
             }
 
-            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _leaseState) & NotHotBit) != 0))
+            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _counters.LeaseState) & NotHotBit) != 0))
             {
                 DrainLivePool();
             }
@@ -693,21 +675,20 @@ public sealed partial class DbLeaseSlot
 
     internal void Touch(long timestamp)
     {
-        _lastTouchTick = Environment.TickCount;
-        Interlocked.Exchange(ref _lastAccessTimestamp, timestamp);
+        _counters.LastTouchTick = Environment.TickCount;
+        Interlocked.Exchange(ref _counters.LastAccessTimestamp, timestamp);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TouchIfStale(TimeProvider timeProvider)
     {
         var tick = Environment.TickCount;
-        if (unchecked((uint)(tick - _lastTouchTick)) >= 1000u)
+        if (unchecked((uint)(tick - _counters.LastTouchTick)) >= 1000u)
         {
-            _lastTouchTick = tick;
-            Interlocked.Exchange(ref _lastAccessTimestamp, timeProvider.GetTimestamp());
+            _counters.LastTouchTick = tick;
+            Interlocked.Exchange(ref _counters.LastAccessTimestamp, timeProvider.GetTimestamp());
             return true;
         }
-
         return false;
     }
 
@@ -719,52 +700,44 @@ public sealed partial class DbLeaseSlot
     {
         while (true)
         {
-            var current = Volatile.Read(ref _leaseState);
-            if ((current & NotHotBit) != 0)
-            {
-                return false;
-            }
-
-            if (Interlocked.CompareExchange(ref _leaseState, current + 1, current) == current)
-            {
-                return true;
-            }
+            var current = Volatile.Read(ref _counters.LeaseState);
+            if ((current & NotHotBit) != 0) { return false; }
+            if (Interlocked.CompareExchange(ref _counters.LeaseState, current + 1, current) == current) { return true; }
         }
     }
 
     internal void EnterForAdmit()
     {
+        Volatile.Write(ref _deferredUnpinGates, null);
         while (true)
         {
-            var current = Volatile.Read(ref _leaseState);
+            var current = Volatile.Read(ref _counters.LeaseState);
             var next = (current & ReaderCountMask) + 1;
-            if (Interlocked.CompareExchange(ref _leaseState, next, current) == current)
-            {
-                return;
-            }
+            if (Interlocked.CompareExchange(ref _counters.LeaseState, next, current) == current) { return; }
         }
     }
 
-    internal bool TryTransitionToEvicting() =>
-        Interlocked.CompareExchange(ref _leaseState, NotHotBit, 0) == 0;
+    internal bool TryTransitionToEvicting() => Interlocked.CompareExchange(ref _counters.LeaseState, NotHotBit, 0) == 0;
 
-    internal void CancelEvicting() =>
-        Interlocked.CompareExchange(ref _leaseState, 0, NotHotBit);
+    internal void CancelEvicting() => Interlocked.CompareExchange(ref _counters.LeaseState, 0, NotHotBit);
 
     internal void MarkNotHot()
     {
         while (true)
         {
-            var current = Volatile.Read(ref _leaseState);
+            var current = Volatile.Read(ref _counters.LeaseState);
             var next = current | NotHotBit;
-            if (next == current || Interlocked.CompareExchange(ref _leaseState, next, current) == current)
-            {
-                return;
-            }
+            if (next == current || Interlocked.CompareExchange(ref _counters.LeaseState, next, current) == current) { return; }
         }
     }
 
-    internal void ExitReader() => Interlocked.Decrement(ref _leaseState);
+    internal void ExitReader()
+    {
+        if (Interlocked.Decrement(ref _counters.LeaseState) == NotHotBit)
+        {
+            TryUnpinIfDrained();
+        }
+    }
 
     internal SqliteConnection Track(SqliteConnection connection)
     {

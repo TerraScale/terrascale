@@ -98,7 +98,7 @@ export interface LiveRequest {
 
 export type LiveRowData = StoredDocument<unknown>;
 
-const ROOT_FIELDS: ReadonlySet<string> = new Set(['data', 'createdAt', 'updatedAt']);
+const EMPTY_DELTAS: Readonly<Record<string, LiveWireQueryDelta>> = Object.freeze({});
 
 type Container = Record<string, unknown>;
 
@@ -112,6 +112,14 @@ export function defineOwn(target: object, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
+function setOwn(target: Container, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    defineOwn(target, key, value);
+  } else {
+    target[key] = value;
+  }
+}
+
 export function copyRecord(source: Readonly<Record<string, unknown>>, skip?: string): Container {
   if (!Object.hasOwn(source, '__proto__') && (skip === undefined || !Object.hasOwn(source, skip))) {
     return { ...source };
@@ -119,7 +127,7 @@ export function copyRecord(source: Readonly<Record<string, unknown>>, skip?: str
   const copy: Container = {};
   for (const key of Object.keys(source)) {
     if (key !== skip) {
-      defineOwn(copy, key, (source as Container)[key]);
+      setOwn(copy, key, (source as Container)[key]);
     }
   }
   return copy;
@@ -129,17 +137,25 @@ export function nullRecord<T>(): Record<string, T> {
   return Object.create(null) as Record<string, T>;
 }
 
-function withKey(container: Readonly<Record<string, unknown>>, key: string, value: unknown): Container {
-  const copy = copyRecord(container);
-  defineOwn(copy, key, value);
-  return copy;
-}
-
 function isSegmentPath(path: unknown): path is readonly string[] {
-  return Array.isArray(path) && path.length > 0 && path.every((segment) => typeof segment === 'string');
+  if (!Array.isArray(path) || path.length === 0) {
+    return false;
+  }
+  for (let index = 0; index < path.length; index++) {
+    if (typeof path[index] !== 'string') {
+      return false;
+    }
+  }
+  return true;
 }
 
-function applyAt(container: unknown, path: readonly string[], index: number, op: LiveWireFieldOp): unknown {
+function applyAtCloned(
+  container: unknown,
+  path: readonly string[],
+  index: number,
+  op: LiveWireFieldOp,
+  cloned: Set<object>,
+): unknown {
   if (!isPlainRecord(container)) {
     return INVALID;
   }
@@ -147,48 +163,203 @@ function applyAt(container: unknown, path: readonly string[], index: number, op:
   const present = Object.hasOwn(container, key);
   if (index === path.length - 1) {
     if (op[0] === '-') {
-      return present ? copyRecord(container, key) : container;
+      if (!present) {
+        return container;
+      }
+      if (cloned.has(container)) {
+        delete (container as Container)[key];
+        return container;
+      }
+      const copy = copyRecord(container, key);
+      cloned.add(copy);
+      return copy;
     }
     const value = op[2];
-    return present && Object.is((container as Container)[key], value) ? container : withKey(container, key, value);
+    if (present && Object.is((container as Container)[key], value)) {
+      return container;
+    }
+    if (cloned.has(container)) {
+      setOwn(container as Container, key, value);
+      return container;
+    }
+    const copy = copyRecord(container);
+    setOwn(copy, key, value);
+    cloned.add(copy);
+    return copy;
   }
   const child = present ? (container as Container)[key] : undefined;
   if (child === undefined) {
     if (op[0] === '-') {
       return container;
     }
-    const created = applyAt({}, path, index + 1, op);
-    return created === INVALID ? INVALID : withKey(container, key, created);
+    const fresh: Container = {};
+    cloned.add(fresh);
+    const created = applyAtCloned(fresh, path, index + 1, op, cloned);
+    if (created === INVALID) {
+      return INVALID;
+    }
+    if (cloned.has(container)) {
+      setOwn(container as Container, key, created);
+      return container;
+    }
+    const copy = copyRecord(container);
+    setOwn(copy, key, created);
+    cloned.add(copy);
+    return copy;
   }
-  const next = applyAt(child, path, index + 1, op);
+  const next = applyAtCloned(child, path, index + 1, op, cloned);
   if (next === INVALID) {
     return INVALID;
   }
-  return next === child ? container : withKey(container, key, next);
+  if (next === child) {
+    return container;
+  }
+  if (cloned.has(container)) {
+    setOwn(container as Container, key, next);
+    return container;
+  }
+  const copy = copyRecord(container);
+  setOwn(copy, key, next);
+  cloned.add(copy);
+  return copy;
 }
 
 export function applyFieldOps<TRow extends LiveRowData>(row: TRow, ops: readonly LiveWireFieldOp[]): TRow | null {
-  let current: unknown = row;
-  for (const op of ops) {
-    if (!Array.isArray(op) || (op[0] !== '=' && op[0] !== '-') || !isSegmentPath(op[1])) {
+  const length = ops.length;
+  if (length === 0) {
+    return row;
+  }
+  let currentRow: Container = row as unknown as Container;
+  let rowCloned = false;
+  let currentData: Container | null = null;
+  let dataCloned = false;
+  let cloned: Set<object> | null = null;
+  for (let index = 0; index < length; index++) {
+    const op = ops[index];
+    if (!Array.isArray(op) || (op[0] !== '=' && op[0] !== '-')) {
       return null;
     }
     if (op[0] === '=' && op.length < 3) {
       return null;
     }
-    if (!ROOT_FIELDS.has(op[1][0] as string)) {
+    const path = op[1];
+    if (!isSegmentPath(path)) {
       return null;
     }
-    if (op[1].length === 1 && op[1][0] === 'data' && (op[0] === '-' || !isPlainRecord(op[2]))) {
+    const rootKey = path[0] as string;
+    if (rootKey !== 'data' && rootKey !== 'createdAt' && rootKey !== 'updatedAt') {
       return null;
     }
-    const next = applyAt(current, op[1], 0, op);
+    const pathLength = path.length;
+    if (pathLength === 2 && rootKey === 'data') {
+      let data: unknown = currentData;
+      if (data === null) {
+        data = Object.hasOwn(currentRow, 'data') ? currentRow['data'] : undefined;
+        if (!isPlainRecord(data)) {
+          return null;
+        }
+        currentData = data;
+      }
+      const fieldKey = path[1] as string;
+      const present = Object.hasOwn(data as Container, fieldKey);
+      if (op[0] === '-') {
+        if (present) {
+          if (!dataCloned) {
+            const copy = copyRecord(data as Container, fieldKey);
+            currentData = copy;
+            dataCloned = true;
+            cloned?.add(copy);
+            if (!rowCloned) {
+              currentRow = copyRecord(currentRow);
+              rowCloned = true;
+              cloned?.add(currentRow);
+            }
+            currentRow['data'] = copy;
+          } else {
+            delete (data as Container)[fieldKey];
+          }
+        }
+      } else {
+        const value = op[2];
+        if (!present || !Object.is((data as Container)[fieldKey], value)) {
+          if (!dataCloned) {
+            const copy = copyRecord(data as Container);
+            setOwn(copy, fieldKey, value);
+            currentData = copy;
+            dataCloned = true;
+            cloned?.add(copy);
+            if (!rowCloned) {
+              currentRow = copyRecord(currentRow);
+              rowCloned = true;
+              cloned?.add(currentRow);
+            }
+            currentRow['data'] = copy;
+          } else {
+            setOwn(data as Container, fieldKey, value);
+          }
+        }
+      }
+      continue;
+    }
+    if (pathLength === 1) {
+      if (rootKey === 'data' && (op[0] === '-' || !isPlainRecord(op[2]))) {
+        return null;
+      }
+      const present = Object.hasOwn(currentRow, rootKey);
+      if (op[0] === '-') {
+        if (present) {
+          if (!rowCloned) {
+            currentRow = copyRecord(currentRow, rootKey);
+            rowCloned = true;
+            cloned?.add(currentRow);
+          } else {
+            delete currentRow[rootKey];
+          }
+        }
+      } else {
+        const value = op[2];
+        if (!present || !Object.is(currentRow[rootKey], value)) {
+          if (!rowCloned) {
+            currentRow = copyRecord(currentRow);
+            rowCloned = true;
+            cloned?.add(currentRow);
+          }
+          setOwn(currentRow, rootKey, value);
+          if (rootKey === 'data') {
+            currentData = value as Container;
+            dataCloned = false;
+          }
+        }
+      }
+      continue;
+    }
+    if (cloned === null) {
+      cloned = new Set<object>();
+      if (rowCloned) {
+        cloned.add(currentRow);
+      }
+      if (dataCloned && currentData !== null) {
+        cloned.add(currentData);
+      }
+    }
+    const next = applyAtCloned(currentRow, path, 0, op, cloned);
     if (next === INVALID) {
       return null;
     }
-    current = next;
+    if (next !== currentRow) {
+      currentRow = next as Container;
+      rowCloned = true;
+    }
+    const nextData = Object.hasOwn(currentRow, 'data') ? currentRow['data'] : undefined;
+    if (isPlainRecord(nextData)) {
+      currentData = nextData;
+      dataCloned = cloned.has(nextData);
+    } else {
+      currentData = null;
+      dataCloned = false;
+    }
   }
-  return current as TRow;
+  return currentRow as unknown as TRow;
 }
 
 export function isWireRow(value: unknown): value is LiveWireRow {
@@ -241,12 +412,22 @@ export function parseFrame(data: string): LiveWireFrame | null {
   }
   const c = body['c'];
   const sid = body['sid'];
-  return {
+  const frame: {
+    w: LiveWatermark;
+    c?: Readonly<Record<string, LiveWireCut>>;
+    sid?: string;
+    q: Readonly<Record<string, LiveWireQueryDelta>>;
+  } = {
     w: body['w'],
-    ...(isPlainRecord(c) ? { c: c as Readonly<Record<string, LiveWireCut>> } : {}),
-    ...(typeof sid === 'string' && sid !== '' ? { sid } : {}),
-    q: (q ?? {}) as Readonly<Record<string, LiveWireQueryDelta>>,
+    q: (q ?? EMPTY_DELTAS) as Readonly<Record<string, LiveWireQueryDelta>>,
   };
+  if (isPlainRecord(c)) {
+    frame.c = c as Readonly<Record<string, LiveWireCut>>;
+  }
+  if (typeof sid === 'string' && sid !== '') {
+    frame.sid = sid;
+  }
+  return frame;
 }
 
 export function cutPosition(frame: LiveWireFrame, alias: string): LiveWatermark {

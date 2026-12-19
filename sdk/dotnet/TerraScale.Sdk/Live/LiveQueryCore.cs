@@ -159,6 +159,8 @@ internal abstract class LiveQueryCore
         }
     }
 
+    internal virtual IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? TryReuseAggregate(ReadOnlySpan<byte> rawAggregate) => null;
+
     public void Flush()
     {
         bool publish;
@@ -416,6 +418,16 @@ internal sealed class LiveAggregateCore : LiveQueryCore
     protected override LiveResume? CaptureResumeLocked() => _hasData && _digest is { } digest ? new LiveResume(digest, []) : null;
 
     protected override void InvalidateResumeLocked() => _digest = null;
+
+    internal override IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? TryReuseAggregate(ReadOnlySpan<byte> rawAggregate)
+    {
+        lock (Gate)
+        {
+            return _rows is LiveAggregateRows existing && existing.RawUtf8.SequenceEqual(rawAggregate)
+                ? existing
+                : null;
+        }
+    }
 
     protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
     {

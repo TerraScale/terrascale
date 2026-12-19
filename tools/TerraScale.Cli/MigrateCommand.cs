@@ -17,7 +17,7 @@ internal static class MigrateCommand
         Sources
           firebase FILE         Stream a Firebase Realtime Database JSON export
           supabase PATH         Stream a Supabase table .csv file or folder of .csv files
-          turso FILE            Stream a local Turso SQLite/libSQL database file (read-only)
+          turso FILE            Stream a local Turso database export file (read-only)
 
         Options
           --database NAME       Target TerraScale database (required unless --dry-run)
@@ -40,7 +40,7 @@ internal static class MigrateCommand
           Collections are created automatically in Schemaless mode if missing.
           Databases are created automatically if missing. Document IDs are deterministic:
           valid [A-Za-z0-9_-]{1,128} keys are kept verbatim; other keys and composite
-          SQLite primary keys use a sanitized prefix plus a SHA-256 suffix.
+          primary keys use a sanitized prefix plus a SHA-256 suffix.
 
         Examples
           ts migrate firebase rtdb-export.json --database app_db --dry-run
@@ -92,7 +92,7 @@ internal static class MigrateCommand
                 : options.Mode == MigrationWriteMode.Upsert
                     ? "Migration canceled. Because upsert mode uses deterministic IDs, re-running this command is safe."
                     : "Migration canceled. Check destination data or re-run with --mode upsert.";
-            return new MigrationError(message, 130);
+            return new MigrationError(message, 130, "canceled");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -102,17 +102,9 @@ internal static class MigrateCommand
 
     private static MigrateArgsOutcome ParseArgs(string[] args)
     {
-        if (args.Length <= 1)
+        if (args.Length <= 1 || args[1] is "help" or "--help" or "-h")
         {
             return new MigrationHelpRequest();
-        }
-
-        for (var i = 1; i < args.Length; i++)
-        {
-            if (args[i] is "--help" or "-h" or "help")
-            {
-                return new MigrationHelpRequest();
-            }
         }
 
         var positional = new List<string>(2);
@@ -120,6 +112,11 @@ internal static class MigrateCommand
         for (var i = 1; i < args.Length; i++)
         {
             var token = args[i];
+            if (token is "--help" or "-h")
+            {
+                return new MigrationHelpRequest();
+            }
+
             if (!token.StartsWith('-'))
             {
                 if (positional.Count >= 2)
@@ -130,8 +127,9 @@ internal static class MigrateCommand
                 continue;
             }
 
-            var isToggle = token is "--dry-run" or "--json" or "--parse-values";
-            var isValued = token is "--database" or "--collection" or "--only" or "--id-field" or "--batch-size" or "--mode" or "--delimiter";
+            Program.SplitOption(token, out var flag, out var inlineValue);
+            var isToggle = flag is "--dry-run" or "--json" or "--parse-values";
+            var isValued = flag is "--database" or "--collection" or "--only" or "--id-field" or "--batch-size" or "--mode" or "--delimiter";
             if (!isToggle && !isValued)
             {
                 return new MigrationError($"Unknown option '{token}'. Run ts migrate --help.");
@@ -139,23 +137,39 @@ internal static class MigrateCommand
 
             if (isValued)
             {
-                if (i + 1 >= args.Length)
+                string value;
+                if (inlineValue is not null)
                 {
-                    return new MigrationError($"Option '{token}' requires a value. Run ts migrate --help.");
+                    if (inlineValue.Length == 0)
+                    {
+                        return new MigrationError($"Option '{flag}' requires a value. Run ts migrate --help.");
+                    }
+                    value = inlineValue;
                 }
-                var value = args[++i];
-                if (value.StartsWith('-') && token != "--delimiter")
+                else
                 {
-                    return new MigrationError($"Option '{token}' requires a value, got '{value}'. Run ts migrate --help.");
+                    if (i + 1 >= args.Length)
+                    {
+                        return new MigrationError($"Option '{flag}' requires a value. Run ts migrate --help.");
+                    }
+                    value = args[++i];
+                    if (value.StartsWith('-') && flag != "--delimiter")
+                    {
+                        return new MigrationError($"Option '{flag}' requires a value, got '{value}'. Run ts migrate --help.");
+                    }
                 }
-                if (!options.TryAdd(token, value))
+                if (!options.TryAdd(flag, value))
                 {
-                    return new MigrationError($"Duplicate option '{token}'. Run ts migrate --help.");
+                    return new MigrationError($"Duplicate option '{flag}'. Run ts migrate --help.");
                 }
             }
-            else if (!options.TryAdd(token, string.Empty))
+            else if (inlineValue is not null)
             {
-                return new MigrationError($"Duplicate option '{token}'. Run ts migrate --help.");
+                return new MigrationError($"Option '{flag}' does not accept a value. Run ts migrate --help.");
+            }
+            else if (!options.TryAdd(flag, string.Empty))
+            {
+                return new MigrationError($"Duplicate option '{flag}'. Run ts migrate --help.");
             }
         }
 
@@ -277,21 +291,25 @@ internal static class MigrateCommand
         MigrationRemoteConfig? remote = null;
         if (!dryRun)
         {
-            var rawUrl = Environment.GetEnvironmentVariable("TS_API_URL");
-            var token = Environment.GetEnvironmentVariable("TS_API_KEY");
-            var projectId = Environment.GetEnvironmentVariable("TS_PROJECT_ID");
-            if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var endpoint)
+            var rawUrl = Program.ReadEnv("TS_API_URL", "TS_URL", "TERRASCALE_URL");
+            var token = Program.ReadEnv("TS_API_KEY", "TS_KEY", "TERRASCALE_API_KEY");
+            var projectId = Program.ReadEnv("TS_PROJECT_ID", "TERRASCALE_PROJECT_ID");
+            if (rawUrl is null
+                || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var endpoint)
                 || (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.IsLoopback && endpoint.Scheme == Uri.UriSchemeHttp))
                 || endpoint.UserInfo.Length != 0
                 || endpoint.Query.Length != 0
                 || endpoint.Fragment.Length != 0
-                || string.IsNullOrWhiteSpace(token))
+                || token is null
+                || Program.HasControlChars(token)
+                || (projectId is not null && Program.HasControlChars(projectId)))
             {
                 return new MigrationError(
-                    "Set TS_API_URL (HTTPS or loopback HTTP) and TS_API_KEY (and optionally TS_PROJECT_ID), or use --dry-run.");
+                    "Set TS_API_URL (HTTPS or loopback HTTP) and TS_API_KEY (and optionally TS_PROJECT_ID), or use --dry-run.",
+                    Code: "configuration");
             }
 
-            remote = new MigrationRemoteConfig(endpoint, string.IsNullOrWhiteSpace(projectId) ? null : projectId.Trim(), token.Trim());
+            remote = new MigrationRemoteConfig(endpoint, projectId, token);
         }
 
         return new MigrationOptions(
@@ -354,7 +372,8 @@ internal static class MigrateCommand
         var skippedNulls = report.Collections.Sum(static c => c.SkippedNulls);
         var wrappedScalars = report.Collections.Sum(static c => c.WrappedScalars);
         var encodedBlobs = report.Collections.Sum(static c => c.EncodedBlobs);
-        if (skippedNulls > 0 || wrappedScalars > 0 || encodedBlobs > 0)
+        var droppedIdFields = report.Collections.Sum(static c => c.DroppedIdFields);
+        if (skippedNulls > 0 || wrappedScalars > 0 || encodedBlobs > 0 || droppedIdFields > 0)
         {
             Console.WriteLine();
             if (skippedNulls > 0)
@@ -367,20 +386,19 @@ internal static class MigrateCommand
             }
             if (encodedBlobs > 0)
             {
-                Console.WriteLine($"Base64-encoded SQLite BLOB fields: {encodedBlobs}");
+                Console.WriteLine($"Base64-encoded binary BLOB fields: {encodedBlobs}");
+            }
+            if (droppedIdFields > 0)
+            {
+                Console.WriteLine($"Dropped reserved 'id' fields (not used as document ID): {droppedIdFields}");
             }
         }
 
         return 0;
     }
 
-    private static int WriteError(MigrationError error, bool json)
-    {
-        Console.Error.WriteLine(json
-            ? JsonSerializer.Serialize(new { error = error.Message }, HostingJson.Options)
-            : error.Message);
-        return error.ExitCode;
-    }
+    private static int WriteError(MigrationError error, bool json) =>
+        Program.Error(error.Message, json, error.Code, error.RequestId, error.ExitCode);
 
     private static bool HasJsonFlag(string[] args)
     {

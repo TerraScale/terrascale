@@ -1,16 +1,14 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using TerraScale.Hosting;
 
 namespace TerraScale.Cli;
 
 internal static class AppBuild
 {
-    private static readonly string[] BuildEnvironment =
-    [
-        "PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "DOTNET_ROOT", "DOTNET_CLI_HOME", "NUGET_PACKAGES",
-        "DOTNET_PROCESSOR_COUNT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64",
-    ];
+    private const int HeadDiagnosticsChars = 4096;
+    private const int TailDiagnosticsChars = 28672;
 
     public static async ValueTask<AppBuildResult> PublishAsync(string directory, bool rebuild, bool sharedCompiler, CancellationToken ct)
     {
@@ -18,6 +16,11 @@ internal static class AppBuild
         try
         {
             var root = Path.GetFullPath(directory);
+            if (!Directory.Exists(root))
+            {
+                return HostingError.Invalid($"App folder not found: '{root}'.");
+            }
+
             var projects = Directory.EnumerateFiles(root, "*.csproj").Take(2).ToArray();
             if (projects.Length != 1)
             {
@@ -61,7 +64,13 @@ internal static class AppBuild
             }
             finally
             {
-                output.Delete(recursive: true);
+                try
+                {
+                    output.Delete(recursive: true);
+                }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+                {
+                }
             }
 
             async Task<AppBuildResult> StampAsync(byte[] bytes)
@@ -114,6 +123,7 @@ internal static class AppBuild
     {
         var output = Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
         var temporary = Path.Combine(output.FullName, Path.GetRandomFileName());
+        var moved = false;
         try
         {
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
@@ -122,10 +132,14 @@ internal static class AppBuild
             }
             ct.ThrowIfCancellationRequested();
             File.Move(temporary, file, overwrite: true);
+            moved = true;
         }
         finally
         {
-            File.Delete(temporary);
+            if (!moved)
+            {
+                File.Delete(temporary);
+            }
         }
     }
 
@@ -177,13 +191,9 @@ internal static class AppBuild
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        start.Environment.Clear();
-        foreach (var name in BuildEnvironment)
+        foreach (var name in start.Environment.Keys.Where(static key => key.StartsWith("TS_", StringComparison.OrdinalIgnoreCase)).ToArray())
         {
-            if (Environment.GetEnvironmentVariable(name) is { } value)
-            {
-                start.Environment[name] = value;
-            }
+            start.Environment.Remove(name);
         }
 
         start.Environment["DOTNET_NOLOGO"] = "1";
@@ -232,13 +242,64 @@ internal static class AppBuild
 
     private static async Task<string> DiagnosticsAsync(StreamReader reader, CancellationToken ct)
     {
-        var buffer = new char[4096];
-        var count = await reader.ReadBlockAsync(buffer, ct);
-        if (count == buffer.Length)
+        var head = new char[HeadDiagnosticsChars];
+        var headCount = await reader.ReadBlockAsync(head, ct);
+        if (headCount < head.Length)
         {
-            await reader.BaseStream.CopyToAsync(Stream.Null, ct);
+            return new string(head, 0, headCount);
         }
 
-        return new string(buffer, 0, count);
+        var tail = new char[TailDiagnosticsChars];
+        var tailPos = 0;
+        var tailFilled = false;
+        var truncated = false;
+        var chunk = new char[4096];
+        while (true)
+        {
+            var read = await reader.ReadAsync(chunk, ct);
+            if (read == 0)
+            {
+                break;
+            }
+
+            var remaining = read;
+            var offset = 0;
+            while (remaining > 0)
+            {
+                var space = tail.Length - tailPos;
+                var copy = Math.Min(remaining, space);
+                chunk.AsSpan(offset, copy).CopyTo(tail.AsSpan(tailPos, copy));
+                tailPos += copy;
+                offset += copy;
+                remaining -= copy;
+                if (tailPos == tail.Length)
+                {
+                    if (tailFilled)
+                    {
+                        truncated = true;
+                    }
+                    tailFilled = true;
+                    tailPos = 0;
+                }
+            }
+        }
+
+        var sb = new StringBuilder(headCount + (tailFilled ? tail.Length : tailPos) + 32);
+        sb.Append(head, 0, headCount);
+        if (truncated || (tailFilled && tailPos > 0))
+        {
+            sb.Append("\n... output truncated ...\n");
+        }
+        if (tailFilled)
+        {
+            sb.Append(tail, tailPos, tail.Length - tailPos);
+            sb.Append(tail, 0, tailPos);
+        }
+        else
+        {
+            sb.Append(tail, 0, tailPos);
+        }
+
+        return sb.ToString();
     }
 }

@@ -30,6 +30,7 @@ export interface ClientOptions {
   readonly maxAttempts?: number;
   readonly bookmark?: string | null;
   readonly forwardBookmarks?: boolean;
+  readonly bookmarkTtlMs?: number;
   readonly readBatching?: boolean | ReadBatchingOptions | undefined;
   readonly readCache?: boolean | ReadCacheOptions | undefined;
   readonly diagnostics?: ReadDiagnosticsOptions | undefined;
@@ -147,6 +148,7 @@ export function createClient(options: ClientOptions): TerraScaleClient {
     progressTimeoutMs: options.progressTimeoutMs,
     maxAttempts: options.maxAttempts,
     forwardBookmarks: options.forwardBookmarks,
+    bookmarkTtlMs: options.bookmarkTtlMs,
     readBatching: options.readBatching,
     readCache: options.readCache,
     diagnostics: options.diagnostics,

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
@@ -13,8 +14,9 @@ public sealed partial class QueueHandle<T>
     private static readonly IReadOnlyList<string> LeaseFields = [QueueRecordFormat.LeaseOwner, QueueRecordFormat.LeaseId];
 
     private readonly JsonTypeInfo<T> _payloadTypeInfo;
+    private readonly ITerraScaleDocumentCodec<T>? _codec;
 
-    internal QueueHandle(QueueClient client, string name, JsonTypeInfo<T> payloadTypeInfo)
+    internal QueueHandle(QueueClient client, string name, JsonTypeInfo<T> payloadTypeInfo, ITerraScaleDocumentCodec<T>? codec = null)
     {
         if (!QueueRecordFormat.IsValidQueueName(name))
         {
@@ -25,6 +27,7 @@ public sealed partial class QueueHandle<T>
         Client = client;
         Name = name;
         _payloadTypeInfo = payloadTypeInfo;
+        _codec = codec;
     }
 
     public QueueClient Client { get; }
@@ -52,15 +55,18 @@ public sealed partial class QueueHandle<T>
         ArgumentOutOfRangeException.ThrowIfLessThan(options.Delay, TimeSpan.Zero, nameof(options));
         var maxAttempts = options.MaxAttempts ?? Options.MaxAttempts;
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAttempts, 1, nameof(options));
-        var encoded = JsonSerializer.SerializeToNode(payload, _payloadTypeInfo);
         var id = key is null ? null : QueueRecordFormat.DocumentIdFor(Tenant, Name, key);
         EnqueueOutcome outcome = (ApiFailure)new Conflict(ApiErrorCodes.Conflict, "Enqueue did not complete.");
         for (var attempt = 0; attempt < MaxEnqueueAttempts; attempt++)
         {
             var now = NowMs();
             var visibleAt = now + CeilMilliseconds(options.Delay);
-            var record = QueueRecordFormat.NewRecord(id, Tenant, Name, key, encoded?.DeepClone(), maxAttempts, now, visibleAt);
-            var inserted = await Store.InsertAsync(record, cancellationToken).ConfigureAwait(false);
+            var inserted = await Store.SendDocumentAsync<InsertDocumentOutcome>(
+                HttpMethod.Post,
+                Store.DocumentsPath,
+                EnqueueContent(id, key, payload, maxAttempts, now, visibleAt),
+                static body => body,
+                cancellationToken).ConfigureAwait(false);
             outcome = await ResolveInsertAsync(inserted, id, key, visibleAt, cancellationToken).ConfigureAwait(false);
             if (!IsVanishedDuplicate(outcome))
             {
@@ -241,13 +247,55 @@ public sealed partial class QueueHandle<T>
         };
     }
 
+    private HttpContent EnqueueContent(string? id, string? key, T payload, int maxAttempts, long now, long visibleAt) =>
+        SdkTransport.WriteJson(_payloadTypeInfo.Options, writer =>
+        {
+            writer.WriteStartObject();
+            if (id is not null)
+            {
+                writer.WriteString("id", id);
+            }
+            writer.WriteNumber(QueueRecordFormat.Format, QueueRecordFormat.Version);
+            writer.WriteString(QueueRecordFormat.Tenant, Tenant);
+            writer.WriteString(QueueRecordFormat.Queue, Name);
+            writer.WriteString(QueueRecordFormat.Key, key);
+            writer.WriteString(QueueRecordFormat.State, QueueRecordFormat.Ready);
+            writer.WritePropertyName(QueueRecordFormat.Payload);
+            if (payload is null)
+            {
+                writer.WriteNullValue();
+            }
+            else if (_codec is not null)
+            {
+                _codec.Write(writer, payload);
+            }
+            else
+            {
+                JsonSerializer.Serialize(writer, payload, _payloadTypeInfo);
+            }
+            writer.WriteNumber(QueueRecordFormat.Attempts, 0);
+            writer.WriteNumber(QueueRecordFormat.MaxAttempts, maxAttempts);
+            writer.WriteNumber(QueueRecordFormat.EnqueuedAt, now);
+            writer.WriteNumber(QueueRecordFormat.VisibleAt, visibleAt);
+            writer.WriteEndObject();
+        });
+
     private bool TryDecode(JsonElement element, out T payload, out string? error)
     {
         try
         {
-            payload = element.ValueKind == JsonValueKind.Undefined
-                ? JsonSerializer.Deserialize("null"u8, _payloadTypeInfo)!
-                : element.Deserialize(_payloadTypeInfo)!;
+            if (element.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+            {
+                payload = JsonSerializer.Deserialize("null"u8, _payloadTypeInfo)!;
+            }
+            else if (_codec is not null)
+            {
+                payload = TypedDocumentReader.ReadValue(JsonMarshal.GetRawUtf8Value(element), _payloadTypeInfo, _codec)!;
+            }
+            else
+            {
+                payload = element.Deserialize(_payloadTypeInfo)!;
+            }
             error = null;
             return true;
         }

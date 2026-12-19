@@ -54,7 +54,7 @@ func (c *Collection[T]) Export(ctx context.Context, opts *ExportOptions) (*Downl
 	if err != nil {
 		return nil, err
 	}
-	cl := &call{method: http.MethodGet, path: path, query: query, accept: mediaNdjson}
+	cl := &call{method: http.MethodGet, path: path, query: query, accept: mediaNdjson, long: true}
 	if format == ExportJSON {
 		cl.accept = mediaJSON
 	}

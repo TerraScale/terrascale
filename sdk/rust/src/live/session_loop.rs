@@ -10,8 +10,8 @@ use super::wire::{parse_frame, parse_wire_error, LiveWatermark, LiveWireError, W
 use super::{LiveQueryKind, LiveStatus};
 use crate::error::{ErrorKind, SdkError, DIGEST_MISMATCH, EVENT_TOO_LARGE};
 use crate::handler::Reply;
-use crate::realtime::{check_event_limit, reconnect_wait, stream_fatal, termination, termination_error};
-use crate::sse::{ServerSentEvent, SseParser};
+use crate::realtime::{check_event_limit, reconnect_wait, stream_fatal, termination_ref, termination_error};
+use crate::sse::{EventRef, SseParser};
 use crate::transport::{Call, RequestOptions, TimeoutSetting, EVENT_STREAM_MEDIA_TYPE};
 
 const SHUTDOWN_RETRY: Duration = Duration::from_secs(5);
@@ -118,10 +118,10 @@ impl SessionInner {
         self.refresh_where(|store| valid.contains(&store.id));
     }
 
-    pub(crate) fn event(&mut self, sse: &ServerSentEvent, delivered: bool, retry: Option<Duration>) -> Option<Outcome> {
-        match sse.event.as_str() {
+    pub(crate) fn event(&mut self, sse: EventRef<'_>, delivered: bool, retry: Option<Duration>) -> Option<Outcome> {
+        match sse.event {
             "live" => {
-                let resync = match parse_frame(&sse.data) {
+                let resync = match parse_frame(sse.data) {
                     Some(frame) => self.apply(frame),
                     None => self.entries.keys().cloned().collect(),
                 };
@@ -137,7 +137,7 @@ impl SessionInner {
                 Some(Outcome::Resync { delivered: true })
             }
             "error" => {
-                let wire = parse_wire_error(&sse.data);
+                let wire = parse_wire_error(sse.data);
                 let error = wire_error(&wire);
                 if let Some(name) = &wire.q {
                     if let Some(entry) = self.entries.get_mut(name) {
@@ -155,7 +155,7 @@ impl SessionInner {
                 }
             }
             "revoked" | "closed" | "shutdown" => {
-                let term = termination(sse)?;
+                let term = termination_ref(sse.event, sse.data)?;
                 let error = termination_error(&term, WHAT);
                 Some(match term.event.as_str() {
                     "revoked" => Outcome::Terminal { status: LiveStatus::Error, error },
@@ -170,8 +170,15 @@ impl SessionInner {
     pub(crate) fn apply(&mut self, frame: WireFrame<'_>) -> Vec<String> {
         let WireFrame { w, c, sid, q } = frame;
         let watermark = Arc::new(w);
-        let cuts: HashMap<String, Arc<LiveWatermark>> = c.into_iter().map(|(alias, cut)| (alias, Arc::new(cut))).collect();
-        let position_of = |name: &str| cuts.get(name).unwrap_or(&watermark).clone();
+        let cuts: Option<HashMap<String, Arc<LiveWatermark>>> = if c.is_empty() {
+            None
+        } else {
+            Some(c.into_iter().map(|(alias, cut)| (alias, Arc::new(cut))).collect())
+        };
+        let position_of = |name: &str| match &cuts {
+            Some(map) => map.get(name).unwrap_or(&watermark),
+            None => &watermark,
+        };
         if sid.is_some() {
             self.sid = sid;
         }
@@ -179,7 +186,10 @@ impl SessionInner {
         self.status = LiveStatus::Live;
         self.error = None;
         let mut resync = Vec::new();
-        let mut applied = HashSet::new();
+        let single = self.entries.len() <= 1;
+        let mut applied_count = 0usize;
+        let mut applied_inline = [0u64; 16];
+        let mut applied_overflow: Option<HashSet<u64>> = None;
         let mut disable_verify = false;
         for (name, delta) in q {
             let Some(entry) = self.entries.get_mut(name.as_str()) else {
@@ -191,7 +201,7 @@ impl SessionInner {
             let position = position_of(name.as_str());
             let expected = delta.as_ref().and_then(WireDelta::digest);
             let reset = delta.as_ref().is_some_and(WireDelta::is_reset);
-            if entry.store.apply_delta(delta, &position) == DeltaOutcome::Resync {
+            if entry.store.apply_delta(delta, position) == DeltaOutcome::Resync {
                 resync.push(name.0.into_owned());
                 continue;
             }
@@ -209,17 +219,30 @@ impl SessionInner {
             entry.resume = true;
             entry.store.set_status(LiveStatus::Live, None);
             entry.store.needs_publish = true;
-            entry.store.set_position(&position);
-            applied.insert(name.0.into_owned());
+            entry.store.set_position(position);
+            if single {
+                applied_count = 1;
+            } else if let Some(slot) = applied_inline.get_mut(applied_count) {
+                *slot = entry.store.id;
+                applied_count += 1;
+            } else {
+                applied_overflow.get_or_insert_default().insert(entry.store.id);
+            }
         }
         if disable_verify {
             self.verify = false;
         }
-        for (name, entry) in self.entries.iter_mut() {
-            if entry.invalid.is_some() || applied.contains(name) || !entry.store.is_healthy() {
-                continue;
+        if !(single && applied_count > 0) {
+            let applied_slice = applied_inline.get(..applied_count).unwrap_or_default();
+            for (name, entry) in self.entries.iter_mut() {
+                let id = entry.store.id;
+                let seen = applied_slice.contains(&id)
+                    || applied_overflow.as_ref().is_some_and(|set| set.contains(&id));
+                if entry.invalid.is_some() || seen || !entry.store.is_healthy() {
+                    continue;
+                }
+                entry.store.set_position(position_of(name));
             }
-            entry.store.set_position(&position_of(name));
         }
         self.settle();
         resync
@@ -369,10 +392,41 @@ fn publish(shared: &SessionShared, generation: u64) {
     }
 }
 
+struct ChunkCtx<'a, 'b> {
+    shared: &'a SessionShared,
+    generation: u64,
+    delivered: bool,
+    framed: &'b mut bool,
+    retry: &'b mut Option<Duration>,
+    guard: Option<std::sync::MutexGuard<'a, SessionInner>>,
+    early: Option<Outcome>,
+}
+
+impl ChunkCtx<'_, '_> {
+    fn on_event(&mut self, sse: EventRef<'_>) {
+        if self.early.is_some() {
+            return;
+        }
+        *self.framed |= sse.event == "live";
+        if let Some(ms) = sse.retry {
+            *self.retry = Some(Duration::from_millis(ms));
+        }
+        let shared = self.shared;
+        let inner = self.guard.get_or_insert_with(|| shared.lock());
+        if inner.closed || inner.generation != self.generation {
+            self.early = Some(Outcome::Stale);
+            return;
+        }
+        if let Some(outcome) = inner.event(sse, self.delivered, *self.retry) {
+            inner.flush();
+            self.early = Some(outcome);
+        }
+    }
+}
+
 async fn consume(shared: &SessionShared, generation: u64, response: Reply, framed: &mut bool) -> Outcome {
     let mut body = response.into_body();
     let mut parser = SseParser::with_limit(shared.options.max_event_bytes);
-    let mut events = Vec::new();
     let mut delivered = false;
     let mut retry: Option<Duration> = None;
     let idle = shared.options.idle_timeout.filter(|limit| !limit.is_zero());
@@ -391,10 +445,19 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply, frame
         let mut drained = 0usize;
         let mut oversized = false;
         while let Some(next) = step.take() {
-            let done = match next {
+            let (done, early) = match next {
                 None => {
-                    parser.flush(&mut events);
-                    true
+                    let mut ctx = ChunkCtx {
+                        shared,
+                        generation,
+                        delivered,
+                        framed,
+                        retry: &mut retry,
+                        guard: None,
+                        early: None,
+                    };
+                    parser.flush_each(|sse| ctx.on_event(sse));
+                    (true, ctx.early)
                 }
                 Some(Err(error)) => {
                     publish(shared, generation);
@@ -403,27 +466,22 @@ async fn consume(shared: &SessionShared, generation: u64, response: Reply, frame
                 Some(Ok(chunk)) => {
                     drained = drained.saturating_add(chunk.len());
                     delivered |= !chunk.is_empty();
-                    parser.push(&chunk, &mut events);
+                    let mut ctx = ChunkCtx {
+                        shared,
+                        generation,
+                        delivered,
+                        framed,
+                        retry: &mut retry,
+                        guard: None,
+                        early: None,
+                    };
+                    parser.push_each(&chunk, |sse| ctx.on_event(sse));
                     oversized = parser.overflowed();
-                    false
+                    (false, ctx.early)
                 }
             };
-            if !events.is_empty() {
-                let mut inner = shared.lock();
-                if inner.closed || inner.generation != generation {
-                    return Outcome::Stale;
-                }
-                for sse in events.drain(..) {
-                    *framed |= sse.event == "live";
-                    if let Some(ms) = sse.retry {
-                        retry = Some(Duration::from_millis(ms));
-                    }
-                    let outcome = inner.event(&sse, delivered, retry);
-                    if let Some(outcome) = outcome {
-                        inner.flush();
-                        return outcome;
-                    }
-                }
+            if let Some(outcome) = early {
+                return outcome;
             }
             if oversized {
                 publish(shared, generation);

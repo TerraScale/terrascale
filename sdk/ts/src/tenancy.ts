@@ -98,6 +98,7 @@ export class TenancyClient {
   updateSettings(settings: TenancySettings, options?: RequestOptions): Promise<SdkResult<TenancySettings>> {
     return this.#transport.json<TenancySettings>({
       method: 'PUT',
+      idempotent: true,
       path: this.#path('tenancy'),
       json: { personalDatabases: settings.personalDatabases, types: [...settings.types] },
       options,
@@ -218,6 +219,7 @@ export class TenancyClient {
     }
     return this.#transport.json<DatabaseDirectoryPage>({
       method: 'POST',
+      idempotent: true,
       path: this.#path('database-directory', 'resolve'),
       json: { names: [...names] },
       options,

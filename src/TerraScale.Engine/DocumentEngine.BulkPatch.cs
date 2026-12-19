@@ -6,7 +6,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -193,8 +192,8 @@ public sealed partial class DocumentEngine
     };
 
     private BulkApplied RunBulkTypedUpdateFastJson(
-        SqliteConnection conn, CompiledCollection compiled,
-        IReadOnlyList<string> candidates, CompiledBulkPatch compiledPatch, CancellationToken cancellationToken)
+        sqlite3 db, RawHandleState? state, string databaseKey, CompiledCollection compiled,
+        CompiledWhere clause, CompiledBulkPatch compiledPatch, out DateTimeOffset utcNow, CancellationToken cancellationToken)
     {
         var schema = compiled.Schema;
         var fields = schema.Fields;
@@ -207,9 +206,11 @@ public sealed partial class DocumentEngine
             if (compiled.FieldIndexMap.TryGetValue(col.Name, out var fIdx)) { patchedByIndex[fIdx] = col; }
         }
 
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        utcNow = NextWriteTimestamp(databaseKey, db);
+        var now = QueryCompiler.FormatTimestamp(utcNow);
         var sb = new StringBuilder(256);
-        sb.Append("SELECT t0.id, t0.rowid, json_object('id', t0.id, 'createdAt', t0._created_at, 'updatedAt', ").Append(QueryCompiler.NextUpdatedAtSql("@_now")).Append(", 'data', ");
+        var nextUpdatedSql = QueryCompiler.NextUpdatedAtSql("@_now");
+        sb.Append("SELECT t0.id, t0.rowid, json_object('id', t0.id, 'createdAt', t0._created_at, 'updatedAt', ").Append(nextUpdatedSql).Append(", 'data', ");
         if (fieldCount == 0) { sb.Append("json('{}')"); }
         else
         {
@@ -224,25 +225,24 @@ public sealed partial class DocumentEngine
             }
             sb.Append(')');
         }
-        sb.Append(')');
+        sb.Append("), ").Append(nextUpdatedSql);
         if (isHybrid) { sb.Append(", CASE WHEN t0._extra = '{}' THEN NULL ELSE t0._extra END"); }
-        sb.Append(" FROM ").Append(compiled.QuotedTable).Append(" t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) ORDER BY t0.id ASC LIMIT @bulkLimit;");
+        sb.Append(" FROM ").Append(compiled.QuotedTable).Append(" t0 WHERE (").Append(clause.Sql).Append(") ORDER BY t0.id ASC LIMIT @bulkLimit;");
 
-        var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.RentStatement(db, sb.ToString(), out var selectLease) is { } selectPrepErr) { return new BulkApplied(MapBulkWriteError(selectPrepErr), []); }
+        if (SqliteRaw.Prepare(db, sb.ToString(), out var selectStmt) is { } selectPrepErr) { return new BulkApplied(MapBulkWriteError(selectPrepErr), []); }
 
-        var written = new List<string>(candidates.Count);
-        var rowids = new List<long>(candidates.Count);
-        var pending = new List<PendingOp>(candidates.Count);
+        var written = new List<string>(64);
+        var rowids = new List<long>(64);
+        var pending = new List<PendingOp>(64);
         ArrayBufferWriter<byte>? extraBuf = null;
         Utf8JsonWriter? extraWriter = null;
-        var healthy = false;
+        Span<byte> nowBuf = stackalloc byte[28];
+        var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+        var maxUpdatedTicks = utcNow.UtcTicks;
 
         try
         {
-            var selectStmt = selectLease.Stmt!;
-            var idsIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkIds");
-            if (idsIdx > 0) { raw.sqlite3_bind_text(selectStmt, idsIdx, JsonSerializer.Serialize(candidates, EngineJson.Options)); }
+            SqliteRaw.BindNamedParameters(selectStmt, clause.Parameters);
             var nowIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@_now");
             if (nowIdx > 0) { raw.sqlite3_bind_text(selectStmt, nowIdx, now); }
             var limitIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkLimit");
@@ -259,12 +259,18 @@ public sealed partial class DocumentEngine
             int rc;
             while ((rc = raw.sqlite3_step(selectStmt)) == raw.SQLITE_ROW)
             {
-                if (written.Count >= MaxBulkDocuments) { healthy = true; return new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []); }
+                if (written.Count >= MaxBulkDocuments) { return new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []); }
 
                 var id = Encoding.UTF8.GetString(raw.sqlite3_column_blob(selectStmt, 0));
                 var rowid = raw.sqlite3_column_int64(selectStmt, 1);
                 var docSpan = raw.sqlite3_column_blob(selectStmt, 2);
-                var extraSpan = isHybrid ? raw.sqlite3_column_blob(selectStmt, 3) : default;
+                var updatedSpan = raw.sqlite3_column_blob(selectStmt, 3);
+                if (!updatedSpan.SequenceEqual(nowUtf8))
+                {
+                    var ticks = QueryCompiler.ParseTimestampUtf8(updatedSpan).UtcTicks;
+                    if (ticks > maxUpdatedTicks) { maxUpdatedTicks = ticks; }
+                }
+                var extraSpan = isHybrid ? raw.sqlite3_column_blob(selectStmt, 4) : default;
 
                 var snapshotJson = extraSpan.IsEmpty
                     ? Encoding.UTF8.GetString(docSpan)
@@ -275,7 +281,7 @@ public sealed partial class DocumentEngine
                 {
                     var measured = EngineJson.SerializeDocumentSnapshot(parsedPayload);
                     var bytes = measured.DataBytes > _maxDocumentBytes ? EngineJson.DocumentValueBytes(parsedPayload, measured) : measured.DataBytes;
-                    if (bytes > _maxDocumentBytes) { healthy = true; return new BulkApplied(new EngineValidationFailure($"Document '{id}': Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes."), []); }
+                    if (bytes > _maxDocumentBytes) { return new BulkApplied(new EngineValidationFailure($"Document '{id}': Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes."), []); }
                 }
 
                 written.Add(id);
@@ -284,17 +290,18 @@ public sealed partial class DocumentEngine
             }
 
             if (rc != raw.SQLITE_DONE) { return new BulkApplied(MapBulkWriteError(SqliteRaw.MapError(db, rc)), []); }
-            healthy = true;
         }
         finally
         {
             extraWriter?.Dispose();
             if (extraBuf is not null) { EngineJson.ReleaseBuffer(extraBuf); }
-            selectLease.Return(healthy);
+            selectStmt.Dispose();
         }
 
         if (written.Count == 0) { return new BulkApplied(new BulkWriteResponse(0, 0, []), []); }
         if (ExecuteBulkUpdateSetBased(db, compiled, compiledPatch, now, rowids, cancellationToken) is { } failed) { return new BulkApplied(MapBulkWriteError(failed), []); }
+        if (maxUpdatedTicks > utcNow.UtcTicks) { ObserveWriteTimestamp(databaseKey, new DateTimeOffset(maxUpdatedTicks, TimeSpan.Zero)); }
+        _ = state;
         return new BulkApplied(new BulkWriteResponse(written.Count, written.Count, written), pending);
     }
 
@@ -417,38 +424,32 @@ public sealed partial class DocumentEngine
             }
             return cached;
         }
-
         var keySb = new StringBuilder(compiled.QuotedTable.Length + compiled.ReturningColumns.Length + (fastPatch.Count * 16));
         keySb.Append(compiled.QuotedTable).Append('\0').Append(compiled.ReturningColumns);
         for (var i = 0; i < fastPatch.Count; i++) { keySb.Append('\0').Append(compiled.QuotedFieldColumns[fastPatch.Columns[i].FieldIndex]); }
         var key = keySb.ToString();
         if (DirectUpdatePlanFallback.TryGetValue(key, out var fallbackCached)) { return fallbackCached; }
-
         var fallbackBuilt = BuildDirectUpdatePlan(compiled, ref fastPatch);
         if (DirectUpdatePlanFallback.Count < MaxCachedDirectUpdateSql) { DirectUpdatePlanFallback.TryAdd(key, fallbackBuilt); }
         return fallbackBuilt;
     }
 
-    private static DirectUpdatePlan BuildDirectUpdatePlan(CompiledCollection compiled, ref FastTypedPatch fastPatch)
+    private static DirectUpdatePlan BuildDirectUpdatePlan(CompiledCollection compiled, ref FastTypedPatch fastPatch, bool conditional = false)
     {
         var fieldCount = compiled.Schema.Fields.Count;
         var fieldToRetCol = new int[fieldCount];
         var sb = new StringBuilder(128);
         sb.Append("UPDATE ").Append(compiled.QuotedTable).Append(" SET _updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
+        var paramOffset = conditional ? 4 : 3;
         for (var i = 0; i < fastPatch.Count; i++)
         {
             var fIdx = fastPatch.Columns[i].FieldIndex;
             fieldToRetCol[fIdx] = -(i + 1);
-            sb.Append(", ").Append(compiled.QuotedFieldColumns[fIdx]).Append(" = ?").Append(i + 3);
+            sb.Append(", ").Append(compiled.QuotedFieldColumns[fIdx]).Append(" = ?").Append(i + paramOffset);
         }
-        sb.Append(" WHERE id = ?1 RETURNING _created_at, _updated_at");
+        sb.Append(conditional ? " WHERE id = ?1 AND _updated_at = ?3 RETURNING _created_at, _updated_at" : " WHERE id = ?1 RETURNING _created_at, _updated_at");
         var nextCol = 2;
-        for (var i = 0; i < fieldCount; i++)
-        {
-            if (fieldToRetCol[i] < 0) { continue; }
-            fieldToRetCol[i] = nextCol++;
-            sb.Append(", ").Append(compiled.QuotedFieldColumns[i]);
-        }
+        for (var i = 0; i < fieldCount; i++) { if (fieldToRetCol[i] < 0) { continue; } fieldToRetCol[i] = nextCol++; sb.Append(", ").Append(compiled.QuotedFieldColumns[i]); }
         var extraRetCol = -1;
         if (compiled.Schema.Mode == CollectionMode.Hybrid) { extraRetCol = nextCol; sb.Append(", _extra"); }
         sb.Append(';');

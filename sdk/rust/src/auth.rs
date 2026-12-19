@@ -114,7 +114,7 @@ impl Auth {
 
     pub async fn unlink_social_identity(&self, provider: &str, options: Option<&RequestOptions>) -> SdkResult<SocialIdentityUnlinked> {
         let path = path_of(&["auth", "social", provider])?;
-        self.transport.json(Call::new(Method::DELETE, path, options)).await
+        self.transport.json(Call::delete(path, options)).await
     }
 
     pub async fn update_me(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<UserInfo> {
@@ -164,7 +164,7 @@ impl Auth {
     }
 
     pub async fn revoke_session(&self, session_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {
-        self.transport.json(Call::new(Method::DELETE, path_of(&["auth", "sessions", session_id])?, options)).await
+        self.transport.json(Call::delete(path_of(&["auth", "sessions", session_id])?, options)).await
     }
 
     pub fn social_start_url(&self, provider: &str, next: Option<&str>) -> SdkResult<String> {

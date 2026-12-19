@@ -1,5 +1,5 @@
 import { AFFINITY_HEADER } from './affinity.js';
-import { bookmarkScope, newerMark, type BookmarkMark } from './bookmark.js';
+import { activeMark, bookmarkScope, newerMark, type BookmarkMark } from './bookmark.js';
 import { describe, inferContentType, invalidHeadersError } from './http-errors.js';
 import { appendQuery } from './http-path.js';
 import { eligibleReadProjectKey, isInferredProjectPath } from './read-token.js';
@@ -55,9 +55,13 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
   try {
     const customHeaders = spec.options?.headers;
     const scope = bookmarkScope(path);
+    const scopedMark =
+      ctx.forwardBookmarks && !ctx.defaultBookmark
+        ? activeMark(ctx.marks.get(scope), Date.now())
+        : null;
     const bookmark =
       ctx.forwardBookmarks && !ctx.defaultBookmark
-        ? newerMark(ctx.marks.get(scope), ctx.pinned)
+        ? newerMark(scopedMark, ctx.pinned)
         : null;
     const affinity = ctx.affinity;
     let headerMap: Record<string, string> | null = null;
@@ -141,7 +145,14 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
     }
     const buffered = spec.json === undefined && spec.body !== undefined && stream === null;
     const defaultRoot = spec.files === true ? ctx.filesRoot : ctx.root;
-    const pathWithQuery = spec.query === undefined ? path : appendQuery(path, spec.query);
+    const pathWithQuery =
+      spec.encodedQuery !== undefined
+        ? spec.encodedQuery === ''
+          ? path
+          : `${path}${spec.encodedQuery}`
+        : spec.query === undefined
+          ? path
+          : appendQuery(path, spec.query);
     const dbKey = spec.files === true ? null : databaseRouteKey(path);
     const url = `${defaultRoot}${pathWithQuery}`;
     const eligibleProject = eligibleReadProjectKey(spec.method, path);

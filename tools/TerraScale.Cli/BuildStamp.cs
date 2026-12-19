@@ -94,6 +94,8 @@ internal static class CliInfo
     private static byte[] Normalize(string text) => Encoding.UTF8.GetBytes(text.TrimStart('﻿').ReplaceLineEndings("\n"));
 }
 
+internal readonly record struct PreviewCheckResult(bool Ready, string Message);
+
 internal static class BuildStore
 {
     private const string ComponentFile = "app.wasm";
@@ -102,6 +104,31 @@ internal static class BuildStore
     internal static string CacheDirectory(string root) => Path.Combine(Path.GetFullPath(root), "obj", "terrascale", "last");
 
     internal static string PreviewDirectory(string root) => Path.Combine(Path.GetFullPath(root), "bin", "preview");
+
+    internal static async Task<PreviewCheckResult> VerifyPreviewAsync(string directory, BuildStamp stamp, SdkStatus? sdkStatus, CancellationToken ct)
+    {
+        if (stamp.Sdk != CliInfo.Sdk)
+        {
+            return new PreviewCheckResult(false, "The app SDK changed since the preview. Run ts dev again.");
+        }
+        if (stamp.Cli != CliInfo.Version)
+        {
+            return new PreviewCheckResult(false, $"The preview was built by ts {stamp.Cli}, but this is ts {CliInfo.Version}. Run ts dev again.");
+        }
+
+        var sdk = sdkStatus ?? await CliInfo.CheckSdkAsync(directory, ct);
+        if (!sdk.Current)
+        {
+            return new PreviewCheckResult(false, $"TerraScale/ does not match the app SDK bundled with ts {CliInfo.Version}: {sdk.Describe()}. Run ts sdk update, then ts dev.");
+        }
+
+        if (await AppSources.FingerprintAsync(directory, ct) != stamp.Sources)
+        {
+            return new PreviewCheckResult(false, "Sources changed since the last ts dev build. Wait for ts dev to finish rebuilding or run ts deploy.");
+        }
+
+        return new PreviewCheckResult(true, $"ready for ts deploy --preview, built {stamp.BuiltAt:u}");
+    }
 
     internal static async Task WriteAsync(string directory, byte[] component, BuildStamp stamp, CancellationToken ct)
     {

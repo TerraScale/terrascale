@@ -24,8 +24,6 @@ public sealed partial class DocumentEngine
 
     private const int ExportFlushThresholdBytes = 64 * 1024;
 
-    private static readonly byte[] EmptyJsonArrayBytes = "[]"u8.ToArray();
-
     public async ValueTask<ExportStreamOutcome> ExportCollectionAsync(
         string databaseKey,
         string collectionName,
@@ -45,7 +43,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             SqliteConnection conn => await RunExportOnConnectionAsync(conn, databaseKey, collectionName, request, ndjson, destination, cancellationToken).ConfigureAwait(false),
-            DatabaseAbsent => await WriteEmptyExportAsync(ndjson, destination, cancellationToken).ConfigureAwait(false),
+            DatabaseAbsent => new CollectionNotFound(collectionName),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -83,23 +81,6 @@ public sealed partial class DocumentEngine
         return flushed.IsCanceled || flushed.IsCompleted
             ? new StorageFailure("The export destination stopped accepting data.")
             : null;
-    }
-
-    private static async ValueTask<ExportStreamOutcome> WriteEmptyExportAsync(
-        bool ndjson,
-        PipeWriter destination,
-        CancellationToken cancellationToken)
-    {
-        if (!ndjson)
-        {
-            destination.Write(EmptyJsonArrayBytes);
-            if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
-            {
-                return interrupted;
-            }
-        }
-
-        return new ExportCompleted(0);
     }
 
     private async ValueTask<ExportStreamOutcome> RunExportOnConnectionAsync(
@@ -633,8 +614,8 @@ public sealed partial class DocumentEngine
     {
         writer.WriteStartObject();
         writer.WriteString("id"u8, raw.sqlite3_column_blob(stmt, 0));
-        writer.WriteString("createdAt"u8, QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 1)));
-        writer.WriteString("updatedAt"u8, QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 2)));
+        writer.WriteString("createdAt"u8, QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 1)).ToUniversalTime());
+        writer.WriteString("updatedAt"u8, QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 2)).ToUniversalTime());
         writer.WritePropertyName("data"u8);
 
         var mode = projection?.Mode ?? compiled.Schema.Mode;

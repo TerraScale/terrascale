@@ -13,11 +13,13 @@ internal static class AppSources
         "bin", "obj", "node_modules",
     };
 
-    private static readonly HashSet<string> BuildConfiguration = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly string[] BuildConfiguration =
+    [
         "Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props",
         "NuGet.config", "global.json", ".editorconfig", ".globalconfig",
-    };
+    ];
+
+    private static readonly byte[] NullSeparator = [0];
 
     internal static HashSet<Entry>? Scan(string root, CancellationToken ct)
     {
@@ -51,7 +53,7 @@ internal static class AppSources
         {
             ct.ThrowIfCancellationRequested();
             hash.AppendData(Encoding.UTF8.GetBytes(file.Name));
-            hash.AppendData([0]);
+            hash.AppendData(NullSeparator);
             await using var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 81920, useAsync: true);
             await SHA256.HashDataAsync(stream, buffer, ct);
             hash.AppendData(buffer);
@@ -85,18 +87,22 @@ internal static class AppSources
     {
         for (var directory = new DirectoryInfo(Path.GetFullPath(root)).Parent; directory is not null; directory = directory.Parent)
         {
-            IEnumerable<FileInfo> files;
-            try
+            foreach (var name in BuildConfiguration)
             {
-                files = directory.EnumerateFiles().Where(file => BuildConfiguration.Contains(file.Name)).ToArray();
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                continue;
-            }
+                FileInfo file;
+                try
+                {
+                    file = new FileInfo(Path.Combine(directory.FullName, name));
+                    if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
 
-            foreach (var file in files)
-            {
                 yield return file;
             }
         }

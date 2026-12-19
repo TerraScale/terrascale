@@ -11,11 +11,12 @@ public sealed partial class RequestAuth
     {
         ArgumentNullException.ThrowIfNull(context);
         var caller = await ResolveCallerAsync(context, cancellationToken);
+        var requestId = context.TraceIdentifier;
         return caller switch
         {
-            AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, ProjectAccessPolicy.For(context).MinimumRole, cancellationToken),
-            AuthenticatedApiKey => SessionRequired(),
-            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
+            AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, ProjectAccessPolicy.For(context).MinimumRole, requestId, cancellationToken),
+            AuthenticatedApiKey => SessionRequired(requestId),
+            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason, requestId)),
         };
     }
 
@@ -24,9 +25,10 @@ public sealed partial class RequestAuth
         AuthenticatedUser user,
         string projectId,
         ProjectRole minimum,
+        string? requestId,
         CancellationToken cancellationToken)
     {
-        var access = await LookupProjectForUserAsync(projectId, user.UserId, minimum, cancellationToken);
+        var access = await LookupProjectForUserAsync(projectId, user.UserId, minimum, requestId, cancellationToken);
         return access switch
         {
             AuthorizedProjectAccess granted => new ProjectRoleGranted(user, Stamp(context, granted).Project, ProjectRoles.Parse(granted.Project.Role)),
@@ -38,16 +40,17 @@ public sealed partial class RequestAuth
         string projectId,
         string userId,
         ProjectRole required,
+        string? requestId,
         CancellationToken cancellationToken)
     {
         var lookup = await systemStore.GetProjectAsync(projectId, cancellationToken);
         return lookup switch
         {
             ProjectInfo project when project.OwnerId == userId => new AuthorizedProjectAccess(project with { Role = ProjectRoles.Owner }),
-            ProjectInfo { IsPlatform: true } => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("platform_owner_only", "Only the platform owner can access this project.")),
-            ProjectInfo project => await AuthorizeMemberAsync(project, userId, required, cancellationToken),
-            SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message)),
-            SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
+            ProjectInfo { IsPlatform: true } => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("platform_owner_only", "Only the platform owner can access this project.", requestId)),
+            ProjectInfo project => await AuthorizeMemberAsync(project, userId, required, requestId, cancellationToken),
+            SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message, requestId)),
+            SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", SanitizeStorageDetail(s.Message), requestId)),
         };
     }
 
@@ -55,6 +58,7 @@ public sealed partial class RequestAuth
         ProjectInfo project,
         string userId,
         ProjectRole required,
+        string? requestId,
         CancellationToken cancellationToken)
     {
         var membership = await LookupMembershipAsync(project.Id, userId, cancellationToken);
@@ -64,19 +68,50 @@ public sealed partial class RequestAuth
                 new AuthorizedProjectAccess(project with { Role = ProjectRoles.Name(member.Role) }),
             ProjectMembership member => new AccessDenied(
                 StatusCodes.Status403Forbidden,
-                new ApiError("insufficient_role", ProjectRoles.InsufficientMessage(member.Role, required))),
-            ProjectNonMember => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "You do not have access to this project.")),
-            SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
+                new ApiError("insufficient_role", ProjectRoles.InsufficientMessage(member.Role, required), requestId)),
+            ProjectNonMember => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "You do not have access to this project.", requestId)),
+            SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", SanitizeStorageDetail(s.Message), requestId)),
         };
     }
 
-    private async ValueTask<MembershipLookupOutcome> LookupMembershipAsync(string projectId, string userId, CancellationToken cancellationToken)
+    internal async ValueTask<bool> CanUserReadProjectAsync(ProjectInfo project, string userId, CancellationToken cancellationToken)
     {
-        if (authCache.FindMembership(projectId, userId) is { Role: < ProjectRole.Admin } cached)
+        if (string.Equals(project.OwnerId, userId, StringComparison.Ordinal))
         {
-            return cached;
+            var deleted = await systemStore.IsUserDeletedAsync(userId, cancellationToken);
+            return deleted switch
+            {
+                bool gone => !gone,
+                SystemStorageError => false,
+            };
         }
 
+        if (project.IsPlatform)
+        {
+            return false;
+        }
+
+        var membership = await LookupMembershipAsync(project.Id, userId, cancellationToken);
+        return membership switch
+        {
+            ProjectMembership member => member.Role >= ProjectRole.Viewer && member.Role != ProjectRole.None,
+            ProjectNonMember => false,
+            SystemStorageError => false,
+        };
+    }
+
+    private ValueTask<MembershipLookupOutcome> LookupMembershipAsync(string projectId, string userId, CancellationToken cancellationToken)
+    {
+        if (authCache.FindMembership(projectId, userId) is { } cached)
+        {
+            return ValueTask.FromResult<MembershipLookupOutcome>(cached);
+        }
+
+        return LookupMembershipSlowAsync(projectId, userId, cancellationToken);
+    }
+
+    private async ValueTask<MembershipLookupOutcome> LookupMembershipSlowAsync(string projectId, string userId, CancellationToken cancellationToken)
+    {
         var epoch = authCache.Epoch;
         var found = await team.GetMembershipAsync(projectId, userId, cancellationToken);
         return found switch

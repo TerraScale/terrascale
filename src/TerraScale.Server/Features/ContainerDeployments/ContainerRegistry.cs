@@ -120,11 +120,35 @@ internal sealed partial class ImageRepository(string root, string repository, lo
         Directory.CreateDirectory(root);
         var files = new DirectoryInfo(root).GetFiles();
         var expired = now.UtcDateTime.AddDays(-1);
+        var tagged = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            if (file.Name.StartsWith("t-", StringComparison.Ordinal))
+            {
+                var target = File.ReadAllText(file.FullName).Trim();
+                if (IsDigest(target))
+                {
+                    tagged.Add("m-" + target[7..]);
+                }
+            }
+        }
+
+        var pruneManifests = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            if (file.Name.StartsWith("m-", StringComparison.Ordinal)
+                && file.LastWriteTimeUtc < expired
+                && !tagged.Contains(file.Name))
+            {
+                pruneManifests.Add(file.Name);
+            }
+        }
+
         HashSet<string>? used = null;
         if (files.Any(f => f.Name.StartsWith("b-", StringComparison.Ordinal) && f.LastWriteTimeUtc < expired))
         {
             used = new(StringComparer.Ordinal);
-            foreach (var file in files.Where(f => f.Name.StartsWith("m-", StringComparison.Ordinal)))
+            foreach (var file in files.Where(f => f.Name.StartsWith("m-", StringComparison.Ordinal) && !pruneManifests.Contains(f.Name)))
             {
                 if (Parse(File.ReadAllBytes(file.FullName)) is not { } image)
                 {
@@ -144,7 +168,9 @@ internal sealed partial class ImageRepository(string root, string repository, lo
         {
             var upload = file.Name.StartsWith("u-", StringComparison.Ordinal);
             var blob = file.Name.StartsWith("b-", StringComparison.Ordinal);
+            var manifest = file.Name.StartsWith("m-", StringComparison.Ordinal);
             if (file.Name.StartsWith("tmp-", StringComparison.Ordinal)
+                || (manifest && pruneManifests.Contains(file.Name))
                 || (file.LastWriteTimeUtc < expired && (upload || (blob && used is not null && !used.Contains(file.Name)))))
             {
                 file.Delete();
@@ -157,7 +183,7 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                 uploads++;
                 occupied += file.Length;
             }
-            else if (blob || file.Name.StartsWith("m-", StringComparison.Ordinal))
+            else if (blob || manifest)
             {
                 stored += file.Length;
                 occupied += file.Length;
@@ -214,6 +240,7 @@ internal sealed partial class ImageRepository(string root, string repository, lo
     internal async ValueTask<UploadOutcome> AppendAsync(string id, HttpRequest request, string? digest, DateTimeOffset now, CancellationToken ct)
     {
         long start;
+        long? expectedChunkLength;
         lock (gate)
         {
             if (Offset(id, false, now) is not { } offset)
@@ -222,7 +249,7 @@ internal sealed partial class ImageRepository(string root, string repository, lo
             }
 
             start = offset;
-            if (!Matches(request, start))
+            if (!TryParseRange(request, start, out expectedChunkLength))
             {
                 return new WrongOffset(start);
             }
@@ -245,6 +272,11 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                     int read;
                     while ((read = await request.Body.ReadAsync(buffer, ct)) > 0)
                     {
+                        if (expectedChunkLength is { } expected && read > expected - (length - start))
+                        {
+                            return new WrongOffset(start);
+                        }
+
                         lock (gate)
                         {
                             if (read > limit - occupied)
@@ -257,6 +289,11 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                         }
                         await output.WriteAsync(buffer.AsMemory(0, read), ct);
                         length += read;
+                    }
+
+                    if (expectedChunkLength is { } expectedLength && length - start != expectedLength)
+                    {
+                        return new WrongOffset(start);
                     }
 
                     if (digest is not null)
@@ -281,10 +318,16 @@ internal sealed partial class ImageRepository(string root, string repository, lo
                     ArrayPool<byte>.Shared.Return(buffer);
                     if (!complete)
                     {
-                        output.SetLength(start);
-                        lock (gate)
+                        try
                         {
-                            occupied -= reserved;
+                            output.SetLength(start);
+                        }
+                        finally
+                        {
+                            lock (gate)
+                            {
+                                occupied -= reserved;
+                            }
                         }
                     }
                 }
@@ -320,17 +363,33 @@ internal sealed partial class ImageRepository(string root, string repository, lo
         }
     }
 
-    private static bool Matches(HttpRequest request, long offset)
+    private static bool TryParseRange(HttpRequest request, long offset, out long? expectedLength)
     {
+        expectedLength = null;
         if (!request.Headers.TryGetValue("Content-Range", out var range))
         {
             return true;
         }
 
         var parts = range.ToString().Split('-');
-        return parts.Length == 2 && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var start)
-            && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var end)
-            && start == offset && end >= start && request.ContentLength == end - start + 1;
+        if (parts.Length != 2
+            || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var start)
+            || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var end)
+            || start != offset
+            || end < start
+            || end - start == long.MaxValue)
+        {
+            return false;
+        }
+
+        var chunkLength = end - start + 1;
+        if (request.ContentLength is { } contentLength && contentLength != chunkLength)
+        {
+            return false;
+        }
+
+        expectedLength = chunkLength;
+        return true;
     }
 
     [GeneratedRegex("^[0-9a-hjkmnp-tv-z]{26}\\z", RegexOptions.CultureInvariant)]

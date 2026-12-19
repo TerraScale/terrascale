@@ -360,7 +360,7 @@ public sealed partial class ChangeStreamHub : IDisposable
             }
             finally
             {
-                RequireSubscriberResync();
+                RequireSystemSubscriberResync();
             }
         }
     }
@@ -381,23 +381,20 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
-    private void RequireSubscriberResync()
+    private void RequireSystemSubscriberResync()
     {
-        List<RealtimeSubscription> all = [];
-        lock (_topicLock)
+        var subscribers = Lookup(SystemTopicKey);
+        if (subscribers is null)
         {
-            foreach (var (_, subscribers) in _topics)
-            {
-                all.AddRange(subscribers);
-            }
+            return;
         }
 
-        foreach (var subscription in all)
+        for (var i = 0; i < subscribers.Length; i++)
         {
-            subscription.RequireResync();
+            subscribers[i].RequireResync();
         }
 
-        LogQueueOverflow(_logger, Config.DispatchQueueCapacity, all.Count);
+        LogQueueOverflow(_logger, Config.DispatchQueueCapacity, subscribers.Length);
     }
 
     private void TerminateInvalidatedSubscribers(

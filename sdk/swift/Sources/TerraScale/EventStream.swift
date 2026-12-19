@@ -123,7 +123,7 @@ final class EventStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         self.continuation = continuation
     }
 
-    private func emitResponseIfNeeded(_ task: URLSessionTask) -> Bool {
+    private func emitResponseIfNeeded(_ response: URLResponse?) -> Bool {
         lock.lock()
         let alreadyResponded = responded
         responded = true
@@ -131,15 +131,31 @@ final class EventStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
         if alreadyResponded {
             return true
         }
-        guard let http = task.response as? HTTPURLResponse else {
+        guard let http = response as? HTTPURLResponse else {
             return false
         }
         continuation.yield(.response(status: http.statusCode, headers: extractHeaders(http)))
         return true
     }
 
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard emitResponseIfNeeded(response) else {
+            continuation.finish(
+                throwing: TerraScaleError(kind: .network, code: "network_error", message: "Received a non-HTTP response.")
+            )
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard emitResponseIfNeeded(dataTask) else {
+        guard emitResponseIfNeeded(dataTask.response) else {
             continuation.finish(
                 throwing: TerraScaleError(kind: .network, code: "network_error", message: "Received a non-HTTP response.")
             )
@@ -152,7 +168,7 @@ final class EventStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Se
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
             continuation.finish(throwing: error)
-        } else if emitResponseIfNeeded(task) {
+        } else if emitResponseIfNeeded(task.response) {
             continuation.finish()
         } else {
             continuation.finish(
@@ -235,20 +251,22 @@ extension TerraScaleTransport {
         path: String,
         bodyData: Data,
         headers extra: [String: String]?,
-        idleTimeout: TimeInterval
+        idleTimeout: TimeInterval,
+        expectedRevision: UInt64? = nil
     ) async throws -> EventStreamConnection {
         let requestHeaders = try mergeHeaders(base: defaultHeaders, extra: extra)
         let hasAuthOverride = hasHeader(requestHeaders, lowerName: "authorization")
-        let hasAccept = hasHeader(requestHeaders, lowerName: "accept")
         let hasContentType = hasHeader(requestHeaders, lowerName: "content-type")
         let hasBookmarkHeader = hasHeader(requestHeaders, lowerName: terraScaleBookmarkHeader)
         let url = try buildRequestURL(baseURL: baseURL, path: path, query: [])
+        let scope = bookmarkScope(path)
         let interval = idleTimeout > 0 && idleTimeout.isFinite ? idleTimeout : eventStreamResourceTimeout
+        let startRevision = expectedRevision ?? sessionBox.revision
         var refreshed = false
         var renewedToken: String?
 
         while true {
-            if Task.isCancelled {
+            if Task.isCancelled || sessionBox.revision != startRevision {
                 throw TerraScaleError(kind: .aborted, code: "aborted", message: "Request was aborted.")
             }
             let resolvedAuth = try await resolveToken(renewedToken: renewedToken)
@@ -265,12 +283,10 @@ extension TerraScaleTransport {
             urlRequest.httpMethod = "POST"
             urlRequest.timeoutInterval = interval
             urlRequest.httpBody = bodyData
-            for (name, value) in requestHeaders {
+            for (name, value) in requestHeaders where name.lowercased() != "accept" {
                 urlRequest.setValue(value, forHTTPHeaderField: name)
             }
-            if !hasAccept {
-                urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            }
+            urlRequest.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             if !hasContentType {
                 urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
             }
@@ -278,7 +294,7 @@ extension TerraScaleTransport {
             if !hasAuthOverride, let bearer = resolvedAuth.token {
                 urlRequest.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
             }
-            if forwardBookmarks, !hasBookmarkHeader, let currentBookmark = sessionBox.bookmark {
+            if forwardBookmarks, !hasBookmarkHeader, let currentBookmark = sessionBox.bookmark(forScope: scope) {
                 urlRequest.setValue(currentBookmark, forHTTPHeaderField: "X-TerraScale-Bookmark")
             }
 
@@ -291,7 +307,7 @@ extension TerraScaleTransport {
                 cancel()
                 throw mapEventStreamError(error)
             }
-            if Task.isCancelled {
+            if Task.isCancelled || sessionBox.revision != startRevision {
                 cancel()
                 throw TerraScaleError(kind: .aborted, code: "aborted", message: "Request was aborted.")
             }
@@ -304,7 +320,7 @@ extension TerraScaleTransport {
                 )
             }
             if let observed = responseHeaders[terraScaleBookmarkHeader] {
-                sessionBox.observeBookmark(observed)
+                sessionBox.observeBookmark(observed, scope: scope, expectedRevision: startRevision)
             }
             if (200..<300).contains(status) {
                 let contentType = responseHeaders["content-type"]?.lowercased() ?? ""

@@ -4,10 +4,12 @@
         <div class="docs-toc-desktop">
             <div class="docs-toc-title">On this page</div>
             <ul class="docs-toc-list">
-                @foreach (var heading in Headings)
+                @for (var i = 0; i < Headings.Count; i++)
                 {
+                    var heading = Headings[i];
+                    var isFirst = i == 0;
                     <li>
-                        <a class="@LinkClass(heading.Level)" href="@($"#{heading.Id}")" data-toc-id="@heading.Id">@heading.Text</a>
+                        <a class="@LinkClass(heading.Level, isFirst)" href="@($"#{heading.Id}")" aria-current="@(isFirst ? "location" : null)" data-toc-id="@heading.Id">@heading.Text</a>
                     </li>
                 }
             </ul>
@@ -21,10 +23,12 @@
                 <span class="docs-toc-mobile-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 15)</span>
             </summary>
             <ul class="docs-toc-list docs-toc-mobile-list">
-                @foreach (var heading in Headings)
+                @for (var i = 0; i < Headings.Count; i++)
                 {
+                    var heading = Headings[i];
+                    var isFirst = i == 0;
                     <li>
-                        <a class="@LinkClass(heading.Level)" href="@($"#{heading.Id}")" data-on:click="el.closest('details')?.removeAttribute('open')">@heading.Text</a>
+                        <a class="@LinkClass(heading.Level, isFirst)" href="@($"#{heading.Id}")" aria-current="@(isFirst ? "location" : null)" data-on:click="el.closest('details')?.removeAttribute('open')">@heading.Text</a>
                     </li>
                 }
             </ul>
@@ -36,10 +40,14 @@
     [Parameter]
     public IReadOnlyList<DocsHeading> Headings { get; set; } = [];
 
-    private static string LinkClass(int level) => level switch
+    private static string LinkClass(int level, bool active)
     {
-        3 => "docs-toc-link docs-toc-level-3",
-        >= 4 => "docs-toc-link docs-toc-level-4",
-        _ => "docs-toc-link",
-    };
+        var baseClass = level switch
+        {
+            3 => "docs-toc-link docs-toc-level-3",
+            >= 4 => "docs-toc-link docs-toc-level-4",
+            _ => "docs-toc-link",
+        };
+        return active ? $"{baseClass} is-active" : baseClass;
+    }
 }

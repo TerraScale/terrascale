@@ -157,7 +157,10 @@ export class LiveFrames {
       entry.idleDigest = expected;
       entry.idleVersion = entry.store.version;
       entry.idleAt = Date.now();
-      entry.idle ??= setTimeout(() => this.#idle(name, entry), IDLE_DIGEST_MS);
+      if (entry.idle === undefined) {
+        entry.idle = setTimeout(() => this.#idle(name, entry), IDLE_DIGEST_MS);
+        (entry.idle as { unref?: () => void }).unref?.();
+      }
       return;
     }
     entry.idleDigest = '';
@@ -174,6 +177,7 @@ export class LiveFrames {
     const wait = entry.idleAt + IDLE_DIGEST_MS - Date.now();
     if (wait > 0) {
       entry.idle = setTimeout(() => this.#idle(name, entry), wait);
+      (entry.idle as { unref?: () => void }).unref?.();
       return;
     }
     entry.idleDigest = '';

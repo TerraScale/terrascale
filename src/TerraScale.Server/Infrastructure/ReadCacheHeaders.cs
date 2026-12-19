@@ -38,12 +38,15 @@ public static class ReadCacheHeaders
     public static string DocumentTag(string projectId, string database, string collection, string id) =>
         $"doc:{SanitizeTagSegment(projectId)}:{SanitizeTagSegment(database)}:{SanitizeTagSegment(collection)}:{SanitizeTagSegment(id)}";
 
+    private static readonly string CachedExposedHeaders = string.Join(", ", HttpHardeningMiddleware.ExposedHeaders);
+
     public static void ApplyCacheableRead(
         HttpResponse response,
         int ttlSeconds,
         int swrSeconds,
         string etag,
-        ReadOnlySpan<string> tags)
+        ReadOnlySpan<string> tags,
+        IReadOnlyList<string>? allowedOrigins = null)
     {
         ArgumentNullException.ThrowIfNull(response);
         ArgumentOutOfRangeException.ThrowIfLessThan(ttlSeconds, 1);
@@ -54,14 +57,16 @@ public static class ReadCacheHeaders
             response,
             FormatCdnCacheControl(ttlSeconds, swrSeconds),
             FormatEtag(etag),
-            JoinTags(tags));
+            JoinTags(tags),
+            allowedOrigins);
     }
 
     internal static void ApplyPreformattedCacheableRead(
         HttpResponse response,
         string cdnCacheControl,
         string formattedEtag,
-        string joinedTags)
+        string joinedTags,
+        IReadOnlyList<string>? allowedOrigins = null)
     {
         response.Headers.CacheControl = CacheControlPublicRevalidate;
         response.Headers[CloudflareCdnCacheControlHeader] = cdnCacheControl;
@@ -73,6 +78,29 @@ public static class ReadCacheHeaders
         else
         {
             response.Headers.Remove(CacheTagHeader);
+        }
+
+        NormalizeCachedCorsHeaders(response, allowedOrigins);
+    }
+
+    internal static void NormalizeCachedCorsHeaders(HttpResponse response, IReadOnlyList<string>? allowedOrigins)
+    {
+        var headers = response.Headers;
+        if (allowedOrigins is { Count: 1 })
+        {
+            headers.AccessControlAllowOrigin = allowedOrigins[0];
+            headers.Remove("Access-Control-Allow-Credentials");
+            headers.AccessControlExposeHeaders = CachedExposedHeaders;
+            headers.Remove("Vary");
+            return;
+        }
+
+        if (allowedOrigins is { Count: > 1 } || headers.ContainsKey("Access-Control-Allow-Origin"))
+        {
+            headers.AccessControlAllowOrigin = "*";
+            headers.Remove("Access-Control-Allow-Credentials");
+            headers.AccessControlExposeHeaders = CachedExposedHeaders;
+            headers.Remove("Vary");
         }
     }
 

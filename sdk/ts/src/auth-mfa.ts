@@ -190,7 +190,7 @@ export function listSocialIdentities(transport: Transport, options?: RequestOpti
 }
 
 export function unlinkSocialIdentity(transport: Transport, provider: string, options?: RequestOptions): Promise<SdkResult<SocialIdentityUnlinked>> {
-  return transport.json<SocialIdentityUnlinked>({ method: 'DELETE', path: pathOf('auth', 'social', provider), options });
+  return transport.json<SocialIdentityUnlinked>({ method: 'DELETE', idempotent: true, path: pathOf('auth', 'social', provider), options });
 }
 
 export function getMfaStatus(transport: Transport, options?: RequestOptions): Promise<SdkResult<MfaStatus>> {
