@@ -35,7 +35,13 @@ public sealed partial class BillingStore
         bool StripeKnown = false,
         long[]? StorageBreaks = null);
 
-    private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows, IReadOnlySet<string>? Shared = null, bool Cacheable = true)
+    private sealed record AccountSources(
+        StoredDocument? Account,
+        CachedPlans Plans,
+        IReadOnlyList<EventRow> Rows,
+        IReadOnlySet<string>? Shared = null,
+        bool Cacheable = true,
+        IReadOnlySet<string>? Sole = null)
     {
         public bool SharedCustomer(string? customerId) => customerId is { } id && Shared is { } shared && shared.Contains(id);
     }
@@ -50,32 +56,51 @@ public sealed partial class BillingStore
 
     private enum MissingSubscription { Provision, Derive, NotFound }
 
-    public async ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken) =>
-        await CustomerAccessAsync(
-            await LoadAccountBillingAsync(userId, provision ? MissingSubscription.Provision : MissingSubscription.NotFound, cancellationToken),
-            cancellationToken);
+    public ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken)
+    {
+        if (_cache.FindAccount(userId) is { } cached && cached.Subscription.Id.Length > 0 && IsFreshCachedAccount(cached))
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(cached);
+        }
 
-    public ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken) =>
-        LoadAccountBillingAsync(userId, MissingSubscription.Derive, cancellationToken);
+        return LoadAccountBillingAsync(userId, provision ? MissingSubscription.Provision : MissingSubscription.NotFound, cancellationToken);
+    }
+
+    public ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (_cache.FindAccount(userId) is { } cached && IsFreshCachedAccount(cached))
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(cached);
+        }
+
+        return LoadAccountBillingAsync(userId, MissingSubscription.Derive, cancellationToken);
+    }
+
+    private bool IsFreshCachedAccount(AccountBilling cached) =>
+        !(PaymentProviderIds.IsPrepaidProvider(cached.Subscription.Provider)
+            && cached.Subscription.CurrentPeriodEnd is { } expires
+            && timeProvider.GetUtcNow() >= expires);
 
     private async ValueTask<AccountBillingOutcome> LoadAccountBillingAsync(string userId, MissingSubscription missing, CancellationToken cancellationToken)
     {
-        if (_cache.FindAccount(userId, out var epoch) is { } cached
-            && (cached.Subscription.Id.Length > 0 || missing == MissingSubscription.Derive))
+        var ticket = _cache.BeginAccountLoad(userId);
+        try
         {
-            return cached;
+            var account = missing == MissingSubscription.Provision
+                ? await EnsureSubscriptionDocAsync(userId, cancellationToken)
+                : await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
+            return account switch
+            {
+                StoredDocument doc => await ToAccountBillingAsync(userId, doc, ticket, cancellationToken),
+                BillingNotFound when missing == MissingSubscription.Derive => await ToAccountBillingAsync(userId, null, ticket, cancellationToken),
+                BillingNotFound nf => nf,
+                BillingStorageError s => s,
+            };
         }
-
-        var account = missing == MissingSubscription.Provision
-            ? await EnsureSubscriptionDocAsync(userId, cancellationToken)
-            : await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
-        return account switch
+        finally
         {
-            StoredDocument doc => await ToAccountBillingAsync(userId, doc, epoch, cancellationToken),
-            BillingNotFound when missing == MissingSubscription.Derive => await ToAccountBillingAsync(userId, null, epoch, cancellationToken),
-            BillingNotFound nf => nf,
-            BillingStorageError s => s,
-        };
+            _cache.EndAccountLoad(ticket);
+        }
     }
 
     private async ValueTask<AccountBillingOutcome> CustomerAccessAsync(AccountBillingOutcome billing, CancellationToken cancellationToken) =>
@@ -93,20 +118,141 @@ public sealed partial class BillingStore
             BillingStorageError s => s,
         };
 
-    private async ValueTask<AccountBillingOutcome> ToAccountBillingAsync(string userId, StoredDocument? account, long epoch, CancellationToken cancellationToken)
+    private ValueTask<AccountBillingOutcome> ResolveCustomerAccessAsync(
+        AccountBilling account,
+        AccountSources sources,
+        CancellationToken cancellationToken)
+    {
+        if (account.Subscription is not { StripeCustomerId: { Length: > 0 } customerId } info)
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(account);
+        }
+
+        if (sources.Shared is { } shared && shared.Contains(customerId))
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(
+                account with { Subscription = info with { StripeCustomerId = null }, SharedCustomer = true });
+        }
+
+        if (sources.Sole is { } sole && sole.Contains(customerId))
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(account);
+        }
+
+        return CustomerAccessAsync(account, cancellationToken);
+    }
+
+    private async ValueTask<AccountBillingOutcome> ToAccountBillingAsync(
+        string userId,
+        StoredDocument? account,
+        BillingStorageCache.AccountLoadTicket ticket,
+        CancellationToken cancellationToken)
     {
         var sources = await ReadAccountSourcesAsync(userId, account, cancellationToken);
-        return sources switch
+        if (sources is BillingStorageError sourceError)
         {
-            AccountSources found => View(userId, found, Derive(userId, found, null, timeProvider.GetUtcNow())) switch
-            {
-                AccountView ready when account is { } doc && ProjectionDiffers(doc, ready) => await ReprojectAsync(userId, ready.Billing, cancellationToken),
-                AccountView ready when found.Cacheable => _cache.RememberAccount(ready.Billing, epoch),
-                AccountView ready => ready.Billing,
-                BillingStorageError s => s,
-            },
-            BillingStorageError s => s,
+            return sourceError;
+        }
+
+        var found = sources switch
+        {
+            AccountSources s => s,
+            BillingStorageError => throw new InvalidOperationException(),
         };
+        var viewed = View(userId, found, Derive(userId, found, null, timeProvider.GetUtcNow()));
+        if (viewed is BillingStorageError viewError)
+        {
+            return viewError;
+        }
+
+        var ready = viewed switch
+        {
+            AccountView v => v,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        if (account is { } doc && ProjectionDiffers(doc, ready))
+        {
+            return await ReprojectAsync(userId, ready.Billing, cancellationToken);
+        }
+
+        var preStrippedCustomerId = ready.Billing.Subscription.StripeCustomerId;
+        var resolvedOutcome = await ResolveCustomerAccessAsync(ready.Billing, found, cancellationToken);
+        if (resolvedOutcome is AccountBilling resolved && found.Cacheable)
+        {
+            CollectAccountKeys(found, preStrippedCustomerId, resolved, out var customerIds, out var subscriptionIds);
+            return _cache.RememberAccount(ticket, resolved, customerIds, subscriptionIds);
+        }
+
+        return resolvedOutcome;
+    }
+
+    private static void CollectAccountKeys(
+        AccountSources sources,
+        string? preStrippedCustomerId,
+        AccountBilling billing,
+        out HashSet<string>? customerIds,
+        out HashSet<string>? subscriptionIds)
+    {
+        customerIds = null;
+        subscriptionIds = null;
+
+        if (preStrippedCustomerId is { Length: > 0 })
+        {
+            (customerIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(preStrippedCustomerId);
+        }
+
+        if (billing.Subscription.StripeCustomerId is { Length: > 0 } billingCustomer)
+        {
+            (customerIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(billingCustomer);
+        }
+
+        if (billing.Subscription.StripeSubscriptionId is { Length: > 0 } billingSub)
+        {
+            (subscriptionIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(billingSub);
+        }
+
+        if (sources.Account is { } doc)
+        {
+            if (OptionalString(doc.Data, "stripe_customer_id") is { Length: > 0 } docCustomer)
+            {
+                (customerIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(docCustomer);
+            }
+
+            if (OptionalString(doc.Data, "stripe_subscription_id") is { Length: > 0 } docSub)
+            {
+                (subscriptionIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(docSub);
+            }
+        }
+
+        var rows = sources.Rows;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.CustomerId is { Length: > 0 } rowCustomer)
+            {
+                (customerIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(rowCustomer);
+            }
+
+            if (row.SubscriptionId is { Length: > 0 } rowSub)
+            {
+                (subscriptionIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(rowSub);
+            }
+        }
+
+        var live = billing.LiveSubscriptions;
+        for (var i = 0; i < live.Count; i++)
+        {
+            var item = live[i];
+            if (item.CustomerId is { Length: > 0 } liveCustomer)
+            {
+                (customerIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(liveCustomer);
+            }
+
+            if (item.SubscriptionId.Length > 0)
+            {
+                (subscriptionIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(item.SubscriptionId);
+            }
+        }
     }
 
     private async ValueTask<AccountBillingOutcome> ReprojectAsync(string userId, AccountBilling seen, CancellationToken cancellationToken)
@@ -116,8 +262,8 @@ public sealed partial class BillingStore
         return account switch
         {
             StoredDocument doc => await ReprojectDocumentAsync(userId, doc, seen, cancellationToken),
-            BillingNotFound => seen,
-            BillingStorageError s => Unprojected(userId, null, s.Message, seen),
+            BillingNotFound => await CustomerAccessAsync(seen, cancellationToken),
+            BillingStorageError s => await CustomerAccessAsync(Unprojected(userId, null, s.Message, seen), cancellationToken),
         };
     }
 
@@ -128,17 +274,26 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var sources = await ReadAccountSourcesAsync(userId, account, cancellationToken);
-        var view = sources switch
+        if (sources is BillingStorageError sourceError)
         {
-            AccountSources found => View(userId, found, Derive(userId, found, null, timeProvider.GetUtcNow())),
-            BillingStorageError s => s,
+            return await CustomerAccessAsync(Unprojected(userId, null, sourceError.Message, seen), cancellationToken);
+        }
+
+        var found = sources switch
+        {
+            AccountSources s => s,
+            BillingStorageError => throw new InvalidOperationException(),
         };
+        var view = View(userId, found, Derive(userId, found, null, timeProvider.GetUtcNow()));
         return view switch
         {
-            AccountView fresh => await WriteProjectionAsync(account, fresh, null, cancellationToken) is { } reason
-                ? Unprojected(userId, null, reason, fresh.Billing)
-                : fresh.Billing,
-            BillingStorageError s => Unprojected(userId, null, s.Message, seen),
+            AccountView fresh => await ResolveCustomerAccessAsync(
+                await WriteProjectionAsync(account, fresh, null, cancellationToken) is { } reason
+                    ? Unprojected(userId, null, reason, fresh.Billing)
+                    : fresh.Billing,
+                found,
+                cancellationToken),
+            BillingStorageError s => await CustomerAccessAsync(Unprojected(userId, null, s.Message, seen), cancellationToken),
         };
     }
 
@@ -155,25 +310,53 @@ public sealed partial class BillingStore
             return new AccountView(Describe(userId, sources, derived, Show(userId, sources.Account, effective, paid), paid), paid);
         }
 
-        return sources.Plans.FirstOrDefault(static plan => plan.Slug == FreePlanSlug) switch
+        return sources.Plans.FreePlan switch
         {
             { } free when derived.Shown is { } pending && MapStripeStatus(pending.Status) == IncompleteStatus =>
                 new AccountView(Describe(userId, sources, derived, Pending(userId, sources.Account, pending, free), free), free),
             { } free when derived.Shown is { Plan: { } shownPlan } shown =>
-                new AccountView(Describe(userId, sources, derived, Show(userId, sources.Account, shown, shownPlan), free), shownPlan),
+                new AccountView(Describe(userId, sources, derived, Show(userId, sources.Account, shown, shownPlan, free.Limits), free), shownPlan),
             { } free => new AccountView(Describe(userId, sources, derived, FreeInfo(userId, sources.Account, free), free), free),
             null => new BillingStorageError("Default free plan is missing."),
         };
     }
 
-    private static AccountBilling Describe(string userId, AccountSources sources, Derived derived, SubscriptionInfo shown, PlanInfo effective) =>
-        new(
-            shown with { StripeCustomerId = shown.StripeCustomerId ?? CustomerOf(sources, derived.All), UserId = userId },
-            effective,
-            derived.All.Any(static state => (state.Plan is not null || state.Status is not null) && BlocksCheckout(MapStripeStatus(state.Status))),
-            [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(sources.Account)))]);
+    private static AccountBilling Describe(string userId, AccountSources sources, Derived derived, SubscriptionInfo shown, PlanInfo effective)
+    {
+        var blocksCheckout = false;
+        List<LiveSubscription>? live = null;
+        var accountCustomer = AccountCustomer(sources.Account);
+        var all = derived.All;
+        for (var i = 0; i < all.Count; i++)
+        {
+            var state = all[i];
+            if (!blocksCheckout && (state.Plan is not null || state.Status is not null) && BlocksCheckout(MapStripeStatus(state.Status)))
+            {
+                blocksCheckout = true;
+            }
 
-    private static SubscriptionInfo Show(string userId, StoredDocument? account, SubscriptionState state, PlanInfo plan) =>
+            if (!IsTerminalStatus(state.Status))
+            {
+                (live ??= new List<LiveSubscription>(all.Count)).Add(new LiveSubscription(state.SubscriptionId, state.CustomerId ?? accountCustomer));
+            }
+        }
+
+        return new AccountBilling(
+            shown with { StripeCustomerId = EffectiveCustomerOf(sources, derived, shown), UserId = userId },
+            effective,
+            blocksCheckout,
+            live is null ? [] : live,
+            SharedCustomer: sources.Shared is { Count: > 0 });
+    }
+
+    private static string? EffectiveCustomerOf(AccountSources sources, Derived derived, SubscriptionInfo shown) =>
+        derived.Effective is { CustomerId: { Length: > 0 } effectiveCustomer }
+            ? effectiveCustomer
+            : shown.StripeCustomerId is { Length: > 0 } shownCustomer
+                ? shownCustomer
+                : CustomerOf(sources, derived.All);
+
+    private static SubscriptionInfo Show(string userId, StoredDocument? account, SubscriptionState state, PlanInfo plan, PlanLimits? effectiveLimits = null) =>
         new(
             account?.Id ?? string.Empty,
             userId,
@@ -184,7 +367,7 @@ public sealed partial class BillingStore
             state.SubscriptionId,
             state.PeriodEnd,
             state.CancelAtPeriodEnd,
-            plan.Limits)
+            effectiveLimits ?? plan.Limits)
         {
             StorageBreaks = state.StorageBreaks ?? [],
         };
@@ -198,15 +381,30 @@ public sealed partial class BillingStore
     private static string? AccountCustomer(StoredDocument? account) =>
         account is { } doc ? OptionalString(doc.Data, "stripe_customer_id") : null;
 
-    private static string? CustomerOf(AccountSources sources, IReadOnlyList<SubscriptionState> states) =>
-        AccountCustomer(sources.Account) ?? states.Select(static state => state.CustomerId).FirstOrDefault(id => id is not null && !sources.SharedCustomer(id));
+    private static string? CustomerOf(AccountSources sources, IReadOnlyList<SubscriptionState> states)
+    {
+        if (AccountCustomer(sources.Account) is { } customer)
+        {
+            return customer;
+        }
+
+        for (var i = 0; i < states.Count; i++)
+        {
+            if (states[i].CustomerId is { } id && !sources.SharedCustomer(id))
+            {
+                return id;
+            }
+        }
+
+        return null;
+    }
 
     private async ValueTask<AccountSourcesOutcome> ReadAccountSourcesAsync(string userId, StoredDocument? account, CancellationToken cancellationToken)
     {
-        var plans = await ListPlansAsync(cancellationToken);
+        var plans = await LoadCachedPlansAsync(cancellationToken);
         return plans switch
         {
-            IReadOnlyList<PlanInfo> known => await ReadOwnedRowsAsync(userId, account, known, cancellationToken),
+            CachedPlans known => await ReadOwnedRowsAsync(userId, account, known, cancellationToken),
             BillingStorageError s => s,
         };
     }
@@ -214,7 +412,7 @@ public sealed partial class BillingStore
     private async ValueTask<AccountSourcesOutcome> ReadOwnedRowsAsync(
         string userId,
         StoredDocument? account,
-        IReadOnlyList<PlanInfo> plans,
+        CachedPlans plans,
         CancellationToken cancellationToken)
     {
         var direct = await ReadEventDocumentsAsync(Eq(RowUserField, userId), cancellationToken);
@@ -228,13 +426,15 @@ public sealed partial class BillingStore
     private async ValueTask<AccountSourcesOutcome> ReadCustomerRowsAsync(
         string userId,
         StoredDocument? account,
-        IReadOnlyList<PlanInfo> plans,
+        CachedPlans plans,
         IReadOnlyList<StoredDocument> direct,
         CancellationToken cancellationToken)
     {
+        var rows = new List<EventRow>(direct.Count);
+        AppendRows(rows, direct);
         if (AccountCustomer(account) is not { } customer)
         {
-            return await ReadForeignRowsAsync(userId, account, plans, [.. direct.Select(RowFromDocument).OfType<EventRow>()], cancellationToken);
+            return await ReadForeignRowsAsync(userId, account, plans, rows, cancellationToken);
         }
 
         var remaining = new FilterNode(FilterOperator.And, Children:
@@ -243,46 +443,69 @@ public sealed partial class BillingStore
             Neq(RowUserField, userId),
         ]);
         var byCustomer = await ReadEventDocumentsAsync(remaining, cancellationToken);
+        if (byCustomer is IReadOnlyList<StoredDocument> docs)
+        {
+            AppendRows(rows, docs);
+            return await ReadForeignRowsAsync(userId, account, plans, rows, cancellationToken);
+        }
+
         return byCustomer switch
         {
-            IReadOnlyList<StoredDocument> docs => await ReadForeignRowsAsync(
-                userId,
-                account,
-                plans,
-                [.. direct.Concat(docs).Select(RowFromDocument).OfType<EventRow>()],
-                cancellationToken),
             BillingStorageError s => s,
+            IReadOnlyList<StoredDocument> => throw new InvalidOperationException(),
         };
+    }
+
+    private static void AppendRows(List<EventRow> target, IReadOnlyList<StoredDocument> docs)
+    {
+        for (var i = 0; i < docs.Count; i++)
+        {
+            if (RowFromDocument(docs[i]) is { } row)
+            {
+                target.Add(row);
+            }
+        }
     }
 
     private async ValueTask<AccountSourcesOutcome> ReadForeignRowsAsync(
         string userId,
         StoredDocument? account,
-        IReadOnlyList<PlanInfo> plans,
+        CachedPlans plans,
         List<EventRow> rows,
         CancellationToken cancellationToken)
     {
         var customer = AccountCustomer(account);
-        var foreign = rows
-            .Where(row => row.SubscriptionId is not null && row.CustomerId != customer)
-            .Select(static row => row.SubscriptionId!)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (foreign.Length > MaxInValues && FirstLimitHit($"foreign:{userId}"))
+        HashSet<string>? foreign = null;
+        for (var i = 0; i < rows.Count; i++)
         {
-            LogForeignLimit(logger, userId, foreign.Length, MaxInValues);
+            var row = rows[i];
+            if (row.SubscriptionId is { } subId && row.CustomerId != customer)
+            {
+                (foreign ??= new HashSet<string>(StringComparer.Ordinal)).Add(subId);
+            }
         }
 
-        if (foreign.Length == 0)
+        if (foreign is null || foreign.Count == 0)
         {
             return await ReadUnextractedRowsAsync(userId, account, plans, rows, cancellationToken);
+        }
+
+        if (foreign.Count > MaxInValues && FirstLimitHit($"foreign:{userId}"))
+        {
+            LogForeignLimit(logger, userId, foreign.Count, MaxInValues);
         }
 
         var values = BuildElement(writer =>
         {
             writer.WriteStartArray();
-            foreach (var subscriptionId in foreign.Take(MaxInValues))
+            var taken = 0;
+            foreach (var subscriptionId in foreign)
             {
+                if (taken++ >= MaxInValues)
+                {
+                    break;
+                }
+
                 writer.WriteStringValue(subscriptionId);
             }
 
@@ -295,30 +518,43 @@ public sealed partial class BillingStore
             .. customer is null ? Array.Empty<FilterNode>() : [Neq(RowCustomerField, customer)],
         ]);
         var more = await ReadEventDocumentsAsync(remaining, cancellationToken);
+        if (more is IReadOnlyList<StoredDocument> docs)
+        {
+            AppendRows(rows, docs);
+            return await ReadUnextractedRowsAsync(userId, account, plans, rows, cancellationToken);
+        }
+
         return more switch
         {
-            IReadOnlyList<StoredDocument> docs => await ReadUnextractedRowsAsync(
-                userId,
-                account,
-                plans,
-                [.. rows, .. docs.Select(RowFromDocument).OfType<EventRow>()],
-                cancellationToken),
             BillingStorageError s => s,
+            IReadOnlyList<StoredDocument> => throw new InvalidOperationException(),
         };
     }
 
     private async ValueTask<AccountSourcesOutcome> ReadUnextractedRowsAsync(
         string userId,
         StoredDocument? account,
-        IReadOnlyList<PlanInfo> plans,
+        CachedPlans plans,
         List<EventRow> rows,
         CancellationToken cancellationToken)
     {
+        if (_cache.HasVerifiedNoUnextracted)
+        {
+            return await SharedThenBridgedAsync(userId, new AccountSources(account, plans, rows), cancellationToken);
+        }
+
+        var unextractedEpoch = _cache.CaptureUnextractedEpoch();
         var res = await engine.QueryAsync(
             Db,
             BillingEventsCol,
-            new QueryRequest(Where: Unextracted(), Sort: [new SortSpec("id", SortDirection.Desc)], Limit: ScanPageSize, IncludeTotal: false),
+            new QueryRequest(Where: Unextracted(), Sort: SortByIdDesc, Limit: ScanPageSize, IncludeTotal: false),
             cancellationToken);
+        if (res is QueryResponse { Items.Count: 0 })
+        {
+            _cache.MarkNoUnextracted(unextractedEpoch);
+            return await SharedThenBridgedAsync(userId, new AccountSources(account, plans, rows), cancellationToken);
+        }
+
         if (res is QueryResponse { Items.Count: ScanPageSize } && FirstLimitHit($"unextracted:{userId}"))
         {
             LogUnextractedLimit(logger, userId, ScanPageSize);
@@ -358,122 +594,4 @@ public sealed partial class BillingStore
 
     private ValueTask<DocumentsOutcome> ReadEventDocumentsAsync(FilterNode filter, CancellationToken cancellationToken) =>
         ListAllDocsAsync(BillingEventsCol, filter, RowFields, cancellationToken);
-
-    private static Derived Derive(string userId, AccountSources sources, string? excludedEventId, DateTimeOffset now)
-    {
-        var customer = AccountCustomer(sources.Account);
-        var plans = PlansById(sources.Plans);
-        var ordered = sources.Rows
-            .Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId)
-            .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
-            .Where(group => Belongs(group, userId, customer, sources))
-            .Select(group => FromRows(group.Key, group, plans, now))
-            .OrderBy(static state => state.Created)
-            .ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal)
-            .ToArray();
-        var granting = ordered.Where(static state => state.Plan is not null && GrantsPaidPlan(MapStripeStatus(state.Status))).ToArray();
-        var effective = granting.FirstOrDefault()
-            ?? ordered.FirstOrDefault(static state => state.Plan is not null && state.Status == PastDueStatus);
-        var shown = effective
-            ?? ordered.FirstOrDefault(static state => state.Plan is not null && BlocksCheckout(MapStripeStatus(state.Status)) && MapStripeStatus(state.Status) != IncompleteStatus)
-            ?? ordered.FirstOrDefault(static state => state.Plan is not null && MapStripeStatus(state.Status) == IncompleteStatus);
-        return new Derived(effective, shown, granting, ordered);
-    }
-
-    private static Dictionary<string, PlanInfo> PlansById(IReadOnlyList<PlanInfo> plans) =>
-        plans.ToDictionary(static plan => plan.Id, StringComparer.Ordinal);
-
-    private static bool Belongs(IEnumerable<EventRow> rows, string userId, string? customer, AccountSources sources) =>
-        rows.Any(row => row.UserId == userId)
-        || (customer is not null && !sources.SharedCustomer(customer) && rows.All(static row => row.UserId is null) && rows.Any(row => row.CustomerId == customer));
-
-    private static SubscriptionState FromRows(string subscriptionId, IEnumerable<EventRow> rows, Dictionary<string, PlanInfo> plans, DateTimeOffset now)
-    {
-        var final = rows.Any(static row => IsTerminalStatus(row.Status));
-        var latest = Latest(rows.Where(static row => IsStatusRow(row.EventType)));
-        var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
-        var period = latest?.PeriodEnd is not null
-            ? latest
-            : Latest(rows.Where(static row => IsStatusRow(row.EventType) && row.PeriodEnd is not null));
-        var periodEnd = rows
-            .Where(row => period is null || row == period || row.Created > period.Created)
-            .Max(static row => row.PeriodEnd);
-        var prepaidExpired = PaymentProviderIds.IsPrepaidProvider(PaymentProviderIds.ProviderOfSubscription(subscriptionId))
-            && periodEnd is { } expires && now >= expires;
-        final = final || prepaidExpired;
-        var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
-        var created = heard.Min(static row => row.SubscriptionCreated ?? (long?)row.Created);
-        var checkoutCanActivate = latest is null or { EventType: BridgedEvent, Status: IncompleteStatus, PlanId: null };
-        var status = final
-            ? CanceledStatus
-            : checkoutCanActivate && rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : latest?.Status;
-        return new SubscriptionState(
-            subscriptionId,
-            status,
-            !final && latest?.CancelAtPeriodEnd == true,
-            planned is { PlanId: { } resolved } ? plans[resolved] : null,
-            periodEnd,
-            created ?? 0,
-            rows.Select(static row => row.CustomerId).FirstOrDefault(static id => id is not null),
-            heard.Max(static row => (long?)row.Created) ?? 0,
-            TieAt(heard, latest),
-            latest?.EventId,
-            created.HasValue,
-            [.. rows.Where(row => EndsStorageGrant(row, plans)).Select(static row => row.Created)]);
-    }
-
-    private static bool EndsStorageGrant(EventRow row, Dictionary<string, PlanInfo> plans) =>
-        (row.PlanId is { } planId && plans.TryGetValue(planId, out var plan) && plan.Slug != "pro")
-        || (IsStatusRow(row.EventType) && row.Status is { } status
-            && MapStripeStatus(status) is UnpaidStatus or PausedStripeStatus or CanceledStatus);
-
-    private static long? TieAt(IEnumerable<EventRow> heard, EventRow? latest)
-    {
-        var newest = latest?.EventType == BridgedEvent ? Latest(heard.Where(static row => IsStatusRow(row.EventType))) : latest;
-        return newest is not null
-            && heard.Any(row => row.Created == newest.Created && IsStatusRow(row.EventType)
-                && EventRank(row.EventType) == EventRank(newest.EventType) && !SameFacts(row, newest))
-                ? newest.Created
-                : null;
-    }
-
-    private static bool SameFacts(EventRow row, EventRow other) =>
-        row.Status == other.Status
-        && row.PlanId == other.PlanId
-        && row.CancelAtPeriodEnd == other.CancelAtPeriodEnd
-        && row.PeriodEnd == other.PeriodEnd;
-
-    private static EventRow? Latest(IEnumerable<EventRow> rows) =>
-        rows
-            .OrderByDescending(static row => IsSubscriptionEvent(row.EventType))
-            .ThenByDescending(static row => row.Created)
-            .ThenByDescending(static row => EventRank(row.EventType))
-            .ThenBy(static row => IsReconcileRow(row))
-            .ThenByDescending(static row => GrantsPaidPlan(MapStripeStatus(row.Status)))
-            .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
-            .FirstOrDefault();
-
-    private static int EventRank(string type) =>
-        type == BridgedEvent ? -1
-        : type == SubscriptionCreatedEvent ? 0
-        : type == SubscriptionDeletedEvent ? 2
-        : 1;
-
-    private static SubscriptionState? DocumentState(StoredDocument account) =>
-        OptionalString(account.Data, "stripe_subscription_id") is { Length: > 0 } subscriptionId
-            ? new SubscriptionState(
-                subscriptionId,
-                OptionalString(account.Data, "status"),
-                OptionalBool(account.Data, "cancel_at_period_end") ?? false,
-                null,
-                OptionalDate(account.Data, "current_period_end"),
-                0,
-                OptionalString(account.Data, "stripe_customer_id"))
-            : null;
-
-    private static bool BlocksCheckout(string status) =>
-        status is ActiveStatus or TrialingStatus or PastDueStatus or UnpaidStatus or PausedStripeStatus or IncompleteStatus;
-
-    private static bool IsTerminalStatus(string? status) =>
-        status is CanceledStatus or IncompleteExpiredStripeStatus;
 }

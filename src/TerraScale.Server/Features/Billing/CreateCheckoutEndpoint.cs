@@ -165,11 +165,40 @@ public sealed class CreateCheckoutEndpoint(
         var existingStripeCustomer = PaymentProviderIds.IsStripeCustomer(subscription.StripeCustomerId)
             ? subscription.StripeCustomerId
             : null;
+        if (existingStripeCustomer is { Length: > 0 })
+        {
+            var fast = await stripe.CreateCheckoutForExistingCustomerAsync(
+                existingStripeCustomer,
+                user.UserId,
+                plan,
+                request.SuccessUrl,
+                request.CancelUrl,
+                cancellationToken);
+            switch (fast)
+            {
+                case CheckoutSessionOpened opened:
+                    return await RecordSessionAsync(user.UserId, existingStripeCustomer, opened, cancellationToken);
+                case StripeSubscriptionExists:
+                    return ExistingSubscription();
+                case CustomerShared:
+                    return CheckoutGate.SharedCustomerError();
+                case StripeNotConfigured nc:
+                    return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message);
+                case StripeApiFailure f:
+                    return RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message);
+                case StripeCustomerGone:
+                    break;
+            }
+        }
+
         var name = user.Name.Trim() is { Length: > 0 } trimmed ? trimmed : user.Email;
         var customer = await stripe.EnsureCustomerAsync(user.Email, name, user.UserId, existingStripeCustomer, cancellationToken);
         return customer switch
         {
+            StripeCustomerReady ready when ready.ReplacedCustomerId is null && ready.CustomerId == existingStripeCustomer =>
+                await CreateSessionAsync(user.UserId, request, plan, ready.CustomerId, cancellationToken),
             StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, ready, cancellationToken),
+            CustomerShared => CheckoutGate.SharedCustomerError(),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };

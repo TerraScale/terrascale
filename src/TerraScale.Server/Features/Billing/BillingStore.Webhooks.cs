@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -18,8 +19,6 @@ public sealed partial class BillingStore
         ["incomplete"] = IncompleteStatus,
         ["incomplete_expired"] = CanceledStatus,
     }.ToFrozenDictionary(StringComparer.Ordinal);
-
-    private readonly union EventSeenOutcome(bool, BillingStorageError);
 
     private readonly record struct EventUser(string? UserId, bool SharedCustomer = false);
 
@@ -47,20 +46,24 @@ public sealed partial class BillingStore
         return await ProcessRecordedEventAsync(stripeEvent, cancellationToken);
     }
 
-    private async ValueTask<WebhookProcessOutcome> ProcessRecordedEventAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
+    private ValueTask<WebhookProcessOutcome> ProcessRecordedEventAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
     {
-        var seen = await HasBillingEventAsync(stripeEvent.Id, cancellationToken);
-        return seen switch
+        if (_cache.IsKnownProcessedEvent(stripeEvent.Id))
         {
-            true => await AlreadyProcessedAsync(stripeEvent, cancellationToken),
-            false => await StoreEventAsync(stripeEvent, cancellationToken),
-            BillingStorageError s => s,
-        };
+            return AlreadyProcessedAsync(stripeEvent, resolvedUser: null, cancellationToken);
+        }
+
+        return StoreEventAsync(stripeEvent, _cache.CaptureKnownEventsEpoch(), cancellationToken);
     }
 
-    private async ValueTask<WebhookProcessOutcome> AlreadyProcessedAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
+    private async ValueTask<WebhookProcessOutcome> AlreadyProcessedAsync(
+        VerifiedStripeEvent stripeEvent,
+        EventUser? resolvedUser,
+        CancellationToken cancellationToken)
     {
-        var user = await EventUserAsync(stripeEvent, cancellationToken);
+        var user = resolvedUser is { } known
+            ? (EventUserOutcome)known
+            : await EventUserAsync(stripeEvent, cancellationToken);
         var missing = user switch
         {
             EventUser { UserId: { } userId } when stripeEvent.SubscriptionId is { Length: > 0 } subscriptionId && AffectsSubscription(stripeEvent.Type) =>
@@ -81,6 +84,20 @@ public sealed partial class BillingStore
         VerifiedStripeEvent stripeEvent,
         CancellationToken cancellationToken)
     {
+        if (PlatformStorage.IsSplit)
+        {
+            var exists = await UserExistsAsync(userId, cancellationToken);
+            switch (exists)
+            {
+                case false:
+                    return (IReadOnlyList<SubscriptionNotice>)[MissingAccount(userId, subscriptionId, stripeEvent.CustomerId, EventStatus(stripeEvent))];
+                case BillingStorageError s:
+                    return s;
+                case true:
+                    break;
+            }
+        }
+
         var account = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return account switch
         {
@@ -98,25 +115,26 @@ public sealed partial class BillingStore
     private static SubscriptionOfMissingAccount MissingAccount(string userId, string subscriptionId, string? customerId, string? status) =>
         new(userId, subscriptionId, customerId, status);
 
-    private async ValueTask<WebhookProcessOutcome> StoreEventAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
+    private async ValueTask<WebhookProcessOutcome> StoreEventAsync(VerifiedStripeEvent stripeEvent, long knownEventsEpoch, CancellationToken cancellationToken)
     {
-        var plans = await ListPlansAsync(cancellationToken);
+        var plans = await LoadCachedPlansAsync(cancellationToken);
         return plans switch
         {
-            IReadOnlyList<PlanInfo> known => await StoreLinkedEventAsync(stripeEvent, known, cancellationToken),
+            CachedPlans known => await StoreLinkedEventAsync(stripeEvent, known, knownEventsEpoch, cancellationToken),
             BillingStorageError s => s,
         };
     }
 
     private async ValueTask<WebhookProcessOutcome> StoreLinkedEventAsync(
         VerifiedStripeEvent stripeEvent,
-        IReadOnlyList<PlanInfo> plans,
+        CachedPlans plans,
+        long knownEventsEpoch,
         CancellationToken cancellationToken)
     {
         var user = await EventUserAsync(stripeEvent, cancellationToken);
         return user switch
         {
-            EventUser linked => await InsertEventAsync(stripeEvent, Extract(stripeEvent, linked.UserId, plans), linked.SharedCustomer, cancellationToken),
+            EventUser linked => await InsertEventAsync(stripeEvent, Extract(stripeEvent, linked.UserId, plans), linked, knownEventsEpoch, cancellationToken),
             BillingStorageError s => s,
         };
     }
@@ -125,7 +143,9 @@ public sealed partial class BillingStore
     {
         if (stripeEvent.UserId is { Length: > 0 } known)
         {
-            return new EventUser(known);
+            return Identifiers.IsValidDocumentId(known)
+                ? new EventUser(known)
+                : new EventUser(null);
         }
 
         return AffectsSubscription(stripeEvent.Type)
@@ -138,7 +158,25 @@ public sealed partial class BillingStore
     private async ValueTask<WebhookProcessOutcome> InsertEventAsync(
         VerifiedStripeEvent stripeEvent,
         ExtractedEvent extracted,
-        bool sharedCustomer,
+        EventUser linked,
+        long knownEventsEpoch,
+        CancellationToken cancellationToken)
+    {
+        if (extracted.Row is { SubscriptionId: not null, UserId: { } gatedUserId })
+        {
+            await using var lease = await _accountGates.AcquireAsync(gatedUserId, cancellationToken);
+            return await InsertEventBodyAsync(stripeEvent, extracted, linked, knownEventsEpoch, gateHeld: true, cancellationToken);
+        }
+
+        return await InsertEventBodyAsync(stripeEvent, extracted, linked, knownEventsEpoch, gateHeld: false, cancellationToken);
+    }
+
+    private async ValueTask<WebhookProcessOutcome> InsertEventBodyAsync(
+        VerifiedStripeEvent stripeEvent,
+        ExtractedEvent extracted,
+        EventUser linked,
+        long knownEventsEpoch,
+        bool gateHeld,
         CancellationToken cancellationToken)
     {
         var inserted = await engine.InsertDocumentAsync(
@@ -149,8 +187,8 @@ public sealed partial class BillingStore
             cancellationToken);
         return inserted switch
         {
-            StoredDocument => await AppliedAsync(stripeEvent, extracted, sharedCustomer, cancellationToken),
-            UniqueConstraintFailure => await AlreadyProcessedAsync(stripeEvent, cancellationToken),
+            StoredDocument => await RememberAndApplyAsync(stripeEvent, extracted, linked.SharedCustomer, knownEventsEpoch, gateHeld, cancellationToken),
+            UniqueConstraintFailure => await RememberAndAlreadyProcessedAsync(stripeEvent, linked, knownEventsEpoch, cancellationToken),
             ForeignKeyFailure fk => Failed(fk),
             CollectionNotFound nf => Failed(nf),
             DocumentNotFound dnf => Failed(dnf),
@@ -159,10 +197,33 @@ public sealed partial class BillingStore
         };
     }
 
+    private ValueTask<WebhookProcessOutcome> RememberAndApplyAsync(
+        VerifiedStripeEvent stripeEvent,
+        ExtractedEvent extracted,
+        bool sharedCustomer,
+        long knownEventsEpoch,
+        bool gateHeld,
+        CancellationToken cancellationToken)
+    {
+        _cache.RememberProcessedEvent(stripeEvent.Id, knownEventsEpoch);
+        return AppliedAsync(stripeEvent, extracted, sharedCustomer, gateHeld, cancellationToken);
+    }
+
+    private ValueTask<WebhookProcessOutcome> RememberAndAlreadyProcessedAsync(
+        VerifiedStripeEvent stripeEvent,
+        EventUser linked,
+        long knownEventsEpoch,
+        CancellationToken cancellationToken)
+    {
+        _cache.RememberProcessedEvent(stripeEvent.Id, knownEventsEpoch);
+        return AlreadyProcessedAsync(stripeEvent, linked, cancellationToken);
+    }
+
     private async ValueTask<WebhookProcessOutcome> AppliedAsync(
         VerifiedStripeEvent stripeEvent,
         ExtractedEvent extracted,
         bool sharedCustomer,
+        bool gateHeld,
         CancellationToken cancellationToken)
     {
         IReadOnlyList<SubscriptionNotice> planNotices =
@@ -179,14 +240,37 @@ public sealed partial class BillingStore
             return new WebhookApplied(stripeEvent.Id, stripeEvent.Type, null, planNotices);
         }
 
-        var refresh = await RefreshAccountAsync(userId, extracted.Row, cancellationToken);
+        var refresh = gateHeld
+            ? await RefreshAccountLockedAsync(userId, extracted.Row, cancellationToken)
+            : await RefreshAccountAsync(userId, extracted.Row, cancellationToken);
         return new WebhookApplied(stripeEvent.Id, stripeEvent.Type, refresh.Transition, [.. planNotices, .. refresh.Notices]);
     }
 
     private async ValueTask<AccountRefresh> RefreshAccountAsync(string userId, EventRow row, CancellationToken cancellationToken)
     {
         await using var lease = await _accountGates.AcquireAsync(userId, cancellationToken);
-        var account = await EnsureSubscriptionDocAsync(userId, cancellationToken);
+        return await RefreshAccountLockedAsync(userId, row, cancellationToken);
+    }
+
+    private async ValueTask<AccountRefresh> RefreshAccountLockedAsync(string userId, EventRow row, CancellationToken cancellationToken)
+    {
+        if (PlatformStorage.IsSplit)
+        {
+            var exists = await UserExistsAsync(userId, cancellationToken);
+            switch (exists)
+            {
+                case false when row.SubscriptionId is { } subId:
+                    return new AccountRefresh(null, [MissingAccount(userId, subId, row.CustomerId, row.Status)]);
+                case false:
+                    return Skipped(userId, row, $"User '{userId}' not found.");
+                case BillingStorageError s:
+                    return Skipped(userId, row, s.Message);
+                case true:
+                    break;
+            }
+        }
+
+        var account = await EnsureSubscriptionDocLockedAsync(userId, cancellationToken);
         return account switch
         {
             StoredDocument doc => await RefreshFromRowsAsync(userId, doc, row, cancellationToken),
@@ -213,9 +297,7 @@ public sealed partial class BillingStore
         EventRow row,
         CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
-        var before = Derive(userId, sources, row.EventId, now);
-        var after = Derive(userId, sources, null, now);
+        var (before, after) = DerivePair(userId, sources, row, timeProvider.GetUtcNow());
         return (View(userId, sources, before), View(userId, sources, after)) switch
         {
             (AccountView previous, AccountView next) => await ProjectViewAsync(userId, account, row, previous, next, DuplicateNotices(userId, before, after), cancellationToken),
@@ -241,6 +323,7 @@ public sealed partial class BillingStore
 
         await ReviewDepartingUsageAsync(previous.Billing, next.Billing, cancellationToken);
         await EndStorageGrantAsync(previous.Billing, next.Billing, cancellationToken);
+        await EndRequestBudgetAsync(previous.Billing, next.Billing, cancellationToken);
         return new AccountRefresh(Transition(previous.Billing.Subscription, next.Billing.Subscription), notices);
     }
 
@@ -267,34 +350,23 @@ public sealed partial class BillingStore
         ];
     }
 
-    private static BillingTransition Transition(SubscriptionInfo previous, SubscriptionInfo current) =>
-        new(
-            current.UserId,
-            previous.PlanSlug,
-            previous.PlanName,
-            current.PlanSlug,
-            current.PlanName,
-            previous.Status,
-            current.Status,
-            previous.CancelAtPeriodEnd,
-            current.CancelAtPeriodEnd,
-            current.CurrentPeriodEnd);
-
-    private async ValueTask<EventSeenOutcome> HasBillingEventAsync(string eventId, CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(
-            Db,
-            BillingEventsCol,
-            new QueryRequest(Where: Eq(EventIdField, eventId), Select: [EventIdField], Limit: 1, IncludeTotal: false),
-            cancellationToken);
-        return res switch
-        {
-            QueryResponse r => r.Items.Count > 0,
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
-        };
-    }
+    private static BillingTransition? Transition(SubscriptionInfo previous, SubscriptionInfo current) =>
+        previous.PlanSlug == current.PlanSlug
+        && previous.Status == current.Status
+        && previous.CancelAtPeriodEnd == current.CancelAtPeriodEnd
+        && previous.CurrentPeriodEnd == current.CurrentPeriodEnd
+            ? null
+            : new(
+                current.UserId,
+                previous.PlanSlug,
+                previous.PlanName,
+                current.PlanSlug,
+                current.PlanName,
+                previous.Status,
+                current.Status,
+                previous.CancelAtPeriodEnd,
+                current.CancelAtPeriodEnd,
+                current.CurrentPeriodEnd);
 
     private static string MapStripeStatus(string? stripeStatus) =>
         stripeStatus is { } value && StripeStatusMap.TryGetValue(value, out var mapped) ? mapped : IncompleteStatus;

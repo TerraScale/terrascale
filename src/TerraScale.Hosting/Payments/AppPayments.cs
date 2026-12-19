@@ -132,22 +132,34 @@ public sealed class AppPayments(
         {
             MissingOrder => await store.CreateAsync(key, candidate, ct),
             SavedOrder found when found.Order.Payment with { Receipt = payment.Receipt } == payment
-                && found.Order.Merchant == merchant.Id && found.Order.UserId == userId && found.Order.Page == page
-                && (found.Order.Origin is null || found.Order.Origin == target) => found,
+                && found.Order.Merchant == merchant.Id && found.Order.UserId == userId
+                && SamePath(found.Order.Page, page)
+                && (found.Order.Origin is null || found.Order.Origin == target) =>
+                !found.Order.Confirmed && merchant.Provider != "local" && merchant.Open is not null
+                    && now - found.Order.Created >= TimeSpan.FromHours(23)
+                    ? await store.SaveAsync(key, found, candidate, ct)
+                    : !found.Order.Confirmed && found.Order.Page != page
+                        ? await store.SaveAsync(key, found, found.Order with { Page = page }, ct)
+                        : found,
             SavedOrder found when !found.Order.Confirmed
                 && found.Order.Payment.Amount == amount
                 && found.Order.Payment.Currency == currency
                 && found.Order.UserId == userId
-                && found.Order.Page == page
-                && (found.Order.Origin is null || found.Order.Origin == target)
-                && now - found.Order.Created < TimeSpan.FromHours(23) =>
-                await store.SaveAsync(key, found, found.Order with
-                {
-                    Payment = payment,
-                    Merchant = merchant.Id,
-                    Session = "",
-                    Origin = target,
-                }, ct),
+                && SamePath(found.Order.Page, page)
+                && (found.Order.Origin is null || found.Order.Origin == target) =>
+                merchant.Provider != "local" && merchant.Open is not null
+                    && now - found.Order.Created >= TimeSpan.FromHours(23)
+                    ? await store.SaveAsync(key, found, candidate, ct)
+                    : now - found.Order.Created < TimeSpan.FromHours(23)
+                        ? await store.SaveAsync(key, found, found.Order with
+                        {
+                            Payment = payment,
+                            Merchant = merchant.Id,
+                            Page = page,
+                            Session = "",
+                            Origin = target,
+                        }, ct)
+                        : HostingError.Conflict(),
             SavedOrder => HostingError.Conflict(),
             HostingError error => error,
         };
@@ -168,6 +180,15 @@ public sealed class AppPayments(
             SavedOrder => new HostingError(409, "checkout_expired", "Ask the merchant to review this order before paying again."),
             HostingError error => error,
         };
+    }
+
+    private static bool SamePath(string left, string right) =>
+        PagePath(left).SequenceEqual(PagePath(right));
+
+    private static ReadOnlySpan<char> PagePath(string page)
+    {
+        var end = page.AsSpan().IndexOfAny('?', '#');
+        return end < 0 ? page.AsSpan() : page.AsSpan(0, end);
     }
 
     private async ValueTask<CheckoutResult> RedirectAsync(
@@ -244,8 +265,15 @@ public sealed class AppPayments(
     private async ValueTask<HostingResult> ApplyAsync(AppKey key, SavedOrder record, CancellationToken ct)
     {
         var order = record.Order;
-        var path = PathString.FromUriComponent(order.Page.Split('?', 2)[0]).Value!;
-        var request = new AppRequest("POST", path, "", new Dictionary<string, string>(StringComparer.Ordinal),
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        var separator = order.Page.IndexOf('?');
+        if (separator >= 0)
+        {
+            AppRequestReader.ReadQuery(order.Page[separator..], fields);
+        }
+
+        var path = PathString.FromUriComponent(separator < 0 ? order.Page : order.Page[..separator]).Value!;
+        var request = new AppRequest("POST", path, "", fields,
             new Dictionary<string, string>(StringComparer.Ordinal), "", order.UserId, Payment: order.Payment,
             Host: order.Origin?.Host ?? "", PathBase: order.Origin?.PathBase ?? "");
         return await apps.ExecuteAsync(key, request, null, ct) switch

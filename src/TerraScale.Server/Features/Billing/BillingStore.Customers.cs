@@ -84,7 +84,24 @@ public sealed partial class BillingStore
         };
     }
 
-    public async ValueTask<CheckoutRecordOutcome> RecordCheckoutOpenedAsync(
+    public ValueTask<CheckoutRecordOutcome> RecordCheckoutOpenedAsync(
+        string userId,
+        string customerId,
+        string sessionId,
+        DateTimeOffset expiresAt,
+        CancellationToken cancellationToken)
+    {
+        var eventId = $"{CheckoutRowPrefix}{RowHash(sessionId)}";
+        if (_cache.IsKnownProcessedEvent(eventId))
+        {
+            return ValueTask.FromResult<CheckoutRecordOutcome>(new CheckoutRecorded());
+        }
+
+        return RecordCheckoutOpenedSlowAsync(eventId, userId, customerId, sessionId, expiresAt, cancellationToken);
+    }
+
+    private async ValueTask<CheckoutRecordOutcome> RecordCheckoutOpenedSlowAsync(
+        string eventId,
         string userId,
         string customerId,
         string sessionId,
@@ -92,7 +109,7 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var row = new EventRow(
-            $"{CheckoutRowPrefix}{RowHash(sessionId)}",
+            eventId,
             CheckoutOpenedEvent,
             timeProvider.GetUtcNow().ToUnixTimeSeconds(),
             null,
@@ -155,25 +172,40 @@ public sealed partial class BillingStore
 
     private async ValueTask<BillingStorageError?> InsertLinkRowAsync(EventRow row, JsonElement payload, CancellationToken cancellationToken)
     {
-        var inserted = await engine.InsertDocumentAsync(Db, BillingEventsCol, EventDocument(row, payload), row.EventId, cancellationToken);
-        return inserted switch
+        if (_cache.IsKnownProcessedEvent(row.EventId))
         {
-            StoredDocument => null,
-            UniqueConstraintFailure => null,
-            ForeignKeyFailure fk => Failed(fk),
-            CollectionNotFound nf => Failed(nf),
-            DocumentNotFound dnf => Failed(dnf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
-        };
+            return null;
+        }
+
+        var knownEventsEpoch = _cache.CaptureKnownEventsEpoch();
+        var inserted = await engine.InsertDocumentAsync(Db, BillingEventsCol, EventDocument(row, payload), row.EventId, cancellationToken);
+        switch (inserted)
+        {
+            case StoredDocument:
+            case UniqueConstraintFailure:
+                _cache.RememberProcessedEvent(row.EventId, knownEventsEpoch);
+                return null;
+            case ForeignKeyFailure fk:
+                return Failed(fk);
+            case CollectionNotFound nf:
+                return Failed(nf);
+            case DocumentNotFound dnf:
+                return Failed(dnf);
+            case EngineValidationFailure v:
+                return Failed(v);
+            case StorageFailure s:
+                return Failed(s);
+            default:
+                return new BillingStorageError("Unexpected billing storage outcome.");
+        }
     }
 
     private async ValueTask<AccountSourcesOutcome> SharedThenBridgedAsync(string userId, AccountSources sources, CancellationToken cancellationToken)
     {
-        var shared = await SharedCustomersAsync(userId, SharedCandidates(userId, sources), 0, new HashSet<string>(StringComparer.Ordinal), cancellationToken);
+        var shared = await SharedCustomersAsync(userId, SharedCandidates(userId, sources), cancellationToken);
         return shared switch
         {
-            SharedCustomers found => await BridgedAsync(userId, sources with { Shared = found.CustomerIds }, cancellationToken),
+            SharedCustomers found => await BridgedAsync(userId, sources with { Shared = found.CustomerIds, Sole = found.SoleCustomerIds }, cancellationToken),
             BillingStorageError s => s,
         };
     }
@@ -221,8 +253,8 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<EventUserOutcome> RowHolderAsync(string subscriptionId, CancellationToken cancellationToken) =>
-        await FirstRowUserAsync(Eq(RowSubscriptionField, subscriptionId), cancellationToken);
+    private ValueTask<EventUserOutcome> RowHolderAsync(string subscriptionId, CancellationToken cancellationToken) =>
+        LatestRowUserAsync(Eq(RowSubscriptionField, subscriptionId), cancellationToken);
 
     private async ValueTask<EventUserOutcome> SoleCarrierAsync(string customerId, CancellationToken cancellationToken)
     {
@@ -252,29 +284,35 @@ public sealed partial class BillingStore
         return account switch
         {
             StoredDocument doc => new EventUser(OptionalString(doc.Data, "user_id")),
-            BillingNotFound => await FirstRowUserAsync(Eq(RowCustomerField, customerId), cancellationToken),
+            BillingNotFound => await LatestRowUserAsync(Eq(RowCustomerField, customerId), cancellationToken),
             BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<EventUserOutcome> FirstRowUserAsync(FilterNode filter, CancellationToken cancellationToken)
+    private async ValueTask<EventUserOutcome> LatestRowUserAsync(FilterNode filter, CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(
-            Db,
-            BillingEventsCol,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.And, Children: [filter, NotNull(RowUserField)]),
-                Select: [RowUserField],
-                Limit: 1,
-                IncludeTotal: false),
+        var docs = await ReadEventDocumentsAsync(
+            new FilterNode(FilterOperator.And, Children: [filter, NotNull(RowUserField)]),
             cancellationToken);
-        return res switch
+        return docs switch
         {
-            QueryResponse { Items: [var row] } => new EventUser(OptionalString(row.Data, RowUserField)),
-            QueryResponse => new EventUser(null),
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
+            IReadOnlyList<StoredDocument> items => new EventUser(LatestAttributedUser(items)),
+            BillingStorageError s => s,
         };
+    }
+
+    private static string? LatestAttributedUser(IReadOnlyList<StoredDocument> items)
+    {
+        EventRow? best = null;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (RowFromDocument(items[i]) is { UserId: { Length: > 0 } } row
+                && (best is null || CompareEventPrecedence(row, best) > 0))
+            {
+                best = row;
+            }
+        }
+
+        return best?.UserId;
     }
 }

@@ -173,7 +173,7 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             "Plan active",
             MailBannerTone.Success,
             greeting,
-            $"Thanks for upgrading. Your account is now on the {mail.PlanName} plan and its higher limits apply " +
+            $"Your account is now on the {mail.PlanName} plan and its limits apply " +
             "to every project you own right away.",
             mail.PlanName,
             null,
@@ -203,6 +203,30 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             "Stripe retries the charge automatically. If payment keeps failing, the subscription is canceled " +
             "and your account returns to the Free plan limits.");
         return RenderBillingNoticeAsync(mail.To, model, cancellationToken);
+    }
+
+    internal static ValueTask<OutgoingMail> RenderSubscriptionSuspendedAsync(
+        string to,
+        string recipientName,
+        string planName,
+        string billingUrl,
+        CancellationToken cancellationToken)
+    {
+        var greeting = ResolveRecipientName(recipientName, to);
+        var model = new BillingNoticeSliceModel(
+            $"Action required: your TerraScale {planName} plan is paused",
+            $"Free plan limits now apply. Pay your overdue invoice in Billing to restore your {planName} plan.",
+            "Subscription unpaid",
+            MailBannerTone.Warning,
+            greeting,
+            $"Your {planName} subscription is unpaid and Free plan limits now apply to your account. " +
+            "Your existing data stays intact, and paying the overdue invoice in Billing restores your plan limits right away.",
+            planName,
+            null,
+            "Pay overdue invoice",
+            billingUrl,
+            $"Open Billing to pay the overdue invoice and restore your {planName} plan.");
+        return RenderBillingNoticeAsync(to, model, cancellationToken);
     }
 
     private static ValueTask<OutgoingMail> RenderCancellationScheduledAsync(

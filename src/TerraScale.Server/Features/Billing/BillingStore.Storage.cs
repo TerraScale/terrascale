@@ -1,12 +1,12 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Analytics;
-using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -18,9 +18,198 @@ public readonly record struct StorageBreakdownBytes(long ObjectBytes, long Datab
 
 public sealed partial class BillingStore
 {
+    internal sealed class CachedPlans
+    {
+        public static readonly CachedPlans Empty = new();
+
+        public IReadOnlyList<PlanInfo> Plans { get; }
+
+        public FrozenDictionary<string, PlanInfo> ById { get; }
+
+        public FrozenDictionary<string, PlanInfo> BySlug { get; }
+
+        public FrozenDictionary<string, PlanInfo> ByStripePriceId { get; }
+
+        public PlanInfo? FreePlan { get; }
+
+        public CachedAnalyticsJson PublicJsonResult { get; }
+
+        private CachedPlans()
+        {
+            Plans = [];
+            ById = FrozenDictionary<string, PlanInfo>.Empty;
+            BySlug = FrozenDictionary<string, PlanInfo>.Empty;
+            ByStripePriceId = FrozenDictionary<string, PlanInfo>.Empty;
+            FreePlan = null;
+            PublicJsonResult = CachedAnalyticsJson.Create(new PlanListResponse([]));
+        }
+
+        public CachedPlans(IReadOnlyList<PlanInfo> plans, ServerConfig config)
+        {
+            Plans = plans;
+            var byId = new Dictionary<string, PlanInfo>(plans.Count, StringComparer.Ordinal);
+            var bySlug = new Dictionary<string, PlanInfo>(plans.Count, StringComparer.Ordinal);
+            var byPrice = new Dictionary<string, PlanInfo>(plans.Count, StringComparer.Ordinal);
+            PlanInfo? free = null;
+            var readCdn = config.EdgeReadAuthEnabled
+                ? new FreeReadCdnPolicy(config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, config.EdgeReadTokenTtlSeconds)
+                : null;
+            var usageBilling = config.AutomaticUsageBilling ? "stripe" : config.PreviewUsageBilling ? "preview" : "off";
+            var publicItems = new List<PlanInfo>(plans.Count);
+            for (var i = 0; i < plans.Count; i++)
+            {
+                var plan = plans[i];
+                byId[plan.Id] = plan;
+                bySlug[plan.Slug] = plan;
+                if (plan.StripePriceId is { Length: > 0 } priceId)
+                {
+                    byPrice.TryAdd(priceId, plan);
+                }
+
+                if (plan.Slug == FreePlanSlug)
+                {
+                    free = plan;
+                }
+
+                if (plan.Slug != "scale")
+                {
+                    publicItems.Add(plan with
+                    {
+                        FreeReadCdn = readCdn,
+                        UsageBilling = plan.Slug is "pro" or "enterprise" ? usageBilling : null,
+                    });
+                }
+            }
+
+            ById = byId.ToFrozenDictionary(StringComparer.Ordinal);
+            BySlug = bySlug.ToFrozenDictionary(StringComparer.Ordinal);
+            ByStripePriceId = byPrice.ToFrozenDictionary(StringComparer.Ordinal);
+            FreePlan = free;
+            PublicJsonResult = CachedAnalyticsJson.Create(new PlanListResponse(publicItems.ToArray()));
+        }
+    }
+
+    private sealed class OwnerLoadTracker
+    {
+        public sealed class LoadTicket(string ownerId, long globalEpoch)
+        {
+            public string OwnerId { get; } = ownerId;
+
+            public long GlobalEpoch { get; } = globalEpoch;
+
+            public volatile bool Dirty;
+        }
+
+        private readonly Lock _gate = new();
+        private readonly Dictionary<string, List<LoadTicket>> _inFlight = new(StringComparer.Ordinal);
+        private long _globalEpoch;
+
+        public long GlobalEpoch => Volatile.Read(ref _globalEpoch);
+
+        public LoadTicket BeginLoad(string ownerId)
+        {
+            lock (_gate)
+            {
+                var ticket = new LoadTicket(ownerId, _globalEpoch);
+                if (!_inFlight.TryGetValue(ownerId, out var list))
+                {
+                    list = [];
+                    _inFlight[ownerId] = list;
+                }
+
+                list.Add(ticket);
+                return ticket;
+            }
+        }
+
+        public void EndLoad(LoadTicket ticket)
+        {
+            lock (_gate)
+            {
+                RemoveLocked(ticket);
+            }
+        }
+
+        public bool TryCommitLoad(LoadTicket ticket, Action commitAction)
+        {
+            lock (_gate)
+            {
+                RemoveLocked(ticket);
+                if (ticket.Dirty || ticket.GlobalEpoch != _globalEpoch)
+                {
+                    return false;
+                }
+
+                commitAction();
+                return true;
+            }
+        }
+
+        public void InvalidateOwner(string ownerId, Action? removeAction = null)
+        {
+            lock (_gate)
+            {
+                if (_inFlight.TryGetValue(ownerId, out var list))
+                {
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        list[i].Dirty = true;
+                    }
+                }
+
+                removeAction?.Invoke();
+            }
+        }
+
+        public void MarkAllInFlightDirty()
+        {
+            lock (_gate)
+            {
+                foreach (var list in _inFlight.Values)
+                {
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        list[i].Dirty = true;
+                    }
+                }
+            }
+        }
+
+        public void InvalidateAll(Action? clearAction = null)
+        {
+            lock (_gate)
+            {
+                Interlocked.Increment(ref _globalEpoch);
+                foreach (var list in _inFlight.Values)
+                {
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        list[i].Dirty = true;
+                    }
+                }
+
+                clearAction?.Invoke();
+            }
+        }
+
+        private void RemoveLocked(LoadTicket ticket)
+        {
+            if (_inFlight.TryGetValue(ticket.OwnerId, out var list))
+            {
+                list.Remove(ticket);
+                if (list.Count == 0)
+                {
+                    _inFlight.Remove(ticket.OwnerId);
+                }
+            }
+        }
+    }
+
     private readonly record struct CachedOwnerStorage(string[] ProjectIds, long DatabaseBytes, long BackupBytes, long MeasuredAt);
 
     private readonly union OwnerStorageOutcome(CachedOwnerStorage, BillingStorageError);
+
+    public void InvalidateOwnerStorageQuota(string ownerId) => _cache.InvalidateStorageQuota(ownerId);
 
     private readonly union StorageSumOutcome(StorageBreakdownBytes, BillingStorageError);
 
@@ -34,59 +223,42 @@ public sealed partial class BillingStore
         private const long MaxStorageQuotaHeadroomBudgetBytes = 4L * 1024 * 1024;
         private const long MinBatchEstimateBytes = 512L;
 
-        private sealed record CachedQuota(QuotaAvailable Quota, DateTimeOffset ExpiresAt, DateTimeOffset PeriodEnd, long Epoch)
-        {
-            public QuotaCheckOutcome Current => Quota.Operations is { Exhausted: true }
-                ? new PlanLimitExceeded(Quota.Resource, Quota.PlanSlug, Quota.Limit, Math.Max(Quota.Used, Quota.Limit))
-                : Quota;
-        }
-
-        private sealed class StorageQuotaEntry(QuotaCheckOutcome outcome, DateTimeOffset expiresAt, long remainingBudgetBytes)
-        {
-            private long _remainingBudget = remainingBudgetBytes;
-
-            public QuotaCheckOutcome Outcome { get; } = outcome;
-
-            public DateTimeOffset ExpiresAt { get; } = expiresAt;
-
-            public bool HasBudget => Volatile.Read(ref _remainingBudget) >= 0;
-
-            public bool TryConsume(long bytes) => Interlocked.Add(ref _remainingBudget, -bytes) > 0;
-        }
-
         private readonly TimeProvider _timeProvider;
-        private readonly Lock _billingGate = new();
-        private readonly Dictionary<string, AccountBilling> _accounts = new(StringComparer.Ordinal);
-        private IReadOnlyList<PlanInfo>? _plans;
-        private long _billingEpoch;
-        private readonly EventInvalidatedCache<string, CachedOwnerStorage> _ownerStorage = new(MaxOwners, StringComparer.Ordinal);
+        private readonly bool _useTickCount64;
+        private readonly Lock _plansGate = new();
+        private CachedPlans? _plans;
+        private long _plansEpoch;
+
+        private readonly OwnerLoadTracker _ownerStorageTracker = new();
+        private readonly ConcurrentDictionary<string, CachedOwnerStorage> _ownerStorage = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, string> _ownerByProjectId = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, string> _underscoreProjectOwners = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<(string OwnerId, string ProjectId), CachedQuota> _requestQuota =
-            new(OrdinalPairComparer.Instance);
-        private readonly ConcurrentDictionary<string, StorageQuotaEntry> _storageQuota = new(StringComparer.Ordinal);
+        private int _ownerStorageCount;
+
+        private readonly OwnerLoadTracker _storageLimitTracker = new();
+        private readonly ConcurrentDictionary<string, long> _storageLimits = new(StringComparer.Ordinal);
+        private int _storageLimitCount;
+
         private readonly IDisposable _localCommitSub;
         private readonly IDisposable _remoteApplySub;
         private readonly IDisposable _restoredSub;
         private readonly IDisposable _deletedSub;
-        private int _requestQuotaCount;
-        private int _storageQuotaCount;
-        private long _requestQuotaEpoch;
-        private long _storageQuotaEpoch;
 
         private readonly KeyedGatePool _borrow = new();
         private readonly AnalyticsStore _analytics;
         private readonly PeerDiscovery _discovery;
         private readonly PeerHttpClient _peers;
         private readonly string _node;
-        private readonly Dictionary<string, long> _members = new(StringComparer.Ordinal);
-        private DateTimeOffset _membershipEnd;
-        private IReadOnlyList<PeerDescriptor>? _knownPeers;
-        private int _rank;
 
-        public BillingStorageCache(DocumentEngine engine, TimeProvider timeProvider, AnalyticsStore analytics, PeerDiscovery discovery, PeerHttpClient peers)
+        public BillingStorageCache(
+            DocumentEngine engine,
+            TimeProvider timeProvider,
+            AnalyticsStore analytics,
+            PeerDiscovery discovery,
+            PeerHttpClient peers)
         {
             _timeProvider = timeProvider;
+            _useTickCount64 = ReferenceEquals(timeProvider, TimeProvider.System);
             _node = engine.NodeId;
             _analytics = analytics;
             _discovery = discovery;
@@ -97,97 +269,104 @@ public sealed partial class BillingStore
             _deletedSub = engine.AddDatabaseDeletedListener(OnDatabaseDeleted);
         }
 
-        public long CaptureOwnerStorageEpoch() => _ownerStorage.CaptureEpoch();
-
-        public long CaptureRequestQuotaEpoch() => Interlocked.Read(ref _requestQuotaEpoch);
-
-        public long CaptureStorageQuotaEpoch() => Interlocked.Read(ref _storageQuotaEpoch);
-
-        public IReadOnlyList<PlanInfo>? FindPlans(out long epoch)
+        public CachedPlans? FindCachedPlans(out long epoch)
         {
-            lock (_billingGate)
-            {
-                epoch = _billingEpoch;
-                return _plans;
-            }
+            epoch = Volatile.Read(ref _plansEpoch);
+            return Volatile.Read(ref _plans);
         }
 
-        public IReadOnlyList<PlanInfo> RememberPlans(IReadOnlyList<PlanInfo> plans, long epoch)
+        public CachedPlans RememberPlans(CachedPlans plans, long epoch)
         {
-            lock (_billingGate)
+            lock (_plansGate)
             {
-                if (epoch == _billingEpoch)
+                if (epoch == Volatile.Read(ref _plansEpoch))
                 {
-                    _plans = plans;
+                    Volatile.Write(ref _plans, plans);
                 }
             }
 
             return plans;
         }
 
-        public AccountBilling? FindAccount(string userId, out long epoch)
+        private void ClearPlans()
         {
-            lock (_billingGate)
+            lock (_plansGate)
             {
-                epoch = _billingEpoch;
-                return _accounts.GetValueOrDefault(userId);
+                Interlocked.Increment(ref _plansEpoch);
+                Volatile.Write(ref _plans, null);
             }
         }
 
-        public AccountBilling RememberAccount(AccountBilling account, long epoch)
-        {
-            lock (_billingGate)
-            {
-                if (epoch == _billingEpoch && account.LiveSubscriptions.Count <= 1)
-                {
-                    if (_accounts.Count >= MaxOwners)
-                    {
-                        _accounts.Clear();
-                    }
+        public OwnerLoadTracker.LoadTicket BeginOwnerStorageLoad(string ownerId) =>
+            _ownerStorageTracker.BeginLoad(ownerId);
 
-                    _accounts[account.Subscription.UserId] = account;
-                }
-            }
-
-            return account;
-        }
-
-        private void ClearBilling(bool clearPlans)
-        {
-            lock (_billingGate)
-            {
-                _billingEpoch++;
-                _accounts.Clear();
-                if (clearPlans)
-                {
-                    _plans = null;
-                }
-            }
-        }
+        public void EndOwnerStorageLoad(OwnerLoadTracker.LoadTicket ticket) =>
+            _ownerStorageTracker.EndLoad(ticket);
 
         public bool TryGetOwnerStorage(string ownerId, out CachedOwnerStorage storage) =>
-            _ownerStorage.TryGet(ownerId, out storage) && _timeProvider.GetElapsedTime(storage.MeasuredAt) < RequestQuotaCacheTtl;
+            _ownerStorage.TryGetValue(ownerId, out storage)
+            && _timeProvider.GetElapsedTime(storage.MeasuredAt) < RequestQuotaCacheTtl;
 
-        public void SetOwnerStorage(string ownerId, CachedOwnerStorage storage, long epoch)
+        public void SetOwnerStorage(OwnerLoadTracker.LoadTicket ticket, CachedOwnerStorage storage)
         {
+            var ownerId = ticket.OwnerId;
             if (_ownerByProjectId.Count + storage.ProjectIds.Length > MaxProjectOwnerEntries)
             {
-                _ownerStorage.Clear();
-                ClearProjectOwners();
+                ClearOwnerStorage();
                 ClearStorageQuotas();
+                _ownerStorageTracker.EndLoad(ticket);
+                return;
             }
 
-            for (var i = 0; i < storage.ProjectIds.Length; i++)
+            _ownerStorageTracker.TryCommitLoad(ticket, () =>
             {
-                var projectId = storage.ProjectIds[i];
-                _ownerByProjectId[projectId] = ownerId;
-                if (projectId.Contains('_'))
+                for (var i = 0; i < storage.ProjectIds.Length; i++)
                 {
-                    _underscoreProjectOwners[projectId] = ownerId;
+                    var projectId = storage.ProjectIds[i];
+                    _ownerByProjectId[projectId] = ownerId;
+                    if (projectId.Contains('_'))
+                    {
+                        _underscoreProjectOwners[projectId] = ownerId;
+                    }
                 }
-            }
 
-            _ownerStorage.Set(ownerId, storage, epoch);
+                if (!_ownerStorage.ContainsKey(ownerId) && _ownerStorageCount >= MaxOwners)
+                {
+                    _ownerStorage.Clear();
+                    _ownerStorageCount = 0;
+                    ClearProjectOwners();
+                }
+
+                if (_ownerStorage.TryAdd(ownerId, storage))
+                {
+                    _ownerStorageCount++;
+                }
+                else
+                {
+                    _ownerStorage[ownerId] = storage;
+                }
+            });
+        }
+
+        private void InvalidateOwnerStorage(string ownerId)
+        {
+            _ownerStorageTracker.InvalidateOwner(ownerId, () =>
+            {
+                if (_ownerStorage.TryRemove(ownerId, out _))
+                {
+                    _ownerStorageCount = Math.Max(0, _ownerStorageCount - 1);
+                }
+            });
+        }
+
+        private void ClearOwnerStorage()
+        {
+            _ownerStorageTracker.InvalidateAll(() =>
+            {
+                _ownerStorage.Clear();
+                _ownerStorageCount = 0;
+                ClearProjectOwners();
+            });
         }
 
         private void ClearProjectOwners()
@@ -196,19 +375,71 @@ public sealed partial class BillingStore
             _underscoreProjectOwners.Clear();
         }
 
+        public OwnerLoadTracker.LoadTicket BeginStorageLimitLoad(string ownerId) =>
+            _storageLimitTracker.BeginLoad(ownerId);
+
+        public void EndStorageLimitLoad(OwnerLoadTracker.LoadTicket ticket) =>
+            _storageLimitTracker.EndLoad(ticket);
+
+        public bool TryGetStorageLimit(string ownerId, out long limit) =>
+            _storageLimits.TryGetValue(ownerId, out limit);
+
+        public long RememberStorageLimit(OwnerLoadTracker.LoadTicket ticket, long limit)
+        {
+            var ownerId = ticket.OwnerId;
+            _storageLimitTracker.TryCommitLoad(ticket, () =>
+            {
+                if (!_storageLimits.ContainsKey(ownerId) && _storageLimitCount >= MaxOwners)
+                {
+                    _storageLimits.Clear();
+                    _storageLimitCount = 0;
+                }
+
+                if (_storageLimits.TryAdd(ownerId, limit))
+                {
+                    _storageLimitCount++;
+                }
+                else
+                {
+                    _storageLimits[ownerId] = limit;
+                }
+            });
+            return limit;
+        }
+
+        public void InvalidateStorageLimit(string ownerId)
+        {
+            _storageLimitTracker.InvalidateOwner(ownerId, () =>
+            {
+                if (_storageLimits.TryRemove(ownerId, out _))
+                {
+                    _storageLimitCount = Math.Max(0, _storageLimitCount - 1);
+                }
+            });
+        }
+
+        private void ClearStorageLimits()
+        {
+            _storageLimitTracker.InvalidateAll(() =>
+            {
+                _storageLimits.Clear();
+                _storageLimitCount = 0;
+            });
+        }
+
         private bool TryResolveOwnerByDbKey(string databaseKey, out string ownerId)
         {
             if (databaseKey.Length > 3 && databaseKey[0] == 'p' && databaseKey[1] == '_')
             {
-                var sep = databaseKey.IndexOf('_', 2);
-                if (sep > 2 && _ownerByProjectId.TryGetValue(databaseKey[2..sep], out ownerId!))
+                var rest = databaseKey.AsSpan(2);
+                var sep = rest.IndexOf('_');
+                if (sep > 0 && _ownerByProjectId.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(rest[..sep], out ownerId!))
                 {
                     return true;
                 }
 
                 if (!_underscoreProjectOwners.IsEmpty)
                 {
-                    var rest = databaseKey.AsSpan(2);
                     foreach (var pair in _underscoreProjectOwners)
                     {
                         var projectId = pair.Key;
@@ -227,134 +458,6 @@ public sealed partial class BillingStore
             return false;
         }
 
-        public bool TryGetRequestQuota((string OwnerId, string ProjectId) key, out QuotaCheckOutcome outcome)
-        {
-            if (_requestQuota.TryGetValue(key, out var cached)
-                && cached.Epoch == CaptureRequestQuotaEpoch()
-                && cached.ExpiresAt > _timeProvider.GetUtcNow())
-            {
-                outcome = cached.Current;
-                return true;
-            }
-
-            outcome = default;
-            return false;
-        }
-
-        private bool UpdateMembership(DateTimeOffset end)
-        {
-            var peers = _discovery.GetPeers();
-            if (_membershipEnd == end && ReferenceEquals(peers, _knownPeers))
-            {
-                return true;
-            }
-
-            var scope = PeriodFor(end);
-            if (_membershipEnd != end)
-            {
-                _members.Clear();
-                if (!_analytics.TryTransfers(scope, _members)) { return false; }
-                _membershipEnd = end;
-                _knownPeers = null;
-            }
-
-            foreach (var member in peers.Select(static peer => peer.Node).Append(_node))
-            {
-                if (!_members.ContainsKey(member) && !_analytics.TryTransfers(scope, _members, member, 0))
-                {
-                    return false;
-                }
-            }
-
-            _rank = _members.Keys.Count(name => string.CompareOrdinal(name, _node) < 0);
-            _knownPeers = peers;
-            return true;
-        }
-
-        public QuotaCheckOutcome? SetRequestQuota(
-            (string OwnerId, string ProjectId) key,
-            QuotaAvailable quota,
-            long localPersisted,
-            DateTimeOffset periodEnd,
-            long epoch)
-        {
-            lock (_billingGate)
-            {
-                var now = _timeProvider.GetUtcNow();
-                if (epoch != _requestQuotaEpoch || now >= periodEnd)
-                {
-                    return null;
-                }
-
-                _requestQuota.TryGetValue(key, out var previous);
-                if (quota.Limit < long.MaxValue)
-                {
-                    if (!UpdateMembership(periodEnd))
-                    {
-                        return new BillingStorageError("The regional operation allowance could not be loaded.");
-                    }
-
-                    var allowance = previous?.PeriodEnd == periodEnd ? previous.Quota.Operations : null;
-                    allowance ??= new OperationAllowance(key.OwnerId, key.ProjectId, periodEnd, _analytics, _discovery, _peers, _borrow);
-                    allowance.Refresh(quota.Limit, quota.Used, localPersisted, _members.Count, _rank);
-                    quota = quota with { Operations = allowance };
-                }
-
-                if (previous is null && ++_requestQuotaCount > MaxCachedQuotaEntries)
-                {
-                    foreach (var entry in _requestQuota.OrderBy(static pair => pair.Value.ExpiresAt).Take(MaxCachedQuotaEntries / 8))
-                    {
-                        if (_requestQuota.TryRemove(entry.Key, out _))
-                        {
-                            _requestQuotaCount--;
-                        }
-                    }
-                }
-
-                var expires = now + RequestQuotaCacheTtl;
-                var cached = new CachedQuota(quota, expires < periodEnd ? expires : periodEnd, periodEnd, epoch);
-                _requestQuota[key] = cached;
-                return cached.Current;
-            }
-        }
-
-        public bool TryGetStorageQuota(string ownerId, out QuotaCheckOutcome outcome)
-        {
-            if (_storageQuota.TryGetValue(ownerId, out var cached)
-                && cached.ExpiresAt > _timeProvider.GetUtcNow()
-                && (cached.Outcome is not QuotaAvailable || cached.HasBudget))
-            {
-                outcome = cached.Outcome;
-                return true;
-            }
-
-            outcome = default;
-            return false;
-        }
-
-        public void SetStorageQuota(string ownerId, QuotaCheckOutcome outcome, DateTimeOffset expiresAt, long epoch)
-        {
-            if (Volatile.Read(ref _storageQuotaEpoch) != epoch)
-            {
-                return;
-            }
-
-            var remainingBudget = outcome switch
-            {
-                QuotaAvailable avail => Math.Min(
-                    MaxStorageQuotaHeadroomBudgetBytes,
-                    (avail.Limit > avail.Used ? avail.Limit - avail.Used : 0L) / 2),
-                PlanLimitExceeded => 0L,
-                BillingStorageError => 0L,
-            };
-            StoreQuota(_storageQuota, ref _storageQuotaCount, ownerId, new StorageQuotaEntry(outcome, expiresAt, remainingBudget));
-            Thread.MemoryBarrier();
-            if (Volatile.Read(ref _storageQuotaEpoch) != epoch && _storageQuota.TryRemove(ownerId, out _))
-            {
-                Interlocked.Decrement(ref _storageQuotaCount);
-            }
-        }
-
         public void Dispose()
         {
             _borrow.Dispose();
@@ -362,114 +465,6 @@ public sealed partial class BillingStore
             _remoteApplySub.Dispose();
             _restoredSub.Dispose();
             _deletedSub.Dispose();
-        }
-
-        private void OnDatabaseRestored(DatabaseRestoredEvent restored)
-        {
-            if (PlatformStorage.IsIdentityStore(restored.DatabaseKey))
-            {
-                ClearAll();
-                return;
-            }
-
-            if (TryResolveOwnerByDbKey(restored.DatabaseKey, out var ownerId))
-            {
-                _ownerStorage.Invalidate(ownerId);
-                InvalidateStorageQuota(ownerId);
-                return;
-            }
-
-            _ownerStorage.Clear();
-            ClearStorageQuotas();
-        }
-
-        private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
-        {
-            if (PlatformStorage.IsIdentityStore(deleted.DatabaseKey))
-            {
-                ClearAll();
-                return;
-            }
-
-            if (TryResolveOwnerByDbKey(deleted.DatabaseKey, out var ownerId))
-            {
-                _ownerStorage.Invalidate(ownerId);
-                InvalidateStorageQuota(ownerId);
-                return;
-            }
-
-            _ownerStorage.Clear();
-            ClearStorageQuotas();
-        }
-
-        private void ClearAll()
-        {
-            ClearBilling(clearPlans: true);
-            _ownerStorage.Clear();
-            ClearProjectOwners();
-            lock (_billingGate)
-            {
-                ClearRequestQuotas();
-                _requestQuota.Clear();
-                _requestQuotaCount = 0;
-            }
-            ClearStorageQuotas();
-        }
-
-        private void ClearRequestQuotas() => Interlocked.Increment(ref _requestQuotaEpoch);
-
-        private void ClearStorageQuotas()
-        {
-            Interlocked.Increment(ref _storageQuotaEpoch);
-            _storageQuota.Clear();
-            Volatile.Write(ref _storageQuotaCount, 0);
-        }
-
-        public void InvalidateStorageQuota(string ownerId)
-        {
-            Interlocked.Increment(ref _storageQuotaEpoch);
-            if (_storageQuota.TryRemove(ownerId, out _))
-            {
-                Interlocked.Decrement(ref _storageQuotaCount);
-            }
-        }
-
-        private static long EstimateBatchBytes(CommittedOpBatch batch)
-        {
-            var bytes = 0L;
-            var entries = batch.Entries;
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var payloadLength = entries[i].Payload?.Length ?? 0;
-                bytes += (payloadLength * 2L) + MinBatchEstimateBytes;
-            }
-
-            return Math.Max(bytes, MinBatchEstimateBytes);
-        }
-
-        private static void StoreQuota<TKey, TValue>(
-            ConcurrentDictionary<TKey, TValue> cache,
-            ref int count,
-            TKey key,
-            TValue entry)
-            where TKey : notnull
-        {
-            if (cache.TryAdd(key, entry))
-            {
-                if (Interlocked.Increment(ref count) > MaxCachedQuotaEntries)
-                {
-                    cache.Clear();
-                    Volatile.Write(ref count, 0);
-                    if (cache.TryAdd(key, entry))
-                    {
-                        Interlocked.Increment(ref count);
-                    }
-                }
-
-                return;
-            }
-
-            cache[key] = entry;
         }
     }
 
@@ -485,49 +480,58 @@ public sealed partial class BillingStore
 
     private async ValueTask<OwnerStorageOutcome> ComputeOwnerStorageAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var epoch = _cache.CaptureOwnerStorageEpoch();
-        var projects = await ListCustomerProjectIdsAsync(ownerId, cancellationToken);
-        return projects switch
+        var ticket = _cache.BeginOwnerStorageLoad(ownerId);
+        try
         {
-            string[] { Length: 0 } => CacheEmptyOwnerStorage(ownerId, epoch),
-            string[] projectIds => await ComputeProjectsNonFileBytesAsync(ownerId, projectIds, epoch, cancellationToken),
-            BillingStorageError s => s,
-        };
+            var projects = await ListCustomerProjectIdsAsync(ownerId, cancellationToken);
+            return projects switch
+            {
+                string[] { Length: 0 } => CacheEmptyOwnerStorage(ticket),
+                string[] projectIds => await ComputeProjectsNonFileBytesAsync(ticket, projectIds, cancellationToken),
+                BillingStorageError s => s,
+            };
+        }
+        finally
+        {
+            _cache.EndOwnerStorageLoad(ticket);
+        }
     }
 
-    private CachedOwnerStorage CacheEmptyOwnerStorage(string ownerId, long epoch)
+    private CachedOwnerStorage CacheEmptyOwnerStorage(OwnerLoadTracker.LoadTicket ticket)
     {
         var empty = new CachedOwnerStorage([], 0, 0, timeProvider.GetTimestamp());
-        _cache.SetOwnerStorage(ownerId, empty, epoch);
+        _cache.SetOwnerStorage(ticket, empty);
         return empty;
     }
 
     private async ValueTask<OwnerStorageOutcome> ComputeProjectsNonFileBytesAsync(
-        string ownerId,
+        OwnerLoadTracker.LoadTicket ticket,
         string[] projectIds,
-        long epoch,
         CancellationToken cancellationToken)
     {
         var measured = await storageMeter.MeasureDatabasesAsync(projectIds, null, cancellationToken);
         return measured switch
         {
-            IReadOnlyDictionary<string, DatabaseStorage> projects => CacheOwnerStorage(ownerId, projectIds, projects, epoch),
+            IReadOnlyDictionary<string, DatabaseStorage> projects => CacheOwnerStorage(ticket, projectIds, projects),
             BillingStorageError failure => failure,
         };
     }
 
     private CachedOwnerStorage CacheOwnerStorage(
-        string ownerId,
+        OwnerLoadTracker.LoadTicket ticket,
         string[] projectIds,
-        IReadOnlyDictionary<string, DatabaseStorage> projects,
-        long epoch)
+        IReadOnlyDictionary<string, DatabaseStorage> projects)
     {
-        var computed = new CachedOwnerStorage(
-            projectIds,
-            projects.Values.Sum(static storage => storage.DatabaseBytes),
-            projects.Values.Sum(static storage => storage.BackupBytes),
-            timeProvider.GetTimestamp());
-        _cache.SetOwnerStorage(ownerId, computed, epoch);
+        var databaseBytes = 0L;
+        var backupBytes = 0L;
+        foreach (var storage in projects.Values)
+        {
+            databaseBytes += storage.DatabaseBytes;
+            backupBytes += storage.BackupBytes;
+        }
+
+        var computed = new CachedOwnerStorage(projectIds, databaseBytes, backupBytes, timeProvider.GetTimestamp());
+        _cache.SetOwnerStorage(ticket, computed);
         return computed;
     }
 
@@ -557,11 +561,22 @@ public sealed partial class BillingStore
         return statsOutcome switch
         {
             IReadOnlyList<ProjectFileStats> stats => new StorageBreakdownBytes(
-                stats.Sum(static item => item.TotalBytes),
+                SumFileBytes(stats),
                 storage.DatabaseBytes,
                 storage.BackupBytes),
             FileCatalogStorageError error => new BillingStorageError(error.Message),
         };
+    }
+
+    private static long SumFileBytes(IReadOnlyList<ProjectFileStats> stats)
+    {
+        var total = 0L;
+        for (var i = 0; i < stats.Count; i++)
+        {
+            total += stats[i].TotalBytes;
+        }
+
+        return total;
     }
 
     private async ValueTask<GroupedTotalsOutcome> SumAcrossProjectsAsync(
@@ -573,6 +588,11 @@ public sealed partial class BillingStore
         string groupBy = "project_id")
     {
         var totals = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (projectIds.Length == 0)
+        {
+            return totals;
+        }
+
         foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
         {
             var request = new AggregateRequest(
@@ -580,6 +600,12 @@ public sealed partial class BillingStore
                 GroupBy: [groupBy],
                 Metrics: [metric]);
             var res = await engine.AggregateAsync(Db, collection, request, cancellationToken);
+            if (res is CollectionNotFound && string.Equals(collection, LegacyUsageCol, StringComparison.Ordinal))
+            {
+                _cache.MarkLegacyUsageAbsent();
+                return totals;
+            }
+
             var failure = res switch
             {
                 AggregateResponse r => Collect(totals, r, groupBy, metric.As),
@@ -608,19 +634,6 @@ public sealed partial class BillingStore
         }
 
         return null;
-    }
-
-    private async ValueTask<CountOutcome> SumFieldAsync(string collection, FilterNode filter, string field, CancellationToken cancellationToken)
-    {
-        var request = new AggregateRequest(Where: filter, Metrics: [new AggregateMetric("total", AggregateFunction.Sum, field)]);
-        var res = await engine.AggregateAsync(Db, collection, request, cancellationToken);
-        return res switch
-        {
-            AggregateResponse r => AggregateLong(r, "total"),
-            CollectionNotFound => 0L,
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
-        };
     }
 
     private static long? OptionalLong(IReadOnlyDictionary<string, JsonElement> data, string field) =>

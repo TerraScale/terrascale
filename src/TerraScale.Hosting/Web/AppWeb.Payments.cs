@@ -57,7 +57,7 @@ public sealed partial class AppWeb
             return;
         }
         var path = PathString.FromUriComponent(separator < 0 ? page : page[..separator]);
-        if (path.Value!.StartsWith("/_", StringComparison.Ordinal) || path.StartsWithSegments("/api"))
+        if (path.Value!.StartsWith("/_", StringComparison.Ordinal) || AppRequestReader.ApiPath(path.Value!))
         {
             await ErrorAsync(context, HostingError.Missing());
             return;
@@ -157,6 +157,7 @@ public sealed partial class AppWeb
             {
                 [nameof(AppCheckout.AppName)] = key.Name,
                 [nameof(AppCheckout.Title)] = page.Title,
+                [nameof(AppCheckout.Accent)] = page.Accent,
                 [nameof(AppCheckout.Language)] = page.Language == "pt-BR" ? "pt-BR" : "en",
                 [nameof(AppCheckout.PageUrl)] = url,
                 [nameof(AppCheckout.Mount)] = Mount(context.Request),
@@ -174,7 +175,7 @@ public sealed partial class AppWeb
         var form = await AppRequestReader.ReadPostAsync(context.Request, posted, true, ct);
         await (form switch
         {
-            string => StartCheckoutPostAsync(context, key, eligible, request, url, reference, currency, amount, quote.Value!, posted, ct),
+            string => StartCheckoutPostAsync(context, key, eligible, request, url, reference, currency, amount, posted, ct),
             HostingError error => ErrorAsync(context, error),
         });
     }
@@ -188,7 +189,6 @@ public sealed partial class AppWeb
         string reference,
         string currency,
         int amount,
-        string expectedAmount,
         Dictionary<string, string> posted,
         CancellationToken ct)
     {
@@ -197,7 +197,7 @@ public sealed partial class AppWeb
             ? eligible.FirstOrDefault(item => string.Equals(item.Id, requestedMerchant, StringComparison.Ordinal))
             : eligible.Count == 1 ? eligible[0] : null;
         if (merchant is null
-            || posted.GetValueOrDefault("amount") != expectedAmount
+            || posted.GetValueOrDefault("amount") != amount.ToString(CultureInfo.InvariantCulture)
             || posted.GetValueOrDefault("currency") != currency
             || posted.GetValueOrDefault("mode") != merchant.Mode)
         {

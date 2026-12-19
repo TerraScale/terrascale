@@ -87,8 +87,13 @@ public sealed class BillingBudgetActionEndpoint(DashboardTabScopes scopes, Billi
         return await scope.Client.Billing.SetRequestBudgetAsync(request, cancellationToken) switch
         {
             RequestBudget { Stopped: true } => new BillingApplied("Extra operations stopped", "Extra database operations are stopped for this month. Charges already incurred stay."),
+            RequestBudget { CapCents: 0 } => new BillingApplied("Extra operations off", "Pro stops at the included operations until you authorize a monthly cap."),
             RequestBudget applied => new BillingApplied("Automatic billing authorized", $"Extra database operations can use up to ${(applied.CapCents / 100m).ToString("F2", CultureInfo.InvariantCulture)} this month."),
-            ApiFailure failure => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => failure switch
+            {
+                ValidationFailed v => new BillingValidationFailed("Budget not updated", v.Message),
+                _ => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
+            },
         };
     }
 }
@@ -111,7 +116,11 @@ public sealed class BillingStorageBudgetActionEndpoint(DashboardTabScopes scopes
         {
             StorageBudget { ExtraGiB: 0 } => new BillingApplied("Extra storage stopped", "Your storage limit is back to the amount included with Pro. Your data stays."),
             StorageBudget applied => new BillingApplied("Extra storage updated", $"Pro may now use {DashboardFormat.Count(applied.ExtraGiB)} GiB of extra storage."),
-            ApiFailure failure => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => failure switch
+            {
+                ValidationFailed v => new BillingValidationFailed("Storage limit not updated", v.Message),
+                _ => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
+            },
         };
     }
 }

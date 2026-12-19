@@ -3,6 +3,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -96,7 +97,7 @@ public sealed partial class StorageMeter
                     if (lookup.TryGetValue(rest[..sep], out var matched))
                     {
                         var candidateName = rest[(sep + 1)..].ToString();
-                        if (string.Equals(SystemStore.ResolveEngineKey(matched, candidateName), engineKey.ToString(), StringComparison.Ordinal))
+                        if (engineKey.SequenceEqual(SystemStore.ResolveEngineKey(matched, candidateName)))
                         {
                             projectId = matched;
                             databaseName = candidateName;
@@ -115,7 +116,7 @@ public sealed partial class StorageMeter
                             && rest[candidate.Length] == '_')
                         {
                             var candidateName = rest[(candidate.Length + 1)..].ToString();
-                            if (string.Equals(SystemStore.ResolveEngineKey(candidate, candidateName), engineKey.ToString(), StringComparison.Ordinal))
+                            if (engineKey.SequenceEqual(SystemStore.ResolveEngineKey(candidate, candidateName)))
                             {
                                 projectId = candidate;
                                 databaseName = candidateName;
@@ -129,6 +130,67 @@ public sealed partial class StorageMeter
             projectId = string.Empty;
             databaseName = string.Empty;
             return false;
+        }
+    }
+
+    private async ValueTask<CountMapOutcome> MeasureBackupBytesAsync(string[] chunk, CancellationToken cancellationToken)
+    {
+        var totals = new Dictionary<string, long>(chunk.Length, StringComparer.Ordinal);
+        List<string>? missing = null;
+        for (var i = 0; i < chunk.Length; i++)
+        {
+            var id = chunk[i];
+            if (_backupBytes.TryGet(id, string.Empty, out var cached))
+            {
+                totals[id] = cached;
+            }
+            else
+            {
+                (missing ??= new List<string>(chunk.Length)).Add(id);
+            }
+        }
+
+        if (missing is null)
+        {
+            return totals;
+        }
+
+        var ticket = _backupBytes.BeginLoad(missing);
+        var loaded = false;
+        try
+        {
+            var res = await GroupedSumAsync(
+                BackupStore.BackupsCollection,
+                new FilterNode(FilterOperator.And, Children: [ProjectFilter(missing), CompletedBackupFilter]),
+                "compressed_bytes",
+                cancellationToken);
+            if (res is BillingStorageError failure)
+            {
+                return failure;
+            }
+
+            var rows = res switch
+            {
+                IReadOnlyDictionary<string, JsonElement>[] found => found,
+                BillingStorageError => Array.Empty<IReadOnlyDictionary<string, JsonElement>>(),
+            };
+            var measured = SumByProject(rows);
+            _backupBytes.CompleteLoad(ticket, string.Empty, id => measured.GetValueOrDefault(id));
+            loaded = true;
+            for (var i = 0; i < missing.Count; i++)
+            {
+                var id = missing[i];
+                totals[id] = measured.GetValueOrDefault(id);
+            }
+
+            return totals;
+        }
+        finally
+        {
+            if (!loaded)
+            {
+                _backupBytes.AbortLoad(ticket);
+            }
         }
     }
 
@@ -268,7 +330,7 @@ public sealed partial class StorageMeter
         var counts = new Dictionary<string, long>(projectIds.Count, StringComparer.Ordinal);
         var request = new QueryRequest(
             Where: ProjectFilter(projectIds),
-            Sort: [new SortSpec("id")],
+            Sort: SortById,
             Select: ["project_id", "regions"],
             Limit: PageSize,
             IncludeTotal: false);
@@ -322,6 +384,11 @@ public sealed partial class StorageMeter
         (string Region, bool Primary)? region,
         CancellationToken cancellationToken)
     {
+        if (expectedCount <= 0)
+        {
+            return HotMeasurement.Empty;
+        }
+
         const int directLookupLimit = 128;
         if (expectedCount <= directLookupLimit)
         {

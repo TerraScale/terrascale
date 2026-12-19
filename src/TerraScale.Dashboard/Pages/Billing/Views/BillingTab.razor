@@ -209,23 +209,33 @@
                     {
                         <p class="ts-hint">Usage exceeds included storage. Delete data before lowering below @Count(storage.MinExtraGiB) GiB.</p>
                     }
-                    <div class="ts-row">
-                        <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
-                            <input type="hidden" name="planSlug" value="@usageAccount.EffectivePlanSlug" />
-                            <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
-                            <label class="ts-label" for="storage-extra">Extra GiB</label>
-                            <input class="ts-input input" type="number" id="storage-extra" name="extra" min="@Math.Max(1, storage.MinExtraGiB)" max="@storage.MaxExtraGiB" step="1" value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB : null)" required />
-                            <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Change extra storage")</SubmitButton>
-                        </form>
-                        @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
-                        {
+                    @{
+                        var includedGiB = storage.IncludedBytes / 1_073_741_824L;
+                        var minExtra = Math.Max(1, storage.MinExtraGiB);
+                        var initialExtra = storage.ExtraGiB > 0 ? storage.ExtraGiB : minExtra;
+                        var storagePreviewSignals = $"{{_storageExtra: {initialExtra}}}";
+                        var storagePreviewExpr = $"((n) => n >= {minExtra} && n <= {storage.MaxExtraGiB} ? ({includedGiB} + n) + ' GiB total (' + n + ' extra GiB at {Dollars(storage.RateCentsPerGiBMonth)}/GiB-month, up to $' + ((n * {storage.RateCentsPerGiBMonth}) / 100).toFixed(2) + '/mo)' : 'Enter {minExtra} to {storage.MaxExtraGiB} extra GiB.')(Math.trunc(Number($_storageExtra) || 0))";
+                    }
+                    <div class="ts-stack-sm" data-signals="@storagePreviewSignals">
+                        <div class="ts-row">
                             <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
                                 <input type="hidden" name="planSlug" value="@usageAccount.EffectivePlanSlug" />
                                 <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
-                                <input type="hidden" name="extra" value="0" />
-                                <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
+                                <label class="ts-label" for="storage-extra">Extra GiB</label>
+                                <input class="ts-input input" type="number" id="storage-extra" name="extra" min="@minExtra" max="@storage.MaxExtraGiB" step="1" value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB : null)" data-bind="_storageExtra" required />
+                                <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Change extra storage")</SubmitButton>
                             </form>
-                        }
+                            @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
+                            {
+                                <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                                    <input type="hidden" name="planSlug" value="@usageAccount.EffectivePlanSlug" />
+                                    <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
+                                    <input type="hidden" name="extra" value="0" />
+                                    <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
+                                </form>
+                            }
+                        </div>
+                        <output class="ts-hint tabular-nums" id="storage-extra-preview" for="storage-extra" data-text="@storagePreviewExpr">@($"{includedGiB + initialExtra} GiB total ({initialExtra} extra GiB at {Dollars(storage.RateCentsPerGiBMonth)}/GiB-month, up to ${(initialExtra * storage.RateCentsPerGiBMonth / 100m):F2}/mo)")</output>
                     </div>
                 </section>
             }

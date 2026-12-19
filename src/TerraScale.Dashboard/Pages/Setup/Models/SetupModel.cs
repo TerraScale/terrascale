@@ -84,7 +84,8 @@ public sealed record SetupModel(
 
     public bool AwaitingPayment =>
         Checkout == SetupRoutes.CheckoutSuccess
-        && !SubscriptionStalled
+        && (!SubscriptionStalled || (PaymentIncomplete && PaidPending))
+        && !(HasLiveSubscription && string.Equals(Subscription!.Status, "incomplete_expired", StringComparison.Ordinal))
         && SelectedIsPaid
         && !string.Equals(EffectivePlanSlug, SelectedPlan, StringComparison.Ordinal);
 
@@ -97,17 +98,23 @@ public sealed record SetupModel(
         && BillingRoutes.GrantsPlan(Subscription!.Status)
         && !string.Equals(Subscription.PlanSlug, SetupRoutes.FreeSlug, StringComparison.Ordinal);
 
-    private bool CarriesCheckout => Checkout == SetupRoutes.CheckoutSuccess && EntitlementPending && !SubscriptionStalled;
+    private bool CarriesCheckout => Checkout == SetupRoutes.CheckoutSuccess && AwaitingPayment;
 
     public bool EntitlementPending =>
-        SelectedIsPaid && !string.Equals(EffectivePlanSlug, SelectedPlan, StringComparison.Ordinal);
+        Checkout != SetupRoutes.CheckoutCanceled
+        && SelectedIsPaid
+        && !string.Equals(EffectivePlanSlug, SelectedPlan, StringComparison.Ordinal)
+        && (AwaitingPayment || PaidPending);
 
-    public bool PaidPending => HasLiveSubscription && string.Equals(Subscription!.PlanSlug, SelectedPlan, StringComparison.Ordinal);
+    public bool PaidPending =>
+        HasLiveSubscription
+        && string.Equals(Subscription!.PlanSlug, SelectedPlan, StringComparison.Ordinal)
+        && (BillingRoutes.GrantsPlan(Subscription.Status) || PaymentIncomplete);
 
     public bool PlanDone =>
         PaidVerified
         || Project is not null
-        || ChosenPlan is not null && (!SelectedIsPaid || !SubscriptionStalled && (Checkout == SetupRoutes.CheckoutSuccess || PaidPending));
+        || ChosenPlan is not null && (!SelectedIsPaid || AwaitingPayment || (!SubscriptionStalled && PaidPending));
 
     public bool ProjectDone => Project is not null;
 
@@ -202,11 +209,17 @@ public sealed record SetupModel(
                 : new(plan, SetupPlanAction.Billing, "Change plan in Billing", null, DashboardTones.Muted, "Plan changes for an existing subscription happen in the Stripe billing portal.", selected);
         }
 
+        if (Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists)
+        {
+            return new(plan, SetupPlanAction.Billing, "Manage in Billing", null, DashboardTones.Muted, "This account already has an active subscription. Open Billing to manage or change plans.", selected);
+        }
+
         var hasProviderForPlan = ProvidersFor(plan.Slug).Count > 0;
         var unavailable = !AnyProviderEnabled ? BillingRoutes.StripeMissing
             : SubscriptionError is not null ? "Your subscription could not be checked. Retry before starting checkout."
-            : Subscription?.CheckoutBlockedReason == "billing_customer_shared" ? "Contact support to resolve a shared billing customer before checkout."
-            : !hasProviderForPlan ? "Checkout is currently unavailable for this plan."
+            : Subscription?.CheckoutBlockedReason == BillingFailures.SharedCustomerCode ? "Contact support to resolve a shared billing customer before checkout."
+            : Subscription?.CheckoutBlocked == true && Subscription.CheckoutBlockedReason != ApiErrorCodes.EmailUnverified ? "Checkout is currently unavailable for this account."
+            : plan.Slug == "scale" || !hasProviderForPlan ? "Checkout is currently unavailable for this plan."
             : null;
         if (unavailable is not null)
         {

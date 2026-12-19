@@ -32,6 +32,7 @@
     {
         <form class="ts-setup-form" id="@SetupRoutes.FormId" method="post" action="@SetupModel.ProjectActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(SetupModel.ProjectActionUrl)">
             <input type="hidden" name="plan" value="@Model.ChosenPlan" />
+            <input type="hidden" name="checkout" value="@Model.Checkout" />
             <FormField Label="Project name" For="setup-project-name" Required="true" Hint="Lowercase letters, numbers, or _ (up to 63 chars).">
                 <input class="ts-input input mono" id="setup-project-name" name="name" type="text" value="@SetupRoutes.DefaultProjectName" required
                        pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" autofocus

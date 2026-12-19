@@ -11,11 +11,12 @@ public sealed partial class BillingStore
 
     private async ValueTask<string?> WriteProjectionAsync(StoredDocument account, AccountView view, EventRow? row, CancellationToken cancellationToken)
     {
-        var advances = row is { } stored && stored.Created > (OptionalLong(account.Data, LastEventCreatedField) ?? long.MinValue);
-        if (!advances && !ProjectionDiffers(account, view))
+        if (!ProjectionDiffers(account, view))
         {
             return null;
         }
+
+        var advances = row is { } stored && stored.Created > (OptionalLong(account.Data, LastEventCreatedField) ?? long.MinValue);
 
         var updated = await engine.UpdateDocumentAsync(
             Db,

@@ -48,8 +48,8 @@ public sealed partial class BillingStore
             return null;
         }
 
-        var plans = PlansById(sources.Plans);
-        var legacyPlan = OptionalString(account.Data, "plan_id") is { } id && plans.GetValueOrDefault(id) is { Slug: not FreePlanSlug } plan
+        var plans = sources.Plans.ById;
+        var legacyPlan = OptionalString(account.Data, "plan_id") is { } id && plans.TryGetValue(id, out var plan) && plan.Slug != FreePlanSlug
             ? plan
             : null;
         var needsStatus = !own.Any(static row => IsStatusRow(row.EventType));

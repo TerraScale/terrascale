@@ -45,7 +45,12 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore fea
         using var gate = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
         return await billingStore.PersonalProjectAsync(ownerId, cancellationToken) switch
         {
-            BillingNotFound => await CreateForOwnerAsync(ownerId, name, true, cancellationToken),
+            BillingNotFound => await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken) switch
+            {
+                QuotaAvailable => await CreateForOwnerAsync(ownerId, name, true, cancellationToken),
+                PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+                BillingStorageError error => PlanQuotaHttp.StorageFailure(error),
+            },
             string when firstRun => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, FirstRunContract.ProjectExistsCode, "Your Personal Project already exists."),
             string => await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken) switch
             {

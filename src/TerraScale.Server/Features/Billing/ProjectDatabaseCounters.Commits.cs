@@ -358,12 +358,12 @@ public sealed partial class ProjectDatabaseCounters
             nextBreakdown = new BreakdownState(nextStandard, nextTenant, nextPeople, nextNonPeople, nextPersonal);
         }
 
-        _cached[projectId] = new CachedEntry(current.SnapshotSeq, nextTotal, nextBreakdown);
+        _cached[projectId] = new CachedEntry(delta.MaxSeq, nextTotal, nextBreakdown);
     }
 
     private void InvalidateProjectLocked(string projectId)
     {
-        _cached.Remove(projectId);
+        _cached.TryRemove(projectId, out _);
         if (_loading.TryGetValue(projectId, out var loading))
         {
             loading.LastInvalidatedTick = ++_invalidationTick;

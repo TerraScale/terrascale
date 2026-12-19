@@ -6,7 +6,7 @@ using CheckoutSessionService = Stripe.Checkout.SessionService;
 
 namespace TerraScale.Server.Features.Billing;
 
-public readonly record struct CheckoutSessionOpened(string SessionId, string Url, DateTimeOffset ExpiresAt);
+public readonly record struct CheckoutSessionOpened(string SessionId, string Url, DateTimeOffset ExpiresAt, bool Reused = false);
 
 public readonly record struct CheckoutSessionsExpired(int Expired, IReadOnlyList<string> LeftUnlabelled);
 
@@ -16,7 +16,7 @@ public readonly record struct StripeCustomerUsable;
 
 public readonly record struct StripeCustomerGone;
 
-public readonly union CustomerStandingOutcome(StripeCustomerUsable, StripeCustomerGone, StripeApiFailure);
+public readonly union CustomerStandingOutcome(StripeCustomerUsable, StripeCustomerGone, CustomerShared, StripeApiFailure);
 
 public sealed partial class StripeAdapter
 {
@@ -80,16 +80,20 @@ public sealed partial class StripeAdapter
     private static string? SessionOwner(CheckoutSession session) =>
         Metadata(session.Metadata, UserIdMetadataKey) ?? NonEmpty(session.ClientReferenceId);
 
+    private static bool HasForeignSessionOwner(CheckoutSession session, string userId) =>
+        (Metadata(session.Metadata, UserIdMetadataKey) is { } metaOwner && metaOwner != userId)
+        || (NonEmpty(session.ClientReferenceId) is { } refOwner && refOwner != userId);
+
     private async ValueTask<SessionListOutcome> ListOpenSessionsAsync(string customerId, CancellationToken cancellationToken, bool includeLatest = false)
     {
-        if (_client is not { } client)
+        if (_services is not { } services)
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
         }
 
         try
         {
-            return await ListSessionPagesAsync(new CheckoutSessionService(client), customerId, new SessionCursor(null, 0, [], includeLatest), cancellationToken);
+            return await ListSessionPagesAsync(services.CheckoutSessions, customerId, new SessionCursor(null, 0, [], includeLatest), cancellationToken);
         }
         catch (StripeException ex) when (IsMissing(ex))
         {
@@ -133,9 +137,16 @@ public sealed partial class StripeAdapter
     {
         if (listed is not { Data: { } data }
             || data.Any(session => session is not { Id.Length: > 0 } || session.CustomerId != customerId
+                || (!cursor.IncludeLatest && session.Status != OpenSession)
                 || session.Status is not (OpenSession or "complete" or "expired")
                 || (session.Status == OpenSession && session.Mode is not { Length: > 0 }))
             || (listed.HasMore && data.Count == 0))
+        {
+            return new StripeOwnerFailure("Stripe answered with something that is not a usable checkout session list");
+        }
+
+        var seen = cursor.Collected.Select(static session => session.Id).ToHashSet(StringComparer.Ordinal);
+        if (data.Any(session => !seen.Add(session.Id)))
         {
             return new StripeOwnerFailure("Stripe answered with something that is not a usable checkout session list");
         }
@@ -154,12 +165,12 @@ public sealed partial class StripeAdapter
 
     private async ValueTask<SessionExpireOutcome> ExpireSessionAsync(string sessionId, CancellationToken cancellationToken, bool requireExpired = false)
     {
-        if (_client is not { } client)
+        if (_services is not { } services)
         {
             return new StripeApiFailure("Stripe billing is not configured.");
         }
 
-        var service = new CheckoutSessionService(client);
+        var service = services.CheckoutSessions;
         CheckoutSession? expired;
         try
         {
@@ -216,12 +227,16 @@ public sealed partial class StripeAdapter
         return Closed(found, sessionId, requireExpired);
     }
 
-    private static async ValueTask<CustomerStandingOutcome> CustomerStandingAsync(StripeClient client, string customerId, CancellationToken cancellationToken)
+    private static async ValueTask<CustomerStandingOutcome> CustomerStandingAsync(
+        CustomerService service,
+        string customerId,
+        string? expectedUserId,
+        CancellationToken cancellationToken)
     {
         Customer? customer;
         try
         {
-            customer = await ReadAsync(() => new CustomerService(client).GetAsync(customerId, cancellationToken: cancellationToken));
+            customer = await ReadAsync(() => service.GetAsync(customerId, cancellationToken: cancellationToken));
         }
         catch (StripeException ex) when (IsMissing(ex))
         {
@@ -240,13 +255,28 @@ public sealed partial class StripeAdapter
             return new StripeApiFailure("Stripe request timed out.");
         }
 
-        return customer is { Id: { } id } && id == customerId
-            ? customer.Deleted == true ? new StripeCustomerGone() : new StripeCustomerUsable()
-            : new StripeApiFailure("Stripe answered the customer lookup with something that is not this customer.");
+        if (customer is not { Id: { } id } || id != customerId)
+        {
+            return new StripeApiFailure("Stripe answered the customer lookup with something that is not this customer.");
+        }
+
+        if (customer.Deleted == true)
+        {
+            return new StripeCustomerGone();
+        }
+
+        if (expectedUserId is { Length: > 0 } owner
+            && Metadata(customer.Metadata, UserIdMetadataKey) is { } customerOwner
+            && customerOwner != owner)
+        {
+            return new CustomerShared();
+        }
+
+        return new StripeCustomerUsable();
     }
 
     private DateTimeOffset SessionExpiry(CheckoutSession session) =>
-        session.ExpiresAt == default
+        session.ExpiresAt <= DateTime.UnixEpoch
             ? timeProvider.GetUtcNow() + DefaultSessionLife
             : new DateTimeOffset(DateTime.SpecifyKind(session.ExpiresAt, DateTimeKind.Utc));
 }

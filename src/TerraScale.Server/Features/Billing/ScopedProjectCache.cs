@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace TerraScale.Server.Features.Billing;
 
 internal readonly record struct ScopedLoadTicket(long GlobalEpoch, long StartSeq, IReadOnlyList<string> ProjectIds);
@@ -12,24 +14,36 @@ internal sealed class ScopedProjectCache<TValue>(int maxProjects)
         public long LastInvalidatedSeq;
     }
 
+    private sealed class RegionalKeyComparer : IEqualityComparer<(string ProjectId, string RegionKey)>
+    {
+        public static readonly RegionalKeyComparer Instance = new();
+
+        public bool Equals((string ProjectId, string RegionKey) x, (string ProjectId, string RegionKey) y) =>
+            string.Equals(x.ProjectId, y.ProjectId, StringComparison.Ordinal)
+            && string.Equals(x.RegionKey, y.RegionKey, StringComparison.Ordinal);
+
+        public int GetHashCode((string ProjectId, string RegionKey) obj) =>
+            HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(obj.ProjectId),
+                StringComparer.Ordinal.GetHashCode(obj.RegionKey));
+    }
+
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Dictionary<string, TValue>> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TValue> _defaultEntries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string ProjectId, string RegionKey), TValue> _regionalEntries = new(RegionalKeyComparer.Instance);
+    private readonly Dictionary<string, HashSet<string>> _projectRegions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LoadingState> _loading = new(StringComparer.Ordinal);
     private long _globalEpoch;
     private long _invalidationSeq;
 
     public bool TryGet(string projectId, string regionKey, out TValue value)
     {
-        lock (_gate)
+        if (regionKey.Length == 0)
         {
-            if (_entries.TryGetValue(projectId, out var regions) && regions.TryGetValue(regionKey, out value!))
-            {
-                return true;
-            }
+            return _defaultEntries.TryGetValue(projectId, out value!);
         }
 
-        value = default!;
-        return false;
+        return _regionalEntries.TryGetValue((projectId, regionKey), out value!);
     }
 
     public ScopedLoadTicket BeginLoad(IReadOnlyList<string> projectIds)
@@ -106,7 +120,7 @@ internal sealed class ScopedProjectCache<TValue>(int maxProjects)
     {
         lock (_gate)
         {
-            _entries.Remove(projectId);
+            RemoveProjectLocked(projectId);
             if (_loading.TryGetValue(projectId, out var state))
             {
                 state.LastInvalidatedSeq = ++_invalidationSeq;
@@ -126,7 +140,7 @@ internal sealed class ScopedProjectCache<TValue>(int maxProjects)
         {
             foreach (var projectId in projectIds)
             {
-                _entries.Remove(projectId);
+                RemoveProjectLocked(projectId);
                 if (_loading.TryGetValue(projectId, out var state))
                 {
                     state.LastInvalidatedSeq = ++_invalidationSeq;
@@ -140,8 +154,27 @@ internal sealed class ScopedProjectCache<TValue>(int maxProjects)
     {
         lock (_gate)
         {
-            _globalEpoch++;
-            _entries.Clear();
+            ClearLocked();
+        }
+    }
+
+    private void ClearLocked()
+    {
+        _globalEpoch++;
+        _defaultEntries.Clear();
+        _regionalEntries.Clear();
+        _projectRegions.Clear();
+    }
+
+    private void RemoveProjectLocked(string projectId)
+    {
+        _defaultEntries.TryRemove(projectId, out _);
+        if (_projectRegions.Remove(projectId, out var regions))
+        {
+            foreach (var region in regions)
+            {
+                _regionalEntries.TryRemove((projectId, region), out _);
+            }
         }
     }
 
@@ -168,22 +201,38 @@ internal sealed class ScopedProjectCache<TValue>(int maxProjects)
 
     private void StoreLocked(string projectId, string regionKey, TValue value)
     {
-        if (!_entries.TryGetValue(projectId, out var regions))
+        if (regionKey.Length == 0)
         {
-            if (_entries.Count >= maxProjects)
+            if (_defaultEntries.Count >= maxProjects && !_defaultEntries.ContainsKey(projectId))
             {
-                _entries.Clear();
-                _globalEpoch++;
+                ClearLocked();
             }
 
-            regions = new Dictionary<string, TValue>(StringComparer.Ordinal);
-            _entries[projectId] = regions;
+            _defaultEntries[projectId] = value;
+            return;
         }
-        else if (regions.Count >= MaxRegionsPerProject && !regions.ContainsKey(regionKey))
+
+        if (!_projectRegions.TryGetValue(projectId, out var regions))
         {
+            if (_projectRegions.Count >= maxProjects)
+            {
+                ClearLocked();
+            }
+
+            regions = new HashSet<string>(StringComparer.Ordinal);
+            _projectRegions[projectId] = regions;
+        }
+        else if (regions.Count >= MaxRegionsPerProject && !regions.Contains(regionKey))
+        {
+            foreach (var existingRegion in regions)
+            {
+                _regionalEntries.TryRemove((projectId, existingRegion), out _);
+            }
+
             regions.Clear();
         }
 
-        regions[regionKey] = value;
+        regions.Add(regionKey);
+        _regionalEntries[(projectId, regionKey)] = value;
     }
 }

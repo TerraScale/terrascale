@@ -8,11 +8,13 @@ public readonly record struct PlanActivatedNotice;
 
 public readonly record struct PaymentFailedNotice;
 
+public readonly record struct SubscriptionSuspendedNotice;
+
 public readonly record struct CancellationScheduledNotice;
 
 public readonly record struct SubscriptionEndedNotice;
 
-public readonly union BillingEmailKind(PlanActivatedNotice, PaymentFailedNotice, CancellationScheduledNotice, SubscriptionEndedNotice);
+public readonly union BillingEmailKind(PlanActivatedNotice, PaymentFailedNotice, SubscriptionSuspendedNotice, CancellationScheduledNotice, SubscriptionEndedNotice);
 
 public readonly record struct BillingEmailsQueued(int Count);
 
@@ -20,7 +22,7 @@ public readonly record struct BillingEmailsSkipped(string Reason);
 
 public readonly union BillingEmailOutcome(BillingEmailsQueued, BillingEmailsSkipped, SystemStorageError);
 
-public sealed class BillingEmailService(AuthStore authStore, AuthMailContent content, MailOutbox outbox)
+public sealed class BillingEmailService(AuthStore authStore, AuthMailContent content, MailOutbox outbox, ServerConfig config)
 {
     private const string FreePlanSlug = "free";
 
@@ -42,7 +44,9 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
         return await outbox.EnqueueAsync(mail with { IdempotencyKey = key }, cancellationToken) switch
         {
             MailEnqueued => new BillingEmailsQueued(1),
-            MailQueueUnavailable unavailable => new BillingEmailsSkipped(unavailable.Reason),
+            MailQueueUnavailable unavailable => outbox.IsConfigured
+                ? new SystemStorageError(unavailable.Reason)
+                : new BillingEmailsSkipped(unavailable.Reason),
         };
     }
 
@@ -58,9 +62,16 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
             kinds.Add(new PlanActivatedNotice());
         }
 
-        if (transition.NewStatus == "past_due" && transition.PreviousStatus != "past_due")
+        if (transition.NewStatus == "past_due"
+            && transition.PreviousStatus != "past_due")
         {
             kinds.Add(new PaymentFailedNotice());
+        }
+
+        if (transition.NewStatus == "unpaid"
+            && transition.PreviousStatus != "unpaid")
+        {
+            kinds.Add(new SubscriptionSuspendedNotice());
         }
 
         if (!transition.PreviousCancelAtPeriodEnd && transition.CancelAtPeriodEnd)
@@ -137,6 +148,12 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
         {
             PlanActivatedNotice => content.PlanActivatedAsync(user.Email, user.Name, transition.NewPlanName, cancellationToken),
             PaymentFailedNotice => content.PaymentFailedAsync(user.Email, user.Name, transition.NewPlanName, cancellationToken),
+            SubscriptionSuspendedNotice => RazorSliceMailRenderer.RenderSubscriptionSuspendedAsync(
+                user.Email,
+                user.Name,
+                transition.NewPlanName,
+                $"{config.PublicUrl.TrimEnd('/')}{AuthMailContent.BillingPath}",
+                cancellationToken),
             CancellationScheduledNotice => content.CancellationScheduledAsync(
                 user.Email,
                 user.Name,

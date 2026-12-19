@@ -57,7 +57,7 @@ public sealed partial class BillingStore
                 }
                 if (account is AccountBilling { Effective.Slug: "enterprise", Subscription.StripeSubscriptionId: { } subscription } billing
                     && PaymentProviderIds.IsStripeSubscription(subscription)
-                    && EligibleUsage(billing))
+                    && (EligibleUsage(billing) || MeterableEnterprise(billing)))
                 {
                     return await CommitEnterpriseAsync(projectId, period, subscription, delta.Requests,
                         new TransactionOperation(bucket is null ? TransactionOpKind.Create : TransactionOpKind.Update,
@@ -109,10 +109,6 @@ public sealed partial class BillingStore
         };
 
     private string ModeKind(string kind) => config.PreviewUsageBilling ? $"preview_{kind}" : kind;
-
-    private ValueTask<CountOutcome> MeterSumAsync(string subscription, string period, string kind, CancellationToken ct) =>
-        SumFieldAsync(StripeUsage, new FilterNode(FilterOperator.And, Children:
-            [Eq("subscription_id", subscription), Eq("period", period), Eq("kind", ModeKind(kind))]), "quantity", ct);
 
     private async ValueTask<BillingStorageError?> SampleStorageAsync(SubscriptionInfo sub, DateTimeOffset now, bool primary, CancellationToken ct)
     {

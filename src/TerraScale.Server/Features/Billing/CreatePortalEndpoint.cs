@@ -60,7 +60,7 @@ public sealed class CreatePortalEndpoint(
                     "portal_not_supported",
                     "Prepaid Pix and Mercado Pago passes do not auto-renew and have no external billing portal."),
             AccountBilling { Subscription.StripeCustomerId: { Length: > 0 } customerId } when PaymentProviderIds.IsStripeCustomer(customerId) =>
-                await CreateStripeSessionAsync(customerId, request.ReturnUrl, cancellationToken),
+                await CreateStripeSessionAsync(customerId, userId, request.ReturnUrl, cancellationToken),
             AccountBilling => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "no_billing_customer",
@@ -70,12 +70,17 @@ public sealed class CreatePortalEndpoint(
         };
     }
 
-    private async ValueTask<IResult> CreateStripeSessionAsync(string customerId, string returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateStripeSessionAsync(string customerId, string userId, string returnUrl, CancellationToken cancellationToken)
     {
-        var session = await stripe.CreatePortalSessionAsync(customerId, returnUrl, cancellationToken);
+        var session = await stripe.CreatePortalSessionAsync(customerId, userId, returnUrl, cancellationToken);
         return session switch
         {
             PortalSessionResponse created => Results.Json(created, ServerJson.Options),
+            CustomerShared => CheckoutGate.SharedCustomerError(),
+            StripeCustomerGone => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "no_billing_customer",
+                "The Stripe customer linked to this account no longer exists. Start a new checkout to continue."),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };

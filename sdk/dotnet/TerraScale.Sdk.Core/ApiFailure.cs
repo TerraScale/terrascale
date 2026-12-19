@@ -178,6 +178,13 @@ public static class ApiErrorCodes
     public const string AuthBusy = "auth_busy";
     public const string EmailUnverified = "email_unverified";
     public const string SubscriptionExists = "subscription_exists";
+    public const string SubscriptionActive = "subscription_active";
+    public const string BillingCustomerShared = "billing_customer_shared";
+    public const string BillingProviderError = "billing_provider_error";
+    public const string StripeError = "stripe_error";
+    public const string QuotaUnavailable = "quota_unavailable";
+    public const string FeatureDisabled = "feature_disabled";
+    public const string ApiKeyRequired = "api_key_required";
     public const string LastAuthMethod = "last_auth_method";
     public const string SocialIdentityNotFound = "social_identity_not_found";
     public const string ColdStorageUnavailable = "cold_storage_unavailable";

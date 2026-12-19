@@ -35,8 +35,9 @@ public sealed partial class BillingStore
             return;
         }
 
-        var id = $"{userId}_{period}_{plan.Slug}";
-        var prior = await engine.GetDocumentAsync(Db, RequestAlerts, id, cancellationToken: cancellationToken) switch
+        await using var lease = await _budgetGates.AcquireAsync("alert:" + userId, cancellationToken);
+        var legacyId = $"{userId}_{period}_{plan.Slug}";
+        var prior = await engine.GetDocumentAsync(Db, RequestAlerts, legacyId, cancellationToken: cancellationToken) switch
         {
             StoredDocument doc => RequiredLong(doc.Data, "threshold"),
             DocumentNotFound => 0L,
@@ -47,16 +48,7 @@ public sealed partial class BillingStore
             return;
         }
 
-        var queued = await notices.NotifyUsageAsync(userId, $"requests_{id}_{threshold}", period, plan, threshold, used, cancellationToken) switch
-        {
-            BillingEmailsQueued => true,
-            BillingEmailsSkipped or SystemStorageError => false,
-        };
-        if (!queued)
-        {
-            return;
-        }
-
+        var id = $"{legacyId}_{threshold}";
         var data = BuildObject(writer =>
         {
             writer.WriteString("user_id", userId);
@@ -64,20 +56,27 @@ public sealed partial class BillingStore
             writer.WriteString("plan_slug", plan.Slug);
             writer.WriteNumber("threshold", threshold);
         });
-        var saved = prior == 0
-            ? await engine.InsertDocumentAsync(Db, RequestAlerts, data, id, cancellationToken)
-            : await engine.UpdateDocumentAsync(Db, RequestAlerts, id, data, partial: true, cancellationToken: cancellationToken);
-        var recorded = saved switch
+        var saved = await engine.InsertDocumentAsync(Db, RequestAlerts, data, id, cancellationToken);
+        if (saved is not StoredDocument)
         {
-            StoredDocument or UniqueConstraintFailure => true,
-            ForeignKeyFailure or CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => false,
-        };
-        if (!recorded)
+            if (saved is not UniqueConstraintFailure)
+            {
+                LogAlertWriteFailure(logger);
+            }
+            return;
+        }
+
+        var sent = await notices.NotifyUsageAsync(userId, $"requests_{id}", period, plan, threshold, used, cancellationToken);
+        if (sent is SystemStorageError error)
         {
-            LogAlertWriteFailure(logger);
+            await engine.DeleteDocumentAsync(Db, RequestAlerts, id, cancellationToken: cancellationToken);
+            LogAlertNotifyFailure(logger, error.Message);
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not save the request alert threshold after queuing email.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not save the request alert threshold before queuing email.")]
     private static partial void LogAlertWriteFailure(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not queue request alert email and rolled back threshold marker: {Reason}")]
+    private static partial void LogAlertNotifyFailure(ILogger logger, string reason);
 }

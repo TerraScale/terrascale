@@ -193,7 +193,7 @@ public sealed record RequestBudget(
     int EstimatedExtraCents,
     bool Stopped);
 
-public sealed record SetRequestBudget(string Period, string PlanSlug, int RateCentsPerMillion, int CapCents);
+public sealed record SetRequestBudget(string Period, string PlanSlug, int RateCentsPerMillion, int? CapCents);
 
 public sealed record StorageBudget(
     int RateCentsPerGiBMonth,
@@ -207,7 +207,7 @@ public sealed record StorageBudget(
     int EstimatedExtraCents,
     int MaxMonthlyCents);
 
-public sealed record SetStorageBudget(string PlanSlug, int RateCentsPerGiBMonth, int ExtraGiB);
+public sealed record SetStorageBudget(string PlanSlug, int RateCentsPerGiBMonth, int? ExtraGiB);
 
 public sealed record InvoiceReview(string InvoiceId, bool LiveMode, long Total, long AmountPaid, string? Currency);
 

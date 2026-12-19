@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Projects.Audit;
@@ -10,6 +11,7 @@ public sealed class DeleteBucketEndpoint(
     RequestAuth auth,
     FileCatalogStore catalog,
     FileObjectService files,
+    BillingStore billingStore,
     AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
@@ -32,28 +34,29 @@ public sealed class DeleteBucketEndpoint(
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project.Id, bucket, cancellationToken),
+            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project, bucket, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> DeleteAsync(string projectId, string bucket, CancellationToken cancellationToken)
+    private async ValueTask<IResult> DeleteAsync(ProjectInfo project, string bucket, CancellationToken cancellationToken)
     {
-        var res = await catalog.DeleteBucketAsync(projectId, bucket, cancellationToken);
+        var res = await catalog.DeleteBucketAsync(project.Id, bucket, cancellationToken);
         return res switch
         {
-            DeletedBucketResult deleted => await RecordAndRespondAsync(projectId, deleted),
+            DeletedBucketResult deleted => await RecordAndRespondAsync(project, deleted),
             FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> RecordAndRespondAsync(string projectId, DeletedBucketResult deleted)
+    private async ValueTask<IResult> RecordAndRespondAsync(ProjectInfo project, DeletedBucketResult deleted)
     {
+        billingStore.InvalidateOwnerStorageQuota(project.OwnerId);
         files.SignalJobs();
         return await audit.RecordedAsync(
             HttpContext,
             Results.Json(new DeletedResponse(deleted.Name), ServerJson.Options),
-            projectId,
+            project.Id,
             AuditActions.BucketDeleted,
             AuditTargets.Bucket,
             deleted.Name);

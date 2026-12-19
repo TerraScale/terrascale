@@ -29,19 +29,19 @@ public sealed class RequestQuotaGuard(
         var accessTask = auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
         if (!accessTask.IsCompletedSuccessfully)
         {
-            return EnforceQuotaAfterAccessAsync(context, accessTask, route.IsBatchWrite);
+            return EnforceQuotaAfterAccessAsync(context, route, accessTask);
         }
 
-        return ContinueAfterAccess(context, accessTask.Result, route.IsBatchWrite);
+        return ContinueAfterAccess(context, route, accessTask.Result);
     }
 
-    private async Task EnforceQuotaAfterAccessAsync(HttpContext context, ValueTask<ProjectAccessOutcome> pendingAccess, bool batch)
+    private async Task EnforceQuotaAfterAccessAsync(HttpContext context, ParsedDatabaseRouteFeature route, ValueTask<ProjectAccessOutcome> pendingAccess)
     {
         var access = await pendingAccess;
-        await ContinueAfterAccess(context, access, batch);
+        await ContinueAfterAccess(context, route, access);
     }
 
-    private Task ContinueAfterAccess(HttpContext context, ProjectAccessOutcome access, bool batch)
+    private Task ContinueAfterAccess(HttpContext context, ParsedDatabaseRouteFeature route, ProjectAccessOutcome access)
     {
         var project = access switch
         {
@@ -53,77 +53,89 @@ public sealed class RequestQuotaGuard(
             return next(context);
         }
 
+        if (store.TryGetCachedMonthlyRequestQuota(project.OwnerId, project.Id, out var cachedQuota))
+        {
+            return ContinueAfterQuota(context, route, project, cachedQuota);
+        }
+
         var quotaTask = store.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, context.RequestAborted);
         if (!quotaTask.IsCompletedSuccessfully)
         {
-            return EnforceQuotaAfterQuotaAsync(context, project, quotaTask, batch);
+            return EnforceQuotaAfterQuotaAsync(context, route, project, quotaTask);
         }
 
-        return ContinueAfterQuota(context, project, quotaTask.Result, batch);
+        return ContinueAfterQuota(context, route, project, quotaTask.Result);
     }
 
-    private async Task EnforceQuotaAfterQuotaAsync(HttpContext context, ProjectInfo project, ValueTask<QuotaCheckOutcome> pendingQuota, bool batch)
+    private async Task EnforceQuotaAfterQuotaAsync(HttpContext context, ParsedDatabaseRouteFeature route, ProjectInfo project, ValueTask<QuotaCheckOutcome> pendingQuota)
     {
         var quota = await pendingQuota;
-        await ContinueAfterQuota(context, project, quota, batch);
+        await ContinueAfterQuota(context, route, project, quota);
     }
 
-    private Task ContinueAfterQuota(HttpContext context, ProjectInfo project, QuotaCheckOutcome quota, bool batch)
+    private Task ContinueAfterQuota(HttpContext context, ParsedDatabaseRouteFeature route, ProjectInfo project, QuotaCheckOutcome quota)
     {
         var rejection = PlanQuotaHttp.QuotaDenial(quota, project.Id, logger);
-        if (rejection is null && IsStorageWriteRequest(context.Request))
+        if (rejection is null && IsStorageWriteRequest(context.Request, route))
         {
-            var storageTask = store.CheckStorageQuotaCachedAsync(project.OwnerId, context.RequestAborted);
-            if (!storageTask.IsCompletedSuccessfully)
+            if (store.TryGetCachedStorageQuota(project.OwnerId, out var cachedStorage))
             {
-                return EnforceQuotaAfterStorageAsync(context, project, quota, storageTask, batch);
+                rejection = PlanQuotaHttp.QuotaDenial(cachedStorage, project.Id, logger);
             }
+            else
+            {
+                var storageTask = store.CheckStorageQuotaCachedAsync(project.OwnerId, context.RequestAborted);
+                if (!storageTask.IsCompletedSuccessfully)
+                {
+                    return EnforceQuotaAfterStorageAsync(context, route, project, quota, storageTask);
+                }
 
-            rejection = PlanQuotaHttp.QuotaDenial(storageTask.Result, project.Id, logger);
+                rejection = PlanQuotaHttp.QuotaDenial(storageTask.Result, project.Id, logger);
+            }
         }
 
-        return FinalizeQuotaDecision(context, project, quota, rejection, batch);
+        return FinalizeQuotaDecision(context, route, project, quota, rejection);
     }
 
     private async Task EnforceQuotaAfterStorageAsync(
         HttpContext context,
+        ParsedDatabaseRouteFeature route,
         ProjectInfo project,
         QuotaCheckOutcome quota,
-        ValueTask<QuotaCheckOutcome> pendingStorage,
-        bool batch)
+        ValueTask<QuotaCheckOutcome> pendingStorage)
     {
         var storage = await pendingStorage;
         var rejection = PlanQuotaHttp.QuotaDenial(storage, project.Id, logger);
-        await FinalizeQuotaDecision(context, project, quota, rejection, batch);
+        await FinalizeQuotaDecision(context, route, project, quota, rejection);
     }
 
-    private Task FinalizeQuotaDecision(HttpContext context, ProjectInfo project, QuotaCheckOutcome quota, AccessDenied? rejection, bool batch)
+    private Task FinalizeQuotaDecision(HttpContext context, ParsedDatabaseRouteFeature route, ProjectInfo project, QuotaCheckOutcome quota, AccessDenied? rejection)
     {
         if (rejection is null && quota is QuotaAvailable available)
         {
-            if (batch)
+            if (route.IsBatchWrite)
             {
                 if (available.Operations is { } operations)
                 {
                     var refill = operations.RefillAsync(project.Id, TerraScale.Engine.DocumentEngine.MaxBulkDocuments, context.RequestAborted);
                     if (!refill.IsCompletedSuccessfully)
                     {
-                        return FinalizeBatchQuotaSlowAsync(context, project, operations, refill);
+                        return FinalizeBatchQuotaSlowAsync(context, route, project, operations, refill);
                     }
 
-                    if (!refill.Result)
+                    if (!refill.Result && !operations.HasRemaining)
                     {
                         rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
                     }
                 }
 
-                context.Features.Set(available.Operations);
+                OperationAllowance.Set(context, route, available.Operations);
             }
-            else if (available.Operations is { } allowance && context.Features.Get<OperationAllowance>() is null)
+            else if (available.Operations is { } allowance && OperationAllowance.Get(context, route) is null)
             {
                 if (allowance.TryReserve(1))
                 {
-                    context.Features.Set(allowance);
+                    OperationAllowance.Set(context, route, allowance);
                 }
                 else
                 {
@@ -135,15 +147,20 @@ public sealed class RequestQuotaGuard(
         return CompleteQuotaDecision(context, rejection);
     }
 
-    private async Task FinalizeBatchQuotaSlowAsync(HttpContext context, ProjectInfo project, OperationAllowance operations, ValueTask<bool> pendingRefill)
+    private async Task FinalizeBatchQuotaSlowAsync(
+        HttpContext context,
+        ParsedDatabaseRouteFeature route,
+        ProjectInfo project,
+        OperationAllowance operations,
+        ValueTask<bool> pendingRefill)
     {
         AccessDenied? rejection = null;
-        if (!await pendingRefill)
+        if (!await pendingRefill && !operations.HasRemaining)
         {
             rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
         }
 
-        context.Features.Set(operations);
+        OperationAllowance.Set(context, route, operations);
         await CompleteQuotaDecision(context, rejection);
     }
 
@@ -164,23 +181,26 @@ public sealed class RequestQuotaGuard(
         return RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
     }
 
-    private static bool IsStorageWriteRequest(HttpRequest request)
+    private static bool IsStorageWriteRequest(HttpRequest request, ParsedDatabaseRouteFeature route)
     {
-        if (!HttpMethods.IsPost(request.Method) && !HttpMethods.IsPut(request.Method) && !HttpMethods.IsPatch(request.Method))
+        var method = request.Method;
+        if (HttpMethods.IsPost(method))
+        {
+            if (route.IsReadOnlyPostPath)
+            {
+                return false;
+            }
+        }
+        else if (!HttpMethods.IsPut(method) && !HttpMethods.IsPatch(method))
         {
             return false;
         }
 
-        var route = ProjectAccessPolicy.For(request.HttpContext).Route;
-        return (route == "/databases" || route.StartsWith("/databases/", StringComparison.Ordinal))
-            && !route.EndsWith("/query", StringComparison.Ordinal)
-            && !route.EndsWith("/search", StringComparison.Ordinal)
-            && !route.EndsWith("/vector-search", StringComparison.Ordinal)
-            && !route.EndsWith("/aggregate", StringComparison.Ordinal)
-            && !route.EndsWith("/live", StringComparison.Ordinal)
-            && !route.EndsWith("/evict", StringComparison.Ordinal)
-            && !route.EndsWith("/hydrate", StringComparison.Ordinal)
-            && !route.EndsWith("/bulk/delete", StringComparison.Ordinal);
+        var policyRoute = ProjectAccessPolicy.For(request.HttpContext).Route;
+        return (policyRoute == "/databases" || policyRoute.StartsWith("/databases/", StringComparison.Ordinal))
+            && !policyRoute.EndsWith("/evict", StringComparison.Ordinal)
+            && !policyRoute.EndsWith("/hydrate", StringComparison.Ordinal)
+            && !policyRoute.EndsWith("/bulk/delete", StringComparison.Ordinal);
     }
 
     private static bool HasCredentials(HttpRequest request) =>

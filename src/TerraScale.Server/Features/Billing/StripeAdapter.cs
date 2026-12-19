@@ -20,15 +20,17 @@ public readonly record struct StripeApiFailure(string Message);
 
 public readonly record struct StripeCustomerReady(string CustomerId, string? ReplacedCustomerId = null);
 
-public readonly union EnsureCustomerOutcome(StripeCustomerReady, StripeNotConfigured, StripeApiFailure);
+public readonly union EnsureCustomerOutcome(StripeCustomerReady, CustomerShared, StripeNotConfigured, StripeApiFailure);
 
-public readonly union UpdateCustomerOutcome(StripeCustomerReady, StripeNotConfigured, StripeApiFailure);
+public readonly union UpdateCustomerOutcome(StripeCustomerReady, CustomerShared, StripeCustomerGone, StripeNotConfigured, StripeApiFailure);
 
 public readonly record struct StripeSubscriptionExists;
 
 public readonly union CreateCheckoutSessionOutcome(CheckoutSessionOpened, StripeSubscriptionExists, CustomerShared, StripeNotConfigured, StripeApiFailure);
 
-public readonly union CreatePortalSessionOutcome(PortalSessionResponse, StripeNotConfigured, StripeApiFailure);
+public readonly union ExistingCustomerCheckoutOutcome(CheckoutSessionOpened, StripeCustomerGone, StripeSubscriptionExists, CustomerShared, StripeNotConfigured, StripeApiFailure);
+
+public readonly union CreatePortalSessionOutcome(PortalSessionResponse, CustomerShared, StripeCustomerGone, StripeNotConfigured, StripeApiFailure);
 
 public readonly record struct SubscriptionCancelled(string SubscriptionId, string Status);
 
@@ -40,7 +42,7 @@ public readonly record struct UnreadableStoredEvent(string Reason);
 
 public readonly union StoredEventOutcome(VerifiedStripeEvent, UnreadableStoredEvent);
 
-public sealed partial class StripeAdapter(ServerConfig config, TimeProvider timeProvider, ILogger<StripeAdapter> logger)
+public sealed partial class StripeAdapter
 {
     public const string UserIdMetadataKey = "userId";
     public const string PlanSlugMetadataKey = "planSlug";
@@ -49,15 +51,49 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
 
     private const string CheckoutRequestKey = "checkoutRequest";
 
-    private readonly StripeClient? _client = config.Stripe is { SecretKey.Length: > 0, WebhookSecret.Length: > 0 }
-        ? new StripeClient(apiKey: config.Stripe.SecretKey, apiBase: config.Stripe.ApiBase)
-        : null;
+    private readonly record struct StripeServices(
+        StripeClient Client,
+        CustomerService Customers,
+        CheckoutSessionService CheckoutSessions,
+        SubscriptionService Subscriptions,
+        PortalSessionService PortalSessions);
 
-    private readonly string _webhookSecret = config.Stripe.WebhookSecret;
+    private readonly ServerConfig config;
+    private readonly TimeProvider timeProvider;
+    private readonly ILogger<StripeAdapter> logger;
+    private readonly StripeClient? _client;
+    private readonly StripeServices? _services;
+    private readonly string _webhookSecret;
+
+    public StripeAdapter(ServerConfig config, TimeProvider timeProvider, ILogger<StripeAdapter> logger)
+    {
+        this.config = config;
+        this.timeProvider = timeProvider;
+        this.logger = logger;
+        _webhookSecret = config.Stripe.WebhookSecret;
+        if (config.Stripe is { SecretKey.Length: > 0, WebhookSecret.Length: > 0 })
+        {
+            var client = new StripeClient(apiKey: config.Stripe.SecretKey, apiBase: config.Stripe.ApiBase);
+            _client = client;
+            _services = new StripeServices(
+                client,
+                new CustomerService(client),
+                new CheckoutSessionService(client),
+                new SubscriptionService(client),
+                new PortalSessionService(client));
+        }
+    }
 
     public bool WebhookConfigured => _webhookSecret.Length > 0;
 
-    public bool IsConfigured => _client is not null;
+    public bool IsConfigured => _services is not null;
+
+    public bool CheckoutConfigured => _services is not null && config.Stripe.IsConfigured;
+
+    private string CheckoutNotConfiguredMessage() =>
+        _services is not null && !config.Stripe.PriceIdsValid
+            ? "Stripe billing is not configured with distinct valid plan price IDs."
+            : "Stripe billing is not configured.";
 
     public async ValueTask<EnsureCustomerOutcome> EnsureCustomerAsync(
         string email,
@@ -66,26 +102,27 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         string? existingCustomerId,
         CancellationToken cancellationToken)
     {
-        if (_client is not { } client)
+        if (!CheckoutConfigured || _services is not { } services)
         {
-            return new StripeNotConfigured("Stripe billing is not configured.");
+            return new StripeNotConfigured(CheckoutNotConfiguredMessage());
         }
         if (existingCustomerId is not { Length: > 0 } existing)
         {
-            return await CreateCustomerAsync(client, email, name, userId, $"ts-customer-{userId}", null, cancellationToken);
+            return await CreateCustomerAsync(services.Customers, email, name, userId, $"ts-customer-{userId}", null, cancellationToken);
         }
 
-        var standing = await CustomerStandingAsync(client, existing, cancellationToken);
+        var standing = await CustomerStandingAsync(services.Customers, existing, userId, cancellationToken);
         return standing switch
         {
             StripeCustomerUsable => new StripeCustomerReady(existing),
-            StripeCustomerGone => await CreateCustomerAsync(client, email, name, userId, $"ts-customer-{userId}-after-{existing}", existing, cancellationToken),
+            StripeCustomerGone => await CreateCustomerAsync(services.Customers, email, name, userId, $"ts-customer-{userId}-after-{existing}", existing, cancellationToken),
+            CustomerShared shared => shared,
             StripeApiFailure f => f,
         };
     }
 
     private static async ValueTask<EnsureCustomerOutcome> CreateCustomerAsync(
-        StripeClient client,
+        CustomerService service,
         string email,
         string name,
         string userId,
@@ -99,7 +136,6 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             Name = name,
             Metadata = new Dictionary<string, string> { [UserIdMetadataKey] = userId },
         };
-        var service = new CustomerService(client);
         Customer? customer;
         try
         {
@@ -128,13 +164,27 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
 
     public async ValueTask<UpdateCustomerOutcome> UpdateCustomerAsync(
         string customerId,
+        string userId,
         string? email,
         string? name,
         CancellationToken cancellationToken)
     {
-        if (_client is not { } client)
+        if (_services is not { } services)
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
+        }
+
+        var standing = await CustomerStandingAsync(services.Customers, customerId, userId, cancellationToken);
+        switch (standing)
+        {
+            case StripeCustomerGone gone:
+                return gone;
+            case CustomerShared shared:
+                return shared;
+            case StripeApiFailure f:
+                return f;
+            case StripeCustomerUsable:
+                break;
         }
 
         var options = new CustomerUpdateOptions
@@ -142,11 +192,10 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             Email = email is { Length: > 0 } ? email : null,
             Name = name is { Length: > 0 } ? name : null,
         };
-        var service = new CustomerService(client);
         Customer? customer;
         try
         {
-            customer = await ReadAsync(() => service.UpdateAsync(customerId, options, cancellationToken: cancellationToken));
+            customer = await ReadAsync(() => services.Customers.UpdateAsync(customerId, options, cancellationToken: cancellationToken));
         }
         catch (StripeException ex)
         {
@@ -166,6 +215,57 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             : new StripeApiFailure("Stripe answered the customer update without a customer id.");
     }
 
+    public async ValueTask<ExistingCustomerCheckoutOutcome> CreateCheckoutForExistingCustomerAsync(
+        string customerId,
+        string userId,
+        PlanInfo plan,
+        string successUrl,
+        string cancelUrl,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!CheckoutConfigured || _services is not { } services)
+        {
+            return new StripeNotConfigured(CheckoutNotConfiguredMessage());
+        }
+
+        var options = BuildCheckoutOptions(customerId, userId, plan, successUrl, cancelUrl);
+        var standingTask = CustomerStandingAsync(services.Customers, customerId, userId, cancellationToken).AsTask();
+        var sessionsTask = ListOpenSessionsAsync(customerId, cancellationToken, includeLatest: true).AsTask();
+        var subsTask = ListAllAsync(customerId, static _ => ValueTask.CompletedTask, cancellationToken).AsTask();
+        await Task.WhenAll(standingTask, sessionsTask, subsTask);
+        switch (await standingTask)
+        {
+            case StripeCustomerGone gone:
+                return gone;
+            case CustomerShared shared:
+                return shared;
+            case StripeApiFailure failure:
+                return failure;
+            case StripeCustomerUsable:
+                break;
+        }
+
+        var listed = await sessionsTask;
+        var initialSubs = await subsTask;
+        var created = listed switch
+        {
+            SessionsListed sessions => await PrepareCheckoutAsync(sessions, initialSubs, options, cancellationToken),
+            StripeCustomerNotVisible hidden => new StripeApiFailure(hidden.Reason),
+            StripeOwnerFailure refused => new StripeApiFailure(refused.Reason),
+            StripeNotConfigured nc => nc,
+            StripeApiFailure f => f,
+        };
+        return created switch
+        {
+            CheckoutSessionOpened opened => opened,
+            StripeSubscriptionExists exists => exists,
+            CustomerShared shared => shared,
+            StripeNotConfigured nc => nc,
+            StripeApiFailure f => f,
+        };
+    }
+
     public async ValueTask<CreateCheckoutSessionOutcome> CreateCheckoutSessionAsync(
         string customerId,
         string userId,
@@ -175,6 +275,34 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        if (!CheckoutConfigured)
+        {
+            return new StripeNotConfigured(CheckoutNotConfiguredMessage());
+        }
+
+        var options = BuildCheckoutOptions(customerId, userId, plan, successUrl, cancelUrl);
+        var sessionsTask = ListOpenSessionsAsync(customerId, cancellationToken, includeLatest: true).AsTask();
+        var subsTask = ListAllAsync(customerId, static _ => ValueTask.CompletedTask, cancellationToken).AsTask();
+        await Task.WhenAll(sessionsTask, subsTask);
+        var listed = await sessionsTask;
+        var initialSubs = await subsTask;
+        return listed switch
+        {
+            SessionsListed sessions => await PrepareCheckoutAsync(sessions, initialSubs, options, cancellationToken),
+            StripeCustomerNotVisible hidden => new StripeApiFailure(hidden.Reason),
+            StripeOwnerFailure refused => new StripeApiFailure(refused.Reason),
+            StripeNotConfigured nc => nc,
+            StripeApiFailure f => f,
+        };
+    }
+
+    private static CheckoutSessionCreateOptions BuildCheckoutOptions(
+        string customerId,
+        string userId,
+        PlanInfo plan,
+        string successUrl,
+        string cancelUrl)
+    {
         var priceIdentity = plan.StripePriceId ?? $"{plan.Slug}:{plan.MonthlyPriceCents}:{plan.Currency}";
         var fingerprint = CheckoutHash(customerId, userId, plan.Slug, priceIdentity, successUrl, cancelUrl);
         var metadata = BuildMetadata(userId, plan.Slug);
@@ -194,7 +322,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
 
         metadata[CheckoutRequestKey] = fingerprint;
-        var options = new CheckoutSessionCreateOptions
+        return new CheckoutSessionCreateOptions
         {
             Mode = "subscription",
             BillingAddressCollection = "required",
@@ -208,57 +336,48 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             Metadata = metadata,
             SubscriptionData = new CheckoutSubscriptionDataOptions { Metadata = subscriptionMetadata },
         };
-        var listed = await ListOpenSessionsAsync(customerId, cancellationToken, includeLatest: true);
-        return listed switch
-        {
-            SessionsListed sessions => await PrepareCheckoutAsync(sessions, options, cancellationToken),
-            StripeCustomerNotVisible hidden => new StripeApiFailure(hidden.Reason),
-            StripeOwnerFailure refused => new StripeApiFailure(refused.Reason),
-            StripeNotConfigured nc => nc,
-            StripeApiFailure f => f,
-        };
     }
 
     private async ValueTask<CreateCheckoutSessionOutcome> PrepareCheckoutAsync(
         SessionsListed sessions,
+        ListAllOutcome initialSubs,
         CheckoutSessionCreateOptions options,
         CancellationToken cancellationToken)
     {
         var userId = options.ClientReferenceId;
-        var subscriptions = sessions.Items.Where(static session => session.Mode == "subscription").ToArray();
-        if (subscriptions.Any(session => SessionOwner(session) is { } owner && owner != userId))
+        if (sessions.Items.Any(session => HasForeignSessionOwner(session, userId)))
         {
             return new CustomerShared();
         }
 
-        if (subscriptions.Any(session => session.ClientReferenceId != userId || Metadata(session.Metadata, UserIdMetadataKey) != userId
-            || Metadata(session.Metadata, PlanSlugMetadataKey) is null))
-        {
-            return new StripeApiFailure("An open subscription checkout could not be attributed to this account.");
-        }
-
-        var reuse = subscriptions.FirstOrDefault(session => Metadata(session.Metadata, CheckoutRequestKey) == options.Metadata[CheckoutRequestKey]
+        var subscriptions = sessions.Items.Where(static session => session.Mode == "subscription").ToArray();
+        var reuse = subscriptions.FirstOrDefault(session =>
+            session.ClientReferenceId == userId
+            && Metadata(session.Metadata, UserIdMetadataKey) == userId
+            && Metadata(session.Metadata, CheckoutRequestKey) == options.Metadata[CheckoutRequestKey]
             && Metadata(session.Metadata, PlanSlugMetadataKey) == options.Metadata[PlanSlugMetadataKey]
-            && session.Url is { Length: > 0 } && SessionExpiry(session) > timeProvider.GetUtcNow());
-        foreach (var session in subscriptions.Where(session => session.Id != reuse?.Id))
+            && session.Url is { Length: > 0 }
+            && SessionExpiry(session) > timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5));
+        var stale = subscriptions.Where(session => session.Id != reuse?.Id).ToArray();
+        var listed = initialSubs;
+        if (stale.Length > 0)
         {
-            var failure = await ExpireSessionAsync(session.Id, cancellationToken, requireExpired: true) switch
-            {
-                SessionClosed => (StripeApiFailure?)null,
-                StripeApiFailure failed => failed,
-            };
-            if (failure is { } stop)
+            if (await ExpireStaleSessionsAsync(stale, cancellationToken) is { } stop)
             {
                 return stop;
             }
+
+            if (!AlreadyBlocksCheckout(initialSubs, userId))
+            {
+                listed = await ListAllAsync(options.Customer, static _ => ValueTask.CompletedTask, cancellationToken);
+            }
         }
 
-        var listed = await ListAllAsync(options.Customer, static _ => ValueTask.CompletedTask, cancellationToken);
         return listed switch
         {
-            ListComplete all when all.Items.Any(item => Standing(item.Subscription) is { Ended: false, UserId: { } owner } && owner != userId) => new CustomerShared(),
+            ListComplete all when all.Items.Any(item => Standing(item.Subscription) is { UserId: { } owner } && owner != userId) => new CustomerShared(),
             ListComplete all when all.Items.Any(static item => !Standing(item.Subscription).Ended) => await BlockCheckoutAsync(reuse, cancellationToken),
-            ListComplete when reuse is not null => new CheckoutSessionOpened(reuse.Id, reuse.Url, SessionExpiry(reuse)),
+            ListComplete when reuse is not null => new CheckoutSessionOpened(reuse.Id, reuse.Url, SessionExpiry(reuse), Reused: true),
             ListComplete => await OpenCheckoutAsync(options, sessions.LatestId, cancellationToken),
             StripeCustomerNotVisible hidden => new StripeApiFailure(hidden.Reason),
             StripeOwnerFailure refused => new StripeApiFailure(refused.Reason),
@@ -266,6 +385,40 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             StripeApiFailure f => f,
         };
     }
+
+    private async ValueTask<StripeApiFailure?> ExpireStaleSessionsAsync(CheckoutSession[] stale, CancellationToken cancellationToken)
+    {
+        if (stale.Length == 1)
+        {
+            return await ExpireSessionAsync(stale[0].Id, cancellationToken, requireExpired: true) switch
+            {
+                SessionClosed => (StripeApiFailure?)null,
+                StripeApiFailure failed => failed,
+            };
+        }
+
+        var tasks = new Task<SessionExpireOutcome>[stale.Length];
+        for (var i = 0; i < stale.Length; i++)
+        {
+            tasks[i] = ExpireSessionAsync(stale[i].Id, cancellationToken, requireExpired: true).AsTask();
+        }
+
+        await Task.WhenAll(tasks);
+        for (var i = 0; i < tasks.Length; i++)
+        {
+            if (await tasks[i] is StripeApiFailure failed)
+            {
+                return failed;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool AlreadyBlocksCheckout(ListAllOutcome outcome, string userId) =>
+        outcome is ListComplete all
+        && (all.Items.Any(item => Standing(item.Subscription) is { UserId: { } owner } && owner != userId)
+            || all.Items.Any(static item => !Standing(item.Subscription).Ended));
 
     private async ValueTask<CreateCheckoutSessionOutcome> BlockCheckoutAsync(CheckoutSession? reuse, CancellationToken cancellationToken)
     {
@@ -286,17 +439,19 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         string? latestId,
         CancellationToken cancellationToken)
     {
-        if (_client is not { } client)
+        if (_services is not { } services)
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
         }
 
-        var service = new CheckoutSessionService(client);
-        var requestOptions = new RequestOptions { IdempotencyKey = $"ts-checkout-v3-{CheckoutHash(options.Customer, options.ClientReferenceId, latestId ?? string.Empty)}" };
+        var requestOptions = new RequestOptions
+        {
+            IdempotencyKey = $"ts-checkout-v4-{CheckoutHash(options.Customer, options.ClientReferenceId, latestId ?? string.Empty, options.Metadata[CheckoutRequestKey])}",
+        };
         CheckoutSession? session;
         try
         {
-            session = await ReadAsync(() => service.CreateAsync(options, requestOptions, cancellationToken));
+            session = await ReadAsync(() => services.CheckoutSessions.CreateAsync(options, requestOptions, cancellationToken));
         }
         catch (StripeException ex)
         {
@@ -321,12 +476,62 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
 
     public async ValueTask<CreatePortalSessionOutcome> CreatePortalSessionAsync(
         string customerId,
+        string userId,
         string returnUrl,
         CancellationToken cancellationToken)
     {
-        if (_client is not { } client)
+        if (_services is not { } services)
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
+        }
+
+        var standingTask = CustomerStandingAsync(services.Customers, customerId, userId, cancellationToken).AsTask();
+        var sessionsTask = ListOpenSessionsAsync(customerId, cancellationToken).AsTask();
+        var subsTask = ListAllAsync(customerId, static _ => ValueTask.CompletedTask, cancellationToken).AsTask();
+        await Task.WhenAll(standingTask, sessionsTask, subsTask);
+
+        switch (await standingTask)
+        {
+            case StripeCustomerGone:
+                return new StripeCustomerGone();
+            case CustomerShared:
+                return new CustomerShared();
+            case StripeApiFailure f:
+                return f;
+            case StripeCustomerUsable:
+                break;
+        }
+
+        switch (await sessionsTask)
+        {
+            case SessionsListed open when open.Items.Any(session => HasForeignSessionOwner(session, userId)):
+                return new CustomerShared();
+            case StripeCustomerNotVisible:
+                return new StripeCustomerGone();
+            case StripeOwnerFailure refused:
+                return new StripeApiFailure(refused.Reason);
+            case StripeNotConfigured nc:
+                return nc;
+            case StripeApiFailure f:
+                return f;
+            case SessionsListed:
+                break;
+        }
+
+        switch (await subsTask)
+        {
+            case ListComplete all when all.Items.Any(item => Standing(item.Subscription) is { UserId: { } owner } && owner != userId):
+                return new CustomerShared();
+            case StripeCustomerNotVisible:
+                return new StripeCustomerGone();
+            case StripeOwnerFailure refused:
+                return new StripeApiFailure(refused.Reason);
+            case StripeNotConfigured nc:
+                return nc;
+            case StripeApiFailure f:
+                return f;
+            case ListComplete:
+                break;
         }
 
         var options = new PortalSessionCreateOptions
@@ -335,11 +540,14 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             Configuration = config.Stripe.PortalConfigurationId,
             ReturnUrl = returnUrl,
         };
-        var service = new PortalSessionService(client);
         Stripe.BillingPortal.Session? session;
         try
         {
-            session = await ReadAsync(() => service.CreateAsync(options, cancellationToken: cancellationToken));
+            session = await ReadAsync(() => services.PortalSessions.CreateAsync(options, cancellationToken: cancellationToken));
+        }
+        catch (StripeException ex) when (IsMissing(ex))
+        {
+            return new StripeCustomerGone();
         }
         catch (StripeException ex)
         {
@@ -365,12 +573,12 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         string attemptId,
         CancellationToken cancellationToken)
     {
-        if (_client is not { } client)
+        if (_services is not { } services)
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
         }
 
-        var service = new SubscriptionService(client);
+        var service = services.Subscriptions;
         Subscription? cancelled;
         try
         {
@@ -382,7 +590,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         }
         catch (StripeException ex) when (IsMissing(ex))
         {
-            return await CustomerVisibleAsync(client, customerId, cancellationToken)
+            return await CustomerVisibleAsync(services.Client, customerId, cancellationToken)
                 ? new SubscriptionCancelled(subscriptionId, "canceled")
                 : UnverifiedMissing(subscriptionId);
         }
@@ -449,39 +657,6 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             ? new SubscriptionCancelled(id, subscription.Status)
             : null;
 
-    public VerifyWebhookOutcome VerifyWebhook(string rawBody, string signatureHeader)
-    {
-        if (_webhookSecret is not { Length: > 0 } secret)
-        {
-            return new StripeNotConfigured("Stripe webhook secret is not configured.");
-        }
-        if (signatureHeader.Length == 0)
-        {
-            return new StripeInvalidSignature("Missing Stripe-Signature header.");
-        }
-
-        try
-        {
-            var stripeEvent = EventUtility.ConstructEvent(
-                rawBody,
-                signatureHeader,
-                secret,
-                SignatureToleranceSeconds,
-                timeProvider.GetUtcNow().ToUnixTimeSeconds(),
-                throwOnApiVersionMismatch: false);
-            using var document = JsonDocument.Parse(rawBody);
-            return ToVerifiedEvent(stripeEvent, document.RootElement.Clone());
-        }
-        catch (StripeException ex)
-        {
-            return new StripeInvalidSignature(ex.Message);
-        }
-        catch (JsonException ex)
-        {
-            return new StripeInvalidSignature($"Webhook payload is not valid JSON: {ex.Message}");
-        }
-    }
-
     private static string CheckoutHash(params string[] fields) =>
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fields, ServerJson.Options)));
 
@@ -492,133 +667,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             [PlanSlugMetadataKey] = planSlug,
         };
 
-    public static StoredEventOutcome ParseStoredEvent(JsonElement payload)
-    {
-        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("id", out _))
-        {
-            return new UnreadableStoredEvent("The stored payload was compacted.");
-        }
-
-        try
-        {
-            return ToVerifiedEvent(EventUtility.ParseEvent(payload.GetRawText(), throwOnApiVersionMismatch: false), payload);
-        }
-        catch (StripeException ex)
-        {
-            return new UnreadableStoredEvent(ex.Message);
-        }
-        catch (JsonException ex)
-        {
-            return new UnreadableStoredEvent(ex.Message);
-        }
-    }
-
-    private static VerifiedStripeEvent ToVerifiedEvent(Event stripeEvent, JsonElement payload)
-    {
-        var bare = new VerifiedStripeEvent(
-            stripeEvent.Id,
-            stripeEvent.Type,
-            payload,
-            CustomerId: null,
-            SubscriptionId: null,
-            UserId: null,
-            PlanSlug: null,
-            PriceId: null,
-            Status: null,
-            CurrentPeriodEnd: null,
-            CancelAtPeriodEnd: null,
-            Created: ToUtcOffset(stripeEvent.Created));
-
-        var data = stripeEvent.Data?.Object;
-        if (data is Subscription subscription)
-        {
-            return FromSubscription(bare, subscription);
-        }
-        if (data is CheckoutSession session)
-        {
-            return FromCheckoutSession(bare, session);
-        }
-        if (data is Invoice invoice)
-        {
-            return FromInvoice(bare, invoice);
-        }
-        return bare;
-    }
-
-    private static VerifiedStripeEvent FromSubscription(VerifiedStripeEvent bare, Subscription subscription)
-    {
-        var firstItem = subscription.Items?.Data?.FirstOrDefault(static item => item.Price?.Recurring?.UsageType != "metered")
-            ?? subscription.Items?.Data?.FirstOrDefault();
-        var inlineHobby = Metadata(subscription.Metadata, "inlinePlan") == "hobby"
-            && Metadata(subscription.Metadata, PlanSlugMetadataKey) == "hobby"
-            && firstItem is { Quantity: 1, Price: { Currency: "usd", UnitAmount: BillingStore.HobbyPriceCents, Recurring: { Interval: "month", IntervalCount: 1 } } };
-        var enterprise = firstItem is { Quantity: 1, Price: { } basePrice } && IsEnterprisePrice(basePrice);
-        return bare with
-        {
-            CustomerId = NonEmpty(subscription.CustomerId),
-            SubscriptionId = NonEmpty(subscription.Id),
-            UserId = Metadata(subscription.Metadata, UserIdMetadataKey),
-            PlanSlug = enterprise ? "enterprise" : Metadata(subscription.Metadata, PlanSlugMetadataKey),
-            PriceId = !enterprise && !inlineHobby && firstItem is { Price: { } price } ? NonEmpty(price.Id) : null,
-            Status = NonEmpty(subscription.Status),
-            CurrentPeriodEnd = firstItem is { } periodItem ? ToUtcOffset(periodItem.CurrentPeriodEnd) : null,
-            CancelAtPeriodEnd = subscription.CancelAtPeriodEnd,
-            SubscriptionCreated = ToUtcOffset(subscription.Created),
-        };
-    }
-
-    private static VerifiedStripeEvent FromCheckoutSession(VerifiedStripeEvent bare, CheckoutSession session) =>
-        bare with
-        {
-            CustomerId = NonEmpty(session.CustomerId),
-            SubscriptionId = NonEmpty(session.SubscriptionId),
-            UserId = Metadata(session.Metadata, UserIdMetadataKey) ?? NonEmpty(session.ClientReferenceId),
-            PlanSlug = Metadata(session.Metadata, PlanSlugMetadataKey),
-            PaymentStatus = NonEmpty(session.PaymentStatus),
-        };
-
-    private static VerifiedStripeEvent FromInvoice(VerifiedStripeEvent bare, Invoice invoice)
-    {
-        var details = invoice.Parent?.SubscriptionDetails;
-        var legacy = invoice.Parent is null ? Property(Property(bare.Payload, "data"), "object") : default;
-        var metadata = Property(Property(legacy, "subscription_details"), "metadata");
-        return bare with
-        {
-            Invoice = invoice.Id is { Length: > 0 } id
-                ? new InvoiceReview(id, invoice.Livemode, invoice.Total, invoice.AmountPaid, NonEmpty(invoice.Currency))
-                : null,
-            CustomerId = NonEmpty(invoice.CustomerId),
-            Status = NonEmpty(invoice.Status),
-            SubscriptionId = details is { } d ? NonEmpty(d.SubscriptionId) : LegacySubscriptionId(legacy),
-            UserId = details is { } m ? Metadata(m.Metadata, UserIdMetadataKey) : Text(metadata, UserIdMetadataKey),
-            PlanSlug = details is { } p ? Metadata(p.Metadata, PlanSlugMetadataKey) : Text(metadata, PlanSlugMetadataKey),
-            CurrentPeriodEnd = invoice.Lines?.Data is { } lines
-                ? lines
-                    .Where(static line => line.Parent?.SubscriptionItemDetails is { Proration: false })
-                    .Select(static line => line.Period is { } period ? ToUtcOffset(period.End) : null)
-                    .Max()
-                : null,
-        };
-    }
-
-    private static string? LegacySubscriptionId(JsonElement invoice)
-    {
-        var subscription = Property(invoice, "subscription");
-        return subscription.ValueKind == JsonValueKind.String ? NonEmpty(subscription.GetString()) : Text(subscription, "id");
-    }
-
-    private static JsonElement Property(JsonElement value, string name) =>
-        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) ? property : default;
-
-    private static string? Text(JsonElement value, string name) =>
-        Property(value, name) is { ValueKind: JsonValueKind.String } text ? NonEmpty(text.GetString()) : null;
-
     private static string? Metadata(Dictionary<string, string>? metadata, string key) =>
         metadata is not null && metadata.TryGetValue(key, out var value) && value is { Length: > 0 } ? value : null;
 
     private static string? NonEmpty(string? value) =>
         value is { Length: > 0 } ? value : null;
-
-    private static DateTimeOffset? ToUtcOffset(DateTime value) =>
-        value == default ? null : new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 }

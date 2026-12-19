@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace TerraScale.Hosting;
 
 public sealed record AppExecution(AppReply Reply, string Version, string StateId, string DatabaseKey, AppFileBody? File = null)
@@ -8,7 +11,8 @@ public readonly union AppExecutionResult(AppExecution, HostingError);
 
 public sealed partial class AppService
 {
-    private sealed record ApplicationOutput(AppReply Reply, AppSnapshot Snapshot, string Partition, AppReadSet Reads, string UserId, string InvocationId);
+    private sealed record ApplicationOutput(
+        AppReply Reply, AppSnapshot Snapshot, string Partition, AppReadSet Reads, string UserId, string InvocationId, bool IsPayment, bool BypassQuota);
     private readonly union OutputResult(ApplicationOutput, HostingError);
 
     public async ValueTask<AppExecutionResult> ExecuteAsync(
@@ -69,7 +73,9 @@ public sealed partial class AppService
         {
             UnixTime = now.ToUnixTimeSeconds(),
             UnixTimeMs = now.ToUnixTimeMilliseconds(),
-            InvocationId = request.Method == "POST" ? Guid.NewGuid().ToString("N") : "",
+            InvocationId = request.Method == "POST"
+                ? request.Payment is { } payment ? PaymentInvocationId(payment) : Guid.NewGuid().ToString("N")
+                : "",
             Partition = "",
             Shared = null,
             HasDatabase = AppPersonalDatabase.IsAvailable(database, request.UserId),
@@ -92,7 +98,8 @@ public sealed partial class AppService
         return result switch
         {
             AppReply { Partition: null, Query: null, Queries: null, ListUploads: null } reply =>
-                new ApplicationOutput(reply, snapshot, input.Partition, reads, input.UserId, input.InvocationId),
+                new ApplicationOutput(reply, snapshot, input.Partition, reads, input.UserId, input.InvocationId,
+                    input.Payment is not null, input.Payment is { Mode: "stripe" }),
             AppReply { Partition: null, Query: null, Queries: null, ListUploads: { } folder, Status: 200, Body: null, Page: null, Write: null,
                 Writes: null, State: null, Format: null, Attachment: var file, SaveFile: null, Filename: null }
                 when input.Uploads is null && input.Documents is null && input.Results is null && AppValidation.IsField(folder) && AppFiles.IsId(input.UserId)
@@ -135,13 +142,20 @@ public sealed partial class AppService
         };
     }
 
+    private static string PaymentInvocationId(AppPayment payment)
+    {
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes($"payment:{payment.Receipt}"), hash);
+        return Convert.ToHexStringLower(hash[..16]);
+    }
+
     private static bool IsBatch(AppReply reply, string method) =>
         method == "POST" && reply is { Status: < 400, Write: null, State: null, SaveFile: null, Attachment: null, Writes.Count: > 0 and <= AppDocumentStore.MaxWrites };
 
     private async ValueTask<AppExecutionResult> CommitAsync(
         AppRecord record, ApplicationOutput output, CancellationToken ct)
     {
-        var (reply, snapshot, partition, reads, userId, invocationId) = output;
+        var (reply, snapshot, partition, reads, userId, invocationId, isPayment, bypassQuota) = output;
         var execution = new AppExecution(reply with { State = null, Write = null, Writes = null, SaveFile = null }, record.Version,
             AppStateStore.StateId(record.Key, partition), reads.DatabaseKey) { Reads = reads };
         if (reply.SaveFile is { } save)
@@ -151,7 +165,19 @@ public sealed partial class AppService
                 return new HostingError(401, "sign_in_required", "Sign in to save an export.");
             }
             var scope = new AppFileScope(record.Key, userId, save.Folder);
-            return await AddFileAsync(scope, invocationId, save.Name, System.Text.Encoding.UTF8.GetBytes(save.Contents), ct) switch
+            if (isPayment)
+            {
+                switch (await files.ListAsync(scope, ct))
+                {
+                    case AppFileList list when list.Items.Any(item => item.Id == invocationId):
+                        return execution;
+                    case AppFileList:
+                        break;
+                    case HostingError error:
+                        return error;
+                }
+            }
+            return await AddFileAsync(scope, invocationId, save.Name, Encoding.UTF8.GetBytes(save.Contents), bypassQuota, ct) switch
             {
                 HostingSuccess => execution,
                 HostingError error => error,
@@ -169,7 +195,7 @@ public sealed partial class AppService
         }
         if (reply.Writes is { } writes)
         {
-            return await documents.WriteManyAsync(record.Key, record.Releases[0].Database, userId, writes, ct) switch
+            return await documents.WriteManyAsync(record.Key, record.Releases[0].Database, userId, writes, bypassQuota, ct) switch
             {
                 HostingSuccess => execution,
                 HostingError error => error,
@@ -177,7 +203,7 @@ public sealed partial class AppService
         }
         if (reply.Write is { } write)
         {
-            return await documents.WriteAsync(record.Key, record.Releases[0].Database, userId, write, ct) switch
+            return await documents.WriteAsync(record.Key, record.Releases[0].Database, userId, write, bypassQuota, ct) switch
             {
                 HostingSuccess => execution,
                 HostingError error => error,
@@ -188,8 +214,11 @@ public sealed partial class AppService
             return execution;
         }
 
-        return await quota.WriteAsync(record.Key, AppQuota.Growth(snapshot, reply.State),
-            token => states.WriteAsync(record.Key, partition, reply.State, snapshot.UpdatedAt, token), ct) switch
+        var written = bypassQuota
+            ? await states.WriteAsync(record.Key, partition, reply.State, snapshot.UpdatedAt, ct)
+            : await quota.WriteAsync(record.Key, AppQuota.Growth(snapshot, reply.State),
+                token => states.WriteAsync(record.Key, partition, reply.State, snapshot.UpdatedAt, token), ct);
+        return written switch
         {
             HostingSuccess => execution,
             HostingError error => error,

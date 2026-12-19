@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Text;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
@@ -19,9 +18,11 @@ public sealed partial class StripeWebhookEndpoint(
 
     private const string SignatureHeader = "Stripe-Signature";
 
+    private readonly record struct BodyRead(byte[] Buffer, int Length);
+
     private readonly record struct BodyTooLarge;
 
-    private readonly union BodyReadOutcome(string, BodyTooLarge);
+    private readonly union BodyReadOutcome(BodyRead, BodyTooLarge);
 
     public override void Configure()
     {
@@ -64,7 +65,7 @@ public sealed partial class StripeWebhookEndpoint(
         var body = await ReadBoundedAsync(HttpContext.Request, cancellationToken);
         return body switch
         {
-            string rawBody => await VerifyAsync(rawBody, signature, cancellationToken),
+            BodyRead read => await VerifyPooledAsync(read, signature, cancellationToken),
             BodyTooLarge => TooLarge(),
         };
     }
@@ -77,28 +78,60 @@ public sealed partial class StripeWebhookEndpoint(
 
     private static async ValueTask<BodyReadOutcome> ReadBoundedAsync(HttpRequest request, CancellationToken cancellationToken)
     {
-        var buffer = new ArrayBufferWriter<byte>((int)(request.ContentLength ?? 8192) + 1);
-        while (true)
+        var initialSize = request.ContentLength is > 0 and <= MaxBodyBytes
+            ? (int)request.ContentLength + 1
+            : 8192;
+        byte[]? rented = ArrayPool<byte>.Shared.Rent(Math.Min(initialSize, MaxBodyBytes + 1));
+        var written = 0;
+        try
         {
-            var memory = buffer.GetMemory();
-            var capacity = Math.Min(memory.Length, MaxBodyBytes + 1 - buffer.WrittenCount);
-            var read = await request.Body.ReadAsync(memory[..capacity], cancellationToken);
-            if (read == 0)
+            while (true)
             {
-                return Encoding.UTF8.GetString(buffer.WrittenSpan);
-            }
+                if (written == rented.Length)
+                {
+                    var grown = ArrayPool<byte>.Shared.Rent(Math.Min(rented.Length * 2, MaxBodyBytes + 1));
+                    rented.AsSpan(0, written).CopyTo(grown);
+                    ArrayPool<byte>.Shared.Return(rented);
+                    rented = grown;
+                }
 
-            buffer.Advance(read);
-            if (buffer.WrittenCount > MaxBodyBytes)
+                var remaining = Math.Min(rented.Length - written, MaxBodyBytes + 1 - written);
+                var read = await request.Body.ReadAsync(rented.AsMemory(written, remaining), cancellationToken);
+                if (read == 0)
+                {
+                    var completed = rented;
+                    rented = null;
+                    return new BodyRead(completed, written);
+                }
+
+                written += read;
+                if (written > MaxBodyBytes)
+                {
+                    return new BodyTooLarge();
+                }
+            }
+        }
+        finally
+        {
+            if (rented is not null)
             {
-                return new BodyTooLarge();
+                ArrayPool<byte>.Shared.Return(rented);
             }
         }
     }
 
-    private async ValueTask<IResult> VerifyAsync(string rawBody, string signature, CancellationToken cancellationToken)
+    private async ValueTask<IResult> VerifyPooledAsync(BodyRead read, string signature, CancellationToken cancellationToken)
     {
-        var verified = stripe.VerifyWebhook(rawBody, signature);
+        VerifyWebhookOutcome verified;
+        try
+        {
+            verified = stripe.VerifyWebhook(read.Buffer.AsMemory(0, read.Length), signature);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(read.Buffer);
+        }
+
         return verified switch
         {
             VerifiedStripeEvent stripeEvent => await ApplyAsync(stripeEvent, cancellationToken),

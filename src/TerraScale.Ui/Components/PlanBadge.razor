@@ -9,9 +9,21 @@
        title="@Title(summary)">
         <span class="@($"ts-status-dot is-{tone}")" aria-hidden="true"></span>
         <span>@summary.PlanName plan</span>
-        @if (summary.IsPastDue)
+        @if (summary.IsPaymentIncomplete)
+        {
+            <span class="plan-badge-due">· payment pending</span>
+        }
+        else if (IsUnpaid(summary))
+        {
+            <span class="plan-badge-due">· unpaid</span>
+        }
+        else if (summary.IsPastDue)
         {
             <span class="plan-badge-due">· payment due</span>
+        }
+        else if (IsPaused(summary))
+        {
+            <span class="plan-badge-due">· paused</span>
         }
     </a>
 }
@@ -23,13 +35,27 @@
     [Parameter]
     public string? ActiveProjectId { get; set; }
 
+    private static bool IsUnpaid(AccountSummary summary) =>
+        string.Equals(summary.SubscriptionStatus, "unpaid", StringComparison.Ordinal);
+
+    private static bool IsPaused(AccountSummary summary) =>
+        string.Equals(summary.SubscriptionStatus, "paused", StringComparison.Ordinal);
+
     private static string Tone(AccountSummary summary) =>
-        summary.IsPastDue ? DashboardTones.Danger
+        summary.IsPaymentIncomplete ? DashboardTones.Warn
+        : summary.IsPastDue ? DashboardTones.Danger
+        : IsPaused(summary) ? DashboardTones.Warn
         : string.Equals(summary.PlanSlug, "free", StringComparison.OrdinalIgnoreCase) ? DashboardTones.Muted
         : DashboardTones.Info;
 
     private static string Title(AccountSummary summary) =>
-        summary.IsPastDue
-            ? $"{summary.PlanName} plan: payment due. Open billing to update your payment method."
-            : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
+        summary.IsPaymentIncomplete
+            ? "First payment not finished. Open billing."
+            : IsUnpaid(summary)
+                ? "Payment overdue. Pay the overdue invoice in billing."
+                : summary.IsPastDue
+                    ? $"{summary.PlanName} plan: payment due. Open billing to update your payment method."
+                    : IsPaused(summary)
+                        ? $"{summary.PlanName} plan: subscription paused. Open billing."
+                        : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
 }

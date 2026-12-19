@@ -1,3 +1,5 @@
+using System.Text.Json;
+using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Backups;
@@ -10,17 +12,83 @@ public sealed partial class BillingStore
 {
     private sealed partial class BillingStorageCache
     {
+        private readonly record struct BillingEventFields(
+            bool HasNumericEventCreated,
+            string? UserId,
+            string? CustomerId,
+            string? SubscriptionId);
+
+        private readonly record struct SubscriptionDocFields(
+            string? UserId,
+            string? CustomerId,
+            string? SubscriptionId);
+
+        private void OnDatabaseRestored(DatabaseRestoredEvent restored)
+        {
+            if (PlatformStorage.IsIdentityStore(restored.DatabaseKey))
+            {
+                ClearAll();
+                return;
+            }
+
+            if (TryResolveOwnerByDbKey(restored.DatabaseKey, out var ownerId))
+            {
+                InvalidateOwnerStorage(ownerId);
+                InvalidateStorageQuota(ownerId);
+                return;
+            }
+
+            ClearOwnerStorage();
+            ClearStorageQuotas();
+        }
+
+        private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
+        {
+            if (PlatformStorage.IsIdentityStore(deleted.DatabaseKey))
+            {
+                ClearAll();
+                return;
+            }
+
+            if (TryResolveOwnerByDbKey(deleted.DatabaseKey, out var ownerId))
+            {
+                InvalidateOwnerStorage(ownerId);
+                InvalidateStorageQuota(ownerId);
+                return;
+            }
+
+            ClearOwnerStorage();
+            ClearStorageQuotas();
+        }
+
+        private void ClearAll()
+        {
+            ClearPlans();
+            ClearAccounts();
+            ClearKnownEvents();
+            BumpUnextractedEpoch();
+            ClearLegacyUsageAbsent();
+            ClearOwnerStorage();
+            ClearStorageLimits();
+            _requestQuotaTracker.InvalidateAll(() =>
+            {
+                _accountRequestQuota.Clear();
+                _projectRequestQuota.Clear();
+                _accountRequestQuotaCount = 0;
+                _projectRequestQuotaCount = 0;
+            });
+            ClearStorageQuotas();
+        }
+
         private void OnCommit(CommittedOpBatch batch)
         {
             if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
             {
                 if (TryResolveOwnerByDbKey(batch.DatabaseKey, out var ownerId))
                 {
-                    _ownerStorage.Invalidate(ownerId);
-                    if (_storageQuota.TryGetValue(ownerId, out var cached)
-                        && cached.Outcome is QuotaAvailable
-                        && cached.ExpiresAt > _timeProvider.GetUtcNow()
-                        && cached.TryConsume(EstimateBatchBytes(batch)))
+                    InvalidateOwnerStorage(ownerId);
+                    var batchBytes = EstimateBatchBytes(batch, out var hasIndexCreate);
+                    if (!hasIndexCreate && TryConsumeStorageQuota(ownerId, batchBytes))
                     {
                         return;
                     }
@@ -32,15 +100,29 @@ public sealed partial class BillingStore
             }
 
             var clearPlans = false;
-            var clearEffective = false;
+            var clearAllAccounts = false;
+            var clearAllRequestQuotas = false;
+            var clearAllStorageQuotas = false;
+            var clearAllStorageLimits = false;
+            var clearKnownEvents = false;
+            var bumpUnextracted = false;
             var clearStorage = false;
-            var bumpStorageEpoch = false;
-            HashSet<string>? dirtyOwners = null;
+            var markInFlightStorageDirty = false;
+            HashSet<string>? dirtyStorageOwners = null;
+            HashSet<string>? dirtyRequestQuotaOwners = null;
+            HashSet<string>? dirtyStorageLimitOwners = null;
+            HashSet<string>? invalidatedAccountUsers = null;
             if (batch.SeqsChangingOtherRows.Count > 0)
             {
                 clearPlans = true;
-                clearEffective = true;
+                clearAllAccounts = true;
+                clearAllRequestQuotas = true;
+                clearAllStorageQuotas = true;
+                clearAllStorageLimits = true;
+                clearKnownEvents = true;
+                bumpUnextracted = true;
                 clearStorage = true;
+                ClearLegacyUsageAbsent();
             }
             else
             {
@@ -48,29 +130,60 @@ public sealed partial class BillingStore
                 {
                     var entry = batch.Entries[i];
                     var collection = entry.Collection;
+                    if (string.Equals(collection, LegacyUsageCol, StringComparison.Ordinal))
+                    {
+                        ClearLegacyUsageAbsent();
+                        continue;
+                    }
+
+                    if (OpLogProjectParser.IsBenignDdl(entry.Kind))
+                    {
+                        continue;
+                    }
+
                     if (string.Equals(collection, PlansCol, StringComparison.Ordinal))
                     {
                         clearPlans = true;
-                        clearEffective = true;
+                        clearAllAccounts = true;
+                        clearAllRequestQuotas = true;
+                        clearAllStorageQuotas = true;
+                        clearAllStorageLimits = true;
                     }
                     else if (string.Equals(collection, RequestBudgets, StringComparison.Ordinal))
                     {
-                        ClearRequestQuotas();
+                        ClassifyRequestBudgetEntry(entry, ref clearAllRequestQuotas, ref dirtyRequestQuotaOwners);
                     }
                     else if (string.Equals(collection, StorageBudgets, StringComparison.Ordinal))
                     {
-                        ClearStorageQuotas();
+                        ClassifyStorageBudgetEntry(entry, ref clearAllStorageQuotas, ref clearAllStorageLimits, ref dirtyStorageLimitOwners);
                     }
-                    else if (string.Equals(collection, SubscriptionsCol, StringComparison.Ordinal)
-                        || string.Equals(collection, BillingEventsCol, StringComparison.Ordinal))
+                    else if (string.Equals(collection, SubscriptionsCol, StringComparison.Ordinal))
                     {
-                        clearEffective = true;
+                        ClassifySubscriptionEntry(
+                            entry,
+                            ref clearAllAccounts,
+                            ref clearAllRequestQuotas,
+                            ref clearAllStorageQuotas,
+                            ref clearAllStorageLimits,
+                            ref invalidatedAccountUsers);
+                    }
+                    else if (string.Equals(collection, BillingEventsCol, StringComparison.Ordinal))
+                    {
+                        ClassifyBillingEventEntry(
+                            entry,
+                            ref clearAllAccounts,
+                            ref clearAllRequestQuotas,
+                            ref clearAllStorageQuotas,
+                            ref clearAllStorageLimits,
+                            ref clearKnownEvents,
+                            ref bumpUnextracted,
+                            ref invalidatedAccountUsers);
                     }
                     else if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
                     {
                         if (!clearStorage)
                         {
-                            ClassifyProjectStorageEntry(entry, ref clearStorage, ref bumpStorageEpoch, ref dirtyOwners);
+                            ClassifyProjectStorageEntry(entry, ref clearStorage, ref markInFlightStorageDirty, ref dirtyStorageOwners);
                         }
                     }
                     else if (string.Equals(collection, DatabasesCol, StringComparison.Ordinal)
@@ -82,57 +195,380 @@ public sealed partial class BillingStore
                     {
                         if (!clearStorage)
                         {
-                            ClassifyProjectScopedStorageEntry(entry, ref clearStorage, ref bumpStorageEpoch, ref dirtyOwners);
+                            ClassifyProjectScopedStorageEntry(entry, ref clearStorage, ref markInFlightStorageDirty, ref dirtyStorageOwners);
                         }
                     }
                     else if (string.Equals(collection, UsersCol, StringComparison.Ordinal)
                         && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or CommittedOpBatch.CollectionInvalidated)
                     {
-                        clearEffective = true;
+                        clearAllAccounts = true;
+                        clearAllRequestQuotas = true;
+                        clearAllStorageQuotas = true;
+                        clearAllStorageLimits = true;
                         clearStorage = true;
                     }
                 }
             }
 
-            if (clearEffective)
+            if (clearPlans)
             {
-                ClearBilling(clearPlans);
+                ClearPlans();
+            }
+
+            if (clearKnownEvents)
+            {
+                ClearKnownEvents();
+            }
+
+            if (bumpUnextracted)
+            {
+                BumpUnextractedEpoch();
+            }
+
+            if (clearAllAccounts)
+            {
+                ClearAccounts();
+                clearAllRequestQuotas = true;
+                clearAllStorageQuotas = true;
+                clearAllStorageLimits = true;
+            }
+            else if (invalidatedAccountUsers is not null)
+            {
+                foreach (var owner in invalidatedAccountUsers)
+                {
+                    if (!clearAllRequestQuotas)
+                    {
+                        InvalidateRequestQuotaOwner(owner);
+                    }
+
+                    if (!clearAllStorageQuotas && !clearStorage)
+                    {
+                        InvalidateStorageQuota(owner);
+                    }
+
+                    if (!clearAllStorageLimits)
+                    {
+                        InvalidateStorageLimit(owner);
+                    }
+                }
+            }
+
+            if (clearAllRequestQuotas)
+            {
                 ClearRequestQuotas();
-                ClearStorageQuotas();
+            }
+            else if (dirtyRequestQuotaOwners is not null)
+            {
+                foreach (var owner in dirtyRequestQuotaOwners)
+                {
+                    InvalidateRequestQuotaOwner(owner);
+                }
+            }
+
+            if (clearAllStorageLimits)
+            {
+                ClearStorageLimits();
+            }
+            else if (dirtyStorageLimitOwners is not null)
+            {
+                foreach (var owner in dirtyStorageLimitOwners)
+                {
+                    InvalidateStorageLimit(owner);
+                    if (!clearAllStorageQuotas && !clearStorage)
+                    {
+                        InvalidateStorageQuota(owner);
+                    }
+                }
             }
 
             if (clearStorage)
             {
-                _ownerStorage.Clear();
-                ClearProjectOwners();
+                ClearOwnerStorage();
                 ClearStorageQuotas();
             }
-            else if (dirtyOwners is not null)
+            else
             {
-                foreach (var dirtyOwner in dirtyOwners)
+                if (clearAllStorageQuotas)
                 {
-                    _ownerStorage.Invalidate(dirtyOwner);
-                    InvalidateStorageQuota(dirtyOwner);
+                    ClearStorageQuotas();
+                }
+
+                if (dirtyStorageOwners is not null)
+                {
+                    foreach (var dirtyOwner in dirtyStorageOwners)
+                    {
+                        InvalidateOwnerStorage(dirtyOwner);
+                        if (!clearAllStorageQuotas)
+                        {
+                            InvalidateStorageQuota(dirtyOwner);
+                        }
+                    }
+                }
+
+                if (markInFlightStorageDirty)
+                {
+                    _ownerStorageTracker.MarkAllInFlightDirty();
+                    if (!clearAllStorageQuotas)
+                    {
+                        _storageQuotaTracker.MarkAllInFlightDirty();
+                    }
                 }
             }
-            else if (bumpStorageEpoch)
+        }
+
+        private static void ClassifyRequestBudgetEntry(
+            OpLogEntry entry,
+            ref bool clearAllRequestQuotas,
+            ref HashSet<string>? dirtyRequestQuotaOwners)
+        {
+            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
             {
-                _ownerStorage.Invalidate(string.Empty);
-                InvalidateStorageQuota(string.Empty);
+                if (OpLogProjectParser.TryReadDataString(entry.Payload, "user_id", out var userId)
+                    || TryReadRequestBudgetDocOwner(entry.DocId, out userId))
+                {
+                    (dirtyRequestQuotaOwners ??= new HashSet<string>(StringComparer.Ordinal)).Add(userId);
+                    return;
+                }
             }
+            else if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal))
+            {
+                if (OpLogProjectParser.TryReadDeleteRef(entry.Payload, "user_id", out var userId)
+                    || TryReadRequestBudgetDocOwner(entry.DocId, out userId))
+                {
+                    (dirtyRequestQuotaOwners ??= new HashSet<string>(StringComparer.Ordinal)).Add(userId);
+                    return;
+                }
+            }
+
+            clearAllRequestQuotas = true;
+        }
+
+        private static void ClassifyStorageBudgetEntry(
+            OpLogEntry entry,
+            ref bool clearAllStorageQuotas,
+            ref bool clearAllStorageLimits,
+            ref HashSet<string>? dirtyStorageLimitOwners)
+        {
+            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+            {
+                if (OpLogProjectParser.TryReadDataString(entry.Payload, "user_id", out var userId)
+                    || (entry.DocId is { Length: > 0 } docOwner && (userId = docOwner) is not null))
+                {
+                    (dirtyStorageLimitOwners ??= new HashSet<string>(StringComparer.Ordinal)).Add(userId);
+                    return;
+                }
+            }
+            else if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal))
+            {
+                if (OpLogProjectParser.TryReadDeleteRef(entry.Payload, "user_id", out var userId)
+                    || (entry.DocId is { Length: > 0 } docOwner && (userId = docOwner) is not null))
+                {
+                    (dirtyStorageLimitOwners ??= new HashSet<string>(StringComparer.Ordinal)).Add(userId);
+                    return;
+                }
+            }
+
+            clearAllStorageQuotas = true;
+            clearAllStorageLimits = true;
+        }
+
+        private void ClassifySubscriptionEntry(
+            OpLogEntry entry,
+            ref bool clearAllAccounts,
+            ref bool clearAllRequestQuotas,
+            ref bool clearAllStorageQuotas,
+            ref bool clearAllStorageLimits,
+            ref HashSet<string>? invalidatedAccountUsers)
+        {
+            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert
+                && TryReadSubscriptionDocFields(entry.Payload, out var fields)
+                && (fields.UserId is not null || fields.CustomerId is not null || fields.SubscriptionId is not null))
+            {
+                if (!clearAllAccounts)
+                {
+                    var clearUnattributed = false;
+                    InvalidateAccountTargets(fields.UserId, fields.CustomerId, fields.SubscriptionId, ref invalidatedAccountUsers, ref clearUnattributed);
+                    if (clearUnattributed)
+                    {
+                        clearAllRequestQuotas = true;
+                        clearAllStorageQuotas = true;
+                        clearAllStorageLimits = true;
+                    }
+                }
+
+                return;
+            }
+
+            clearAllAccounts = true;
+        }
+
+        private void ClassifyBillingEventEntry(
+            OpLogEntry entry,
+            ref bool clearAllAccounts,
+            ref bool clearAllRequestQuotas,
+            ref bool clearAllStorageQuotas,
+            ref bool clearAllStorageLimits,
+            ref bool clearKnownEvents,
+            ref bool bumpUnextracted,
+            ref HashSet<string>? invalidatedAccountUsers)
+        {
+            if (entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or CommittedOpBatch.CollectionInvalidated)
+            {
+                clearKnownEvents = true;
+                clearAllAccounts = true;
+                if (entry.Kind is OpLogKinds.CollectionDrop or CommittedOpBatch.CollectionInvalidated)
+                {
+                    bumpUnextracted = true;
+                }
+
+                return;
+            }
+
+            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+            {
+                if (!TryReadBillingEventFields(entry.Payload, out var fields) || !fields.HasNumericEventCreated)
+                {
+                    bumpUnextracted = true;
+                    clearAllAccounts = true;
+                    return;
+                }
+
+                if (fields.UserId is null && fields.CustomerId is null && fields.SubscriptionId is null)
+                {
+                    return;
+                }
+
+                if (!clearAllAccounts)
+                {
+                    var clearUnattributed = false;
+                    InvalidateAccountTargets(fields.UserId, fields.CustomerId, fields.SubscriptionId, ref invalidatedAccountUsers, ref clearUnattributed);
+                    if (clearUnattributed)
+                    {
+                        clearAllRequestQuotas = true;
+                        clearAllStorageQuotas = true;
+                        clearAllStorageLimits = true;
+                    }
+                }
+
+                return;
+            }
+
+            clearAllAccounts = true;
+        }
+
+        private static bool TryReadRequestBudgetDocOwner(string? docId, out string ownerId)
+        {
+            if (docId is { Length: > 2 })
+            {
+                var sep = docId.LastIndexOf('_');
+                if (sep > 0)
+                {
+                    ownerId = docId[..sep];
+                    return true;
+                }
+            }
+
+            ownerId = string.Empty;
+            return false;
+        }
+
+        private static bool TryReadSubscriptionDocFields(string payload, out SubscriptionDocFields fields)
+        {
+            fields = default;
+            if (string.IsNullOrEmpty(payload))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(payload);
+                if (document.RootElement.ValueKind != JsonValueKind.Object
+                    || !document.RootElement.TryGetProperty("data", out var data)
+                    || data.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+
+                fields = new SubscriptionDocFields(
+                    ReadNonEmptyString(data, "user_id"),
+                    ReadNonEmptyString(data, "stripe_customer_id"),
+                    ReadNonEmptyString(data, "stripe_subscription_id"));
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryReadBillingEventFields(string payload, out BillingEventFields fields)
+        {
+            fields = default;
+            if (string.IsNullOrEmpty(payload))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(payload);
+                if (document.RootElement.ValueKind != JsonValueKind.Object
+                    || !document.RootElement.TryGetProperty("data", out var data)
+                    || data.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+
+                var hasEventCreated = data.TryGetProperty(EventCreatedField, out var createdEl)
+                    && createdEl.ValueKind == JsonValueKind.Number;
+                fields = new BillingEventFields(
+                    hasEventCreated,
+                    ReadNonEmptyString(data, RowUserField),
+                    ReadNonEmptyString(data, RowCustomerField),
+                    ReadNonEmptyString(data, RowSubscriptionField));
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        private static string? ReadNonEmptyString(JsonElement obj, string name) =>
+            obj.TryGetProperty(name, out var element)
+            && element.ValueKind == JsonValueKind.String
+            && element.GetString() is { Length: > 0 } text
+                ? text
+                : null;
+
+        private static long EstimateBatchBytes(CommittedOpBatch batch, out bool hasIndexCreate)
+        {
+            var bytes = 0L;
+            var indexCreate = false;
+            var entries = batch.Entries;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (!indexCreate && string.Equals(entry.Kind, OpLogKinds.IndexCreate, StringComparison.Ordinal))
+                {
+                    indexCreate = true;
+                }
+
+                var payloadLength = entry.Payload?.Length ?? 0;
+                bytes += (payloadLength * 2L) + MinBatchEstimateBytes;
+            }
+
+            hasIndexCreate = indexCreate;
+            return Math.Max(bytes, MinBatchEstimateBytes);
         }
 
         private void ClassifyProjectStorageEntry(
             OpLogEntry entry,
             ref bool clearStorage,
-            ref bool bumpStorageEpoch,
+            ref bool markInFlightStorageDirty,
             ref HashSet<string>? dirtyOwners)
         {
-            if (OpLogProjectParser.IsBenignDdl(entry.Kind))
-            {
-                return;
-            }
-
             if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
             {
                 if (entry.DocId is { Length: > 0 } projectId && PlatformIdentity.IsPlatformProject(projectId))
@@ -180,7 +616,7 @@ public sealed partial class BillingStore
 
                 if (!foundOwner)
                 {
-                    bumpStorageEpoch = true;
+                    markInFlightStorageDirty = true;
                 }
 
                 return;
@@ -192,14 +628,9 @@ public sealed partial class BillingStore
         private void ClassifyProjectScopedStorageEntry(
             OpLogEntry entry,
             ref bool clearStorage,
-            ref bool bumpStorageEpoch,
+            ref bool markInFlightStorageDirty,
             ref HashSet<string>? dirtyOwners)
         {
-            if (OpLogProjectParser.IsBenignDdl(entry.Kind))
-            {
-                return;
-            }
-
             if (!OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
             {
                 clearStorage = true;
@@ -217,7 +648,7 @@ public sealed partial class BillingStore
             }
             else
             {
-                bumpStorageEpoch = true;
+                markInFlightStorageDirty = true;
             }
         }
     }

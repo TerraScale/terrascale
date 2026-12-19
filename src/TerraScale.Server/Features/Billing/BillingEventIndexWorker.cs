@@ -19,7 +19,17 @@ public sealed partial class BillingEventIndexWorker(
             await Task.Delay(InitialDelay, timeProvider, stoppingToken);
             while (true)
             {
-                await RunPassAsync(stoppingToken);
+                try
+                {
+                    await RunPassAsync(stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+                {
+                    LogSweepFailed(logger, "unexpected", 0, (int)RetryDelay.TotalSeconds, ex.Message);
+                    await Task.Delay(RetryDelay, timeProvider, stoppingToken);
+                    continue;
+                }
+
                 await Task.Delay(PassInterval, timeProvider, stoppingToken);
             }
         }

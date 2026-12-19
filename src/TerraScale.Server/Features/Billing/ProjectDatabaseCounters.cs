@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -34,6 +35,10 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
 
     private static readonly SortSpec[] SortById = [new("id")];
     private static readonly SortSpec[] SortByTypeId = [new("type"), new("id")];
+    private static readonly FilterNode TenantIdIsNullFilter = new(FilterOperator.IsNull, "tenant_id");
+    private static readonly FilterNode PersonTypeEqFilter = Eq("type", PersonType);
+    private static readonly FilterNode PersonTypeLtFilter = Lt("type", PersonType);
+    private static readonly FilterNode PersonTypeGtFilter = Gt("type", PersonType);
 
     private readonly record struct BreakdownState(
         long Standard,
@@ -42,7 +47,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
         long NonPeople,
         long? Personal);
 
-    private readonly record struct CachedEntry(
+    private sealed record CachedEntry(
         long SnapshotSeq,
         long Total,
         BreakdownState? Breakdown);
@@ -76,7 +81,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
     private readonly DocumentEngine _engine;
     private readonly Lock _gate = new();
     private readonly KeyedGatePool _loadGates = new();
-    private readonly Dictionary<string, CachedEntry> _cached = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CachedEntry> _cached = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LoadingState> _loading = new(StringComparer.Ordinal);
     private readonly IDisposable _localCommitSub;
     private readonly IDisposable _remoteApplySub;
@@ -106,13 +111,10 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
 
     public bool TryGetTotal(string projectId, out long total)
     {
-        lock (_gate)
+        if (_cached.TryGetValue(projectId, out var entry))
         {
-            if (_cached.TryGetValue(projectId, out var entry))
-            {
-                total = entry.Total;
-                return true;
-            }
+            total = entry.Total;
+            return true;
         }
 
         total = 0;
@@ -141,14 +143,11 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
 
     private bool TryGetCounts(string projectId, out ProjectDatabaseCounts counts)
     {
-        lock (_gate)
+        if (_cached.TryGetValue(projectId, out var entry)
+            && entry.Breakdown is { Personal: { } personal } breakdown)
         {
-            if (_cached.TryGetValue(projectId, out var entry)
-                && entry.Breakdown is { Personal: { } personal } breakdown)
-            {
-                counts = new ProjectDatabaseCounts(entry.Total, breakdown.Standard, breakdown.Tenant, breakdown.People, personal);
-                return true;
-            }
+            counts = new ProjectDatabaseCounts(entry.Total, breakdown.Standard, breakdown.Tenant, breakdown.People, personal);
+            return true;
         }
 
         counts = default;
@@ -190,14 +189,10 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
                         CompleteLoad(projectId, startEpoch, startTick, clean.SnapshotSeq, new CachedEntry(clean.SnapshotSeq, total, null));
                         released = true;
                         return total;
-                    case SnapshotMutated when attempt + 1 < MaxSnapshotAttempts:
-                        AbortLoad(projectId);
-                        released = true;
-                        break;
                     case SnapshotMutated:
                         AbortLoad(projectId);
                         released = true;
-                        return total;
+                        break;
                     case BillingStorageError error:
                         return error;
                 }
@@ -254,14 +249,10 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
                         CompleteLoad(projectId, startEpoch, startTick, clean.SnapshotSeq, new CachedEntry(clean.SnapshotSeq, counts.Total, breakdown));
                         released = true;
                         return counts;
-                    case SnapshotMutated when attempt + 1 < MaxSnapshotAttempts:
-                        AbortLoad(projectId);
-                        released = true;
-                        break;
                     case SnapshotMutated:
                         AbortLoad(projectId);
                         released = true;
-                        return counts;
+                        break;
                     case BillingStorageError error:
                         return error;
                 }
@@ -284,7 +275,8 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
 
     private async ValueTask<ComputedSnapshotOutcome> ComputeCountsFromEngineAsync(string projectId, CancellationToken cancellationToken)
     {
-        var totalOutcome = await CountAsync(DatabasesCol, Eq("project_id", projectId), missingIsZero: false, cancellationToken);
+        var projectFilter = Eq("project_id", projectId);
+        var totalOutcome = await CountAsync(DatabasesCol, projectFilter, missingIsZero: false, cancellationToken);
         if (totalOutcome is BillingStorageError totalError)
         {
             return totalError;
@@ -292,7 +284,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
 
         var total = totalOutcome switch { long v => v, BillingStorageError => 0L };
 
-        var standardFilter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), new FilterNode(FilterOperator.IsNull, "tenant_id")]);
+        var standardFilter = new FilterNode(FilterOperator.And, Children: [projectFilter, TenantIdIsNullFilter]);
         var standardOutcome = await CountAsync(DatabasesCol, standardFilter, missingIsZero: false, cancellationToken);
         if (standardOutcome is BillingStorageError standardError)
         {
@@ -302,7 +294,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
         var standard = standardOutcome switch { long v => v, BillingStorageError => 0L };
         var tenant = Math.Max(0L, total - standard);
 
-        var peopleFilter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("type", PersonType)]);
+        var peopleFilter = new FilterNode(FilterOperator.And, Children: [projectFilter, PersonTypeEqFilter]);
         var peopleOutcome = await CountAsync(TenantsCol, peopleFilter, missingIsZero: true, cancellationToken);
         if (peopleOutcome is BillingStorageError peopleError)
         {
@@ -311,7 +303,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
 
         var people = peopleOutcome switch { long v => v, BillingStorageError => 0L };
 
-        var totalTenantsOutcome = await CountAsync(TenantsCol, Eq("project_id", projectId), missingIsZero: true, cancellationToken);
+        var totalTenantsOutcome = await CountAsync(TenantsCol, projectFilter, missingIsZero: true, cancellationToken);
         if (totalTenantsOutcome is BillingStorageError totalTenantsError)
         {
             return totalTenantsError;
@@ -341,14 +333,14 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
         }
         else
         {
-            var ltFilter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Lt("type", PersonType)]);
+            var ltFilter = new FilterNode(FilterOperator.And, Children: [projectFilter, PersonTypeLtFilter]);
             var ltOutcome = await CountDatabasesForTenantsAsync(projectId, ltFilter, SortByTypeId, cancellationToken);
             if (ltOutcome is BillingStorageError ltError)
             {
                 return ltError;
             }
 
-            var gtFilter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Gt("type", PersonType)]);
+            var gtFilter = new FilterNode(FilterOperator.And, Children: [projectFilter, PersonTypeGtFilter]);
             var gtOutcome = await CountDatabasesForTenantsAsync(projectId, gtFilter, SortByTypeId, cancellationToken);
             if (gtOutcome is BillingStorageError gtError)
             {

@@ -63,7 +63,7 @@ public sealed partial class BillingStore
 
     private readonly record struct PlanReference(string? PlanId, string? Unrecognized);
 
-    private static ExtractedEvent Extract(VerifiedStripeEvent stripeEvent, string? userId, IReadOnlyList<PlanInfo> plans)
+    private static ExtractedEvent Extract(VerifiedStripeEvent stripeEvent, string? userId, CachedPlans plans)
     {
         var created = stripeEvent.Created?.ToUnixTimeSeconds() ?? 0;
         if (stripeEvent.SubscriptionId is not { Length: > 0 } subscriptionId || !AffectsSubscription(stripeEvent.Type))
@@ -94,7 +94,7 @@ public sealed partial class BillingStore
         return new ExtractedEvent(row, grants ? plan.Unrecognized : null);
     }
 
-    private static PlanReference PlanReferenceOf(VerifiedStripeEvent stripeEvent, bool subscriptionEvent, IReadOnlyList<PlanInfo> plans)
+    private static PlanReference PlanReferenceOf(VerifiedStripeEvent stripeEvent, bool subscriptionEvent, CachedPlans plans)
     {
         if (IsPaidInvoiceEvent(stripeEvent.Type))
         {
@@ -103,7 +103,7 @@ public sealed partial class BillingStore
 
         if (subscriptionEvent && stripeEvent.PriceId is { Length: > 0 } priceId)
         {
-            return plans.FirstOrDefault(plan => plan.StripePriceId == priceId) is { } byPrice
+            return plans.ByStripePriceId.TryGetValue(priceId, out var byPrice)
                 ? new PlanReference(byPrice.Id, null)
                 : new PlanReference(null, priceId);
         }
@@ -113,7 +113,7 @@ public sealed partial class BillingStore
             return new PlanReference(null, null);
         }
 
-        return plans.FirstOrDefault(plan => plan.Slug == slug && plan.Slug != FreePlanSlug) is { } bySlug
+        return slug != FreePlanSlug && plans.BySlug.TryGetValue(slug, out var bySlug)
             ? new PlanReference(bySlug.Id, null)
             : new PlanReference(null, slug);
     }
@@ -179,7 +179,7 @@ public sealed partial class BillingStore
                 OptionalBool(doc.Data, RowCheckoutPaidField) ?? false)
             : null;
 
-    private static EventRow? RowFromPayload(StoredDocument doc, IReadOnlyList<PlanInfo> plans) =>
+    private static EventRow? RowFromPayload(StoredDocument doc, CachedPlans plans) =>
         doc.Data.TryGetValue(EventPayloadField, out var payload)
             ? StripeAdapter.ParseStoredEvent(payload) switch
             {
@@ -196,27 +196,37 @@ public sealed partial class BillingStore
 
     public async ValueTask<IndexStoredEventsOutcome> IndexStoredEventsBatchAsync(string? after, CancellationToken cancellationToken)
     {
-        var plans = await ListPlansAsync(cancellationToken);
+        var plans = await LoadCachedPlansAsync(cancellationToken);
         return plans switch
         {
-            IReadOnlyList<PlanInfo> known => await IndexStoredEventsBatchAsync(known, after, cancellationToken),
+            CachedPlans known => await IndexStoredEventsBatchAsync(known, after, cancellationToken),
             BillingStorageError s => s,
         };
     }
 
-    private async ValueTask<IndexStoredEventsOutcome> IndexStoredEventsBatchAsync(IReadOnlyList<PlanInfo> plans, string? after, CancellationToken cancellationToken)
+    private async ValueTask<IndexStoredEventsOutcome> IndexStoredEventsBatchAsync(CachedPlans plans, string? after, CancellationToken cancellationToken)
     {
+        var unextractedEpoch = after is null ? _cache.CaptureUnextractedEpoch() : 0L;
         var where = after is { } cursor
             ? new FilterNode(FilterOperator.And, Children: [Unextracted(), new FilterNode(FilterOperator.Gt, "id", BuildElement(writer => writer.WriteStringValue(cursor)))])
             : Unextracted();
         var res = await engine.QueryAsync(
             Db,
             BillingEventsCol,
-            new QueryRequest(Where: where, Sort: [new SortSpec("id")], Limit: IndexBatchSize, IncludeTotal: false),
+            new QueryRequest(Where: where, Sort: SortByIdAsc, Limit: IndexBatchSize, IncludeTotal: false),
             cancellationToken);
+        if (res is QueryResponse { Items.Count: 0 })
+        {
+            if (after is null)
+            {
+                _cache.MarkNoUnextracted(unextractedEpoch);
+            }
+
+            return new StoredEventsIndexed(0, null);
+        }
+
         return res switch
         {
-            QueryResponse { Items.Count: 0 } => new StoredEventsIndexed(0, null),
             QueryResponse r => await ExtractStoredEventsAsync(plans, r.Items, cancellationToken),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
@@ -225,7 +235,7 @@ public sealed partial class BillingStore
     }
 
     private async ValueTask<IndexStoredEventsOutcome> ExtractStoredEventsAsync(
-        IReadOnlyList<PlanInfo> plans,
+        CachedPlans plans,
         IReadOnlyList<StoredDocument> page,
         CancellationToken cancellationToken)
     {

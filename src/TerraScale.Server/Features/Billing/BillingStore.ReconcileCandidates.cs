@@ -32,7 +32,7 @@ public sealed partial class BillingStore
     [
         .. rows
             .Where(row => row is { EventType: CheckoutOpenedEvent, CustomerId: not null, PeriodEnd: { } expires } && expires + CheckoutWatchMargin > now
-                && !states.Any(state => state.Created >= row.Created - CheckoutSlackSeconds))
+                && !states.Any(state => !IsTerminalStatus(state.Status) && state.Created >= row.Created - CheckoutSlackSeconds))
             .Select(static row => row.CustomerId!)
             .Distinct(StringComparer.Ordinal),
     ];
@@ -111,7 +111,7 @@ public sealed partial class BillingStore
         var page = await QueryPageAsync(
             BillingEventsCol,
             after is { } cursor ? new FilterNode(FilterOperator.And, Children: [recent, Gt("id", cursor)]) : recent,
-            [new SortSpec("id")],
+            SortByIdAsc,
             ChangedRowFields,
             cancellationToken);
         return page switch

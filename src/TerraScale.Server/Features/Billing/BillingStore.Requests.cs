@@ -58,8 +58,12 @@ public sealed partial class BillingStore
             return true;
         }
 
-        return _cache.TryGetRequestQuota((ownerId, string.Empty), out outcome)
-            || _cache.TryGetRequestQuota((ownerId, projectId), out outcome);
+        if (_cache.TryGetAccountRequestQuota(ownerId, out outcome))
+        {
+            return true;
+        }
+
+        return _cache.HasProjectRequestQuotas && _cache.TryGetProjectRequestQuota((ownerId, projectId), out outcome);
     }
 
     public bool TryGetCachedStorageQuota(string ownerId, out QuotaCheckOutcome outcome) =>
@@ -117,37 +121,44 @@ public sealed partial class BillingStore
 
         while (true)
         {
-            var epoch = _cache.CaptureRequestQuotaEpoch();
-            var now = timeProvider.GetUtcNow();
-            var account = await ReadAccountBillingAsync(ownerId, cancellationToken);
-            var period = PeriodFor(now);
-            RequestTotalsOutcome totals = account switch
+            var ticket = _cache.BeginRequestQuotaLoad(ownerId);
+            try
             {
-                AccountBilling { Effective.Slug: "enterprise" } or BillingNotFound or BillingStorageError => default(RequestTotals),
-                AccountBilling { Effective.Slug: "scale" } => await SumRequestTotalsAsync(new string[] { projectId }, period, cancellationToken),
-                AccountBilling => await SumRequestTotalsAsync(await ListCustomerProjectIdsAsync(ownerId, cancellationToken), period, cancellationToken),
-            };
-            QuotaCheckOutcome outcome = (account, totals) switch
+                var now = timeProvider.GetUtcNow();
+                var account = await ReadAccountBillingAsync(ownerId, cancellationToken);
+                var period = PeriodFor(now);
+                RequestTotalsOutcome totals = account switch
+                {
+                    AccountBilling { Effective.Slug: "enterprise" } or BillingNotFound or BillingStorageError => default(RequestTotals),
+                    AccountBilling { Effective.Slug: "scale" } => await SumRequestTotalsAsync(new string[] { projectId }, period, cancellationToken),
+                    AccountBilling => await SumRequestTotalsAsync(await ListCustomerProjectIdsAsync(ownerId, cancellationToken), period, cancellationToken),
+                };
+                QuotaCheckOutcome outcome = (account, totals) switch
+                {
+                    (BillingNotFound nf, _) => new BillingStorageError(nf.Message),
+                    (BillingStorageError error, _) => error,
+                    (AccountBilling, BillingStorageError error) => error,
+                    (AccountBilling { Effective.Slug: "enterprise" }, RequestTotals) => new QuotaAvailable(MonthlyRequestsResource, "enterprise", long.MaxValue, 0),
+                    (AccountBilling billing, RequestTotals counts) => await AccountQuotaAsync(billing, ownerId, period, counts.Total, cancellationToken),
+                };
+                var localPersisted = totals is RequestTotals usage ? usage.Local : 0L;
+                var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
+                var scopeProject = account is AccountBilling { Effective.Slug: "scale" } ? projectId : null;
+                QuotaCheckOutcome? current = outcome switch
+                {
+                    QuotaAvailable available => _cache.SetRequestQuota(ticket, scopeProject, available, localPersisted, nextMonth),
+                    PlanLimitExceeded limit => _cache.SetRequestQuota(ticket, scopeProject,
+                        new QuotaAvailable(limit.Resource, limit.PlanSlug, limit.Limit, limit.Used), localPersisted, nextMonth),
+                    BillingStorageError failure => failure,
+                };
+                if (current is { } checkedQuota)
+                {
+                    return checkedQuota;
+                }
+            }
+            finally
             {
-                (BillingNotFound nf, _) => new BillingStorageError(nf.Message),
-                (BillingStorageError error, _) => error,
-                (AccountBilling, BillingStorageError error) => error,
-                (AccountBilling { Effective.Slug: "enterprise" }, RequestTotals) => new QuotaAvailable(MonthlyRequestsResource, "enterprise", long.MaxValue, 0),
-                (AccountBilling billing, RequestTotals counts) => await AccountQuotaAsync(billing, ownerId, period, counts.Total, cancellationToken),
-            };
-            var localPersisted = totals is RequestTotals usage ? usage.Local : 0L;
-            var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
-            var key = (ownerId, account is AccountBilling { Effective.Slug: "scale" } ? projectId : string.Empty);
-            QuotaCheckOutcome? current = outcome switch
-            {
-                QuotaAvailable available => _cache.SetRequestQuota(key, available, localPersisted, nextMonth, epoch),
-                PlanLimitExceeded limit => _cache.SetRequestQuota(key,
-                    new QuotaAvailable(limit.Resource, limit.PlanSlug, limit.Limit, limit.Used), localPersisted, nextMonth, epoch),
-                BillingStorageError failure => failure,
-            };
-            if (current is { } checkedQuota)
-            {
-                return checkedQuota;
+                _cache.EndRequestQuotaLoad(ticket);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -176,15 +187,22 @@ public sealed partial class BillingStore
             return refreshed;
         }
 
-        var epoch = _cache.CaptureStorageQuotaEpoch();
-        var now = timeProvider.GetUtcNow();
-        var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
-        if (IsCacheableQuota(outcome))
+        var ticket = _cache.BeginStorageQuotaLoad(ownerId);
+        try
         {
-            _cache.SetStorageQuota(ownerId, outcome, now + RequestQuotaCacheTtl, epoch);
-        }
+            var now = timeProvider.GetUtcNow();
+            var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
+            if (IsCacheableQuota(outcome))
+            {
+                _cache.SetStorageQuota(ticket, outcome, now);
+            }
 
-        return outcome;
+            return outcome;
+        }
+        finally
+        {
+            _cache.EndStorageQuotaLoad(ticket);
+        }
     }
 
     private static bool IsCacheableQuota(QuotaCheckOutcome outcome) =>
@@ -222,14 +240,44 @@ public sealed partial class BillingStore
     private async ValueTask<RequestTotalsOutcome> SumProjectTotalsAsync(string[] projects, string period, CancellationToken ct)
     {
         var current = await SumPeriodRequestsAsync(UsageRequestsCol, projects, period, ct, "node_id");
-        var legacy = await SumPeriodRequestsAsync(LegacyUsageCol, projects, period, ct);
-        return (current, legacy) switch
+        if (current is BillingStorageError currentError)
         {
-            (Dictionary<string, long> nodes, Dictionary<string, long> unfolded) =>
-                new RequestTotals(nodes.Values.Sum() + unfolded.Values.Sum(), nodes.GetValueOrDefault(engine.NodeId)),
-            (BillingStorageError error, _) => error,
-            (_, BillingStorageError error) => error,
+            return currentError;
+        }
+
+        var nodes = current switch
+        {
+            Dictionary<string, long> map => map,
+            BillingStorageError => throw new InvalidOperationException(),
         };
+        var currentTotal = 0L;
+        foreach (var count in nodes.Values)
+        {
+            currentTotal += count;
+        }
+
+        if (_cache.IsLegacyUsageAbsent)
+        {
+            return new RequestTotals(currentTotal, nodes.GetValueOrDefault(engine.NodeId));
+        }
+
+        var legacy = await SumPeriodRequestsAsync(LegacyUsageCol, projects, period, ct);
+        return legacy switch
+        {
+            Dictionary<string, long> unfolded => new RequestTotals(currentTotal + SumValues(unfolded), nodes.GetValueOrDefault(engine.NodeId)),
+            BillingStorageError error => error,
+        };
+    }
+
+    private static long SumValues(Dictionary<string, long> map)
+    {
+        var total = 0L;
+        foreach (var value in map.Values)
+        {
+            total += value;
+        }
+
+        return total;
     }
 
     public async ValueTask<RequestsIncrementOutcome> ApplyRequestBatchAsync(

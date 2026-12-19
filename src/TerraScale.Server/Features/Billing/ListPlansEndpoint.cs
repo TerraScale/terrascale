@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class ListPlansEndpoint(BillingStore billingStore, ServerConfig config) : EndpointWithoutRequest<IResult>
+public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -16,22 +17,23 @@ public sealed class ListPlansEndpoint(BillingStore billingStore, ServerConfig co
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        var plans = await billingStore.ListPlansAsync(cancellationToken);
-        var readCdn = config.EdgeReadAuthEnabled
-            ? new FreeReadCdnPolicy(config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, config.EdgeReadTokenTtlSeconds)
-            : null;
-        var usageBilling = config.AutomaticUsageBilling ? "stripe" : config.PreviewUsageBilling ? "preview" : "off";
-        return plans switch
+        var task = billingStore.GetPublicPlansJsonAsync(cancellationToken);
+        if (task.IsCompletedSuccessfully)
         {
-            IReadOnlyList<PlanInfo> items => Results.Json(new PlanListResponse(items.Where(static plan => plan.Slug != "scale")
-                .Select(plan => plan with
-                {
-                    FreeReadCdn = readCdn,
-                    UsageBilling = plan.Slug is "pro" or "enterprise" ? usageBilling : null,
-                }).ToArray()), ServerJson.Options),
-            BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
-        };
+            return ValueTask.FromResult(ToResult(task.Result));
+        }
+
+        return AwaitResultAsync(task);
     }
+
+    private static async ValueTask<IResult> AwaitResultAsync(ValueTask<PublicPlansOutcome> task) =>
+        ToResult(await task);
+
+    private static IResult ToResult(PublicPlansOutcome outcome) => outcome switch
+    {
+        CachedAnalyticsJson json => json,
+        BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+    };
 }

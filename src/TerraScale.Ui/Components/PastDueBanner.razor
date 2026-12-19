@@ -1,10 +1,10 @@
-@if (Visible)
+@if (IsShown)
 {
     <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="@Id">
         <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
         <div class="ts-callout-body">
-            <strong class="ts-callout-title">Payment failed for your @PlanName plan</strong>
-            <p class="ts-callout-text">@RetryMessage(PlanName)</p>
+            <strong class="ts-callout-title">@Heading</strong>
+            <p class="ts-callout-text">@Body</p>
         </div>
         <div class="ts-callout-actions">
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@BillingUrl" data-on:click="@DashboardNav.Page">Open billing</a>
@@ -16,11 +16,40 @@
     public static string RetryMessage(string planName) =>
         $"Your {planName} limits stay in effect while Stripe retries payment. Update your payment method to avoid a downgrade to Free.";
 
+    public static bool IsActionRequired(AccountSummary? summary) =>
+        summary is { IsPastDue: true } or { IsPaymentIncomplete: true };
+
+    private bool IsShown => Visible ?? IsActionRequired(Summary);
+
+    private string EffectivePlanName => !string.IsNullOrEmpty(PlanName) ? PlanName : Summary?.PlanName ?? string.Empty;
+
+    private string EffectiveStatus => Status is { Length: > 0 } ? Status : Summary?.SubscriptionStatus ?? "past_due";
+
+    private string Heading => EffectiveStatus switch
+    {
+        "incomplete" => "First payment incomplete",
+        "unpaid" => $"Your {EffectivePlanName} subscription is unpaid",
+        _ => $"Payment failed for your {EffectivePlanName} plan",
+    };
+
+    private string Body => EffectiveStatus switch
+    {
+        "incomplete" => "Your first payment hasn't completed yet, so Free limits apply until Stripe confirms payment.",
+        "unpaid" => $"Free limits apply until the overdue invoice for your {EffectivePlanName} plan is paid in Billing.",
+        _ => RetryMessage(EffectivePlanName),
+    };
+
     [Parameter]
-    public bool Visible { get; set; }
+    public bool? Visible { get; set; }
+
+    [Parameter]
+    public AccountSummary? Summary { get; set; }
 
     [Parameter]
     public string PlanName { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Status { get; set; }
 
     [Parameter]
     public string BillingUrl { get; set; } = "/app/billing";

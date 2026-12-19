@@ -32,6 +32,8 @@ public readonly record struct WebhookAlreadyProcessed(string EventId, string Eve
 
 public readonly union PlanListOutcome(IReadOnlyList<PlanInfo>, BillingStorageError);
 
+public readonly union PublicPlansOutcome(CachedAnalyticsJson, BillingStorageError);
+
 public readonly union PlanLookupOutcome(PlanInfo, BillingNotFound, BillingStorageError);
 
 public readonly union SubscriptionOutcome(SubscriptionInfo, BillingNotFound, BillingStorageError);
@@ -83,32 +85,98 @@ public sealed partial class BillingStore(
 
     private readonly union SubscriptionDocOutcome(StoredDocument, BillingNotFound, BillingStorageError);
 
+    private readonly union CachedPlansOutcome(CachedPlans, BillingStorageError);
+
+    private static readonly JsonElement JsonFalse = BuildElement(static writer => writer.WriteBooleanValue(false));
+    private static readonly SortSpec[] SortByIdAsc = [new SortSpec("id")];
+    private static readonly SortSpec[] SortByIdDesc = [new SortSpec("id", SortDirection.Desc)];
+    private static readonly SortSpec[] SortByPriceAsc = [new SortSpec("monthly_price_cents")];
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? t_jsonBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? t_jsonWriter;
+
     private readonly BillingStorageCache _cache = new(engine, timeProvider, analytics, discovery, peers);
 
-    public async ValueTask<PlanListOutcome> ListPlansAsync(CancellationToken cancellationToken)
+    public ValueTask<PlanListOutcome> ListPlansAsync(CancellationToken cancellationToken)
     {
-        if (_cache.FindPlans(out var epoch) is { } cached)
+        if (_cache.FindCachedPlans(out var epoch) is { } cached)
         {
-            return (PlanListOutcome)cached;
+            return ValueTask.FromResult<PlanListOutcome>(cached.Plans);
         }
 
+        return ListPlansSlowAsync(epoch, cancellationToken);
+    }
+
+    internal ValueTask<PublicPlansOutcome> GetPublicPlansJsonAsync(CancellationToken cancellationToken)
+    {
+        if (_cache.FindCachedPlans(out var epoch) is { } cached)
+        {
+            return ValueTask.FromResult<PublicPlansOutcome>(cached.PublicJsonResult);
+        }
+
+        return GetPublicPlansJsonSlowAsync(epoch, cancellationToken);
+    }
+
+    private ValueTask<CachedPlansOutcome> LoadCachedPlansAsync(CancellationToken cancellationToken)
+    {
+        if (_cache.FindCachedPlans(out var epoch) is { } cached)
+        {
+            return ValueTask.FromResult<CachedPlansOutcome>(cached);
+        }
+
+        return LoadCachedPlansSlowAsync(epoch, cancellationToken);
+    }
+
+    private async ValueTask<PlanListOutcome> ListPlansSlowAsync(long epoch, CancellationToken cancellationToken) =>
+        await LoadCachedPlansSlowAsync(epoch, cancellationToken) switch
+        {
+            CachedPlans loaded => (PlanListOutcome)loaded.Plans,
+            BillingStorageError s => s,
+        };
+
+    private async ValueTask<PublicPlansOutcome> GetPublicPlansJsonSlowAsync(long epoch, CancellationToken cancellationToken) =>
+        await LoadCachedPlansSlowAsync(epoch, cancellationToken) switch
+        {
+            CachedPlans loaded => loaded.PublicJsonResult,
+            BillingStorageError s => s,
+        };
+
+    private async ValueTask<CachedPlansOutcome> LoadCachedPlansSlowAsync(long epoch, CancellationToken cancellationToken)
+    {
         var res = await engine.QueryAsync(
             Db,
             PlansCol,
-            new QueryRequest(Sort: [new SortSpec("monthly_price_cents")], Limit: 100, IncludeTotal: false),
+            new QueryRequest(Sort: SortByPriceAsc, Limit: 100, IncludeTotal: false),
             cancellationToken);
         return res switch
         {
-            QueryResponse r => (PlanListOutcome)_cache.RememberPlans(r.Items.Select(PlanFromDocument).OfType<PlanInfo>().ToList().AsReadOnly(), epoch),
+            QueryResponse r => RememberLoadedPlans(r.Items, epoch),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
         };
     }
 
+    private CachedPlans RememberLoadedPlans(IReadOnlyList<StoredDocument> items, long epoch)
+    {
+        var list = new List<PlanInfo>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (PlanFromDocument(items[i]) is { } plan)
+            {
+                list.Add(plan);
+            }
+        }
+
+        return _cache.RememberPlans(new CachedPlans(list.AsReadOnly(), config), epoch);
+    }
+
     public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken) =>
-        _cache.FindPlans(out _)?.FirstOrDefault(plan => plan.Slug == slug) is { } cached
-            ? ValueTask.FromResult<PlanLookupOutcome>(cached)
+        _cache.FindCachedPlans(out _) is { } cached && cached.BySlug.TryGetValue(slug, out var plan)
+            ? ValueTask.FromResult<PlanLookupOutcome>(plan)
             : FindPlanAsync("slug", slug, cancellationToken);
 
     public async ValueTask<SubscriptionOutcome> GetSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
@@ -152,6 +220,23 @@ public sealed partial class BillingStore(
     private async ValueTask<SubscriptionDocOutcome> EnsureSubscriptionDocAsync(string userId, CancellationToken cancellationToken)
     {
         var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
+        if (found is not BillingNotFound)
+        {
+            return found;
+        }
+
+        if (!PlatformStorage.IsSplit)
+        {
+            return await ProvisionFreeSubscriptionAsync(userId, cancellationToken);
+        }
+
+        await using var lease = await _accountGates.AcquireAsync(userId, cancellationToken);
+        return await EnsureSubscriptionDocLockedAsync(userId, cancellationToken);
+    }
+
+    private async ValueTask<SubscriptionDocOutcome> EnsureSubscriptionDocLockedAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return found switch
         {
             StoredDocument doc => doc,
@@ -171,8 +256,37 @@ public sealed partial class BillingStore(
         };
     }
 
+    private readonly union UserExistsOutcome(bool, BillingStorageError);
+
+    private async ValueTask<UserExistsOutcome> UserExistsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(SystemStore.AuthDb, UsersCol, userId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument => true,
+            DocumentNotFound => false,
+            CollectionNotFound => false,
+            EngineValidationFailure => false,
+            StorageFailure s => Failed(s),
+        };
+    }
+
     private async ValueTask<SubscriptionDocOutcome> InsertSubscriptionAsync(string userId, PlanInfo plan, CancellationToken cancellationToken)
     {
+        if (PlatformStorage.IsSplit)
+        {
+            var exists = await UserExistsAsync(userId, cancellationToken);
+            switch (exists)
+            {
+                case false:
+                    return new BillingNotFound($"User '{userId}' not found.");
+                case BillingStorageError s:
+                    return s;
+                case true:
+                    break;
+            }
+        }
+
         var payload = BuildObject(writer =>
         {
             writer.WriteString("user_id", userId);
@@ -272,7 +386,7 @@ public sealed partial class BillingStore(
         var where = filter;
         while (true)
         {
-            var page = await QueryPageAsync(collection, where, [new SortSpec("id")], select, cancellationToken, missingIsEmpty);
+            var page = await QueryPageAsync(collection, where, SortByIdAsc, select, cancellationToken, missingIsEmpty);
             var items = page switch
             {
                 IReadOnlyList<StoredDocument> rows => rows,
@@ -335,12 +449,41 @@ public sealed partial class BillingStore(
 
     private static JsonElement BuildElement(Action<Utf8JsonWriter> write)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        using var writer = new Utf8JsonWriter(buffer);
-        write(writer);
-        writer.Flush();
-        using var document = JsonDocument.Parse(buffer.WrittenMemory);
-        return document.RootElement.Clone();
+        var buffer = t_jsonBuffer;
+        var writer = t_jsonWriter;
+        if (buffer is not null && writer is not null)
+        {
+            t_jsonBuffer = null;
+            t_jsonWriter = null;
+        }
+        else
+        {
+            buffer = new ArrayBufferWriter<byte>(256);
+            writer = new Utf8JsonWriter(buffer);
+        }
+
+        try
+        {
+            buffer.ResetWrittenCount();
+            writer.Reset(buffer);
+            write(writer);
+            writer.Flush();
+            using var document = JsonDocument.Parse(buffer.WrittenMemory);
+            return document.RootElement.Clone();
+        }
+        finally
+        {
+            if (buffer.Capacity <= 65_536)
+            {
+                buffer.ResetWrittenCount();
+                t_jsonBuffer = buffer;
+                t_jsonWriter = writer;
+            }
+            else
+            {
+                writer.Dispose();
+            }
+        }
     }
 
     private static BillingStorageError Failed(CollectionNotFound notFound) =>

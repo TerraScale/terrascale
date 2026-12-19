@@ -159,8 +159,8 @@
         : Model.HasLiveSubscription ? BillingRoutes.StatusText(Model.Status) : "No subscription";
 
     private string StatusTone => Model.SubscriptionError is not null ? DashboardTones.Muted
-        : Model.Suspended
-        ? DashboardTones.Danger
+        : Model.Paused ? DashboardTones.Warn
+        : Model.Suspended ? DashboardTones.Danger
         : Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status) : DashboardTones.Muted;
 
     private string InvoicesDescription =>
@@ -185,6 +185,7 @@
         : !Model.HasLiveSubscription ? "No charges"
         : Model.PaymentPending ? "No charges yet"
         : Model.Paused ? "No charges while paused"
+        : Model.Suspended ? "Payment overdue"
         : Model.Trialing ? "No charges during trial"
         : Price(Model.SubscribedSlug);
 
@@ -199,6 +200,8 @@
                         ? "Free limits apply until Stripe confirms your first payment."
                     : Model.Paused
                         ? "Free limits apply and nothing is billed while paused."
+                    : Model.Suspended
+                        ? $"Free limits apply until the overdue invoice for your {Model.SubscribedName} subscription is paid in {Model.ProviderName}."
                     : Model.Trialing
                         ? $"{Model.SubscribedName} trial. Stripe issues the first invoice when the trial ends."
                     : Model.PlanOf(Model.SubscribedSlug) is null

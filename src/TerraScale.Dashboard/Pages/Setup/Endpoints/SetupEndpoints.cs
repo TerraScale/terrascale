@@ -52,6 +52,12 @@ public abstract class SetupActionEndpoint(DashboardTabScopes scopes) : Workspace
         ArgumentNullException.ThrowIfNull(form);
         return SetupRoutes.IsPlanSlug(form["plan"]) ? form["plan"] : null;
     }
+
+    protected static string? CheckoutOf(DashboardForm form)
+    {
+        ArgumentNullException.ThrowIfNull(form);
+        return SetupRoutes.CheckoutOf(form["checkout"]);
+    }
 }
 
 public sealed class SetupCheckoutEndpoint(DashboardTabScopes scopes, SetupViewModel viewModel) : SetupActionEndpoint(scopes)
@@ -70,7 +76,7 @@ public sealed class SetupProjectEndpoint(DashboardTabScopes scopes) : SetupActio
     protected override string ActionPath => "project";
 
     protected override ValueTask<SetupCommandOutcome> RunAsync(DashboardTabScope scope, DashboardForm form, CancellationToken cancellationToken) =>
-        SetupViewModel.CreateProjectAsync(scope.Client, scope.User.Id, new SetupProjectInput(form["name"], PlanOf(form)), cancellationToken);
+        SetupViewModel.CreateProjectAsync(scope.Client, scope.User.Id, new SetupProjectInput(form["name"], PlanOf(form), CheckoutOf(form)), cancellationToken);
 }
 
 public sealed class SetupDatabaseEndpoint(DashboardTabScopes scopes) : SetupActionEndpoint(scopes)
@@ -82,6 +88,6 @@ public sealed class SetupDatabaseEndpoint(DashboardTabScopes scopes) : SetupActi
             scope.Client,
             scope.User.Id,
             DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery),
-            new SetupDatabaseInput(form["name"], form.All("regions"), PlanOf(form)),
+            new SetupDatabaseInput(form["name"], form.All("regions"), PlanOf(form), CheckoutOf(form)),
             cancellationToken);
 }

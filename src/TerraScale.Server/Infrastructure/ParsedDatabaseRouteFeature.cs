@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Billing;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -101,6 +102,8 @@ internal sealed class ParsedDatabaseRouteFeature
     public long RowsWritten { get; set; }
 
     public bool HasDocumentWork { get; set; }
+
+    internal OperationAllowance? OperationAllowance { get; set; }
 
     internal bool TryGetCaller(out CallerIdentity caller)
     {

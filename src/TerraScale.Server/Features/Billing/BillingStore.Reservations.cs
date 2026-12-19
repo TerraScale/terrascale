@@ -42,13 +42,34 @@ public readonly union UploadStorageReservationOutcome(UploadStorageReservation, 
 
 public sealed partial class BillingStore : IDisposable
 {
+    private const int ReservationStripeCount = 64;
+
+    private sealed class ReservationStripe
+    {
+        public readonly Lock Gate = new();
+        public readonly HashSet<string> PendingStorageReads = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, long> ReservedBytes = new(StringComparer.Ordinal);
+    }
+
     private readonly KeyedGatePool _quotaGates = new();
     private readonly KeyedGatePool _storageGates = new();
     private readonly KeyedGatePool _customerGates = new();
     private readonly KeyedGatePool _accountGates = new();
-    private readonly Lock _reservationLock = new();
-    private readonly HashSet<string> _pendingStorageReads = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _reservedBytes = new(StringComparer.Ordinal);
+    private readonly ReservationStripe[] _reservationStripes = CreateReservationStripes();
+
+    private static ReservationStripe[] CreateReservationStripes()
+    {
+        var stripes = new ReservationStripe[ReservationStripeCount];
+        for (var i = 0; i < stripes.Length; i++)
+        {
+            stripes[i] = new ReservationStripe();
+        }
+
+        return stripes;
+    }
+
+    private ReservationStripe StripeFor(string ownerId) =>
+        _reservationStripes[StringComparer.Ordinal.GetHashCode(ownerId) & (ReservationStripeCount - 1)];
 
     public void Dispose()
     {
@@ -68,11 +89,15 @@ public sealed partial class BillingStore : IDisposable
     public ValueTask<GateLease> AcquireCustomerGateAsync(string userId, CancellationToken cancellationToken) =>
         _customerGates.AcquireAsync(userId, cancellationToken);
 
+    public ValueTask<GateLease> AcquireAccountGateAsync(string userId, CancellationToken cancellationToken) =>
+        _accountGates.AcquireAsync(userId, cancellationToken);
+
     public long ReservedBytes(string ownerId)
     {
-        lock (_reservationLock)
+        var stripe = StripeFor(ownerId);
+        lock (stripe.Gate)
         {
-            return _reservedBytes.GetValueOrDefault(ownerId);
+            return stripe.ReservedBytes.GetValueOrDefault(ownerId);
         }
     }
 
@@ -120,7 +145,7 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         out UploadStorageReservationOutcome outcome)
     {
-        if (_cache.FindAccount(ownerId, out _) is not { Effective: { } plan } account
+        if (_cache.FindAccount(ownerId) is not { Effective: { } plan } account
             || !_cache.TryGetOwnerStorage(ownerId, out var ownerStorage))
         {
             outcome = default;
@@ -128,18 +153,17 @@ public sealed partial class BillingStore : IDisposable
         }
 
         var limit = plan.Limits.MaxStorageBytes;
-        if (StorageRate(plan, account.Subscription) > 0)
+        if (StorageRate(plan, account.Subscription, EligibleUsage(account)) > 0)
         {
-            if (!_cache.TryGetStorageQuota(ownerId, out var cachedQuota) || cachedQuota is not QuotaAvailable { Resource: StorageResource } available)
+            if (!_cache.TryGetStorageLimit(ownerId, out limit))
             {
                 outcome = default;
                 return false;
             }
-
-            limit = available.Limit;
         }
 
-        lock (_reservationLock)
+        var stripe = StripeFor(ownerId);
+        lock (stripe.Gate)
         {
             if (!fileCatalog.TryGetCachedProjectsBytes(ownerStorage.ProjectIds, out var objectBytes))
             {
@@ -148,7 +172,7 @@ public sealed partial class BillingStore : IDisposable
             }
 
             var usedBytes = objectBytes + ownerStorage.DatabaseBytes + ownerStorage.BackupBytes;
-            outcome = ReserveForUploadLocked(ownerId, plan, limit, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, usedBytes);
+            outcome = ReserveForUploadLocked(stripe, ownerId, plan, limit, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, usedBytes);
             return true;
         }
     }
@@ -169,15 +193,16 @@ public sealed partial class BillingStore : IDisposable
         }
 
         var info = account.Effective;
-        var limit = await StorageLimitAsync(ownerId, info, account.Subscription, cancellationToken);
+        var limit = await StorageLimitAsync(ownerId, info, account.Subscription, EligibleUsage(account), cancellationToken);
+        var stripe = StripeFor(ownerId);
         return await WithMeasuredStorageAsync<UploadStorageReservationOutcome>(
             ownerId,
-            storage => (storage, limit) switch
+            (storage, _) => (storage, limit) switch
             {
                 (StorageBreakdownBytes used, long cap) =>
-                    ReserveForUploadLocked(ownerId, info, cap, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total),
+                    ReserveForUploadLocked(stripe, ownerId, info, cap, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total),
                 (StorageBreakdownBytes used, BillingStorageError unconfirmed) =>
-                    ReserveForUploadLocked(ownerId, info, info.Limits.MaxStorageBytes, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total) switch
+                    ReserveForUploadLocked(stripe, ownerId, info, info.Limits.MaxStorageBytes, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total) switch
                     {
                         UploadStorageReservation granted => granted,
                         PlanLimitExceeded => unconfirmed,
@@ -190,40 +215,42 @@ public sealed partial class BillingStore : IDisposable
 
     private async ValueTask<T> WithMeasuredStorageAsync<T>(
         string ownerId,
-        Func<StorageSumOutcome, T> applyLocked,
+        Func<StorageSumOutcome, long, T> applyLocked,
         CancellationToken cancellationToken)
     {
+        var stripe = StripeFor(ownerId);
         await using var lease = await _storageGates.AcquireAsync(ownerId, cancellationToken);
         try
         {
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                lock (_reservationLock)
+                lock (stripe.Gate)
                 {
-                    _pendingStorageReads.Add(ownerId);
+                    stripe.PendingStorageReads.Add(ownerId);
                 }
 
                 var storage = await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken);
-                lock (_reservationLock)
+                lock (stripe.Gate)
                 {
-                    if (_pendingStorageReads.Remove(ownerId) || storage is BillingStorageError)
+                    if (stripe.PendingStorageReads.Remove(ownerId) || storage is BillingStorageError)
                     {
-                        return applyLocked(storage);
+                        return applyLocked(storage, stripe.ReservedBytes.GetValueOrDefault(ownerId));
                     }
                 }
             }
         }
         finally
         {
-            lock (_reservationLock)
+            lock (stripe.Gate)
             {
-                _pendingStorageReads.Remove(ownerId);
+                stripe.PendingStorageReads.Remove(ownerId);
             }
         }
     }
 
     private UploadStorageReservationOutcome ReserveForUploadLocked(
+        ReservationStripe stripe,
         string ownerId,
         PlanInfo plan,
         long limit,
@@ -233,7 +260,7 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         long usedBytes)
     {
-        var reserved = _reservedBytes.GetValueOrDefault(ownerId);
+        var reserved = stripe.ReservedBytes.GetValueOrDefault(ownerId);
         var inUse = usedBytes + reserved;
         var effectiveUsed = Math.Max(0L, inUse - releasedBytes);
         var remaining = Math.Max(0L, limit - effectiveUsed);
@@ -247,8 +274,11 @@ public sealed partial class BillingStore : IDisposable
         var growth = reserveBytes - replacementBytes;
         if (growth > 0)
         {
-            _reservedBytes[ownerId] = reserved + growth;
-            _cache.InvalidateStorageQuota(ownerId);
+            stripe.ReservedBytes[ownerId] = reserved + growth;
+            if (!_cache.TryConsumeStorageQuota(ownerId, growth))
+            {
+                _cache.InvalidateStorageQuota(ownerId);
+            }
         }
 
         var reservation = new StorageReservation(this, ownerId, reserveBytes, replacementBytes);
@@ -257,18 +287,19 @@ public sealed partial class BillingStore : IDisposable
 
     internal void Release(string ownerId, long bytes)
     {
-        lock (_reservationLock)
+        var stripe = StripeFor(ownerId);
+        lock (stripe.Gate)
         {
-            _pendingStorageReads.Remove(ownerId);
-            _cache.InvalidateStorageQuota(ownerId);
-            var remaining = _reservedBytes.GetValueOrDefault(ownerId) - bytes;
+            stripe.PendingStorageReads.Remove(ownerId);
+            _cache.InvalidateStorageQuotaIfExceeded(ownerId);
+            var remaining = stripe.ReservedBytes.GetValueOrDefault(ownerId) - bytes;
             if (remaining > 0)
             {
-                _reservedBytes[ownerId] = remaining;
+                stripe.ReservedBytes[ownerId] = remaining;
             }
             else
             {
-                _reservedBytes.Remove(ownerId);
+                stripe.ReservedBytes.Remove(ownerId);
             }
         }
     }

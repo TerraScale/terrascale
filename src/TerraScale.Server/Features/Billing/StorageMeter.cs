@@ -41,7 +41,10 @@ public sealed partial class StorageMeter : IDisposable
     private const int PageSize = 1000;
     private const int MaxCachedProjects = 32_768;
 
-    private readonly record struct CachedProjectCold(long TotalExistingColdBytes, string[] ColdNodeIds);
+    private static readonly SortSpec[] SortById = [new("id")];
+    private static readonly FilterNode CompletedBackupFilter = Eq("status", BackupStatus.Completed);
+
+    private sealed record CachedProjectCold(long TotalExistingColdBytes, string[] ColdNodeIds);
 
     private readonly union RowsOutcome(IReadOnlyDictionary<string, JsonElement>[], BillingStorageError);
 
@@ -58,6 +61,7 @@ public sealed partial class StorageMeter : IDisposable
     private readonly ScopedProjectCache<long> _databaseCounts = new(MaxCachedProjects);
     private readonly ScopedProjectCache<CachedProjectCold> _projectCold = new(MaxCachedProjects);
     private readonly ScopedProjectCache<long> _hostingBytes = new(MaxCachedProjects);
+    private readonly ScopedProjectCache<long> _backupBytes = new(MaxCachedProjects);
     private readonly IDisposable _localCommitSub;
     private readonly IDisposable _remoteApplySub;
     private readonly IDisposable _restoredSub;
@@ -89,12 +93,37 @@ public sealed partial class StorageMeter : IDisposable
     internal async ValueTask<ProjectStorageOutcome> MeasureAsync(
         IReadOnlyList<string> projectIds, (string Region, bool Primary)? region, CancellationToken cancellationToken)
     {
-        var objectsTask = MeasureObjectsAsync(projectIds, cancellationToken).AsTask();
-        var databasesTask = MeasureDatabasesAsync(projectIds, region, cancellationToken).AsTask();
-        await Task.WhenAll(objectsTask, databasesTask);
-        return await objectsTask switch
+        var objectsVt = MeasureObjectsAsync(projectIds, cancellationToken);
+        var databasesVt = MeasureDatabasesAsync(projectIds, region, cancellationToken);
+        ObjectStorageOutcome objectsOutcome;
+        DatabaseStorageOutcome databasesOutcome;
+        if (objectsVt.IsCompletedSuccessfully && databasesVt.IsCompletedSuccessfully)
         {
-            IReadOnlyDictionary<string, ProjectFileStats> files => await databasesTask switch
+            objectsOutcome = objectsVt.Result;
+            databasesOutcome = databasesVt.Result;
+        }
+        else if (objectsVt.IsCompletedSuccessfully)
+        {
+            objectsOutcome = objectsVt.Result;
+            databasesOutcome = await databasesVt;
+        }
+        else if (databasesVt.IsCompletedSuccessfully)
+        {
+            databasesOutcome = databasesVt.Result;
+            objectsOutcome = await objectsVt;
+        }
+        else
+        {
+            var objectsTask = objectsVt.AsTask();
+            var databasesTask = databasesVt.AsTask();
+            await Task.WhenAll(objectsTask, databasesTask);
+            objectsOutcome = await objectsTask;
+            databasesOutcome = await databasesTask;
+        }
+
+        return objectsOutcome switch
+        {
+            IReadOnlyDictionary<string, ProjectFileStats> files => databasesOutcome switch
             {
                 IReadOnlyDictionary<string, DatabaseStorage> dbs => Combine(projectIds, files, dbs),
                 BillingStorageError failure => failure,
@@ -146,20 +175,15 @@ public sealed partial class StorageMeter : IDisposable
         (string Region, bool Primary)? region,
         CancellationToken cancellationToken)
     {
-        var inProjects = ProjectFilter(chunk);
         var regionKey = FormatRegionKey(region);
         var includeHosting = region is not { Primary: false };
 
-        var backupsTask = GroupedSumAsync(
-            BackupStore.BackupsCollection,
-            new FilterNode(FilterOperator.And, Children: [inProjects, Eq("status", BackupStatus.Completed)]),
-            "compressed_bytes",
-            cancellationToken).AsTask();
-        var countsTask = MeasureDatabaseCountsAsync(chunk, region, regionKey, cancellationToken).AsTask();
-        var coldTask = MeasureColdDatabasesAsync(chunk, region, regionKey, cancellationToken).AsTask();
-        var hostingTask = includeHosting ? MeasureHostingBytesAsync(chunk, cancellationToken).AsTask() : null;
+        var backupsVt = MeasureBackupBytesAsync(chunk, cancellationToken);
+        var countsVt = MeasureDatabaseCountsAsync(chunk, region, regionKey, cancellationToken);
+        var coldVt = MeasureColdDatabasesAsync(chunk, region, regionKey, cancellationToken);
+        ValueTask<CountMapOutcome> hostingVt = includeHosting ? MeasureHostingBytesAsync(chunk, cancellationToken) : default;
 
-        var countsOutcome = await countsTask;
+        var countsOutcome = countsVt.IsCompletedSuccessfully ? countsVt.Result : await countsVt;
         var databaseCounts = countsOutcome switch
         {
             Dictionary<string, long> found => found,
@@ -170,20 +194,56 @@ public sealed partial class StorageMeter : IDisposable
             return countFailure;
         }
 
-        var hotTask = MeasureHotDatabasesAsync(chunk, databaseCounts!.Values.Sum(), region, cancellationToken).AsTask();
-        if (hostingTask is not null)
+        var expectedCount = 0L;
+        foreach (var count in databaseCounts!.Values)
         {
-            await Task.WhenAll(backupsTask, hotTask, coldTask, hostingTask);
+            expectedCount += count;
+        }
+
+        var hotVt = MeasureHotDatabasesAsync(chunk, expectedCount, region, cancellationToken);
+        var pending = (!backupsVt.IsCompletedSuccessfully ? 1 : 0)
+            + (!hotVt.IsCompletedSuccessfully ? 1 : 0)
+            + (!coldVt.IsCompletedSuccessfully ? 1 : 0)
+            + (includeHosting && !hostingVt.IsCompletedSuccessfully ? 1 : 0);
+
+        CountMapOutcome backups;
+        HotMeasurementOutcome disk;
+        ColdSummaryOutcome coldOutcome;
+        CountMapOutcome hostingOutcome = default;
+        if (pending <= 1)
+        {
+            backups = backupsVt.IsCompletedSuccessfully ? backupsVt.Result : await backupsVt;
+            disk = hotVt.IsCompletedSuccessfully ? hotVt.Result : await hotVt;
+            coldOutcome = coldVt.IsCompletedSuccessfully ? coldVt.Result : await coldVt;
+            if (includeHosting)
+            {
+                hostingOutcome = hostingVt.IsCompletedSuccessfully ? hostingVt.Result : await hostingVt;
+            }
         }
         else
         {
-            await Task.WhenAll(backupsTask, hotTask, coldTask);
+            var backupsTask = backupsVt.AsTask();
+            var hotTask = hotVt.AsTask();
+            var coldTask = coldVt.AsTask();
+            if (includeHosting)
+            {
+                var hostingTask = hostingVt.AsTask();
+                await Task.WhenAll(backupsTask, hotTask, coldTask, hostingTask);
+                hostingOutcome = await hostingTask;
+            }
+            else
+            {
+                await Task.WhenAll(backupsTask, hotTask, coldTask);
+            }
+
+            backups = await backupsTask;
+            disk = await hotTask;
+            coldOutcome = await coldTask;
         }
 
-        var backups = await backupsTask;
-        var backupRows = backups switch
+        var backupBytes = backups switch
         {
-            IReadOnlyDictionary<string, JsonElement>[] found => found,
+            Dictionary<string, long> found => found,
             BillingStorageError => null,
         };
         if (backups is BillingStorageError backupFailure)
@@ -191,7 +251,6 @@ public sealed partial class StorageMeter : IDisposable
             return backupFailure;
         }
 
-        var disk = await hotTask;
         var hotMeasured = disk switch
         {
             HotMeasurement found => found,
@@ -202,7 +261,6 @@ public sealed partial class StorageMeter : IDisposable
             return diskFailure;
         }
 
-        var coldOutcome = await coldTask;
         var coldSummary = coldOutcome switch
         {
             Dictionary<string, CachedProjectCold> found => found,
@@ -214,9 +272,8 @@ public sealed partial class StorageMeter : IDisposable
         }
 
         Dictionary<string, long>? hostingByProject = null;
-        if (hostingTask is not null)
+        if (includeHosting)
         {
-            var hostingOutcome = await hostingTask;
             hostingByProject = hostingOutcome switch
             {
                 Dictionary<string, long> found => found,
@@ -228,12 +285,10 @@ public sealed partial class StorageMeter : IDisposable
             }
         }
 
-        var backupBytes = SumByProject(backupRows!);
-
         for (var i = 0; i < chunk.Length; i++)
         {
             var id = chunk[i];
-            var dbCount = databaseCounts!.GetValueOrDefault(id);
+            var dbCount = databaseCounts.GetValueOrDefault(id);
             var hotBytes = hotMeasured!.HotBytesByProject.GetValueOrDefault(id)
                 + (hostingByProject?.GetValueOrDefault(id) ?? 0L);
             var coldBytes = 0L;
@@ -255,7 +310,7 @@ public sealed partial class StorageMeter : IDisposable
                 }
             }
 
-            result[id] = new DatabaseStorage(dbCount, hotBytes, coldBytes, backupBytes.GetValueOrDefault(id));
+            result[id] = new DatabaseStorage(dbCount, hotBytes, coldBytes, backupBytes!.GetValueOrDefault(id));
         }
 
         return null;
@@ -276,52 +331,47 @@ public sealed partial class StorageMeter : IDisposable
 
         if (batch.SeqsChangingOtherRows.Count > 0)
         {
-            _databaseCounts.Clear();
-            _projectCold.Clear();
-            _hostingBytes.Clear();
+            ClearCaches();
             return;
         }
 
         var clearDatabases = false;
         var clearCold = false;
         var clearHosting = false;
+        var clearBackups = false;
         HashSet<string>? dirtyDatabases = null;
         HashSet<string>? dirtyCold = null;
         HashSet<string>? dirtyHosting = null;
+        HashSet<string>? dirtyBackups = null;
         for (var i = 0; i < batch.Entries.Count; i++)
         {
             var entry = batch.Entries[i];
+            if (OpLogProjectParser.IsBenignDdl(entry.Kind))
+            {
+                continue;
+            }
+
             var collection = entry.Collection;
             if (string.Equals(collection, DatabasesCol, StringComparison.Ordinal))
             {
-                if (OpLogProjectParser.IsBenignDdl(entry.Kind))
-                {
-                    continue;
-                }
-
                 if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
                 {
-                    if (!clearDatabases)
-                    {
-                        (dirtyDatabases ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
-
-                    if (!clearCold)
-                    {
-                        (dirtyCold ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
+                    MarkDirty(clearDatabases, ref dirtyDatabases, projectId);
+                    MarkDirty(clearCold, ref dirtyCold, projectId);
                 }
                 else
                 {
                     clearDatabases = true;
                     clearCold = true;
-                    break;
+                    if (clearHosting && clearBackups)
+                    {
+                        break;
+                    }
                 }
             }
             else if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
             {
-                if (OpLogProjectParser.IsBenignDdl(entry.Kind)
-                    || entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+                if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
                 {
                     continue;
                 }
@@ -329,114 +379,95 @@ public sealed partial class StorageMeter : IDisposable
                 if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)
                     && entry.DocId is { Length: > 0 } projectId)
                 {
-                    if (!clearDatabases)
-                    {
-                        (dirtyDatabases ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
-
-                    if (!clearCold)
-                    {
-                        (dirtyCold ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
-
-                    if (!clearHosting)
-                    {
-                        (dirtyHosting ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
+                    MarkDirty(clearDatabases, ref dirtyDatabases, projectId);
+                    MarkDirty(clearCold, ref dirtyCold, projectId);
+                    MarkDirty(clearHosting, ref dirtyHosting, projectId);
+                    MarkDirty(clearBackups, ref dirtyBackups, projectId);
                 }
                 else
                 {
-                    clearDatabases = true;
-                    clearCold = true;
-                    clearHosting = true;
-                    break;
+                    ClearCaches();
+                    return;
                 }
             }
             else if (string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal))
             {
-                if (OpLogProjectParser.IsBenignDdl(entry.Kind))
-                {
-                    continue;
-                }
-
-                if (!clearHosting)
-                {
-                    if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
-                    {
-                        (dirtyHosting ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
-                    else
-                    {
-                        clearHosting = true;
-                    }
-                }
+                MarkEntryDirty(entry, ref clearHosting, ref dirtyHosting);
+            }
+            else if (string.Equals(collection, BackupStore.BackupsCollection, StringComparison.Ordinal))
+            {
+                MarkEntryDirty(entry, ref clearBackups, ref dirtyBackups);
             }
             else if (string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal))
             {
-                if (OpLogProjectParser.IsBenignDdl(entry.Kind))
-                {
-                    continue;
-                }
-
-                if (!clearCold)
-                {
-                    if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
-                    {
-                        (dirtyCold ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
-                    }
-                    else
-                    {
-                        clearCold = true;
-                    }
-                }
+                MarkEntryDirty(entry, ref clearCold, ref dirtyCold);
             }
             else if (string.Equals(collection, UsersCol, StringComparison.Ordinal)
                 && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or CommittedOpBatch.CollectionInvalidated)
             {
-                clearDatabases = true;
-                clearCold = true;
-                clearHosting = true;
-                break;
+                ClearCaches();
+                return;
             }
         }
 
-        if (clearDatabases)
+        ApplyInvalidations(_databaseCounts, clearDatabases, dirtyDatabases);
+        ApplyInvalidations(_projectCold, clearCold, dirtyCold);
+        ApplyInvalidations(_hostingBytes, clearHosting, dirtyHosting);
+        ApplyInvalidations(_backupBytes, clearBackups, dirtyBackups);
+    }
+
+    private static void MarkDirty(bool clear, ref HashSet<string>? dirty, string projectId)
+    {
+        if (!clear)
         {
-            _databaseCounts.Clear();
+            (dirty ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
         }
-        else if (dirtyDatabases is not null)
+    }
+
+    private static void MarkEntryDirty(OpLogEntry entry, ref bool clear, ref HashSet<string>? dirty)
+    {
+        if (clear)
         {
-            _databaseCounts.InvalidateProjects(dirtyDatabases);
+            return;
         }
 
-        if (clearCold)
+        if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
         {
-            _projectCold.Clear();
+            (dirty ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
         }
-        else if (dirtyCold is not null)
+        else
         {
-            _projectCold.InvalidateProjects(dirtyCold);
+            clear = true;
         }
+    }
 
-        if (clearHosting)
+    private static void ApplyInvalidations<T>(ScopedProjectCache<T> cache, bool clear, HashSet<string>? dirty)
+    {
+        if (clear)
         {
-            _hostingBytes.Clear();
+            cache.Clear();
         }
-        else if (dirtyHosting is not null)
+        else if (dirty is not null)
         {
-            _hostingBytes.InvalidateProjects(dirtyHosting);
+            cache.InvalidateProjects(dirty);
         }
+    }
+
+    private void ClearCaches()
+    {
+        _databaseCounts.Clear();
+        _projectCold.Clear();
+        _hostingBytes.Clear();
+        _backupBytes.Clear();
     }
 
     private void OnDatabaseRestored(DatabaseRestoredEvent restored)
     {
         if (PlatformStorage.IsIdentityStore(restored.DatabaseKey))
         {
-            _databaseCounts.Clear();
-            _projectCold.Clear();
-            _hostingBytes.Clear();
+            ClearCaches();
         }
     }
 
@@ -444,9 +475,7 @@ public sealed partial class StorageMeter : IDisposable
     {
         if (PlatformStorage.IsIdentityStore(deleted.DatabaseKey))
         {
-            _databaseCounts.Clear();
-            _projectCold.Clear();
-            _hostingBytes.Clear();
+            ClearCaches();
         }
     }
 
@@ -483,24 +512,38 @@ public sealed partial class StorageMeter : IDisposable
                 measured[missing[i]] = 0L;
             }
 
-            var releasesTask = MeasureHostingCollectionAsync(HostingSchema.Releases, "component", filter, missing, cancellationToken).AsTask();
-            var paymentsTask = MeasureHostingCollectionAsync(HostingSchema.Payments, "payment", filter, missing, cancellationToken).AsTask();
-            var stateTask = MeasureHostingCollectionAsync(HostingSchema.State, "state", filter, missing, cancellationToken).AsTask();
-            await Task.WhenAll(releasesTask, paymentsTask, stateTask);
+            var releasesVt = MeasureHostingCollectionAsync(HostingSchema.Releases, "component", filter, missing, 4, cancellationToken);
+            var paymentsVt = MeasureHostingCollectionAsync(HostingSchema.Payments, "payment", filter, missing, 256, cancellationToken);
+            var stateVt = MeasureHostingCollectionAsync(HostingSchema.State, "state", filter, missing, 256, cancellationToken);
+            var pending = (!releasesVt.IsCompletedSuccessfully ? 1 : 0)
+                + (!paymentsVt.IsCompletedSuccessfully ? 1 : 0)
+                + (!stateVt.IsCompletedSuccessfully ? 1 : 0);
 
-            foreach (var outcome in new[] { await releasesTask, await paymentsTask, await stateTask })
+            CountMapOutcome releasesOutcome;
+            CountMapOutcome paymentsOutcome;
+            CountMapOutcome stateOutcome;
+            if (pending <= 1)
             {
-                switch (outcome)
-                {
-                    case Dictionary<string, long> partial:
-                        foreach (var (id, bytes) in partial)
-                        {
-                            measured[id] = measured.GetValueOrDefault(id) + bytes;
-                        }
-                        break;
-                    case BillingStorageError failure:
-                        return failure;
-                }
+                releasesOutcome = releasesVt.IsCompletedSuccessfully ? releasesVt.Result : await releasesVt;
+                paymentsOutcome = paymentsVt.IsCompletedSuccessfully ? paymentsVt.Result : await paymentsVt;
+                stateOutcome = stateVt.IsCompletedSuccessfully ? stateVt.Result : await stateVt;
+            }
+            else
+            {
+                var releasesTask = releasesVt.AsTask();
+                var paymentsTask = paymentsVt.AsTask();
+                var stateTask = stateVt.AsTask();
+                await Task.WhenAll(releasesTask, paymentsTask, stateTask);
+                releasesOutcome = await releasesTask;
+                paymentsOutcome = await paymentsTask;
+                stateOutcome = await stateTask;
+            }
+
+            if ((MergeHostingOutcome(measured, releasesOutcome)
+                ?? MergeHostingOutcome(measured, paymentsOutcome)
+                ?? MergeHostingOutcome(measured, stateOutcome)) is { } hostingFailure)
+            {
+                return hostingFailure;
             }
 
             _hostingBytes.CompleteLoad(ticket, string.Empty, measured);
@@ -521,11 +564,29 @@ public sealed partial class StorageMeter : IDisposable
         }
     }
 
+    private static BillingStorageError? MergeHostingOutcome(Dictionary<string, long> measured, CountMapOutcome outcome) =>
+        outcome switch
+        {
+            Dictionary<string, long> partial => AddPartialHosting(measured, partial),
+            BillingStorageError failure => failure,
+        };
+
+    private static BillingStorageError? AddPartialHosting(Dictionary<string, long> measured, Dictionary<string, long> partial)
+    {
+        foreach (var (id, bytes) in partial)
+        {
+            measured[id] = measured.GetValueOrDefault(id) + bytes;
+        }
+
+        return null;
+    }
+
     private async ValueTask<CountMapOutcome> MeasureHostingCollectionAsync(
         string collection,
         string field,
         FilterNode inProjects,
         List<string> missing,
+        int limit,
         CancellationToken cancellationToken)
     {
         var partial = new Dictionary<string, long>(missing.Count, StringComparer.Ordinal);
@@ -534,7 +595,7 @@ public sealed partial class StorageMeter : IDisposable
             partial[missing[i]] = 0L;
         }
 
-        var request = new QueryRequest(Where: inProjects, Sort: [new SortSpec("id")], Select: ["project_id", field], Limit: 4, IncludeTotal: false);
+        var request = new QueryRequest(Where: inProjects, Sort: SortById, Select: ["project_id", field], Limit: limit, IncludeTotal: false);
         string? cursor = null;
         do
         {

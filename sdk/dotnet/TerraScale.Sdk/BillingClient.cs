@@ -97,6 +97,13 @@ public sealed class BillingClient
     public Task<GetAccountUsageOutcome> GetAccountUsageAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<AccountUsage, GetAccountUsageOutcome>("billing/usage", SdkWireJsonContext.Default.AccountUsage, static body => body, cancellationToken);
 
+    public Task<GetProjectUsageOutcome> GetProjectUsageAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<ProjectUsage, GetProjectUsageOutcome>(
+            "usage",
+            SdkWireJsonContext.Default.ProjectUsage,
+            static body => body,
+            cancellationToken);
+
     public Task<GetProjectUsageOutcome> GetProjectUsageAsync(string projectId, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ProjectUsage, GetProjectUsageOutcome>(
             $"{ProjectsClient.ProjectPath(projectId)}/usage",

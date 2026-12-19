@@ -22,17 +22,23 @@ public sealed partial class BillingStore
             LegacyUsageCol,
             new QueryRequest(
                 Where: new FilterNode(FilterOperator.Gt, "id", BuildElement(writer => writer.WriteStringValue(after))),
-                Sort: [new SortSpec("id")],
+                Sort: SortByIdAsc,
                 Limit: LegacyFoldPageSize,
                 IncludeTotal: false),
             cancellationToken);
         return res switch
         {
             QueryResponse r => await FoldLegacyPageAsync(r.Items, cancellationToken),
-            CollectionNotFound => new LegacyUsageFolded(0, null, null),
+            CollectionNotFound => LegacyCollectionAbsent(),
             EngineValidationFailure v => new BillingStorageError(v.Message),
             StorageFailure s => Failed(s),
         };
+    }
+
+    private LegacyUsageFolded LegacyCollectionAbsent()
+    {
+        _cache.MarkLegacyUsageAbsent();
+        return new LegacyUsageFolded(0, null, null);
     }
 
     private async ValueTask<LegacyUsageFoldOutcome> FoldLegacyPageAsync(IReadOnlyList<StoredDocument> page, CancellationToken cancellationToken)

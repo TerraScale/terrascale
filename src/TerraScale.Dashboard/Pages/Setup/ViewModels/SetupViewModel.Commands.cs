@@ -67,14 +67,14 @@ public sealed partial class SetupViewModel
 
         if (OwnedProject(projects, userId, null) is { } personal)
         {
-            return Continue(personal, input.Plan);
+            return Continue(personal, input.Plan, input.Checkout);
         }
 
         using var firstRun = FirstRun(client);
         return await firstRun.Projects.CreateAsync(name, cancellationToken) switch
         {
-            ProjectInfo project => Continue(project, input.Plan),
-            ApiFailure failure when IsDuplicate(failure) => await ExistingProjectAsync(client, userId, input.Plan, failure, cancellationToken),
+            ProjectInfo project => Continue(project, input.Plan, input.Checkout),
+            ApiFailure failure when IsDuplicate(failure) => await ExistingProjectAsync(client, userId, input.Plan, input.Checkout, failure, cancellationToken),
             ApiFailure failure => new SetupFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -83,18 +83,19 @@ public sealed partial class SetupViewModel
         TerraScaleClient client,
         string userId,
         string? plan,
+        string? checkout,
         ApiFailure original,
         CancellationToken cancellationToken)
     {
         var (projects, _) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(client, cancellationToken));
-        return OwnedProject(projects, userId, null) is { } existing ? Continue(existing, plan) : new SetupFailed(DashboardErrorMapper.Map(original));
+        return OwnedProject(projects, userId, null) is { } existing ? Continue(existing, plan, checkout) : new SetupFailed(DashboardErrorMapper.Map(original));
     }
 
     private static TerraScaleClient FirstRun(TerraScaleClient client) =>
         client.WithHeaders([new(FirstRunContract.Header, FirstRunContract.Enabled)]);
 
-    private static SetupRedirected Continue(ProjectInfo project, string? plan) =>
-        new(SetupRoutes.PageUrl(SetupStep.Database, project.Id, plan), project.Id);
+    private static SetupRedirected Continue(ProjectInfo project, string? plan, string? checkout) =>
+        new(SetupRoutes.PageUrl(SetupStep.Database, project.Id, plan, checkout: checkout), project.Id);
 
     public static async ValueTask<SetupCommandOutcome> CreateDatabaseAsync(
         TerraScaleClient client,
@@ -129,7 +130,7 @@ public sealed partial class SetupViewModel
         };
         refused ??= await databasesTask switch
         {
-            IReadOnlyList<DatabaseInfo> items when PickDatabase(items, name) is { } existing => Review(projectId, existing.Name, input.Plan),
+            IReadOnlyList<DatabaseInfo> items when PickDatabase(items, name) is { } existing => Review(projectId, existing.Name, input.Plan, input.Checkout),
             IReadOnlyList<DatabaseInfo> => null,
             ApiFailure failure => new SetupFailed(DashboardErrorMapper.Map(failure) with { Title = "Databases unavailable" }),
         };
@@ -174,16 +175,16 @@ public sealed partial class SetupViewModel
         using var firstRun = FirstRun(client);
         return await firstRun.Projects.CreateDatabaseAsync(projectId, name, regions.Length > 0 ? regions : null, cancellationToken) switch
         {
-            DatabaseInfo database => Review(projectId, database.Name, input.Plan),
+            DatabaseInfo database => Review(projectId, database.Name, input.Plan, input.Checkout),
             ApiFailure failure when IsDuplicate(failure) => await client.Projects.ListDatabasesAsync(projectId, cancellationToken) switch
             {
-                IReadOnlyList<DatabaseInfo> items when PickDatabase(items, name) is { } existing => Review(projectId, existing.Name, input.Plan),
+                IReadOnlyList<DatabaseInfo> items when PickDatabase(items, name) is { } existing => Review(projectId, existing.Name, input.Plan, input.Checkout),
                 IReadOnlyList<DatabaseInfo> or ApiFailure => new SetupFailed(DashboardErrorMapper.Map(failure)),
             },
             ApiFailure failure => new SetupFailed(DashboardErrorMapper.Map(failure)),
         };
     }
 
-    private static SetupRedirected Review(string projectId, string database, string? plan) =>
-        new(SetupRoutes.PageUrl(SetupStep.Review, projectId, plan, database), projectId);
+    private static SetupRedirected Review(string projectId, string database, string? plan, string? checkout) =>
+        new(SetupRoutes.PageUrl(SetupStep.Review, projectId, plan, database, checkout), projectId);
 }

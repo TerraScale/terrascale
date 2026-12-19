@@ -1,6 +1,7 @@
 using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -34,7 +35,7 @@ public readonly record struct CustomerShared;
 
 public readonly union CustomerCarriersOutcome(CustomerSoleCarrier, CustomerShared, BillingStorageError);
 
-public readonly record struct SharedCustomers(IReadOnlySet<string> CustomerIds);
+public readonly record struct SharedCustomers(IReadOnlySet<string> CustomerIds, IReadOnlySet<string>? SoleCustomerIds = null);
 
 public readonly union SharedCustomersOutcome(SharedCustomers, BillingStorageError);
 
@@ -63,11 +64,24 @@ public sealed partial class BillingStore
         var rows = await ReadEventDocumentsAsync(Eq(RowUserField, userId), cancellationToken);
         return rows switch
         {
-            IReadOnlyList<StoredDocument> docs => new ReconcileOwnerGone(
-                userId,
-                OpenCheckoutCustomers([.. docs.Select(RowFromDocument).OfType<EventRow>()], [], timeProvider.GetUtcNow())),
+            IReadOnlyList<StoredDocument> docs => GoneOwnerFromRows(userId, [.. docs.Select(RowFromDocument).OfType<EventRow>()], timeProvider.GetUtcNow()),
             BillingStorageError s => s,
         };
+    }
+
+    private static ReconcileOwnerGone GoneOwnerFromRows(string userId, IReadOnlyList<EventRow> rows, DateTimeOffset now)
+    {
+        var checkoutCustomers = OpenCheckoutCustomers(rows, [], now);
+        var activeSubCustomers = rows
+            .Where(static row => row.SubscriptionId is { } subId && PaymentProviderIds.IsStripeSubscription(subId))
+            .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
+            .Where(static group => !group.Any(static row => IsTerminalStatus(row.Status)))
+            .SelectMany(static group => group.Select(static row => row.CustomerId))
+            .OfType<string>()
+            .Where(PaymentProviderIds.IsStripeCustomer);
+        return new ReconcileOwnerGone(
+            userId,
+            [.. checkoutCustomers.Concat(activeSubCustomers).Distinct(StringComparer.Ordinal)]);
     }
 
     private async ValueTask<ReconcileOwnerOutcome> PlanReconcileAsync(string userId, StoredDocument account, CancellationToken cancellationToken)
@@ -128,7 +142,7 @@ public sealed partial class BillingStore
         var sources = account switch
         {
             StoredDocument doc => await ReadAccountSourcesAsync(userId, doc, cancellationToken),
-            BillingNotFound => new AccountSources(null, [], []),
+            BillingNotFound => new AccountSources(null, CachedPlans.Empty, []),
             BillingStorageError s => s,
         };
         return sources switch
@@ -151,7 +165,7 @@ public sealed partial class BillingStore
             .Where(answer => answer.UserId is null && !IsTerminalStatus(answer.Status) && !held.Contains(answer.SubscriptionId))
             .ToArray();
         var customers = unlabelled.Select(static answer => answer.CustomerId).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-        var shared = await SharedCustomersAsync(userId, customers, 0, new HashSet<string>(StringComparer.Ordinal), cancellationToken);
+        var shared = await SharedCustomersAsync(userId, customers, cancellationToken);
         return shared switch
         {
             SharedCustomers found => await InsertAttributedAsync(
@@ -174,17 +188,29 @@ public sealed partial class BillingStore
     private async ValueTask<SharedCustomersOutcome> SharedCustomersAsync(
         string userId,
         string[] customers,
-        int next,
-        HashSet<string> shared,
-        CancellationToken cancellationToken) =>
-        next >= customers.Length
-            ? new SharedCustomers(shared)
-            : (await CustomerCarriersAsync(userId, customers[next], cancellationToken)) switch
+        CancellationToken cancellationToken)
+    {
+        HashSet<string>? shared = null;
+        HashSet<string>? sole = null;
+        for (var i = 0; i < customers.Length; i++)
+        {
+            var customer = customers[i];
+            var carriers = await CustomerCarriersAsync(userId, customer, cancellationToken);
+            switch (carriers)
             {
-                CustomerSoleCarrier => await SharedCustomersAsync(userId, customers, next + 1, shared, cancellationToken),
-                CustomerShared => await SharedCustomersAsync(userId, customers, next + 1, [.. shared, customers[next]], cancellationToken),
-                BillingStorageError s => s,
-            };
+                case CustomerSoleCarrier:
+                    (sole ??= new HashSet<string>(StringComparer.Ordinal)).Add(customer);
+                    break;
+                case CustomerShared:
+                    (shared ??= new HashSet<string>(StringComparer.Ordinal)).Add(customer);
+                    break;
+                case BillingStorageError s:
+                    return s;
+            }
+        }
+
+        return new SharedCustomers(shared ?? new HashSet<string>(StringComparer.Ordinal), sole);
+    }
 
     private async ValueTask<ReconcileRecordOutcome> InsertAttributedAsync(
         string userId,
@@ -195,7 +221,22 @@ public sealed partial class BillingStore
     {
         var skipped = unattributed.Select(static answer => answer.SubscriptionId).ToHashSet(StringComparer.Ordinal);
         var attributed = answers.Where(answer => !skipped.Contains(answer.SubscriptionId)).ToArray();
-        var inserted = await InsertAnswersAsync(AnswerRows(userId, sources, attributed, timeProvider.GetUtcNow()), 0, 0, cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var rows = AnswerRows(userId, sources, attributed, now);
+        var inserted = await InsertAnswersAsync(rows, 0, 0, cancellationToken);
+        if (inserted is ReconcileRecorded { Written: > 0 } wrote)
+        {
+            var afterSources = sources with { Rows = [.. sources.Rows, .. rows] };
+            if (View(userId, sources, Derive(userId, sources, null, now)) is AccountView previous
+                && View(userId, afterSources, Derive(userId, afterSources, null, now)) is AccountView next)
+            {
+                await ReviewDepartingUsageAsync(previous.Billing, next.Billing, cancellationToken);
+                await EndStorageGrantAsync(previous.Billing, next.Billing, cancellationToken);
+                await EndRequestBudgetAsync(previous.Billing, next.Billing, cancellationToken);
+            }
+
+            return wrote with { Unattributed = [.. unattributed.Select(static answer => new UnattributedSubscription(answer.SubscriptionId, answer.CustomerId))] };
+        }
         return inserted switch
         {
             ReconcileRecorded done => done with { Unattributed = [.. unattributed.Select(static answer => new UnattributedSubscription(answer.SubscriptionId, answer.CustomerId))] },
@@ -239,7 +280,9 @@ public sealed partial class BillingStore
             }
 
             var before = Derive(userId, current, null, now).All.FirstOrDefault(state => state.SubscriptionId == answer.SubscriptionId);
-            if (before is null && (IsTerminalStatus(answer.Status) || current.Rows.Any(row => row.SubscriptionId == answer.SubscriptionId)))
+            if (before is null && (IsTerminalStatus(answer.Status)
+                || current.Rows.Any(row => row.SubscriptionId == answer.SubscriptionId
+                    && (answer.UserId is null || (row.UserId is { } other && other != userId)))))
             {
                 continue;
             }
@@ -259,7 +302,7 @@ public sealed partial class BillingStore
         return rows;
     }
 
-    private static EventRow AnswerRow(string userId, StripeSubscriptionAnswer answer, string? supersedes, IReadOnlyList<PlanInfo> plans)
+    private static EventRow AnswerRow(string userId, StripeSubscriptionAnswer answer, string? supersedes, CachedPlans plans)
     {
         var id = RowHash(
             answer.SubscriptionId,

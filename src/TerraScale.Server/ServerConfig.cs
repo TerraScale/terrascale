@@ -34,69 +34,6 @@ public sealed record SocialProviderConfig(string ClientId, string ClientSecret)
     public bool IsPartial => (ClientId.Length > 0) != (ClientSecret.Length > 0);
 }
 
-public sealed record StripeConfig(string SecretKey, string WebhookSecret, string ProPriceId, string ScalePriceId)
-{
-    public const string PriceIdPrefix = "price_";
-
-    public const string DefaultApiBase = "https://api.stripe.com";
-
-    public string ApiBase { get; init; } = DefaultApiBase;
-
-    public bool HasSecretKey => SecretKey.Length > 0;
-
-    public bool HasWebhookSecret => WebhookSecret.Length > 0;
-
-    public string? PortalConfigurationId { get; init; }
-
-    public string HobbyPriceId { get; init; } = string.Empty;
-
-    public string EnterprisePriceId { get; init; } = string.Empty;
-
-    private string[] ConfiguredPrices => [.. new[] { ProPriceId, HobbyPriceId, EnterprisePriceId, ScalePriceId }.Where(static id => id.Length > 0)];
-
-    public bool PriceIdsValid => IsValidPriceId(ProPriceId) && ConfiguredPrices.All(IsValidPriceId)
-        && ConfiguredPrices.Distinct(StringComparer.Ordinal).Count() == ConfiguredPrices.Length;
-
-    public bool IsConfigured => HasSecretKey && HasWebhookSecret && PriceIdsValid;
-
-    public bool IsPartial =>
-        !IsConfigured && (HasSecretKey || HasWebhookSecret || ConfiguredPrices.Length > 0);
-
-    public IReadOnlyList<string> MissingPieces()
-    {
-        List<string> missing = [];
-        if (!HasSecretKey)
-        {
-            missing.Add("TS_STRIPE_SECRET_KEY (or STRIPE_SECRET_KEY_FILE)");
-        }
-
-        if (!HasWebhookSecret)
-        {
-            missing.Add("TS_STRIPE_WEBHOOK_SECRET (or STRIPE_WEBHOOK_SECRET_FILE)");
-        }
-
-        if (!IsValidPriceId(ProPriceId))
-        {
-            missing.Add("TS_STRIPE_PRICE_PRO (a Stripe price_ id)");
-        }
-
-        if (!PriceIdsValid)
-        {
-            missing.Add("distinct valid Stripe price_ IDs for configured plans");
-        }
-
-        return missing;
-    }
-
-    public static bool IsValidPriceId(string priceId) =>
-        priceId.Length is > 6 and <= 255
-        && priceId.StartsWith(PriceIdPrefix, StringComparison.Ordinal)
-        && priceId.AsSpan(PriceIdPrefix.Length).IndexOfAnyExcept(PriceIdCharacters) < 0;
-
-    private static readonly System.Buffers.SearchValues<char> PriceIdCharacters =
-        System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
-}
-
 public sealed record ServerConfig(
     string DataDirectory,
     int Port,
@@ -258,13 +195,15 @@ public sealed record ServerConfig(
         var readCdnSwrSeconds = ReadMinInt("TS_READ_CDN_SWR_SECONDS", DefaultReadCdnSwrSeconds, MinReadCdnSwrSeconds);
         var edgeReadTokenTtlSeconds = ReadMinInt("TS_EDGE_READ_TOKEN_TTL_SECONDS", DefaultEdgeReadTokenTtlSeconds, MinEdgeReadTokenTtlSeconds);
 
+        var usageInvoicing = ReadUsageInvoicingMode();
+
         return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe)
         {
             PaymentProviders = paymentProviders,
             IsProduction = isProduction,
             PublicUrlExplicit = explicitPublicUrl is not null,
-            AutomaticUsageBilling = stripe.IsConfigured && Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING") is null or "stripe",
-            PreviewUsageBilling = !isProduction && Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING") == "preview",
+            AutomaticUsageBilling = stripe.IsConfigured && usageInvoicing == "stripe",
+            PreviewUsageBilling = !isProduction && usageInvoicing == "preview",
             IsLocalDev = string.Equals(Environment.GetEnvironmentVariable(LocalDevVariable)?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
             MasterKeyExplicit = masterKeySecret.Length > 0,
             InternalBind = resolvedInternalBind,
@@ -285,6 +224,15 @@ public sealed record ServerConfig(
             EdgeReadTokenTtlSeconds = edgeReadTokenTtlSeconds,
         };
     }
+
+    private static string ReadUsageInvoicingMode() =>
+        Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING")?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "stripe" => "stripe",
+            "preview" => "preview",
+            "off" or "false" or "0" => "off",
+            { } other => throw new InvalidOperationException($"TS_REQUEST_OVERAGE_INVOICING '{other}' must be stripe, preview or off."),
+        };
 
     private static string? ReadOptionalFullPath(string name) =>
         Environment.GetEnvironmentVariable(name)?.Trim() is { Length: > 0 } path ? Path.GetFullPath(path) : null;
@@ -718,6 +666,11 @@ public static class ProductionConfigValidator
         }
 
         config.PaymentProviders.AppendProductionProblems(problems);
+
+        if (string.Equals(Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING")?.Trim(), "preview", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add("TS_REQUEST_OVERAGE_INVOICING='preview' is not allowed in production; use 'stripe' or 'off'.");
+        }
 
         if (WebhookConfig.ReadAllowLoopback())
         {

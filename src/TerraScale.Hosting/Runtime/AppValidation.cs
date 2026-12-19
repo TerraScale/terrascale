@@ -136,6 +136,8 @@ public static class AppValidation
             return false;
         }
 
+        var pathEnd = value.AsSpan().IndexOfAny('?', '#');
+        var pathLimit = pathEnd < 0 ? value.Length : pathEnd;
         for (var i = 1; i < value.Length; i++)
         {
             var c = value[i];
@@ -144,7 +146,27 @@ public static class AppValidation
                 return false;
             }
 
-            if (c == '%' && (i + 2 >= value.Length || !char.IsAsciiHexDigit(value[i + 1]) || !char.IsAsciiHexDigit(value[i + 2])))
+            if (c == '%')
+            {
+                if (i + 2 >= value.Length || !char.IsAsciiHexDigit(value[i + 1]) || !char.IsAsciiHexDigit(value[i + 2]))
+                {
+                    return false;
+                }
+
+                if ((value[i + 1] == '0' && value[i + 2] == '0')
+                    || (i < pathLimit && value[i + 1] == '5' && value[i + 2] is 'c' or 'C'))
+                {
+                    return false;
+                }
+            }
+        }
+
+        var pathPart = pathEnd < 0 ? value : value[..pathEnd];
+        foreach (var segment in pathPart.Split('/'))
+        {
+            if (segment == ".." || string.Equals(segment, "%2e%2e", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(segment, ".%2e", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(segment, "%2e.", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }

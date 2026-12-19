@@ -56,9 +56,11 @@ public sealed partial class StripeCustomerSync(
         };
 
     private async ValueTask<string?> UpdateAsync(string customerId, UserInfo user, bool includeName, CancellationToken cancellationToken) =>
-        await stripe.UpdateCustomerAsync(customerId, user.EmailVerified ? user.Email : null, includeName ? user.Name : null, cancellationToken) switch
+        await stripe.UpdateCustomerAsync(customerId, user.Id, user.EmailVerified ? user.Email : null, includeName ? user.Name : null, cancellationToken) switch
         {
             StripeCustomerReady => null,
+            CustomerShared => "The Stripe customer metadata belongs to another account.",
+            StripeCustomerGone => null,
             StripeNotConfigured => null,
             StripeApiFailure => "Stripe rejected the customer update or was unavailable.",
         };

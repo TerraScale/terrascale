@@ -19,6 +19,9 @@ public sealed class RequestMetricsMiddleware(
     [ThreadStatic]
     private static CountingResponseBodyFeature? spareFeature;
 
+    [ThreadStatic]
+    private static CountingStream? spareRequestStream;
+
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -42,14 +45,28 @@ public sealed class RequestMetricsMiddleware(
         return feature;
     }
 
+    private static CountingStream RentRequestStream(Stream original)
+    {
+        if (spareRequestStream is not { } stream)
+        {
+            return new CountingStream(original);
+        }
+
+        spareRequestStream = null;
+        stream.Reset(original);
+        return stream;
+    }
+
     private Task InvokeMetered(HttpContext context, ParsedDatabaseRouteFeature route)
     {
         var started = timeProvider.GetTimestamp();
         var request = context.Request;
         CountingStream? requestCounter = null;
+        Stream? originalRequestBody = null;
         if (request.ContentLength is null && MayHaveBody(request.Method))
         {
-            requestCounter = new CountingStream(request.Body);
+            originalRequestBody = request.Body;
+            requestCounter = RentRequestStream(originalRequestBody);
             request.Body = requestCounter;
         }
 
@@ -72,27 +89,27 @@ public sealed class RequestMetricsMiddleware(
         }
         catch (BadHttpRequestException rejected)
         {
-            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: false, rejected.StatusCode);
+            FinishMetered(context, route, started, request, originalRequestBody, requestCounter, originalBody, countingFeature, completed: false, rejected.StatusCode);
             throw;
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: false, StatusCodes.Status499ClientClosedRequest);
+            FinishMetered(context, route, started, request, originalRequestBody, requestCounter, originalBody, countingFeature, completed: false, StatusCodes.Status499ClientClosedRequest);
             throw;
         }
         catch
         {
-            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: false, rejectedStatus: null);
+            FinishMetered(context, route, started, request, originalRequestBody, requestCounter, originalBody, countingFeature, completed: false, rejectedStatus: null);
             throw;
         }
 
         if (nextTask.IsCompletedSuccessfully)
         {
-            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: true, rejectedStatus: null);
+            FinishMetered(context, route, started, request, originalRequestBody, requestCounter, originalBody, countingFeature, completed: true, rejectedStatus: null);
             return Task.CompletedTask;
         }
 
-        return AwaitMeteredAsync(context, route, started, request, requestCounter, originalBody, countingFeature, nextTask);
+        return AwaitMeteredAsync(context, route, started, request, originalRequestBody, requestCounter, originalBody, countingFeature, nextTask);
     }
 
     private async Task AwaitMeteredAsync(
@@ -100,6 +117,7 @@ public sealed class RequestMetricsMiddleware(
         ParsedDatabaseRouteFeature route,
         long started,
         HttpRequest request,
+        Stream? originalRequestBody,
         CountingStream? requestCounter,
         IHttpResponseBodyFeature? originalBody,
         CountingResponseBodyFeature? countingFeature,
@@ -124,7 +142,7 @@ public sealed class RequestMetricsMiddleware(
         }
         finally
         {
-            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed, rejectedStatus);
+            FinishMetered(context, route, started, request, originalRequestBody, requestCounter, originalBody, countingFeature, completed, rejectedStatus);
         }
     }
 
@@ -133,6 +151,7 @@ public sealed class RequestMetricsMiddleware(
         ParsedDatabaseRouteFeature route,
         long started,
         HttpRequest request,
+        Stream? originalRequestBody,
         CountingStream? requestCounter,
         IHttpResponseBodyFeature? originalBody,
         CountingResponseBodyFeature? countingFeature,
@@ -143,38 +162,51 @@ public sealed class RequestMetricsMiddleware(
         if (countingFeature is not null && originalBody is not null)
         {
             context.Features.Set(originalBody);
-            if (countingFeature.TryReset())
+            if (route.EndpointGroup == EndpointGroups.Realtime)
+            {
+                context.Features.Set<CountingResponseBodyFeature>(null);
+            }
+
+            if (countingFeature.TryReset(completed))
             {
                 spareFeature = countingFeature;
             }
+        }
+
+        var countedBytesIn = requestCounter?.BytesRead ?? 0;
+        if (requestCounter is not null && originalRequestBody is not null && completed)
+        {
+            request.Body = originalRequestBody;
+            requestCounter.Reset(null);
+            spareRequestStream = requestCounter;
         }
 
         var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
         if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status402PaymentRequired and not StatusCodes.Status403Forbidden
             && AuthorizedProject(context, route) is { } projectId)
         {
-            var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
+            var bytesIn = request.ContentLength ?? countedBytesIn;
             if (bytesOut == 0)
             {
                 bytesOut = context.Response.ContentLength ?? 0;
             }
 
             var elapsed = timeProvider.GetElapsedTime(started);
-            long rowsRead;
-            long rowsWritten;
-            if (route.HasDocumentWork)
+            var rowsRead = route.RowsRead;
+            var rowsWritten = route.RowsWritten;
+
+            var serverOrAbort = status >= StatusCodes.Status500InternalServerError
+                || status == StatusCodes.Status499ClientClosedRequest;
+            var operations = route.IsBatchWrite
+                ? rowsWritten
+                : serverOrAbort && rowsWritten == 0
+                    ? 0
+                    : 1;
+            if (serverOrAbort && !route.IsBatchWrite && rowsWritten == 0 && rowsRead == 0)
             {
-                rowsRead = route.RowsRead;
-                rowsWritten = route.RowsWritten;
-            }
-            else
-            {
-                var work = context.Features.Get<DocumentWork>();
-                rowsRead = work?.RowsRead ?? 0;
-                rowsWritten = work?.RowsWritten ?? 0;
+                OperationAllowance.Get(context, route)?.Release(1);
             }
 
-            var operations = route.IsBatchWrite ? rowsWritten : 1;
             aggregator.Record(
                 projectId,
                 AuthorizedDatabase(context, route),
@@ -190,7 +222,7 @@ public sealed class RequestMetricsMiddleware(
         }
         else if (!route.IsBatchWrite)
         {
-            context.Features.Get<OperationAllowance>()?.Release(1);
+            OperationAllowance.Get(context, route)?.Release(1);
         }
     }
 
@@ -248,13 +280,17 @@ public sealed class RequestMetricsMiddleware(
         HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
 }
 
-public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
+public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature, IDisposable
 {
     private IHttpResponseBodyFeature _original;
     private HttpResponse? _response;
     private CountingPipeWriter? _writer;
     private CountingStream? _stream;
+    private bool _writerActive;
+    private bool _streamActive;
     private long _fileBytes;
+
+    public void Dispose() => _stream?.Dispose();
 
     internal CountingResponseBodyFeature(IHttpResponseBodyFeature original, HttpResponse response)
     {
@@ -268,36 +304,85 @@ public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
         _response = response;
     }
 
-    internal bool TryReset()
+    internal bool TryReset(bool completed)
     {
-        if (_writer is not null || _stream is not null || Interlocked.Read(ref _fileBytes) != 0)
+        if (!completed)
         {
             return false;
         }
 
+        if (_writerActive)
+        {
+            _writer!.Reset(null);
+            _writerActive = false;
+        }
+
+        if (_streamActive)
+        {
+            _stream!.Reset(null);
+            _streamActive = false;
+        }
+
+        Volatile.Write(ref _fileBytes, 0);
         _original = null!;
         _response = null;
         return true;
     }
 
     public long BytesWritten =>
-        (_writer?.BytesWritten ?? 0) + (_stream?.BytesWritten ?? 0) + Interlocked.Read(ref _fileBytes);
+        (_writerActive ? _writer!.BytesWritten : 0)
+        + (_streamActive ? _stream!.BytesWritten : 0)
+        + Volatile.Read(ref _fileBytes);
 
-    public Stream Stream => _stream ??= new CountingStream(_original.Stream);
+    public Stream Stream
+    {
+        get
+        {
+            if (!_streamActive)
+            {
+                if (_stream is null)
+                {
+                    _stream = new CountingStream(_original.Stream);
+                }
+                else
+                {
+                    _stream.Reset(_original.Stream);
+                }
+
+                _streamActive = true;
+            }
+
+            return _stream!;
+        }
+    }
 
     public PipeWriter Writer
     {
         get
         {
-            if (_writer is null
-                && _stream is null
+            if (!_writerActive
+                && !_streamActive
                 && _response?.ContentLength is >= 0
                 && !_response.Headers.ContainsKey("Content-Encoding"))
             {
                 return _original.Writer;
             }
 
-            return _writer ??= new CountingPipeWriter(_original.Writer);
+            if (!_writerActive)
+            {
+                if (_writer is null)
+                {
+                    _writer = new CountingPipeWriter(_original.Writer);
+                }
+                else
+                {
+                    _writer.Reset(_original.Writer);
+                }
+
+                _writerActive = true;
+            }
+
+            return _writer!;
         }
     }
 
@@ -307,59 +392,66 @@ public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
 
     public async Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
     {
-        if (_writer is not null)
+        if (_writerActive)
         {
-            await _writer.FlushAsync(cancellationToken);
+            await _writer!.FlushAsync(cancellationToken);
         }
 
         await _original.SendFileAsync(path, offset, count, cancellationToken);
         var sent = count ?? Math.Max(0, new FileInfo(path).Length - offset);
-        Interlocked.Add(ref _fileBytes, sent);
+        Volatile.Write(ref _fileBytes, _fileBytes + sent);
     }
 
     public Task CompleteAsync() => _original.CompleteAsync();
 
     private sealed class CountingPipeWriter(PipeWriter inner) : PipeWriter
     {
+        private PipeWriter _inner = inner;
         private long _bytes;
 
-        public long BytesWritten => Interlocked.Read(ref _bytes);
+        public long BytesWritten => Volatile.Read(ref _bytes);
 
-        public override bool CanGetUnflushedBytes => inner.CanGetUnflushedBytes;
+        internal void Reset(PipeWriter? inner)
+        {
+            _inner = inner!;
+            Volatile.Write(ref _bytes, 0);
+        }
 
-        public override long UnflushedBytes => inner.UnflushedBytes;
+        public override bool CanGetUnflushedBytes => _inner.CanGetUnflushedBytes;
+
+        public override long UnflushedBytes => _inner.UnflushedBytes;
 
         public override void Advance(int bytes)
         {
             if (bytes > 0)
             {
-                Interlocked.Add(ref _bytes, bytes);
+                Volatile.Write(ref _bytes, _bytes + bytes);
             }
 
-            inner.Advance(bytes);
+            _inner.Advance(bytes);
         }
 
-        public override void CancelPendingFlush() => inner.CancelPendingFlush();
+        public override void CancelPendingFlush() => _inner.CancelPendingFlush();
 
-        public override void Complete(Exception? exception = null) => inner.Complete(exception);
+        public override void Complete(Exception? exception = null) => _inner.Complete(exception);
 
-        public override ValueTask CompleteAsync(Exception? exception = null) => inner.CompleteAsync(exception);
+        public override ValueTask CompleteAsync(Exception? exception = null) => _inner.CompleteAsync(exception);
 
         public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) =>
-            inner.FlushAsync(cancellationToken);
+            _inner.FlushAsync(cancellationToken);
 
-        public override Memory<byte> GetMemory(int sizeHint = 0) => inner.GetMemory(sizeHint);
+        public override Memory<byte> GetMemory(int sizeHint = 0) => _inner.GetMemory(sizeHint);
 
-        public override Span<byte> GetSpan(int sizeHint = 0) => inner.GetSpan(sizeHint);
+        public override Span<byte> GetSpan(int sizeHint = 0) => _inner.GetSpan(sizeHint);
 
         public override ValueTask<FlushResult> WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
         {
             if (source.Length > 0)
             {
-                Interlocked.Add(ref _bytes, source.Length);
+                Volatile.Write(ref _bytes, _bytes + source.Length);
             }
 
-            return inner.WriteAsync(source, cancellationToken);
+            return _inner.WriteAsync(source, cancellationToken);
         }
     }
 }

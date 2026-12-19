@@ -20,35 +20,136 @@ internal sealed class OperationAllowance(string owner, string project, DateTimeO
     private long _remote;
     private long _localPersisted;
     private long _local;
+    private long _fastRemaining;
+    private long _allocatedLocal;
 
-    internal bool Exhausted => Volatile.Read(ref _remote) + Volatile.Read(ref _local) >= Volatile.Read(ref _limit);
+    internal bool Exhausted
+    {
+        get
+        {
+            if (Volatile.Read(ref _fastRemaining) > 0)
+            {
+                return false;
+            }
 
-    private long Remaining => Math.Min(_limit - _remote, _share + _net) - _local;
+            lock (_gate)
+            {
+                var local = Math.Max(_localPersisted, _allocatedLocal - Volatile.Read(ref _fastRemaining));
+                return _remote + local >= _limit;
+            }
+        }
+    }
+
+    internal bool HasRemaining
+    {
+        get
+        {
+            if (Volatile.Read(ref _fastRemaining) > 0)
+            {
+                return true;
+            }
+
+            lock (_gate)
+            {
+                ReclaimFastLocked();
+                try
+                {
+                    return (_members == 1 || LoadTransfers()) && RemainingLocked > 0;
+                }
+                finally
+                {
+                    PublishFastLocked();
+                }
+            }
+        }
+    }
+
+    private long RemainingLocked => Math.Min(_limit - _remote, _share + _net) - _local;
+
+    private void ReclaimFastLocked()
+    {
+        var unused = Interlocked.Exchange(ref _fastRemaining, 0);
+        _local = Math.Max(_localPersisted, _allocatedLocal - unused);
+        _allocatedLocal = _local;
+    }
+
+    private void PublishFastLocked()
+    {
+        if (_members != 1 && _transfers is null)
+        {
+            _allocatedLocal = _local;
+            Volatile.Write(ref _fastRemaining, 0);
+            return;
+        }
+
+        var rem = RemainingLocked;
+        if (rem > 0)
+        {
+            _allocatedLocal = _local + rem;
+            Volatile.Write(ref _fastRemaining, rem);
+        }
+        else
+        {
+            _allocatedLocal = _local;
+            Volatile.Write(ref _fastRemaining, 0);
+        }
+    }
+
+    internal static OperationAllowance? Get(HttpContext context, ParsedDatabaseRouteFeature? route = null)
+    {
+        route ??= context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (route is not null && route.EndpointGroup != EndpointGroups.Realtime)
+        {
+            return route.OperationAllowance;
+        }
+
+        return context.Features.Get<OperationAllowance>();
+    }
+
+    internal static void Set(HttpContext context, ParsedDatabaseRouteFeature? route, OperationAllowance? allowance)
+    {
+        route ??= context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (route is not null && route.EndpointGroup != EndpointGroups.Realtime)
+        {
+            route.OperationAllowance = allowance;
+            return;
+        }
+
+        context.Features.Set(allowance);
+    }
 
     internal long? Grant(string recipient, OperationTransfer request)
     {
         lock (_gate)
         {
-            if (request.Scope != _scope || request.Limit != _limit || !LoadTransfers())
+            ReclaimFastLocked();
+            try
             {
-                return null;
-            }
+                if (request.Scope != _scope || request.Limit != _limit || !LoadTransfers())
+                {
+                    return null;
+                }
 
-            var channel = "-" + recipient;
-            var sent = _transfers!.GetValueOrDefault(channel);
-            if (request.Received != sent || Remaining <= 0)
+                var channel = "-" + recipient;
+                var sent = _transfers!.GetValueOrDefault(channel);
+                if (request.Received != sent || RemainingLocked <= 0)
+                {
+                    return sent;
+                }
+
+                var amount = Math.Min(RemainingLocked, Math.Max(request.Needed, Math.Min(65_536, RemainingLocked / 2)));
+                if (!store.TryTransfers(_scope, _transfers!, channel, sent + amount))
+                {
+                    return null;
+                }
+
+                _net -= amount;
+                return sent + amount;
+            }
+            finally
             {
-                return sent;
+                PublishFastLocked();
             }
-
-            var amount = Math.Min(_share + _net - _local, Math.Max(request.Needed, Math.Min(65_536, Remaining / 2)));
-            if (!store.TryTransfers(_scope, _transfers!, channel, sent + amount))
-            {
-                return null;
-            }
-
-            _net -= amount;
-            return sent + amount;
         }
     }
 
@@ -64,29 +165,60 @@ internal sealed class OperationAllowance(string owner, string project, DateTimeO
 
     private bool Enough(int needed)
     {
+        if (Volatile.Read(ref _members) == 1 || (needed > 0 && Volatile.Read(ref _fastRemaining) >= needed))
+        {
+            return true;
+        }
+
         lock (_gate)
         {
-            return _members == 1 || (LoadTransfers() && Remaining >= needed);
+            ReclaimFastLocked();
+            try
+            {
+                return _members == 1 || (LoadTransfers() && RemainingLocked >= needed);
+            }
+            finally
+            {
+                PublishFastLocked();
+            }
         }
     }
 
-    internal async ValueTask<bool> RefillAsync(string projectId, int needed, CancellationToken ct)
+    internal ValueTask<bool> RefillAsync(string projectId, int needed, CancellationToken ct)
+    {
+        if (Volatile.Read(ref _members) == 1 || (needed > 0 && Volatile.Read(ref _fastRemaining) >= needed))
+        {
+            return ValueTask.FromResult(true);
+        }
+
+        return RefillSlowAsync(projectId, needed, ct);
+    }
+
+    private async ValueTask<bool> RefillSlowAsync(string projectId, int needed, CancellationToken ct)
     {
         var revision = Volatile.Read(ref _emptyRevision);
         if (Enough(needed)) { return true; }
         await using var lease = await borrow.AcquireAsync(_scope, ct);
         if (revision != Volatile.Read(ref _emptyRevision)) { return true; }
         var peers = discovery.GetPeers();
-        var reachable = peers.Count + 1 == _members;
+        var reachable = peers.Count + 1 == Volatile.Read(ref _members);
         foreach (var peer in peers)
         {
             var channel = "+" + peer.Node;
             OperationTransfer request;
             lock (_gate)
             {
-                if (!LoadTransfers()) { return false; }
-                if (Remaining >= needed || _limit - _remote <= _local) { return true; }
-                request = new(owner, projectId, _scope, _limit, _transfers!.GetValueOrDefault(channel), needed - Remaining);
+                ReclaimFastLocked();
+                try
+                {
+                    if (!LoadTransfers()) { return false; }
+                    if (RemainingLocked >= needed || _limit - _remote <= _local) { return true; }
+                    request = new(owner, projectId, _scope, _limit, _transfers!.GetValueOrDefault(channel), needed - RemainingLocked);
+                }
+                finally
+                {
+                    PublishFastLocked();
+                }
             }
             var total = await client.RequestOperationsAsync(peer, request, ct);
             if (total is not { } received || received < request.Received)
@@ -97,35 +229,46 @@ internal sealed class OperationAllowance(string owner, string project, DateTimeO
             if (received == request.Received) { continue; }
             lock (_gate)
             {
-                if (!store.TryTransfers(_scope, _transfers!, channel, received)) { return false; }
-                _net += received - request.Received;
-                if (Remaining >= needed) { return true; }
+                ReclaimFastLocked();
+                try
+                {
+                    if (!store.TryTransfers(_scope, _transfers!, channel, received)) { return false; }
+                    _net += received - request.Received;
+                    if (RemainingLocked >= needed) { return true; }
+                }
+                finally
+                {
+                    PublishFastLocked();
+                }
             }
         }
         if (reachable && !Enough(1))
         {
             Interlocked.Increment(ref _emptyRevision);
         }
-        return reachable || Enough(1);
+        return reachable || Enough(needed);
     }
 
     internal void Refresh(long limit, long persisted, long localPersisted, int size, int rank)
     {
         lock (_gate)
         {
-            _members = size;
+            ReclaimFastLocked();
+            Volatile.Write(ref _members, size);
             _share = limit / size + (rank < limit % size ? 1 : 0);
             _limit = limit;
             _localPersisted = Math.Clamp(localPersisted, 0, Math.Max(persisted, 0));
             _remote = Math.Max(persisted, 0) - _localPersisted;
             _local = Math.Max(_local, _localPersisted);
+            PublishFastLocked();
         }
     }
 
     internal static async ValueTask<QuotaCheckOutcome> ReserveSingleAsync(HttpContext context, string projectId, QuotaCheckOutcome quota)
     {
+        var route = context.Features.Get<ParsedDatabaseRouteFeature>();
         if (quota is not QuotaAvailable { Operations: { } allowance } available
-            || context.Features.Get<OperationAllowance>() is not null)
+            || Get(context, route) is not null)
         {
             return quota;
         }
@@ -142,36 +285,70 @@ internal sealed class OperationAllowance(string owner, string project, DateTimeO
             }
         }
 
-        context.Features.Set(allowance);
+        Set(context, route, allowance);
         return quota;
     }
 
     internal bool TryReserve(int count)
     {
+        if (count < 0)
+        {
+            return false;
+        }
+
+        if (count > 0)
+        {
+            var rem = Volatile.Read(ref _fastRemaining);
+            while (rem >= count)
+            {
+                var prev = Interlocked.CompareExchange(ref _fastRemaining, rem - count, rem);
+                if (prev == rem)
+                {
+                    return true;
+                }
+
+                rem = prev;
+            }
+        }
+
         lock (_gate)
         {
-            if (count < 0 || (_members != 1 && !LoadTransfers()) || count > Remaining)
+            ReclaimFastLocked();
+            if (_members != 1 && !LoadTransfers())
             {
                 return false;
             }
 
-            _local += count;
-            return true;
+            var ok = count <= RemainingLocked;
+            if (ok)
+            {
+                _local += count;
+            }
+
+            PublishFastLocked();
+            return ok;
         }
     }
 
     internal void Release(int count)
     {
+        if (count <= 0)
+        {
+            return;
+        }
+
         lock (_gate)
         {
+            ReclaimFastLocked();
             _local = Math.Max(_localPersisted, _local - count);
+            PublishFastLocked();
         }
     }
 }
 
 internal sealed class BatchReservation(HttpContext context) : IDisposable
 {
-    private readonly OperationAllowance? _allowance = context.Features.Get<OperationAllowance>();
+    private readonly OperationAllowance? _allowance = OperationAllowance.Get(context) ?? context.Features.Get<OperationAllowance>();
     private int _reserved;
 
     internal static IResult Exceeded() => RequestAuth.ErrorResult(

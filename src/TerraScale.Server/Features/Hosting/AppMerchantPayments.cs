@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Stripe;
 using Stripe.Checkout;
 using TerraScale.Hosting;
@@ -8,6 +9,7 @@ namespace TerraScale.Server.Features.Hosting;
 
 internal static class AppMerchantPayments
 {
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Binding(
         string ProjectId,
         string App,
@@ -58,9 +60,16 @@ internal static class AppMerchantPayments
         var allowLoopback = local && isLocalDev;
         foreach (var binding in bindings)
         {
+            if (binding is null
+                || !AppOrigins.IsValidProjectId(binding.ProjectId)
+                || !string.Equals(binding.ProjectId, binding.ProjectId.ToUpperInvariant(), StringComparison.Ordinal)
+                || !AppOrigins.IsValidName(binding.App)
+                || !AppValidation.IsField(binding.Merchant))
+            {
+                throw new InvalidOperationException("Invalid app or merchant identifier in TS_APP_PAYMENTS_FILE.");
+            }
             var key = new AppKey(binding.ProjectId, binding.App);
-            if (binding.ProjectId is not { Length: 26 } || !AppOrigins.IsValidName(binding.App)
-                || !AppValidation.IsField(binding.Merchant) || origins.Resolve(new Uri(origins.Url(key)).Host) != key)
+            if (!Uri.TryCreate(origins.Url(key), UriKind.Absolute, out var appUri) || origins.Resolve(appUri.Host) != key)
             {
                 throw new InvalidOperationException("Invalid app or merchant identifier in TS_APP_PAYMENTS_FILE.");
             }
@@ -105,7 +114,8 @@ internal static class AppMerchantPayments
         var signingSecret = ReadRequiredSecret(binding.WebhookFile, "WebhookFile");
         var live = secret.StartsWith("sk_live_", StringComparison.Ordinal) || secret.StartsWith("rk_live_", StringComparison.Ordinal);
         if ((!live && !secret.StartsWith("sk_test_", StringComparison.Ordinal) && !secret.StartsWith("rk_test_", StringComparison.Ordinal))
-            || !signingSecret.StartsWith("whsec_", StringComparison.Ordinal) || signingSecret.Length < 16)
+            || secret.Length < 16 || secret.Any(char.IsWhiteSpace)
+            || !signingSecret.StartsWith("whsec_", StringComparison.Ordinal) || signingSecret.Length < 16 || signingSecret.Any(char.IsWhiteSpace))
         {
             throw new InvalidOperationException("Invalid Stripe merchant credentials for hosted app payments.");
         }

@@ -55,7 +55,8 @@ public sealed partial class AppDocumentStore
             ? ValueTask.FromResult<AppLocationResult>(ReadOnly)
             : LocateAsync(key, database, userId, true, ct);
 
-    internal async ValueTask<HostingResult> WriteAsync(AppKey key, AppDatabase? database, string userId, AppWrite write, CancellationToken ct)
+    internal async ValueTask<HostingResult> WriteAsync(
+        AppKey key, AppDatabase? database, string userId, AppWrite write, bool bypassQuota, CancellationToken ct)
     {
         if (database is null || database.ReadOnly)
         {
@@ -71,12 +72,13 @@ public sealed partial class AppDocumentStore
         }
         return await WritableAsync(key, database, userId, ct) switch
         {
-            AppDatabaseLocation location => await MutateAsync(key, location.EngineKey, write, ct),
+            AppDatabaseLocation location => await MutateAsync(key, location.EngineKey, write, bypassQuota, ct),
             HostingError error => error,
         };
     }
 
-    internal async ValueTask<HostingResult> WriteManyAsync(AppKey key, AppDatabase? database, string userId, IReadOnlyList<AppWrite> writes, CancellationToken ct)
+    internal async ValueTask<HostingResult> WriteManyAsync(
+        AppKey key, AppDatabase? database, string userId, IReadOnlyList<AppWrite> writes, bool bypassQuota, CancellationToken ct)
     {
         if (database is null || database.ReadOnly)
         {
@@ -94,16 +96,17 @@ public sealed partial class AppDocumentStore
         }
         if (writes.Count == 1)
         {
-            return await WriteAsync(key, database, userId, writes[0], ct);
+            return await WriteAsync(key, database, userId, writes[0], bypassQuota, ct);
         }
         return await WritableAsync(key, database, userId, ct) switch
         {
-            AppDatabaseLocation location => await CommitManyAsync(key, location.EngineKey, writes, sizes, ct),
+            AppDatabaseLocation location => await CommitManyAsync(key, location.EngineKey, writes, sizes, bypassQuota, ct),
             HostingError error => error,
         };
     }
 
-    private async ValueTask<HostingResult> CommitManyAsync(AppKey key, string db, IReadOnlyList<AppWrite> writes, int[] sizes, CancellationToken ct)
+    private async ValueTask<HostingResult> CommitManyAsync(
+        AppKey key, string db, IReadOnlyList<AppWrite> writes, int[] sizes, bool bypassQuota, CancellationToken ct)
     {
         var growth = 0L;
         for (var i = 0; i < writes.Count; i++)
@@ -132,7 +135,7 @@ public sealed partial class AppDocumentStore
             "update" => TransactionOpKind.Update,
             _ => TransactionOpKind.Delete,
         }, x.Collection, x.Id, x.Data)).ToArray();
-        return await quota.WriteAsync(key, growth, async token =>
+        async ValueTask<HostingResult> execute(CancellationToken token) =>
             await engine.ExecuteTransactionConditionalAsync(db, new TransactionRequest(operations), writes.Select(x => x.Expected).ToArray(), token) switch
             {
                 TransactionResponse => new HostingSuccess(),
@@ -140,7 +143,10 @@ public sealed partial class AppDocumentStore
                 CollectionNotFound => Missing,
                 EngineValidationFailure => Mismatch,
                 StorageFailure => HostingError.Storage(),
-            }, ct);
+            };
+        return bypassQuota
+            ? await execute(ct)
+            : await quota.WriteAsync(key, growth, execute, ct);
     }
 
     private readonly union CurrentResult(StoredDocument, HostingError);
@@ -175,7 +181,7 @@ public sealed partial class AppDocumentStore
         return null;
     }
 
-    private async ValueTask<HostingResult> MutateAsync(AppKey key, string db, AppWrite write, CancellationToken ct)
+    private async ValueTask<HostingResult> MutateAsync(AppKey key, string db, AppWrite write, bool bypassQuota, CancellationToken ct)
     {
         var table = write.Collection;
         if (write.Op == "delete")
@@ -196,8 +202,10 @@ public sealed partial class AppDocumentStore
         {
             return await CurrentAsync(db, write, ct) switch
             {
-                StoredDocument previous => await quota.WriteAsync(key, Growth(write, size, previous.Data),
-                    token => UpdateAsync(db, write, data, token), ct),
+                StoredDocument previous => bypassQuota
+                    ? await UpdateAsync(db, write, data, ct)
+                    : await quota.WriteAsync(key, Growth(write, size, previous.Data),
+                        token => UpdateAsync(db, write, data, token), ct),
                 HostingError error => error,
             };
         }
@@ -206,7 +214,7 @@ public sealed partial class AppDocumentStore
         {
             return failed;
         }
-        return await quota.WriteAsync(key, size, async token =>
+        async ValueTask<HostingResult> insert(CancellationToken token) =>
             await engine.InsertDocumentAsync(db, table, data, write.Id, token) switch
             {
                 StoredDocument => new HostingSuccess(),
@@ -214,7 +222,10 @@ public sealed partial class AppDocumentStore
                 CollectionNotFound => Missing,
                 EngineValidationFailure => Mismatch,
                 StorageFailure => HostingError.Storage(),
-            }, ct);
+            };
+        return bypassQuota
+            ? await insert(ct)
+            : await quota.WriteAsync(key, size, insert, ct);
     }
 
     private async ValueTask<HostingResult> UpdateAsync(string db, AppWrite write, JsonElement data, CancellationToken ct) =>

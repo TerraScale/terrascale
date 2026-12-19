@@ -147,7 +147,7 @@ else
                         </div>
                     </div>
                 }
-                <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
+                <PastDueBanner Visible="@(PastDueBanner.IsActionRequired(Summary) && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" Status="@(Summary?.SubscriptionStatus ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
             </div>
             <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" RefineSignal="@DashboardTabs.RefineSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
                 @if (NeedsProject)

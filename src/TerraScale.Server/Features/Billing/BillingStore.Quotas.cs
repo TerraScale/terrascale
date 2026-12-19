@@ -204,10 +204,10 @@ public sealed partial class BillingStore
                 : billing is BillingStorageError s ? s : new BillingStorageError("Account billing unavailable.");
         }
 
-        var limit = await StorageLimitAsync(ownerId, account.Effective, account.Subscription, cancellationToken);
+        var limit = await StorageLimitAsync(ownerId, account.Effective, account.Subscription, EligibleUsage(account), cancellationToken);
         return await WithMeasuredStorageAsync(
             ownerId,
-            storage => EvaluateStorage(account.Effective, limit, storage, _reservedBytes.GetValueOrDefault(ownerId)),
+            (storage, reserved) => EvaluateStorage(account.Effective, limit, storage, reserved),
             cancellationToken);
     }
 

@@ -70,13 +70,20 @@ public sealed partial class DeleteMeEndpoint(
         return billing switch
         {
             AccountBilling account => await SweepEveryCustomerAsync(user, account, cancellationToken),
-            BillingNotFound => await DeleteAsync(user, cancellationToken),
+            BillingNotFound => await DeleteUnderAccountGateAsync(user, cancellationToken),
             BillingStorageError s => Refuse(user.UserId, BillingUnreadable, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message)),
         };
     }
 
+    private async ValueTask<IResult> DeleteUnderAccountGateAsync(AuthenticatedUser user, CancellationToken cancellationToken)
+    {
+        await using var accountGate = await billingStore.AcquireAccountGateAsync(user.UserId, cancellationToken);
+        return await DeleteAsync(user, cancellationToken);
+    }
+
     private async ValueTask<IResult> SweepEveryCustomerAsync(AuthenticatedUser user, AccountBilling account, CancellationToken cancellationToken)
     {
+        await using var accountGate = await billingStore.AcquireAccountGateAsync(user.UserId, cancellationToken);
         var carried = await billingStore.AccountCustomersAsync(user.UserId, null, cancellationToken);
         return carried switch
         {
@@ -171,10 +178,11 @@ public sealed partial class DeleteMeEndpoint(
         SweepPlanned planned)
     {
         var ended = listed.Where(static item => item.Ended).Select(static item => item.SubscriptionId).ToHashSet(StringComparer.Ordinal);
-        var known = planned.Cancel.Select(static live => live.SubscriptionId).ToHashSet(StringComparer.Ordinal);
+        var foreign = listed.Where(item => !item.Ended && item.UserId is { } owner && owner != userId).Select(static item => item.SubscriptionId).ToHashSet(StringComparer.Ordinal);
+        var kept = planned.Cancel.Where(live => !ended.Contains(live.SubscriptionId) && !foreign.Contains(live.SubscriptionId)).ToArray();
+        var known = kept.Select(static live => live.SubscriptionId).ToHashSet(StringComparer.Ordinal);
         var open = listed.Where(item => !item.Ended && !known.Contains(item.SubscriptionId)).ToArray();
         var mine = open.Where(item => item.UserId == userId).Select(item => new LiveSubscription(item.SubscriptionId, customerId));
-        var kept = planned.Cancel.Where(live => !ended.Contains(live.SubscriptionId));
         foreach (var unknown in open.Where(item => !item.Recognized && item.UserId != userId))
         {
             LogUnrecognizedLeft(logger, userId, unknown.SubscriptionId, customerId);

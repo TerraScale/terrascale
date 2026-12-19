@@ -16,14 +16,14 @@ public sealed partial class BillingStore
             FilterOperator.And,
             Children:
             [
-                new FilterNode(FilterOperator.IsNull, EventCreatedField, BuildElement(static writer => writer.WriteBooleanValue(false))),
+                new FilterNode(FilterOperator.IsNull, EventCreatedField, JsonFalse),
                 new FilterNode(FilterOperator.Lt, "processed_at", BuildElement(writer => writer.WriteStringValue(olderThan.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture)))),
                 new FilterNode(
                     FilterOperator.Or,
                     Children:
                     [
                         new FilterNode(FilterOperator.IsNull, CompactedField),
-                        new FilterNode(FilterOperator.Eq, CompactedField, BuildElement(static writer => writer.WriteBooleanValue(false))),
+                        new FilterNode(FilterOperator.Eq, CompactedField, JsonFalse),
                     ]),
             ]);
         var compacted = 0;

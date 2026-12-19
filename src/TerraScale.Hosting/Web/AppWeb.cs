@@ -247,12 +247,18 @@ public sealed partial class AppWeb(
     private static string PublicMessage(HostingError error) => error switch
     {
         { Code: DataCode } => "The data changed before your change was saved. Reload it and try again.",
+        { Code: "payment_pending" } => "Payment received. The application has not confirmed this receipt yet.",
+        { Code: "checkout_expired" } => "This checkout session has expired. Start a new checkout to pay.",
+        { Code: "checkout_denied" } => "Open the checkout from the application page.",
+        { Code: "checkout_unavailable" } => "The payment provider is temporarily unavailable. Try again in a moment.",
         { Status: 400 } => "Check your request and try again.",
         { Status: 401 } => "Sign in to continue.",
         { Status: 403 } => "You don’t have permission to do this.",
         { Status: 404 } => "The requested item was not found.",
+        { Status: 405 } => "That method is not allowed here.",
         { Status: 409 } => "The application changed. Refresh and try again.",
         { Status: 413 } => "Reduce the size of your upload or form.",
+        { Status: 415 } => "Unsupported request format.",
         { Status: 429 } => "Too many requests. Try again later.",
         _ => "The application couldn’t complete your request.",
     };

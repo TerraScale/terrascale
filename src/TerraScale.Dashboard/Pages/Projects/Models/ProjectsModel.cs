@@ -110,6 +110,16 @@ public sealed record ProjectsModel(
                 return "Active";
             }
 
+            if (Summary.IsPaymentIncomplete)
+            {
+                return "Payment not finished";
+            }
+
+            if (string.Equals(Summary.SubscriptionStatus, "unpaid", StringComparison.Ordinal))
+            {
+                return "Unpaid";
+            }
+
             if (Summary.IsPastDue)
             {
                 return "Past due";
@@ -137,6 +147,16 @@ public sealed record ProjectsModel(
             if (Summary is null)
             {
                 return DashboardTones.Ok;
+            }
+
+            if (Summary.IsPaymentIncomplete)
+            {
+                return DashboardTones.Warn;
+            }
+
+            if (string.Equals(Summary.SubscriptionStatus, "unpaid", StringComparison.Ordinal))
+            {
+                return DashboardTones.Danger;
             }
 
             if (Summary.IsPastDue)
@@ -167,6 +187,16 @@ public sealed record ProjectsModel(
                 return SharedCount > 0
                     ? "Covers owned projects; shared projects use their owner’s plan"
                     : "Covers all projects you own";
+            }
+
+            if (Summary.IsPaymentIncomplete)
+            {
+                return "Finish payment in Billing";
+            }
+
+            if (string.Equals(Summary.SubscriptionStatus, "unpaid", StringComparison.Ordinal))
+            {
+                return "Pay the overdue invoice in Billing";
             }
 
             if (Summary.IsPastDue)

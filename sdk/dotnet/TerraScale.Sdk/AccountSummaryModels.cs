@@ -12,7 +12,9 @@ public sealed record AccountSummary(
     int OwnedProjects,
     int SharedProjects)
 {
-    public bool IsPastDue => string.Equals(SubscriptionStatus, "past_due", StringComparison.Ordinal);
+    public bool IsPastDue => SubscriptionStatus is "past_due" or "unpaid";
+
+    public bool IsPaymentIncomplete => SubscriptionStatus == "incomplete";
 }
 
 public sealed record SocialIdentity(string Provider, string Email, DateTimeOffset CreatedAt);

@@ -13,6 +13,21 @@ public sealed partial class BillingStore
     private async ValueTask<ReviewQueueOutcome> QueueInvoiceReviewAsync(
         VerifiedStripeEvent stripeEvent, InvoiceReview invoice, CancellationToken cancellationToken)
     {
+        if (invoice.AmountPaid <= 0)
+        {
+            return new ReviewQueued();
+        }
+
+        var key = config.Stripe.SecretKey;
+        if (key.Length > 0)
+        {
+            var expectedLive = key.StartsWith("sk_live_", StringComparison.Ordinal) || key.StartsWith("rk_live_", StringComparison.Ordinal);
+            if (invoice.LiveMode != expectedLive)
+            {
+                return new ReviewQueued();
+            }
+        }
+
         var payload = BuildObject(writer =>
         {
             writer.WriteString("stripe_invoice_id", invoice.InvoiceId);

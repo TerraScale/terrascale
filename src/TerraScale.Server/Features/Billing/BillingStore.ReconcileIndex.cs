@@ -262,9 +262,19 @@ public sealed partial class BillingStore
         var state = FromRows(subscriptionId, rows, NoPlans, timeProvider.GetUtcNow());
         if (rows.Count > 0 && !IsTerminalStatus(state.Status))
         {
+            EventRow? latestUserRow = null;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (row.UserId is not null && (latestUserRow is null || CompareEventPrecedence(row, latestUserRow) > 0))
+                {
+                    latestUserRow = row;
+                }
+            }
+
             _reconcileWatch[subscriptionId] = new ReconcileWatch(
                 subscriptionId,
-                rows.Select(static row => row.UserId).FirstOrDefault(static id => id is not null),
+                latestUserRow?.UserId,
                 state.CustomerId,
                 state,
                 false);
@@ -281,7 +291,7 @@ public sealed partial class BillingStore
         var page = await QueryPageAsync(
             SubscriptionsCol,
             after is { } cursor ? new FilterNode(FilterOperator.And, Children: [linked, Gt("id", cursor)]) : linked,
-            [new SortSpec("id")],
+            SortByIdAsc,
             AccountScanFields,
             cancellationToken);
         return page switch
@@ -383,7 +393,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<IndexOutcome> CollectSubscriptionsAsync(string[] eventDocs, HashSet<string> subscriptions, CancellationToken cancellationToken)
     {
-        var page = await QueryPageAsync(BillingEventsCol, InIds(eventDocs), [new SortSpec("id")], ChangedRowFields, cancellationToken);
+        var page = await QueryPageAsync(BillingEventsCol, InIds(eventDocs), SortByIdAsc, ChangedRowFields, cancellationToken);
         return page switch
         {
             IReadOnlyList<StoredDocument> items => Collected(items, subscriptions),
@@ -420,7 +430,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<IndexOutcome> RefreshAccountsAsync(string[] docIds, CancellationToken cancellationToken)
     {
-        var page = await QueryPageAsync(SubscriptionsCol, InIds(docIds), [new SortSpec("id")], AccountScanFields, cancellationToken);
+        var page = await QueryPageAsync(SubscriptionsCol, InIds(docIds), SortByIdAsc, AccountScanFields, cancellationToken);
         return page switch
         {
             IReadOnlyList<StoredDocument> items => await RefreshAccountsAsync(docIds, items.ToDictionary(static doc => doc.Id, StringComparer.Ordinal), cancellationToken),
@@ -502,5 +512,5 @@ public sealed partial class BillingStore
         }));
 
     private static FilterNode NotNull(string field) =>
-        new(FilterOperator.IsNull, field, BuildElement(static writer => writer.WriteBooleanValue(false)));
+        new(FilterOperator.IsNull, field, JsonFalse);
 }

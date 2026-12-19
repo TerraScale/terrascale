@@ -61,6 +61,8 @@ public sealed partial class BillingStore : IServerInitializer
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventCreatedField, FieldType.Whole), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventIdField, FieldType.Text), cancellationToken);
         await EnsureFieldAsync(SubscriptionsCol, new FieldDefinition(LastEventTypeField, FieldType.Text), cancellationToken);
+        await EnsureIndexAsync(SubscriptionsCol, new CreateIndexRequest("subscriptions_stripe_customer", ["stripe_customer_id", "user_id"]), cancellationToken);
+        await EnsureIndexAsync(SubscriptionsCol, new CreateIndexRequest("subscriptions_stripe_subscription", ["stripe_subscription_id"]), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             BillingEventsCol,
@@ -122,6 +124,8 @@ public sealed partial class BillingStore : IServerInitializer
                 new IndexDefinition("stripe_usage_status", ["kind"]),
             ]), cancellationToken);
         await EnsureFieldAsync(RequestBudgets, new FieldDefinition("stripe_customer", FieldType.Text), cancellationToken);
+        await EnsureFieldAsync(RequestBudgets, new FieldDefinition("epoch_at", FieldType.Whole, Min: 0), cancellationToken);
+        await EnsureFieldAsync(RequestBudgets, new FieldDefinition("epoch_count", FieldType.Whole, Min: 0), cancellationToken);
         await EnsureFieldAsync(StripeUsage, new FieldDefinition("rate_cents", FieldType.Whole, Min: 1), cancellationToken);
         await EnsureFieldAsync(StripeUsage, new FieldDefinition("rated_quantity", FieldType.Whole, Min: 0), cancellationToken);
         await EnsureCollectionAsync(new CreateCollectionRequest(
@@ -342,15 +346,18 @@ public sealed partial class BillingStore : IServerInitializer
 
     private async ValueTask<string?> SyncPlanAsync(PlanInfo plan, PlanSeed seed, CancellationToken cancellationToken)
     {
-        if (plan.Name == seed.Name
-            && plan.MonthlyPriceCents == seed.MonthlyPriceCents
+        var effectiveSeed = seed.StripePriceId is null && plan.StripePriceId is { Length: > 0 } && !config.Stripe.IsConfigured
+            ? seed with { StripePriceId = plan.StripePriceId }
+            : seed;
+        if (plan.Name == effectiveSeed.Name
+            && plan.MonthlyPriceCents == effectiveSeed.MonthlyPriceCents
             && plan.Currency == "usd"
-            && plan.StripePriceId == seed.StripePriceId
-            && plan.Limits == seed.Limits.ForPlan(seed.Slug))
+            && plan.StripePriceId == effectiveSeed.StripePriceId
+            && plan.Limits == effectiveSeed.Limits.ForPlan(effectiveSeed.Slug))
         {
             return null;
         }
-        var payload = BuildObject(writer => WritePlanFields(writer, seed));
+        var payload = BuildObject(writer => WritePlanFields(writer, effectiveSeed));
         var updated = await engine.UpdateDocumentAsync(Db, PlansCol, plan.Id, payload, partial: true, cancellationToken: cancellationToken);
         return updated switch
         {

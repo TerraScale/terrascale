@@ -151,7 +151,7 @@ public sealed partial class AuthLedger
             StoredDocument row => new UserDeletedAt(row.CreatedAt),
             DocumentNotFound => new UserNotDeleted(),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
+            EngineValidationFailure => new UserNotDeleted(),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }

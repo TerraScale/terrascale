@@ -32,6 +32,7 @@
     {
         <form class="ts-setup-form" id="@SetupRoutes.FormId" method="post" action="@Model.DatabaseActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(Model.DatabaseActionUrl)">
             <input type="hidden" name="plan" value="@Model.ChosenPlan" />
+            <input type="hidden" name="checkout" value="@Model.Checkout" />
             <FormField Label="Database name" For="setup-database-name" Required="true" Hint="Lowercase letters, numbers, or _ (up to 63 chars).">
                 <input class="ts-input input mono" id="setup-database-name" name="name" type="text" value="@SetupRoutes.DefaultDatabaseName" required
                        pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" autofocus

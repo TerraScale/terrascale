@@ -546,4 +546,97 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     }), 200, "Polar subscription.revoked webhook");
     equal(expectJson(await http.get("/billing/subscription", { token: polarUser.token }), 200, "Polar revoked returns to Free")["planSlug"], "free", "Polar revocation returns to Free");
   });
+
+  await step("billing: payment stability regressions (malformed webhooks, tier ordering, budgets, URLs, quotas)", async () => {
+    for (const raw of ["null", "[]", "\"hello\"", "{}", JSON.stringify({ id: "", type: "customer.created" }), "{\"id\":\"evt_dup_a\",\"id\":\"evt_dup_b\",\"type\":\"customer.created\"}"]) {
+      expectStatus(await http.send("POST", "/billing/webhook", { body: raw, contentType: "application/json", headers: { "stripe-signature": signStripe(raw) } }), 400, `malformed webhook ${raw.slice(0, 24)}`);
+    }
+    const overflowInvoiceRaw = JSON.stringify({ id: `evt_${randomUUID().replaceAll("-", "")}`, object: "event", type: "invoice.paid", created: Math.floor(Date.now() / 1000), data: { object: { id: `in_${randomUUID().replaceAll("-", "")}`, object: "invoice", customer: `cus_${randomUUID().replaceAll("-", "")}`, subscription: subscriptionId(), lines: { object: "list", data: [{ type: "subscription", proration: false, period: { end: 253402300800 } }] } } } });
+    expectStatus(await http.send("POST", "/billing/webhook", { body: overflowInvoiceRaw, contentType: "application/json", headers: { "stripe-signature": signStripe(overflowInvoiceRaw) } }), 200, "overflow unix timestamp handled cleanly without 500");
+    const badUidRaw = JSON.stringify({ id: `evt_${randomUUID().replaceAll("-", "")}`, object: "event", type: "customer.subscription.created", created: Math.floor(Date.now() / 1000), data: { object: { id: subscriptionId(), object: "subscription", customer: `cus_${randomUUID().replaceAll("-", "")}`, status: "active", metadata: { userId: "ab c" }, items: { object: "list", data: [{ price: { id: serverLimits.stripeProPriceId } }] } } } });
+    expectStatus(await http.send("POST", "/billing/webhook", { body: badUidRaw, contentType: "application/json", headers: { "stripe-signature": signStripe(badUidRaw) } }), 200, "invalid metadata userId does not 500");
+    const nullItemRaw = JSON.stringify({ id: `evt_${randomUUID().replaceAll("-", "")}`, object: "event", type: "customer.subscription.created", created: Math.floor(Date.now() / 1000), data: { object: { id: subscriptionId(), object: "subscription", status: "active", items: { object: "list", data: [null] } } } });
+    expectStatus(await http.send("POST", "/billing/webhook", { body: nullItemRaw, contentType: "application/json", headers: { "stripe-signature": signStripe(nullItemRaw) } }), 200, "null item webhook safely ignored without 500");
+
+    const user = await registerFresh(http, "edgepay");
+    const session = { token: user.token };
+    const verifyToken = linkToken(await waitForMail(ctx.mailDir, user.email, "Verify", new Set<string>()), "/verify-email");
+    expectJson(await http.post("/auth/verify-email", { token: verifyToken }, session), 200, "verify edgepay");
+    for (const badUrl of [`${http.baseUrl}/app/billing\r\n`, ` ${http.baseUrl}/app/billing `, `http://@127.0.0.1:${new URL(http.baseUrl).port}/app/billing`, `http://127.1:${new URL(http.baseUrl).port}/app/billing`]) {
+      expectStatus(await http.post("/billing/checkout", { planSlug: "pro", successUrl: badUrl, cancelUrl: `${http.baseUrl}/app/billing` }, session), 400, `reject malformed redirect ${badUrl}`);
+    }
+
+    const cus = `cus_${randomUUID().replaceAll("-", "")}`;
+    const baseTs = Math.floor(Date.now() / 1000);
+    const emptySub = subscriptionId();
+    await postStripe(http, stripeEvent("customer.subscription.created", {
+      id: emptySub,
+      object: "subscription",
+      customer: cus,
+      status: "active",
+      metadata: { userId: user.id, planSlug: "enterprise" },
+      items: { object: "list", data: [] },
+    }, 0, baseTs), "empty items subscription");
+    equal(expectJson(await http.get("/billing/usage", session), 200, "empty items stays free")["effectivePlanSlug"], "free", "empty items metadata cannot grant enterprise");
+    await postStripe(http, stripeEvent("customer.subscription.deleted", {
+      id: emptySub,
+      object: "subscription",
+      customer: cus,
+      status: "canceled",
+      metadata: { userId: user.id },
+      items: { object: "list", data: [] },
+    }, 1, baseTs), "cancel empty items subscription");
+
+    const hobbySub = subscriptionId();
+    const proSub = subscriptionId();
+    await postStripe(http, subscriptionEvent("customer.subscription.created", user.id, cus, hobbySub, "active", 1, serverLimits.stripeHobbyPriceId, baseTs), "activate older hobby");
+    await postStripe(http, subscriptionEvent("customer.subscription.created", user.id, cus, proSub, "active", 2, serverLimits.stripeProPriceId, baseTs), "activate newer pro");
+    equal(expectJson(await http.get("/billing/usage", session), 200, "duplicate subs highest tier")["effectivePlanSlug"], "pro", "highest tier wins across duplicate active subscriptions");
+    expectStatus(await http.post("/billing/storage-budget", { planSlug: "pro", rateCentsPerGiBMonth: 100, extraGiB: 5 }, session), 400, "duplicate live subs cannot authorize unbilled storage");
+
+    await postStripe(http, subscriptionEvent("customer.subscription.deleted", user.id, cus, hobbySub, "canceled", 3, serverLimits.stripeHobbyPriceId, baseTs), "cancel duplicate hobby");
+    const proUsage = expectJson(await http.get("/billing/usage", session), 200, "single active pro usage");
+    const period = str(proUsage["period"], "period");
+    expectStatus(await http.post("/billing/storage-budget", { planSlug: "pro", rateCentsPerGiBMonth: 100 }, session), 400, "missing extraGiB rejected");
+    expectStatus(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75 }, session), 400, "missing capCents rejected");
+    expectJson(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75, capCents: 100 }, session), 200, "authorize request budget");
+    expectJson(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75, capCents: 0 }, session), 200, "stop request budget 1");
+    expectJson(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75, capCents: 0 }, session), 200, "stop request budget idempotent");
+
+    await postStripe(http, subscriptionEvent("customer.subscription.deleted", user.id, cus, proSub, "canceled", 4, serverLimits.stripeProPriceId, baseTs), "cancel proSub");
+    const proSub2 = subscriptionId();
+    await postStripe(http, subscriptionEvent("customer.subscription.created", user.id, cus, proSub2, "active", 5, serverLimits.stripeProPriceId, baseTs), "resub proSub2 same month");
+    const afterResub = expectJson(await http.get("/billing/usage", session), 200, "usage after same-month resub");
+    equal(obj(afterResub["requestBudget"], "requestBudget after resub")["capCents"], 0, "same-month Pro resub gets clean requestBudget");
+    expectJson(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75, capCents: 75 }, session), 200, "same-month Pro resub can authorize budget");
+    expectJson(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75, capCents: 0 }, session), 200, "stop proSub2 request budget");
+
+    const mailSeen = new Set<string>();
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", user.id, cus, proSub2, "unpaid", 6, serverLimits.stripeProPriceId, baseTs), "unpaid sub");
+    equal(obj(expectJson(await http.get("/billing/subscription", session), 200, "unpaid sub limits")["limits"], "unpaid limits")["maxProjects"], 1, "unpaid subscription exposes Free effective limits");
+    const unpaidMail = await waitForMail(ctx.mailDir, user.email, "plan is paused", mailSeen);
+    ok(unpaidMail.text.includes("overdue invoice"), "unpaid email includes overdue invoice guidance");
+    const acctUnpaid = await http.get("/app/account", { headers: { cookie: `ts_session=${user.token}` } });
+    ok(acctUnpaid.text.includes('id="ts-past-due"'), "unpaid subscription renders PastDueBanner on /app/account");
+
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", user.id, cus, proSub2, "active", 7, serverLimits.stripeProPriceId, baseTs), "recover proSub2");
+    expectStatus(await http.post("/billing/request-budget", { period, planSlug: "pro", rateCentsPerMillion: 75, capCents: 200 }, session), 400, "same-subscription unpaid->active cannot bypass one budget per month");
+    const legacyPeriodEnd = baseTs + 30 * 86400;
+    await postStripe(http, stripeEvent("customer.subscription.updated", {
+      id: proSub2,
+      object: "subscription",
+      customer: cus,
+      status: "active",
+      current_period_end: legacyPeriodEnd,
+      metadata: { userId: user.id, planSlug: "pro" },
+      items: { object: "list", data: [{ price: { id: serverLimits.stripeProPriceId } }] },
+    }, 8, baseTs), "legacy top-level current_period_end");
+    const legacySub = expectJson(await http.get("/billing/subscription", session), 200, "legacy sub period end");
+    ok(str(legacySub["currentPeriodEnd"], "legacy currentPeriodEnd").startsWith(new Date(legacyPeriodEnd * 1000).toISOString().slice(0, 10)), "legacy subscription preserves top-level renewal date instead of 1970");
+    const p1 = str(expectJson(await http.post("/projects", { name: "edge_personal" }, session), 201, "create personal")["id"], "p1.id");
+    expectJson(await http.post("/projects", { name: "edge_team" }, session), 201, "create team");
+    await postStripe(http, subscriptionEvent("customer.subscription.deleted", user.id, cus, proSub2, "canceled", 9, serverLimits.stripeProPriceId, baseTs), "downgrade to free");
+    expectStatus(await http.delete(`/projects/${p1}`, session), 200, "delete personal on downgraded free");
+    equal(expectJson(await http.post("/projects", { name: "edge_bypass" }, session), 402, "personal delete cannot bypass Free project cap")["code"], "plan_limit_exceeded", "project cap holds");
+  });
 }

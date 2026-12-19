@@ -15,7 +15,7 @@ public static class AppRequestReader
     private const string Events = "/_events";
     private const string Api = "/api/";
 
-    private static bool ApiPath(string path) => path.StartsWith(Api, StringComparison.Ordinal)
+    internal static bool ApiPath(string path) => path.StartsWith(Api, StringComparison.Ordinal)
         || path.Length > 1 && path.IndexOf('/', 1) is > 1 and var separator
         && path.AsSpan(separator).StartsWith(Api, StringComparison.Ordinal);
 
@@ -156,38 +156,49 @@ public static class AppRequestReader
                 : "Send a UTF-8 request body without files.");
         }
 
-        var length = (int?)request.ContentLength;
-        var buffer = new byte[(length ?? HostingLimits.MaxRequestBytes) + 1];
-        var count = await request.Body.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, ct);
-        if (count > HostingLimits.MaxRequestBytes)
+        try
         {
-            return TooLarge();
-        }
+            var length = (int?)request.ContentLength;
+            var buffer = new byte[(length ?? HostingLimits.MaxRequestBytes) + 1];
+            var count = await request.Body.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, ct);
+            if (count > HostingLimits.MaxRequestBytes)
+            {
+                return TooLarge();
+            }
 
-        if (length.HasValue && count != length.Value)
+            if (length.HasValue && count != length.Value)
+            {
+                return HostingError.Invalid("The request body does not match Content-Length.");
+            }
+
+            if (!Utf8.IsValid(buffer.AsSpan(0, count)))
+            {
+                return HostingError.Invalid("The request body must contain valid UTF-8.");
+            }
+
+            if (!form)
+            {
+                return Encoding.UTF8.GetString(buffer, 0, count);
+            }
+
+            if (type!.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase))
+            {
+                using var stream = new MemoryStream(buffer, 0, count, writable: false);
+                return await ReadMultipartAsync(stream, type, fields, ct);
+            }
+
+            return ReadFields(buffer.AsSpan(0, count), fields, query: false)
+                ? string.Empty
+                : HostingError.Invalid("The form contains an invalid field name or UTF-8 value.");
+        }
+        catch (InvalidDataException)
         {
-            return HostingError.Invalid("The request body does not match Content-Length.");
+            return HostingError.Invalid("The multipart form is invalid.");
         }
-
-        if (!Utf8.IsValid(buffer.AsSpan(0, count)))
+        catch (IOException) when (!ct.IsCancellationRequested)
         {
-            return HostingError.Invalid("The request body must contain valid UTF-8.");
+            return HostingError.Invalid("The request body is incomplete or malformed.");
         }
-
-        if (!form)
-        {
-            return Encoding.UTF8.GetString(buffer, 0, count);
-        }
-
-        if (type!.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase))
-        {
-            using var stream = new MemoryStream(buffer, 0, count, writable: false);
-            return await ReadMultipartAsync(stream, type, fields, ct);
-        }
-
-        return ReadFields(buffer.AsSpan(0, count), fields, query: false)
-            ? string.Empty
-            : HostingError.Invalid("The form contains an invalid field name or UTF-8 value.");
     }
 
     private static async ValueTask<BodyResult> ReadMultipartAsync(

@@ -47,18 +47,23 @@ public sealed partial class BillingStore
     private string? BudgetCustomer(SubscriptionInfo subscription) =>
         config.PreviewUsageBilling ? "preview" : subscription.StripeCustomerId;
 
-    private int BudgetRate(PlanInfo plan, SubscriptionInfo subscription, bool settlement = false) =>
-        (config.AutomaticUsageBilling || config.PreviewUsageBilling) && plan is { Slug: "pro", PerMillionRequestsCents: { } rate }
+    private int BudgetRate(PlanInfo plan, SubscriptionInfo subscription, bool eligible = true, bool settlement = false) =>
+        eligible
+            && (config.AutomaticUsageBilling || config.PreviewUsageBilling) && plan is { Slug: "pro", PerMillionRequestsCents: { } rate }
             && subscription is { PlanSlug: "pro", StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0 }
             && PaymentProviderIds.IsStripeSubscription(subscription.StripeSubscriptionId)
             && (subscription.Status == ActiveStatus || (settlement && subscription.Status == PastDueStatus))
             ? rate
             : 0;
 
+    private ValueTask<BudgetReadOutcome> ReadBudgetAsync(
+        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, bool eligible, CancellationToken cancellationToken) =>
+        ReadBudgetAsync(userId, period, plan, subscription, eligible, settlement: false, cancellationToken);
+
     private async ValueTask<BudgetReadOutcome> ReadBudgetAsync(
-        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, CancellationToken cancellationToken, bool settlement = false)
+        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, bool eligible, bool settlement, CancellationToken cancellationToken)
     {
-        var rate = BudgetRate(plan, subscription, settlement);
+        var rate = BudgetRate(plan, subscription, eligible, settlement);
         var included = plan.Limits.MaxMonthlyRequests;
         var inactive = new BudgetState(0, 0, included, included, null);
         if (rate == 0)
@@ -73,12 +78,24 @@ public sealed partial class BillingStore
             StoredDocument doc when OptionalString(doc.Data, "plan_slug") == plan.Slug
                 && OptionalString(doc.Data, "stripe_customer") == BudgetCustomer(subscription)
                 && OptionalString(doc.Data, "subscription_id") == subscription.StripeSubscriptionId
+                && OptionalLong(doc.Data, "stopped_at_requests") is { } stopped
+                && OptionalLong(doc.Data, "cap_cents") is > 0 and <= MaximumBudgetCents
+                && OptionalLong(doc.Data, "start_requests") >= included => new BudgetState(
+                    (int)(OptionalLong(doc.Data, "rate_cents") is > 0 and var savedRate ? savedRate : rate),
+                    (int)RequiredLong(doc.Data, "cap_cents"),
+                    included,
+                    RequiredLong(doc.Data, "start_requests"),
+                    stopped),
+            StoredDocument doc when OptionalString(doc.Data, "plan_slug") == plan.Slug
+                && OptionalString(doc.Data, "stripe_customer") == BudgetCustomer(subscription)
+                && OptionalString(doc.Data, "subscription_id") == subscription.StripeSubscriptionId
                 && OptionalLong(doc.Data, "rate_cents") == rate
+                && (OptionalLong(doc.Data, "epoch_at") is not { } epochAt || OptionalLong(doc.Data, "epoch_count") == BreaksSince(subscription, epochAt))
                 && OptionalLong(doc.Data, "cap_cents") is > 0 and <= MaximumBudgetCents
                 && OptionalLong(doc.Data, "start_requests") >= included => new BudgetState(
                     rate, (int)RequiredLong(doc.Data, "cap_cents"), included,
                     RequiredLong(doc.Data, "start_requests"), OptionalLong(doc.Data, "stopped_at_requests")),
-            StoredDocument => inactive,
+            StoredDocument => new BudgetState(rate, 0, included, included, null),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
@@ -90,20 +107,27 @@ public sealed partial class BillingStore
     {
         var plan = billing.Effective;
         var limit = plan.Limits.MaxMonthlyRequests;
-        if (BudgetRate(plan, billing.Subscription) > 0)
+        var eligible = EligibleUsage(billing);
+        if (BudgetRate(plan, billing.Subscription, eligible) > 0)
         {
-            limit = await ReadBudgetAsync(userId, period, plan, billing.Subscription, cancellationToken) switch
+            var budget = await ReadBudgetAsync(userId, period, plan, billing.Subscription, eligible, cancellationToken);
+            switch (budget)
             {
-                BudgetState state => state.Limit,
-                BillingStorageError => limit,
-            };
+                case BudgetState state:
+                    limit = state.Limit;
+                    break;
+                case BillingStorageError error when used >= limit:
+                    return error;
+                case BillingStorageError:
+                    break;
+            }
         }
         return Evaluate(MonthlyRequestsResource, plan, limit, used);
     }
 
     public async ValueTask<BudgetUpdateOutcome> SetBudgetAsync(string userId, SetRequestBudget request, CancellationToken cancellationToken)
     {
-        if (request is null || request.CapCents is < 0 or > MaximumBudgetCents || request.Period != CurrentPeriod())
+        if (request is null || request.CapCents is not { } capCents || capCents is < 0 or > MaximumBudgetCents || request.Period != CurrentPeriod())
         {
             return new BudgetRejected("Choose a budget of $0 to $1,000 for the current UTC month.");
         }
@@ -113,8 +137,8 @@ public sealed partial class BillingStore
         return account switch
         {
             AccountPlan current when current.Effective.Slug == request.PlanSlug &&
-                request.RateCentsPerMillion > 0 && BudgetRate(current.Effective, current.Subscription) == request.RateCentsPerMillion =>
-                await WriteBudgetAsync(userId, current, request, cancellationToken),
+                request.RateCentsPerMillion > 0 && BudgetRate(current.Effective, current.Subscription, current.UsageEligible) == request.RateCentsPerMillion =>
+                await WriteBudgetAsync(userId, current, request, capCents, cancellationToken),
             AccountPlan { Effective.Slug: "hobby" } => new BudgetRejected("Hobby has a fixed database operation allowance. Upgrade to Pro for extra operations."),
             AccountPlan => new BudgetRejected("Request overages are unavailable for this plan or the rate has changed."),
             BillingStorageError error => error,
@@ -122,17 +146,23 @@ public sealed partial class BillingStore
     }
 
     private async ValueTask<BudgetUpdateOutcome> WriteBudgetAsync(
-        string userId, AccountPlan account, SetRequestBudget request, CancellationToken cancellationToken)
+        string userId, AccountPlan account, SetRequestBudget request, int capCents, CancellationToken cancellationToken)
     {
-        var prior = await ReadBudgetAsync(userId, request.Period, account.Effective, account.Subscription, cancellationToken);
+        var prior = await ReadBudgetAsync(userId, request.Period, account.Effective, account.Subscription, account.UsageEligible, cancellationToken);
         return prior switch
         {
+            BudgetState state when state.Stopped.HasValue && capCents == 0 =>
+                await SumAccountRequestsAsync(userId, request.Period, cancellationToken) switch
+                {
+                    long used => state.Estimate(used)!,
+                    BillingStorageError failure => failure,
+                },
             BudgetState state when state.Rate == 0 || state.Stopped.HasValue ||
-                (state.Cap > 0 && request.CapCents > 0 && state.Cap != request.CapCents) =>
+                (state.Cap > 0 && capCents > 0 && state.Cap != capCents) =>
                 new BudgetRejected("Only one budget can be authorized in a UTC month. You can stop it at any time."),
             BudgetState state => await SumAccountRequestsAsync(userId, request.Period, cancellationToken) switch
             {
-                long used => await SaveBudgetAsync(userId, account, request, state, used, cancellationToken),
+                long used => await SaveBudgetAsync(userId, account, request, capCents, state, used, cancellationToken),
                 BillingStorageError failure => failure,
             },
             BillingStorageError error => error,
@@ -140,26 +170,27 @@ public sealed partial class BillingStore
     }
 
     private async ValueTask<BudgetUpdateOutcome> SaveBudgetAsync(
-        string userId, AccountPlan account, SetRequestBudget request, BudgetState state, long used, CancellationToken cancellationToken)
+        string userId, AccountPlan account, SetRequestBudget request, int capCents, BudgetState state, long used, CancellationToken cancellationToken)
     {
         if (request.Period != CurrentPeriod())
         {
             return new BudgetRejected("The billing month changed. Refresh usage before setting a budget.");
         }
 
-        if (state.Cap == request.CapCents)
+        if (state.Cap == capCents)
         {
             return state.Estimate(used)!;
         }
 
         var id = $"{userId}_{request.Period}";
+        var epoch = CurrentStorageEpoch(account.Subscription);
         var next = state.Cap > 0
             ? state with { Stopped = used }
-            : state with { Cap = request.CapCents, Start = Math.Max(used, state.Included) };
+            : state with { Cap = capCents, Start = Math.Max(used, state.Included) };
         var saved = state.Cap > 0
             ? await engine.UpdateDocumentAsync(Db, RequestBudgets, id,
                 BuildObject(writer => writer.WriteNumber("stopped_at_requests", used)), partial: true, cancellationToken: cancellationToken)
-            : await engine.InsertDocumentAsync(Db, RequestBudgets, BuildObject(writer =>
+            : await engine.UpsertDocumentAsync(Db, RequestBudgets, id, BuildObject(writer =>
             {
                 writer.WriteString("user_id", userId);
                 writer.WriteString("period", request.Period);
@@ -169,7 +200,9 @@ public sealed partial class BillingStore
                 writer.WriteNumber("cap_cents", next.Cap);
                 writer.WriteNumber("rate_cents", next.Rate);
                 writer.WriteNumber("start_requests", next.Start);
-            }), id, cancellationToken);
+                writer.WriteNumber("epoch_at", epoch.At);
+                writer.WriteNumber("epoch_count", epoch.Count);
+            }), cancellationToken);
         return saved switch
         {
             StoredDocument => next.Estimate(used)!,
@@ -180,5 +213,34 @@ public sealed partial class BillingStore
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
         };
+    }
+
+    private async ValueTask EndRequestBudgetAsync(AccountBilling previous, AccountBilling next, CancellationToken ct)
+    {
+        var sub = previous.Subscription;
+        if (previous.Effective.Slug != "pro" || sub.StripeSubscriptionId is not { Length: > 0 }
+            || (next.Effective.Slug == "pro" && next.Subscription.StripeSubscriptionId == sub.StripeSubscriptionId))
+        {
+            return;
+        }
+
+        var period = CurrentPeriod();
+        var id = $"{sub.UserId}_{period}";
+        var current = await engine.GetDocumentAsync(Db, RequestBudgets, id, cancellationToken: ct);
+        if (current is not StoredDocument doc
+            || OptionalString(doc.Data, "subscription_id") != sub.StripeSubscriptionId
+            || OptionalLong(doc.Data, "stopped_at_requests").HasValue)
+        {
+            return;
+        }
+
+        var used = await SumAccountRequestsAsync(sub.UserId, period, ct);
+        if (used is not long total)
+        {
+            return;
+        }
+
+        await engine.UpdateDocumentAsync(Db, RequestBudgets, id,
+            BuildObject(writer => writer.WriteNumber("stopped_at_requests", total)), partial: true, cancellationToken: ct);
     }
 }
