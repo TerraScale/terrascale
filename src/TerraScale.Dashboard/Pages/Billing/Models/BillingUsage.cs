@@ -73,6 +73,9 @@ public static class BillingUsage
             ? start.AddMonths(1).ToString("d MMMM yyyy", CultureInfo.InvariantCulture) + " at 00:00 UTC"
             : null;
 
+    public static DateTimeOffset? PeriodStartUtc(string? period) =>
+        PeriodStart(period) is { } start ? new DateTimeOffset(start, TimeSpan.Zero) : null;
+
     private static DateTime? PeriodStart(string? period) =>
         DateTime.TryParseExact(period, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var start)
             ? start

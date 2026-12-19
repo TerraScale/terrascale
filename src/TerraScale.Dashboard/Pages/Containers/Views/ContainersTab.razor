@@ -274,6 +274,9 @@
                                            Ratio="@registry.Ratio"
                                            Meta="Shared layers counted once"
                                            ExactTitle="@($"{registry.StoredBytes:N0} bytes")"
+                                           ActionLabel="View storage usage"
+                                           ActionHref="@DashboardTabs.PageUrl(DashboardTabs.UsageKey, Model.ProjectId)"
+                                           ActionOnClick="@DashboardNav.Page"
                                            Flush="false" />
                             </section>
                         }

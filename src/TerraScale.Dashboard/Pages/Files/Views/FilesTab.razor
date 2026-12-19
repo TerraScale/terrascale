@@ -164,7 +164,7 @@
                        Meta="@BucketUsageMeta(usage)"
                        ExactTitle="@($"{usage.StorageBytes:N0} bytes")"
                        ActionLabel="View storage usage"
-                       ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                       ActionHref="@DashboardTabs.PageUrl(DashboardTabs.UsageKey, Model.ProjectId)"
                        ActionOnClick="@DashboardNav.Page" />
         }
     </text>;

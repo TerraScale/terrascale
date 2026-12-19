@@ -1,590 +1,496 @@
 <ConsolePage data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
-    <PageHeader Eyebrow="Account" Title="Billing & usage" Id="billing-header" />
+    @{
+        var recommendedSlug = EffectiveRecommendedSlug;
+        var defaultRailProvider = !Model.HasLiveSubscription && Model.Providers.Count > 0 ? Model.Providers[0] : null;
+        var tableHint = PlanTableHint;
+    }
+    <PageHeader Title="Billing" Id="billing-header" />
+    <div id="billing-checkout-slot" data-ignore-morph></div>
+
     @if (Model.Suspended || Model.IsPastDue)
     {
-        <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="billing-suspended">
-            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-            <div class="ts-callout-body">
-                <strong class="ts-callout-title">@SuspendedTitle</strong>
-                <p class="ts-callout-text">@SuspendedMessage</p>
+        <div class="ts-bu-advisory is-urgent" role="alert" id="billing-suspended">
+            <div class="ts-bu-advisory-copy">
+                <p class="ts-bu-advisory-title">@SuspendedTitle</p>
+                <p class="ts-bu-advisory-detail">@SuspendedMessage</p>
             </div>
-            <div class="ts-callout-actions">
-                <BillingPortalControl Model="@Model" Key="notice" Label="@Model.PortalAction" Variant="primary" Id="billing-suspended-portal" />
-            </div>
+            <BillingPortalControl Model="@Model" Key="notice" Label="@Model.PortalAction" Variant="primary" Id="billing-suspended-portal" />
         </div>
     }
-    <ErrorBanner Error="@Model.SubscriptionError" />
+    <ErrorBanner Error="@Model.SubscriptionError" RetryUrl="@Model.PageUrl" />
 
-    <PanelTabs Group="billing" Tabs="@Tabs" AriaLabel="Billing sections">
-    <TabPanel Group="billing" Key="overview" Selected="true">
     <BillingOverview Model="@Model" />
-    </TabPanel>
 
-    <TabPanel Group="billing" Key="usage">
-    <div id="billing-account-usage">
-        <section class="ts-flat-section">
-            <header class="ts-flat-head">
-                <h2 class="ts-flat-title">@Model.EffectiveName plan usage</h2>
-                <span class="muted tabular-nums">@Period</span>
-            </header>
-            <ErrorBanner Error="@Model.AccountError" />
-            @if (Model.Account is { } account)
-            {
-                var isOver = IsOver(account);
-                var isNear = !isOver && HasNearLimit(account);
-                @if (isOver)
+    <section class="ts-flat-section" id="billing-plans">
+        <header class="ts-flat-head">
+            <div class="ts-row">
+                <h2 class="ts-flat-title">Plans</h2>
+                @if (Model.Providers.Count > 1 && !Model.HasLiveSubscription)
                 {
-                    <div class="ts-callout ts-callout-danger" role="alert" id="billing-over-limit">
-                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-                        <div class="ts-callout-body">
-                            <strong class="ts-callout-title">Your account reached the @Model.EffectiveName plan limit</strong>
-                            <p class="ts-callout-text">@OverMessage(account)</p>
-                        </div>
-                        <div class="ts-callout-actions">
-                            @if (CanExtendOperations(account))
-                            {
-                                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#billing-request-budget">Authorize extra operations</a>
-                            }
-                            else if (CanExtendStorage(account))
-                            {
-                                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#billing-storage-budget">Authorize extra storage</a>
-                            }
-                            else
-                            {
-                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
-                            }
-                        </div>
+                    <div class="ts-bu-rail-bar" role="group" aria-label="Payment rail">
+                        @for (var i = 0; i < Model.Providers.Count; i++)
+                        {
+                            var provider = Model.Providers[i];
+                            var isFirst = i == 0;
+                            <button type="button"
+                                    class="@(isFirst ? "ts-bu-rail-btn is-active" : "ts-bu-rail-btn")"
+                                    data-bu-rail-pick="@provider.Id"
+                                    data-cadence-note="@ProviderCadenceNote(provider)"
+                                    aria-pressed="@(isFirst ? "true" : "false")">
+                                @RailShortLabel(provider)
+                            </button>
+                        }
                     </div>
                 }
-                else if (isNear)
-                {
-                    <div class="ts-callout ts-callout-warn" role="status" id="billing-near-limit">
-                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertCircle", 18)</span>
-                        <div class="ts-callout-body">
-                            <strong class="ts-callout-title">Approaching @Model.EffectiveName plan limits</strong>
-                            <p class="ts-callout-text">@NearMessage(account)</p>
-                        </div>
-                        <div class="ts-callout-actions">
-                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
-                        </div>
-                    </div>
-                }
-                @if (account.RequestAlertPercent is { } threshold && !OperationsBlocked(account) && !isNear)
-                {
-                    <div class="ts-callout ts-callout-warn" role="status" id="billing-request-alert">
-                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertCircle", 18)</span>
-                        <div class="ts-callout-body">
-                            <strong class="ts-callout-title">You've reached @threshold% of your included database operations</strong>
-                            <p class="ts-callout-text">@Count(account.MonthlyRequests) used in @account.Period UTC. CDN cache hits are free.</p>
-                        </div>
-                    </div>
-                }
-                <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(StorageLimit(account), Bytes)" Ratio="@Ratio(account.StorageBytes, StorageLimit(account))" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
-                <div class="grid-2 ts-usage-grid">
-                    <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
-                    <UsageMeter Label="Database operations this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || OperationLimit(account) <= 0 ? null : Compact(OperationLimit(account)))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, OperationLimit(account)))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} database operations")" />
-                </div>
-                <MetricSummaryBar AriaLabel="Account activity telemetry">
-                    <div class="ts-metric-item">
-                        <span class="stat-label">Realtime frames</span>
-                        <strong class="stat-value tabular-nums">@Compact(account.MonthlyFrames)</strong>
-                        <span class="stat-sub">Uses zero database operations</span>
-                    </div>
-                    <div class="ts-metric-item">
-                        <span class="stat-label">Data transferred</span>
-                        <strong class="stat-value tabular-nums">@Bytes(account.MonthlyBytesIn + account.MonthlyBytesOut)</strong>
-                        <span class="stat-sub">@($"{Bytes(account.MonthlyBytesIn)} in · {Bytes(account.MonthlyBytesOut)} out")</span>
-                    </div>
-                    <div class="ts-metric-item">
-                        <span class="stat-label">Total resources</span>
-                        <strong class="stat-value tabular-nums">@($"{Count(account.DatabasesCount)} DBs · {Count(account.BucketsCount)} buckets")</strong>
-                        <span class="stat-sub">@($"{Count(account.ApiKeysCount)} keys · {Count(account.ObjectsCount)} stored objects")</span>
-                    </div>
-                </MetricSummaryBar>
-                <p class="ts-hint">Bulk writes count 1 operation per affected document; transactions count 1 per committed item; queries and cache fills count 1; CDN hits count 0.</p>
-                @if (account.EffectivePlanSlug == "hobby")
-                {
-                    <p class="ts-hint">Hobby has a fixed monthly limit on database operations. Upgrade to Pro for higher limits.</p>
-                }
-                @if (Model.ProjectId is not { Length: > 0 })
-                {
-                    <div class="ts-row" id="billing-select-project">
-                        <span class="ts-hint">Choose a project to inspect its individual usage.</span>
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", null) + (account.ProjectsCount == 0 ? "#projects-create" : string.Empty))" data-on:click="@DashboardNav.Page">@(account.ProjectsCount == 0 ? "Create project" : "Choose project")</a>
-                    </div>
-                }
-            }
-        </section>
+            </div>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/auth-and-billing#billing")" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
+        </header>
 
-        @if (Model.Account is { } usageAccount)
+        <ErrorBanner Error="@Model.PlansError" RetryUrl="@Model.PageUrl" />
+
+        @if (Model.SelfServePlans.Count > 0 || Model.EnterprisePlan is not null)
         {
-            @if (usageAccount.Items.Count > 0)
-            {
-                <section class="ts-flat-section" id="billing-projects-usage">
-                    <header class="ts-flat-head">
-                        <div class="ts-row">
-                            <h2 class="ts-flat-title">Usage by project</h2>
-                            <CountBadge Count="@CollectionCounts.Known(usageAccount.Items.Count, true)" Noun="@ProjectNoun" />
-                        </div>
-                    </header>
-                    <DataTable TItem="ProjectUsage" Items="@usageAccount.Items" Id="billing-projects-table" Flush="false" Compact="true" Caption="Usage by project">
-                        <Header>
-                            <th scope="col">Project</th>
-                            <th scope="col">Operations</th>
-                            <th scope="col">Storage</th>
-                            <th scope="col">Databases</th>
-                            <th scope="col">Buckets</th>
-                            <th scope="col">Objects</th>
-                        </Header>
-                        <Row Context="item">
-                            <tr>
-                                <td>
-                                    <div class="ts-row" style="gap: 8px">
-                                        <a class="mono" href="@DashboardTabs.PageUrl(BillingRoutes.Key, item.ProjectId)" data-on:click="@DashboardNav.Page">@item.ProjectId</a>
-                                        @if (string.Equals(item.ProjectId, Model.ProjectId, StringComparison.Ordinal))
+            <div class="ts-table-wrap">
+                <table class="ts-bu-plan-table" aria-label="Plans">
+                    <thead>
+                        <tr>
+                            <th scope="col">Plan</th>
+                            <th scope="col" class="ts-num">Price</th>
+                            <th scope="col" class="ts-num">Operations / mo</th>
+                            <th scope="col" class="ts-num">Storage</th>
+                            <th scope="col">Projects &amp; DBs</th>
+                            <th scope="col">Regions</th>
+                            <th scope="col" class="ts-num">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var plan in Model.SelfServePlans)
+                        {
+                            var card = Model.Card(plan);
+                            var isCurrent = string.Equals(plan.Slug, Model.SubscribedSlug, StringComparison.Ordinal);
+                            var isRecommended = !isCurrent && string.Equals(plan.Slug, recommendedSlug, StringComparison.Ordinal);
+                            var rowClass = isCurrent ? "is-current" : isRecommended ? "is-recommended" : null;
+                            var planProviders = Model.ProvidersFor(plan.Slug);
+                            var supportedRails = string.Join(' ', planProviders.Select(static p => p.Id));
+                            var defaultMatches = defaultRailProvider is not null
+                                && planProviders.Any(p => string.Equals(p.Id, defaultRailProvider.Id, StringComparison.Ordinal));
+                            var initialProvider = defaultMatches
+                                ? defaultRailProvider
+                                : defaultRailProvider is null
+                                    ? planProviders.FirstOrDefault()
+                                    : null;
+
+                            <tr class="@rowClass" data-plan-slug="@plan.Slug" id="@($"billing-plan-{plan.Slug}")">
+                                <th scope="row">
+                                    <div class="ts-bu-plan-name">
+                                        <div class="ts-row">
+                                            <strong>@plan.Name</strong>
+                                            @if (isCurrent && !Model.Suspended)
+                                            {
+                                                <StatusPill Label="Current" Tone="@card.BadgeTone" ShowDot="true" />
+                                            }
+                                            else if (card.Badge is { } badge)
+                                            {
+                                                <StatusPill Label="@badge" Tone="@card.BadgeTone" ShowDot="true" />
+                                            }
+                                            else if (isRecommended)
+                                            {
+                                                <Badge Tone="@DashboardTones.Accent" Text="Recommended" />
+                                            }
+                                        </div>
+                                        <span class="ts-hint">@PlanSubline(plan)</span>
+                                    </div>
+                                </th>
+                                <td class="ts-num">
+                                    @if (plan.MonthlyPriceCents == 0)
+                                    {
+                                        <span class="ts-bu-plan-price">$0</span>
+                                        <span class="ts-bu-plan-cadence">No card required</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="ts-bu-plan-price"
+                                              data-bu-price-cell
+                                              data-plan="@plan.Slug"
+                                              data-usd="@PricePerMonth(plan)"
+                                              data-default-price="@PricePerMonth(plan)"
+                                              data-default-cadence="@FallbackCadence(planProviders)"
+                                              data-supported-rails="@supportedRails"
+                                              @attributes="ProviderPriceAndCadenceAttributes(plan)">@InitialPlanPrice(plan, initialProvider)</span>
+                                        <span class="ts-bu-plan-cadence"
+                                              data-bu-cadence-note
+                                              data-default="@FallbackCadence(planProviders)"
+                                              data-default-cadence="@FallbackCadence(planProviders)"
+                                              data-supported-rails="@supportedRails"
+                                              @attributes="ProviderCadenceAttributes(plan)">@InitialCadence(initialProvider, defaultRailProvider)</span>
+                                    }
+                                </td>
+                                <td class="mono tabular-nums ts-num">
+                                    <div>@Limit(plan.Limits.MaxMonthlyRequests, Compact)</div>
+                                    @if (plan.PerMillionRequestsCents is { } reqRate)
+                                    {
+                                        <span class="ts-hint">@($"{Dollars(reqRate)}/1M extra cap")</span>
+                                    }
+                                </td>
+                                <td class="mono tabular-nums ts-num">
+                                    <div>@Limit(plan.Limits.MaxStorageBytes, Bytes)</div>
+                                    @if (plan.PerExtraGiBMonthCents is { } storageRate)
+                                    {
+                                        <span class="ts-hint">@($"{Dollars(storageRate)}/GiB optional")</span>
+                                    }
+                                </td>
+                                <td class="tabular-nums">@ProjectsAndDatabases(plan)</td>
+                                <td class="tabular-nums">@RegionsLabel(plan)</td>
+                                <td class="ts-num">
+                                    <div class="ts-bu-plan-actions">
+                                        @switch (card.Action)
                                         {
-                                            <Badge Tone="@DashboardTones.Accent" Text="Selected" />
+                                            case BillingPlanAction.Sales:
+                                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
+                                                break;
+                                            case BillingPlanAction.Portal:
+                                                <form method="post" action="@Model.PortalUrl" data-indicator="@BusyFor("portal", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                                                    <SubmitButton Busy="@BusyFor("portal", plan.Slug)" Variant="secondary" Size="sm" Disabled="@(card.Hint is not null)">@PortalRowLabel(plan)</SubmitButton>
+                                                </form>
+                                                break;
+                                            case BillingPlanAction.Checkout:
+                                                @if (card.Hint is null && planProviders.Count > 0)
+                                                {
+                                                    <button type="button"
+                                                            class="@(isRecommended ? "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm")"
+                                                            data-bu-open-upgrade
+                                                            data-plan="@plan.Slug">Upgrade</button>
+                                                }
+                                                else
+                                                {
+                                                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" disabled>Upgrade</button>
+                                                }
+                                                break;
+                                            default:
+                                                <span class="muted">@card.Label</span>
+                                                break;
                                         }
                                     </div>
                                 </td>
-                                <td class="mono tabular-nums" title="@($"{item.MonthlyRequests:N0} database operations")">@Compact(item.MonthlyRequests)</td>
-                                <td class="mono tabular-nums" title="@($"{item.StorageBytes:N0} bytes")">@Bytes(item.StorageBytes)</td>
-                                <td class="tabular-nums">@Count(item.DatabasesCount)</td>
-                                <td class="tabular-nums">@Count(item.BucketsCount)</td>
-                                <td class="tabular-nums">@Count(item.ObjectsCount)</td>
                             </tr>
-                        </Row>
-                    </DataTable>
-                </section>
-            }
-
-            @if (usageAccount.EffectivePlanSlug == "pro" && usageAccount.RequestBudget is { } budget)
-            {
-                <section class="ts-flat-section" id="billing-request-budget">
-                    <header class="ts-flat-head">
-                        <h3 class="ts-flat-title">Extra database operations</h3>
-                        <span class="muted tabular-nums">@usageAccount.Period UTC</span>
-                    </header>
-                    <p class="ts-hint">@Dollars(budget.RateCentsPerMillion) per million extra operations. Cap expires at month end and never renews; Stripe bills only actual extra usage up to your cap.</p>
-                    @if (budget.CapCents > 0)
-                    {
-                        <p class="tabular-nums">@Count(budget.ExtraRequests) extra operations · @Dollars(budget.EstimatedExtraCents) estimated of @Dollars(budget.CapCents) authorized.</p>
-                        <p class="ts-hint">@(budget.Stopped ? "Stopped for this month." : $"Database operations stop around {Count(budget.RequestLimit)} total. Metering can lag; charges cannot exceed your cap.")</p>
-                    }
-                    @if (!budget.Stopped)
-                    {
-                        <form method="post" action="@Model.BudgetUrl" class="ts-row" data-indicator="@BudgetBusy" data-on:submit__prevent="@(budget.CapCents == 0 ? ConsoleActions.Submit(Model.BudgetUrl) : ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "Extra operations stop now and cannot be authorized again until next month. Charges already incurred stay billed.", "Stop extra operations for this month?", "Stop extra operations"))">
-                            <input type="hidden" name="period" value="@usageAccount.Period" />
-                            <input type="hidden" name="planSlug" value="@usageAccount.EffectivePlanSlug" />
-                            <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
-                            @if (budget.CapCents == 0)
-                            {
-                                <label class="ts-label" for="budget-cap">One-time cap (USD)</label>
-                                <input class="ts-input input" type="number" id="budget-cap" name="cap" min="0.01" max="1000" step="0.01" required />
-                                <SubmitButton Busy="@BudgetBusy" Variant="primary" Size="sm">Authorize automatic billing</SubmitButton>
-                            }
-                            else
-                            {
-                                <input type="hidden" name="cap" value="0" />
-                                <SubmitButton Busy="@BudgetBusy" Variant="secondary" Size="sm">Stop extra operations for this month</SubmitButton>
-                            }
-                        </form>
-                    }
-                </section>
-            }
-
-            @if (usageAccount.EffectivePlanSlug == "pro" && usageAccount.StorageBudget is { } storage)
-            {
-                <section class="ts-flat-section" id="billing-storage-budget">
-                    <header class="ts-flat-head">
-                        <h3 class="ts-flat-title">Extra storage</h3>
-                        <span class="muted tabular-nums">@Dollars(storage.RateCentsPerGiBMonth) / GiB-month</span>
-                    </header>
-                    <p class="ts-hint">Above the included @Bytes(storage.IncludedBytes), averaged hourly, up to @Count(storage.MaxExtraGiB) extra GiB (@Bytes(storage.IncludedBytes + storage.MaxExtraGiB * 1_073_741_824L) total). Stays active until changed or stopped.</p>
-                    @if (storage.ExtraGiB > 0)
-                    {
-                        <p class="tabular-nums">@Count(storage.ExtraGiB) GiB extra authorized · limit @Bytes(storage.StorageLimitBytes) · @Bytes(storage.BillableBytes) billable now · @Dollars(storage.EstimatedExtraCents) so far this month (max @Dollars(storage.MaxMonthlyCents)/mo).</p>
-                    }
-                    @if (storage.MinExtraGiB > 0)
-                    {
-                        <p class="ts-hint">Usage exceeds included storage. Delete data before lowering below @Count(storage.MinExtraGiB) GiB.</p>
-                    }
-                    @{
-                        var includedGiB = storage.IncludedBytes / 1_073_741_824L;
-                        var minExtra = Math.Max(1, storage.MinExtraGiB);
-                        var initialExtra = storage.ExtraGiB > 0 ? storage.ExtraGiB : minExtra;
-                        var storagePreviewSignals = $"{{_storageExtra: {initialExtra}}}";
-                        var storagePreviewExpr = $"((n) => n >= {minExtra} && n <= {storage.MaxExtraGiB} ? ({includedGiB} + n) + ' GiB total (' + n + ' extra GiB at {Dollars(storage.RateCentsPerGiBMonth)}/GiB-month, up to $' + ((n * {storage.RateCentsPerGiBMonth}) / 100).toFixed(2) + '/mo)' : 'Enter {minExtra} to {storage.MaxExtraGiB} extra GiB.')(Math.trunc(Number($_storageExtra) || 0))";
-                    }
-                    <div class="ts-stack-sm" data-signals="@storagePreviewSignals">
-                        <div class="ts-row">
-                            <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
-                                <input type="hidden" name="planSlug" value="@usageAccount.EffectivePlanSlug" />
-                                <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
-                                <label class="ts-label" for="storage-extra">Extra GiB</label>
-                                <input class="ts-input input" type="number" id="storage-extra" name="extra" min="@minExtra" max="@storage.MaxExtraGiB" step="1" value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB : null)" data-bind="_storageExtra" required />
-                                <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Change extra storage")</SubmitButton>
-                            </form>
-                            @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
-                            {
-                                <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
-                                    <input type="hidden" name="planSlug" value="@usageAccount.EffectivePlanSlug" />
-                                    <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
-                                    <input type="hidden" name="extra" value="0" />
-                                    <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
-                                </form>
-                            }
-                        </div>
-                        <output class="ts-hint tabular-nums" id="storage-extra-preview" for="storage-extra" data-text="@storagePreviewExpr">@($"{includedGiB + initialExtra} GiB total ({initialExtra} extra GiB at {Dollars(storage.RateCentsPerGiBMonth)}/GiB-month, up to ${(initialExtra * storage.RateCentsPerGiBMonth / 100m):F2}/mo)")</output>
-                    </div>
-                </section>
-            }
-
-            <div class="ts-flat-section ts-flat-section-plain">
-                <details class="ts-quick-connect" id="billing-cdn-savings" data-preserve-attr="open">
-                    <summary class="ts-quick-connect-summary">
-                        <span class="ts-quick-connect-heading">How much did CDN hits save?</span>
-                        <span class="ts-quick-connect-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 16)</span>
-                    </summary>
-                    <div class="ts-quick-connect-body ts-stack-sm">
-                        <p class="ts-hint">Enter confirmed <code>CF-Cache-Status: HIT</code> responses across your owned projects this UTC month. Stays in your browser.</p>
-                        <label class="ts-field field">
-                            <span class="ts-label field-label">Confirmed CDN hits</span>
-                            <input type="number" min="0" max="1000000000000" step="1" value="0" class="ts-input input" data-bind="_billingHits" />
-                        </label>
-                        <output aria-live="polite" class="mono tabular-nums" data-text="@SavingsText(usageAccount)">0 database operations avoided</output>
-                        <span class="ts-hint">Free reads preserve your allowance. Only metered usage can reduce a bill.</span>
-                    </div>
-                </details>
-            </div>
-        }
-    </div>
-    </TabPanel>
-
-    @if (Model.ProjectId is { Length: > 0 })
-    {
-        <TabPanel Group="billing" Key="project">
-        <section class="ts-flat-section" id="billing-project-usage">
-            <header class="ts-flat-head">
-                <h2 class="ts-flat-title">Project usage</h2>
-                <span class="muted tabular-nums">@Period</span>
-            </header>
-            <ErrorBanner Error="@Model.ProjectError" />
-            @if (Model.Project is { } project)
-            {
-                var usage = project.Usage;
-                @if (!project.Owned)
-                {
-                    <div class="ts-callout ts-callout-info" role="note" id="billing-shared-project">
-                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
-                        <div class="ts-callout-body">
-                            <p class="ts-callout-text">@SharedMessage(usage)</p>
-                        </div>
-                    </div>
-                }
-                <div class="grid-2 ts-usage-grid">
-                    <UsageMeter Label="Project database operations" Value="@Compact(usage.MonthlyRequests)" Limit="@(usage.EffectivePlanSlug == "scale" ? Compact(usage.Limits.MaxMonthlyRequests) : null)" Ratio="@(usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} database operations")" />
-                    <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" />
-                    <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" />
-                    <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@null" Ratio="@null" Meta="@ProjectStorageDetail(project)" />
-                </div>
-                <MetricSummaryBar AriaLabel="Selected project resources">
-                    <div class="ts-metric-item" id="billing-usage-objects">
-                        <span class="stat-label">Objects</span>
-                        <strong class="stat-value tabular-nums">@DashboardFormat.Count(usage.ObjectsCount)</strong>
-                        <span class="stat-sub">Files across all buckets</span>
-                    </div>
-                    <div class="ts-metric-item" id="billing-usage-keys">
-                        <span class="stat-label">API keys</span>
-                        <strong class="stat-value tabular-nums">@DashboardFormat.Count(usage.ApiKeysCount)</strong>
-                        <span class="stat-sub">Active project keys</span>
-                    </div>
-                </MetricSummaryBar>
-            }
-        </section>
-        </TabPanel>
-    }
-
-    <TabPanel Group="billing" Key="plans">
-    <section class="ts-flat-section" id="billing-plans">
-        <header class="ts-flat-head">
-            <h2 class="ts-flat-title">Compare plans</h2>
-            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/auth-and-billing#billing")" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
-        </header>
-        <ErrorBanner Error="@Model.PlansError" />
-        <p class="ts-hint">Bulk writes count 1 operation per document; transactions count 1 per committed item; queries and cache fills count 1; CDN hits count 0. <a href="@DashboardUrls.FreeReads">How free reads work</a> · <a href="@DashboardUrls.ReadCalculator">Estimate operations and storage</a></p>
-        <div class="grid-3">
-            @foreach (var plan in Model.SelfServePlans)
-            {
-                var card = Model.Card(plan);
-                var isCurrent = string.Equals(plan.Slug, Model.SubscribedSlug, StringComparison.Ordinal);
-                var isRecommended = string.Equals(plan.Slug, Model.RecommendedSlug, StringComparison.Ordinal);
-                var isHighlighted = isCurrent || isRecommended;
-                <article class="@(isHighlighted ? "ts-plan ts-plan-current" : "ts-plan")" data-plan-slug="@plan.Slug" id="@($"billing-plan-{plan.Slug}")">
-                    <div class="ts-row-between">
-                        <h3 class="ts-flat-title">@plan.Name</h3>
-                        @if (card.Badge is { } badge)
-                        {
-                            <StatusPill Label="@badge" Tone="@card.BadgeTone" ShowDot="true" />
                         }
-                        else if (isRecommended)
+
+                        @if (Model.EnterprisePlan is { } enterprise)
                         {
-                            <Badge Tone="@DashboardTones.Accent" Text="Recommended" />
-                        }
-                    </div>
-                    <div class="ts-plan-price">
-                        <strong class="tabular-nums">@PriceFigure(plan.MonthlyPriceCents, plan.Currency)</strong>
-                        <span class="muted">/ month</span>
-                    </div>
-                    <ul class="ts-plan-features">
-                        <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>1 owner-only Personal Project</li>
-                        @if (plan.Limits.MaxProjects > 1)
-                        {
-                            <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxProjects - 1) team projects with unlimited collaborators</li>
-                        }
-                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
-                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
-                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
-                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(plan.Limits.MaxMonthlyRequests) database operations / month</li>
-                        <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@DashboardFormat.UsageRates(plan)</li>
-                        @if (plan.FreeReadCdn is not null)
-                        {
-                            <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a></li>
-                        }
-                        <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxRegionsPerDatabase == 1 ? "One region per database" : "Multi-region replication"), live queries &amp; webhooks</li>
-                    </ul>
-                    @if (card.Hint is { } hint)
-                    {
-                        <p class="ts-hint">
-                            @hint
-                            @if (card.HintUrl is { } hintUrl)
-                            {
-                                @(" ")<a href="@hintUrl">Open account settings</a>
-                            }
-                        </p>
-                    }
-                    @switch (card.Action)
-                    {
-                        case BillingPlanAction.Sales:
-                            <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@DashboardUrls.Support">@card.Label</a>
-                            break;
-                        case BillingPlanAction.Checkout:
-                            var planProviders = Model.ProvidersFor(plan.Slug);
-                            <form method="post" action="@Model.CheckoutUrl" class="ts-stack-xs" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
-                                <input type="hidden" name="planSlug" value="@plan.Slug" />
-                                @if (planProviders.Count > 1)
-                                {
-                                    <label class="ts-field field">
-                                        <span class="ts-label field-label">Payment method</span>
-                                        <select class="ts-input input" name="provider" id="@($"billing-provider-{plan.Slug}")">
-                                            @foreach (var provider in planProviders)
+                            var enterpriseCard = Model.Card(enterprise);
+                            var enterpriseCurrent = string.Equals(enterprise.Slug, Model.SubscribedSlug, StringComparison.Ordinal);
+                            <tr class="@(enterpriseCurrent ? "is-current" : null)" data-plan-slug="enterprise" id="billing-plan-enterprise">
+                                <th scope="row">
+                                    <div class="ts-bu-plan-name">
+                                        <div class="ts-row">
+                                            <strong>@enterprise.Name</strong>
+                                            @if (enterpriseCurrent && !Model.Suspended)
                                             {
-                                                <option value="@provider.Id">@BillingTabModel.ProviderOptionLabel(provider, plan.Slug)</option>
+                                                <StatusPill Label="Current" Tone="@enterpriseCard.BadgeTone" ShowDot="true" />
                                             }
-                                        </select>
-                                    </label>
-                                }
-                                else if (planProviders.Count == 1)
-                                {
-                                    <input type="hidden" name="provider" value="@planProviders[0].Id" />
-                                }
-                                <SubmitButton Busy="@BusyFor("checkout", plan.Slug)" Variant="@(isRecommended ? "primary" : "secondary")" Block="true" Disabled="@(card.Hint is not null)">@card.Label</SubmitButton>
-                            </form>
-                            break;
-                        case BillingPlanAction.Portal:
-                            <form method="post" action="@Model.PortalUrl" data-indicator="@BusyFor("portal", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                                <SubmitButton Busy="@BusyFor("portal", plan.Slug)" Variant="secondary" Block="true" Disabled="@(card.Hint is not null)">@card.Label</SubmitButton>
-                            </form>
-                            break;
-                        default:
-                            <button type="button" class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" disabled>@card.Label</button>
-                            break;
-                    }
-                </article>
-            }
-        </div>
-        @{
-            var enterprise = Model.EnterprisePlan;
-            var enterpriseCard = enterprise is not null ? Model.Card(enterprise) : null;
-        }
-        <article class="ts-plan-enterprise" id="billing-plan-enterprise" data-plan-slug="enterprise">
-            <div class="ts-stack-xs">
-                <div class="ts-row">
-                    <h3 class="ts-flat-title">@(enterprise?.Name ?? "Enterprise") service agreement</h3>
-                    @if (enterpriseCard?.Badge is { } enterpriseBadge)
-                    {
-                        <StatusPill Label="@enterpriseBadge" Tone="@enterpriseCard.BadgeTone" ShowDot="true" />
-                    }
-                </div>
-                <p class="muted">
-                    Dedicated regions, custom limits, and SLA commitments.
-                    @if (enterprise is not null)
-                    {
-                        @(" ")<span class="tabular-nums">@DashboardFormat.MonthlyPrice(enterprise.MonthlyPriceCents, enterprise.Currency) plus @DashboardFormat.UsageRates(enterprise) · @Limit(enterprise.Limits.MaxDatabasesPerProject, Count) databases per project.</span>
-                    }
-                </p>
-                <p class="ts-hint">
-                    @if (enterprise?.FreeReadCdn is not null)
-                    {
-                        <a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a>@(" · ")
-                    }
-                    <a href="/docs/auth-and-billing#enterprise-options">Enterprise-only options</a>
-                </p>
+                                            else if (enterpriseCard.Badge is { } entBadge)
+                                            {
+                                                <StatusPill Label="@entBadge" Tone="@enterpriseCard.BadgeTone" ShowDot="true" />
+                                            }
+                                        </div>
+                                        <span class="ts-hint">Dedicated regions · custom SLA</span>
+                                    </div>
+                                </th>
+                                <td class="ts-num">
+                                    <span class="ts-bu-plan-price">@PricePerMonth(enterprise)</span>
+                                    <span class="ts-bu-plan-cadence">Service agreement</span>
+                                </td>
+                                <td class="mono tabular-nums ts-num">
+                                    <div>@Limit(enterprise.Limits.MaxMonthlyRequests, Compact)</div>
+                                    @if (enterprise.PerMillionRequestsCents is { } entReqRate)
+                                    {
+                                        <span class="ts-hint">@($"{Dollars(entReqRate)} / 1M from first op")</span>
+                                    }
+                                </td>
+                                <td class="mono tabular-nums ts-num">
+                                    <div>@Limit(enterprise.Limits.MaxStorageBytes, Bytes)</div>
+                                    @if (enterprise.PerGiBMonthCents is { } entStorageRate)
+                                    {
+                                        <span class="ts-hint">@($"{Dollars(entStorageRate)} / GiB-mo metered")</span>
+                                    }
+                                </td>
+                                <td class="tabular-nums">@ProjectsAndDatabases(enterprise)</td>
+                                <td class="tabular-nums">Custom / dedicated</td>
+                                <td class="ts-num">
+                                    <div class="ts-bu-plan-actions">
+                                        @if (enterpriseCurrent)
+                                        {
+                                            <span class="muted">Current plan</span>
+                                        }
+                                        else
+                                        {
+                                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
             </div>
-            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
-        </article>
+        }
+
+        @if (tableHint is { } hint)
+        {
+            <p class="ts-hint">
+                @hint.Message
+                @if (hint.Url is { } hintUrl)
+                {
+                    @(" ")<a href="@hintUrl" data-on:click="@DashboardNav.Page">Open account settings</a>
+                }
+            </p>
+        }
+
+        <p class="ts-hint">Bulk writes count 1 operation per document; transactions count 1 per committed item; queries and cache fills count 1; <a href="@DashboardUrls.FreeReads">CDN hits count 0</a>.</p>
     </section>
-    </TabPanel>
-    </PanelTabs>
+
+    <BillingWorkloadEstimator Model="@Model" />
+
+    <section class="ts-flat-section" id="billing-manage">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title">Invoices &amp; subscription</h2>
+        </header>
+        <div>
+            <SettingsSectionRow Id="billing-manage-invoices" Title="Payment method & billing portal" Description="@InvoicesDescription">
+                <BillingPortalControl Model="@Model"
+                                      Key="invoices"
+                                      Label="View invoices & payment"
+                                      Id="billing-portal-invoices"
+                                      NoCustomerText="No billing profile yet"
+                                      UnavailableText="@(Model.IsPrepaidPass ? "No external portal" : null)" />
+            </SettingsSectionRow>
+            <SettingsSectionRow Id="billing-manage-plan" Title="Subscription & cancellation" Description="@PlanRowDescription">
+                @if (Model.HasLiveSubscription && Model.SupportsPortal)
+                {
+                    <BillingPortalControl Model="@Model" Key="plan" Label="@($"Change or cancel in {Model.ProviderName}")" Id="billing-portal-plan" />
+                }
+                else if (Model.HasLiveSubscription && Model.IsPrepaidPass)
+                {
+                    <span class="ts-hint">Expires at period end</span>
+                }
+                else
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans">Compare plans</a>
+                }
+            </SettingsSectionRow>
+            <SettingsSectionRow Id="billing-manage-spending" Title="Spending guardrails" Description="@SpendingDescription">
+                @if (Model.SupportsGuardrails)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"{Model.UsageUrl}#usage-guardrails")" data-on:click="@DashboardNav.Page">Manage guardrails @UiIcons.Svg("ArrowUpRight", 13)</a>
+                }
+                else
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.UsageUrl" data-on:click="@DashboardNav.Page">View usage @UiIcons.Svg("ArrowUpRight", 13)</a>
+                }
+            </SettingsSectionRow>
+        </div>
+    </section>
+
+    <BillingUpgradeDialog Model="@Model" />
 </ConsolePage>
 
 @code {
     [Parameter, EditorRequired]
     public BillingTabModel Model { get; set; } = default!;
 
-    private static readonly CountNoun ProjectNoun = new("project", "projects");
+    private sealed record PlanNotice(string Message, string? Url);
 
-    private IReadOnlyList<PanelTab> Tabs
+    private string? EffectiveRecommendedSlug =>
+        Model.Forecast.ShouldRecommendUpgrade && Model.Forecast.RecommendedPlanSlug is { } forecastSlug
+            ? forecastSlug
+            : Model.RecommendedSlug;
+
+    private PlanNotice? PlanTableHint
     {
         get
         {
-            List<PanelTab> tabs = [new("overview", "Overview")];
-            tabs.Add(new("usage", "Account usage", Tone: UsageTone, ToneLabel: UsageTone == DashboardTones.Danger ? "Limit reached" : "Near a limit"));
-            if (Model.ProjectId is { Length: > 0 })
+            foreach (var plan in Model.SelfServePlans)
             {
-                tabs.Add(new("project", "This project"));
+                var card = Model.Card(plan);
+                if (card.Hint is { Length: > 0 } message)
+                {
+                    return new PlanNotice(message, card.HintUrl);
+                }
             }
 
-            tabs.Add(new("plans", "Plans"));
-            return tabs;
+            if (Model.EnterprisePlan is { } enterprise && Model.Card(enterprise) is { Hint: { Length: > 0 } entMessage } entCard)
+            {
+                return new PlanNotice(entMessage, entCard.HintUrl);
+            }
+
+            return null;
         }
     }
-
-    private string? UsageTone => Model.Account is not { } account ? null
-        : IsOver(account) ? DashboardTones.Danger
-        : HasNearLimit(account) ? DashboardTones.Warn
-        : null;
-
-    private static readonly string BudgetBusy = DashboardBusy.Signal(BillingRoutes.Key, "budget");
-
-    private static readonly string StorageBusy = DashboardBusy.Signal(BillingRoutes.Key, "storage");
-
-    private static string Dollars(int cents) => "$" + (cents / 100m).ToString("F2", CultureInfo.InvariantCulture);
-
-    private static string BusyFor(string action, string slug) => DashboardBusy.Signal(BillingRoutes.Key, action, slug);
-
-    private string Period => PeriodLabel(Model.Account?.Period ?? Model.Project?.Usage.Period) ?? "This month";
 
     private string SuspendedTitle => Model.PaymentPending
         ? "First payment incomplete"
         : Model.Paused ? $"{Model.SubscribedName} subscription paused"
         : $"{Model.SubscribedName} payment failed";
 
-    private string SuspendedMessage => Model.Status == "past_due"
-        ? PastDueBanner.RetryMessage(Model.SubscribedName)
-        : Model.Paused ? $"Owned projects use {Model.EffectiveName} limits while your subscription is paused."
+    private string SuspendedMessage =>
+        Model.Paused
+            ? $"Owned projects use {Model.EffectiveName} limits while your subscription is paused."
         : Model.PaymentPending
-        ? $"Owned projects use {Model.EffectiveName} limits until {Model.ProviderName} confirms your first payment."
+            ? $"Owned projects use {Model.EffectiveName} limits until {Model.ProviderName} confirms your first payment."
         : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in {Model.ProviderName}.";
 
-    private static string PriceFigure(long cents, string currency)
+    private string InvoicesDescription =>
+        Model.IsPrepaidPass
+            ? $"Receipts are issued directly by {Model.ProviderName} when your 30-day pass settles."
+        : !Model.CanOpenPortal && !Model.HasLiveSubscription
+            ? "Cards, billing email, and receipts appear after your first checkout."
+        : $"Download invoices and receipts, update your payment method, or pay an open invoice in {Model.ProviderName}.";
+
+    private string PlanRowDescription =>
+        Model.HasLiveSubscription && Model.IsPrepaidPass
+            ? $"Active 30-day prepaid pass via {Model.ProviderName}. No automatic renewal."
+        : Model.HasLiveSubscription
+            ? "Upgrades invoice immediately; downgrades and cancellations apply at period end."
+        : $"Currently on {Model.SubscribedName}. Upgrade anytime using any supported payment rail.";
+
+    private string SpendingDescription
     {
-        var symbol = string.Equals(currency, "usd", StringComparison.OrdinalIgnoreCase) ? "$" : $"{currency.ToUpperInvariant()} ";
-        var amount = (cents / 100m).ToString(cents % 100 == 0 ? "0" : "0.00", CultureInfo.InvariantCulture);
-        return $"{symbol}{amount}";
+        get
+        {
+            if (Model.SupportsGuardrails && Model.Account is { } pro)
+            {
+                var ops = pro.RequestBudget switch
+                {
+                    { Stopped: true } => "Extra ops stopped this month.",
+                    { CapCents: > 0 } budget => $"Extra ops cap {Dollars(budget.CapCents)}.",
+                    _ => "Extra ops off.",
+                };
+                var storage = pro.StorageBudget is { ExtraGiB: > 0 } extra
+                    ? $"Extra storage +{Count(extra.ExtraGiB)} GiB."
+                    : "Extra storage off.";
+                return $"{ops} {storage}";
+            }
+
+            if (string.Equals(Model.EffectiveSlug, "pro", StringComparison.Ordinal))
+            {
+                return $"Hard monthly limits apply on {Model.ProviderName} (optional overage caps require recurring Stripe billing).";
+            }
+
+            if (string.Equals(Model.EffectiveSlug, "enterprise", StringComparison.Ordinal))
+            {
+                return "Metered usage billed per your Enterprise service agreement.";
+            }
+
+            return "Hard cap active — usage pauses cleanly at 100% with zero surprise bills.";
+        }
     }
 
-    private string OverMessage(AccountUsage account)
+    private string PortalRowLabel(BillingPlan plan) =>
+        Model.Suspended && string.Equals(Model.SubscribedSlug, plan.Slug, StringComparison.Ordinal)
+            ? Model.PortalAction
+            : plan.MonthlyPriceCents == 0
+                ? $"Cancel in {Model.ProviderName}"
+                : $"Change in {Model.ProviderName}";
+
+    private Dictionary<string, object> ProviderPriceAndCadenceAttributes(BillingPlan plan)
     {
-        var parts = new List<string>(3);
-        if (AtOrOver(account.StorageBytes, StorageLimit(account)))
+        var attrs = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var provider in Model.ProvidersFor(plan.Slug))
         {
-            parts.Add($"Storage is at {Bytes(account.StorageBytes)} of {Bytes(StorageLimit(account))}. Your data is kept. Free up space to resume writes.");
+            if (Model.ProviderPriceLabel(provider, plan.Slug) is { } price)
+            {
+                attrs[$"data-price-{provider.Id}"] = price;
+            }
+
+            attrs[$"data-cadence-{provider.Id}"] = ProviderCadenceNote(provider);
         }
 
-        if (account.ProjectsCount > account.Limits.MaxProjects && account.Limits.MaxProjects > 0)
-        {
-            parts.Add($"You own {Count(account.ProjectsCount)} projects and the plan allows {Count(account.Limits.MaxProjects)}.");
-        }
-
-        if (OperationsBlocked(account))
-        {
-            parts.Add($"Database operations reached {Count(account.MonthlyRequests)} of {Count(OperationLimit(account))} for {account.Period} UTC. The allowance resets on the first of next month.");
-        }
-
-        parts.Add(Model.Suspended ? "Resolve payment to restore higher limits."
-            : CanExtendOperations(account) ? "Authorize a one-time cap for extra operations to resume now."
-            : CanExtendStorage(account) ? "Authorize extra storage to resume writes now."
-            : OperationsBlocked(account) && account.EffectivePlanSlug == "pro" ? "No more extra operations are available this month."
-            : account.EffectivePlanSlug == "hobby" && OperationsBlocked(account) ? "Upgrade to Pro to keep serving requests this month."
-            : account.EffectivePlanSlug == "enterprise" ? "Contact support to discuss a higher limit."
-            : "Upgrade your plan to raise these limits.");
-        return string.Join(' ', parts);
+        return attrs;
     }
 
-    private string NearMessage(AccountUsage account)
+    private Dictionary<string, object> ProviderCadenceAttributes(BillingPlan plan)
     {
-        var parts = new List<string>(2);
-        if (Near(account.StorageBytes, StorageLimit(account)))
+        var attrs = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var provider in Model.ProvidersFor(plan.Slug))
         {
-            parts.Add($"Storage is at {PercentText(account.StorageBytes, StorageLimit(account))} of {Bytes(StorageLimit(account))}. Writes that need more space stop at the limit.");
+            attrs[$"data-cadence-{provider.Id}"] = ProviderCadenceNote(provider);
         }
 
-        if (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)))
-        {
-            parts.Add($"Database operations are at {PercentText(account.MonthlyRequests, OperationLimit(account))} of {Count(OperationLimit(account))} for {account.Period} UTC. Metered requests return 402 at the limit.");
-        }
-
-        return string.Join(' ', parts);
+        return attrs;
     }
 
-    private string SharedMessage(ProjectUsage usage) =>
-        $"This project runs on its owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits. Changing your own plan does not affect it.";
+    private string InitialPlanPrice(BillingPlan plan, PaymentProviderInfo? provider) =>
+        provider is not null && Model.ProviderPriceLabel(provider, plan.Slug) is { } price
+            ? price
+            : PricePerMonth(plan);
 
-    private string SavingsText(AccountUsage account)
+    private static string FallbackCadence(IReadOnlyList<PaymentProviderInfo> planProviders) =>
+        planProviders.Count == 1
+            ? ProviderCadenceNote(planProviders[0])
+            : "Monthly recurring";
+
+    private static string InitialCadence(PaymentProviderInfo? provider, PaymentProviderInfo? defaultRail) =>
+        provider is not null
+            ? ProviderCadenceNote(provider)
+            : defaultRail is not null
+                ? $"Not available on {defaultRail.Name}"
+                : "Monthly recurring";
+
+    private static string RailShortLabel(PaymentProviderInfo provider) => provider.Id switch
     {
-        var hitCount = "Math.min(1000000000000,Math.max(0,Math.floor(Number($_billingHits)||0)))";
-        var result = $"{hitCount}.toLocaleString('en-US') + ' database operations avoided'";
-        var plan = Model.Plans.FirstOrDefault(item => item.Slug == account.EffectivePlanSlug);
-        if (plan is { Slug: "enterprise", PerMillionRequestsCents: { } rate })
-        {
-            result += $" + ' · $' + ({hitCount} * {rate} / 100000000).toFixed(2) + ' in estimated database operation fees avoided'";
-        }
+        "stripe" => "Stripe · USD",
+        "polar" => "Polar · USD",
+        "infinitepay" => "InfinitePay · Pix BRL",
+        "mercadopago" => "Mercado Pago · BRL",
+        _ => $"{provider.Name} · {provider.Currency.ToUpperInvariant()}",
+    };
 
-        return result;
+    private static string ProviderCadenceNote(PaymentProviderInfo provider) => provider.Id switch
+    {
+        "stripe" => "Monthly recurring · card",
+        "polar" => "Monthly recurring · global MoR",
+        "infinitepay" => "30-day prepaid Pix pass",
+        "mercadopago" => "30-day prepaid pass · Pix or card",
+        _ => provider.SupportsRecurring ? "Monthly recurring" : "30-day prepaid pass",
+    };
+
+    private static string PlanSubline(BillingPlan plan) => plan.Slug switch
+    {
+        "free" => "Hard limit · CDN reads free",
+        "hobby" => "Fixed limit · team projects",
+        "pro" => "Optional caps · multi-region",
+        _ => "Service agreement",
+    };
+
+    private static string ProjectsAndDatabases(BillingPlan plan)
+    {
+        var projects = plan.Limits.MaxProjects < 0 ? "Unlimited projects"
+            : plan.Limits.MaxProjects == 1 ? "1 project"
+            : $"{Count(plan.Limits.MaxProjects)} projects";
+        var dbs = plan.Limits.MaxDatabasesPerProject < 0 ? "unlimited DBs"
+            : $"{Count(plan.Limits.MaxDatabasesPerProject)} DBs/proj";
+        return $"{projects} · {dbs}";
     }
 
-    private static string AccountRequestMeta(AccountUsage account) =>
-        account.EffectivePlanSlug == "scale" ? $"{Compact(account.Limits.MaxMonthlyRequests)} per project"
-            : account.EffectivePlanSlug == "enterprise" ? "Metered from the first operation across all owned projects"
-            : "Shared across all owned projects";
-
-    private string ProjectStorageDetail(BillingProjectUsage project)
+    private static string RegionsLabel(BillingPlan plan) => plan.Limits.MaxRegionsPerDatabase switch
     {
-        var usage = project.Usage;
-        var parts = new List<string>(3);
-        if (project.Owned && Model.Account is { StorageBytes: > 0 } account)
-        {
-            parts.Add($"{PercentText(usage.StorageBytes, account.StorageBytes)} of current account usage");
-        }
+        1 => "1 region",
+        { } n => $"Up to {Count(n)} regions",
+        null => "Multi-region",
+    };
 
-        var storageCap = project.Owned && Model.Account is { } owner ? StorageLimit(owner) : usage.Limits.MaxStorageBytes;
-        parts.Add(storageCap > 0
-            ? $"Account storage cap {Bytes(storageCap)}"
-            : "Unlimited account storage");
-        if (usage.ObjectBytes + usage.DatabaseBytes + usage.BackupBytes > 0 || usage.StorageBytes == 0)
-        {
-            parts.Add(Split(usage.ObjectBytes, usage.DatabaseBytes, usage.BackupBytes));
-        }
-
-        return string.Join(" · ", parts);
+    private static string PricePerMonth(BillingPlan plan)
+    {
+        var symbol = string.Equals(plan.Currency, "usd", StringComparison.OrdinalIgnoreCase)
+            ? "$"
+            : $"{plan.Currency.ToUpperInvariant()} ";
+        var amount = (plan.MonthlyPriceCents / 100m).ToString(plan.MonthlyPriceCents % 100 == 0 ? "0" : "0.00", CultureInfo.InvariantCulture);
+        return plan.MonthlyPriceCents == 0 ? $"{symbol}0" : $"{symbol}{amount} / mo";
     }
 
-    private static string Split(long objects, long databases, long backups) =>
-        $"Files {Bytes(objects)} · Databases {Bytes(databases)} · Backups {Bytes(backups)}";
+    private static string BusyFor(string action, string slug) => DashboardBusy.Signal(BillingRoutes.Key, action, slug);
 
-    private static string PercentOf(long used, long limit) =>
-        limit <= 0 ? "No limit" : $"{PercentText(used, limit)} of limit";
+    private static string Dollars(int cents) => "$" + (cents / 100m).ToString("F2", CultureInfo.InvariantCulture);
 
     private static string Count(long value) => DashboardFormat.Count(value);
 

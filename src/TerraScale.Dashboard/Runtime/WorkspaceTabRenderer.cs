@@ -49,6 +49,9 @@ using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Pages.Team.Models;
 using TerraScale.Dashboard.Pages.Team.ViewModels;
 using TerraScale.Dashboard.Pages.Team.Views;
+using TerraScale.Dashboard.Pages.Usage.Models;
+using TerraScale.Dashboard.Pages.Usage.ViewModels;
+using TerraScale.Dashboard.Pages.Usage.Views;
 using TerraScale.Dashboard.Pages.Webhooks.Models;
 using TerraScale.Dashboard.Pages.Webhooks.ViewModels;
 using TerraScale.Dashboard.Pages.Webhooks.Views;
@@ -74,6 +77,7 @@ public sealed class WorkspaceTabRenderer(
     ProjectsViewModel projectsViewModel,
     SetupViewModel setupViewModel,
     TeamViewModel teamViewModel,
+    UsageViewModel usageViewModel,
     WebhooksViewModel webhooksViewModel)
 {
     public async ValueTask<InitialTabContent?> RenderAsync(
@@ -313,6 +317,15 @@ public sealed class WorkspaceTabRenderer(
                     var model = await HealthSnapshot.CaptureAsync(scope.Client, timeProvider, cancellationToken);
                     var html = await razor.RenderAsync<HealthTab>(
                         DashboardResponses.Parameters((nameof(HealthTab.Model), model)),
+                        cancellationToken);
+                    return (html, null);
+                }
+
+            case UsageRoutes.Key:
+                {
+                    var model = await usageViewModel.LoadAsync(scope, null, cancellationToken, view["scope"]);
+                    var html = await razor.RenderAsync<UsageTab>(
+                        DashboardResponses.Parameters((nameof(UsageTab.Model), model)),
                         cancellationToken);
                     return (html, null);
                 }

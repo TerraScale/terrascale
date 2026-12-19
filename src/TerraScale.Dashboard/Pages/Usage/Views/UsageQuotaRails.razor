@@ -1,0 +1,467 @@
+@{
+    var isProjectScope = Model.Billing.Project is not null && string.Equals(Model.InitialScope, "project", StringComparison.OrdinalIgnoreCase);
+}
+@if (Model.Billing.Account is { } account)
+{
+    var forecast = Model.Billing.Forecast;
+    var opsLimit = OperationLimit(account);
+    var opsRatio = OperationRatio(account);
+    var opsTone = ToneFor(opsRatio);
+    var storageLimit = StorageLimit(account);
+    var storageRatio = Ratio(account.StorageBytes, storageLimit);
+    var storageTone = ToneFor(storageRatio);
+    var (dbPct, filesPct, backupsPct) = StorageSegments(account.DatabaseBytes, account.ObjectBytes, account.BackupBytes, account.StorageBytes, storageLimit);
+    var dbFallbackBytes = account.DatabaseBytes == 0 && account.ObjectBytes == 0 && account.BackupBytes == 0 ? account.StorageBytes : account.DatabaseBytes;
+    var projectsRatio = Ratio(account.ProjectsCount, account.Limits.MaxProjects);
+    var projectsTone = ToneFor(projectsRatio);
+    <section class="ts-flat-section" id="usage-account-panel" data-bu-usage-panel="account" hidden="@isProjectScope">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title">Plan quotas</h2>
+            <span class="muted tabular-nums">@Model.Billing.EffectiveName plan</span>
+        </header>
+        <div class="ts-bu-rails">
+            <div class="ts-bu-rail-row" id="usage-rail-operations">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("Gauge", 15)<span>Database operations</span></strong>
+                    <span>Bulk = 1/doc · CDN hits free</span>
+                </div>
+                <div class="ts-bu-rail-meter">
+                    @if (opsRatio is { } ratio)
+                    {
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Database operations"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(ratio)"
+                             aria-valuetext="@($"{Compact(account.MonthlyRequests)} of {Compact(opsLimit)} ({PercentLabel(ratio)})")">
+                            <span class="@($"ts-bu-rail-fill is-{opsTone}")" style="@RatioFillStyle(ratio, account.MonthlyRequests)"></span>
+                        </div>
+                    }
+                    <div class="ts-bu-rail-legend">
+                        <span class="tabular-nums">Projected @Compact(forecast.ProjectedMonthEndOps)/mo</span>
+                        @if (account.RequestBudget is { CapCents: > 0, Stopped: false })
+                        {
+                            <span>Includes authorized extra cap</span>
+                        }
+                    </div>
+                </div>
+                <div class="ts-bu-rail-stats" title="@($"{account.MonthlyRequests:N0} database operations")">
+                    <strong>@($"{Compact(account.MonthlyRequests)} / {(OperationLimitText(account) ?? "Unlimited")}")</strong>
+                    <span class="@(opsRatio is not null ? $"is-{opsTone}" : null)">@(opsRatio is { } pct ? PercentLabel(pct) : "Metered")</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-rail-storage">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("HardDrive", 15)<span>Storage</span></strong>
+                    <span>@(storageLimit > 0 ? "Across all owned projects" : "Storage breakdown · Unlimited")</span>
+                </div>
+                <div class="ts-bu-rail-meter">
+                    @if (storageRatio is { } sr)
+                    {
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Storage"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(sr)"
+                             aria-valuetext="@($"{Bytes(account.StorageBytes)} of {Bytes(storageLimit)} ({PercentLabel(sr)})")">
+                            @if (dbPct > 0d || dbFallbackBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-db" style="@SegmentStyle(dbPct, dbFallbackBytes)"></span>
+                            }
+                            @if (filesPct > 0d || account.ObjectBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-files" style="@SegmentStyle(filesPct, account.ObjectBytes)"></span>
+                            }
+                            @if (backupsPct > 0d || account.BackupBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(backupsPct, account.BackupBytes)"></span>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="ts-bu-rail-track" aria-label="Storage breakdown">
+                            @if (dbPct > 0d || dbFallbackBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-db" style="@SegmentStyle(dbPct, dbFallbackBytes)"></span>
+                            }
+                            @if (filesPct > 0d || account.ObjectBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-files" style="@SegmentStyle(filesPct, account.ObjectBytes)"></span>
+                            }
+                            @if (backupsPct > 0d || account.BackupBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(backupsPct, account.BackupBytes)"></span>
+                            }
+                        </div>
+                    }
+                    <div class="ts-bu-rail-legend">
+                        <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Databases <span class="mono tabular-nums">@Bytes(account.DatabaseBytes)</span></span>
+                        <span><span class="ts-bu-rail-dot is-files" aria-hidden="true"></span> Files <span class="mono tabular-nums">@Bytes(account.ObjectBytes)</span></span>
+                        <span><span class="ts-bu-rail-dot is-backups" aria-hidden="true"></span> Backups <span class="mono tabular-nums">@Bytes(account.BackupBytes)</span></span>
+                    </div>
+                </div>
+                <div class="ts-bu-rail-stats" title="@($"{account.StorageBytes:N0} bytes")">
+                    <strong>@($"{Bytes(account.StorageBytes)} / {LimitText(storageLimit, Bytes)}")</strong>
+                    <span class="@(storageRatio is not null ? $"is-{storageTone}" : null)">@(storageRatio is { } sPct ? PercentLabel(sPct) : "Storage breakdown · Unlimited")</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-rail-projects">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("FolderKanban", 15)<span>Projects owned</span></strong>
+                    <span class="tabular-nums">@($"{Count(account.DatabasesCount)} DBs · {Count(account.BucketsCount)} buckets · {Count(account.ObjectsCount)} objects · {Count(account.ApiKeysCount)} keys")</span>
+                </div>
+                @if (projectsRatio is { } pRatio)
+                {
+                    <div class="ts-bu-rail-meter">
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Projects owned"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(pRatio)"
+                             aria-valuetext="@($"{Count(account.ProjectsCount)} of {LimitText(account.Limits.MaxProjects, Count)} ({PercentLabel(pRatio)})")">
+                            <span class="@($"ts-bu-rail-fill is-{projectsTone}")" style="@RatioFillStyle(pRatio, account.ProjectsCount)"></span>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="ts-bu-rail-meter"></div>
+                }
+                <div class="ts-bu-rail-stats">
+                    <strong>@($"{Count(account.ProjectsCount)} / {LimitText(account.Limits.MaxProjects, Count)}")</strong>
+                    <span class="@(projectsRatio is not null ? $"is-{projectsTone}" : null)">@(projectsRatio is { } pPct ? PercentLabel(pPct) : "No limit")</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-rail-frames">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("Activity", 15)<span>Realtime frames</span></strong>
+                    <span>Live query and watch stream updates</span>
+                </div>
+                <div class="ts-bu-rail-meter">
+                    <div class="ts-bu-rail-legend">
+                        <Badge Tone="@DashboardTones.Ok" Text="Free · 0 DB ops" />
+                    </div>
+                </div>
+                <div class="ts-bu-rail-stats" title="@($"{account.MonthlyFrames:N0} realtime frames")">
+                    <strong>@Compact(account.MonthlyFrames)</strong>
+                    <span>This cycle</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-rail-transfer">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("ArrowUpDown", 15)<span>Data transferred</span></strong>
+                    <span>Ingress and egress across API and files</span>
+                </div>
+                <div class="ts-bu-rail-meter">
+                    <div class="ts-bu-rail-legend">
+                        <span class="mono tabular-nums">@($"{Bytes(account.MonthlyBytesIn)} in · {Bytes(account.MonthlyBytesOut)} out")</span>
+                    </div>
+                </div>
+                <div class="ts-bu-rail-stats">
+                    <strong>@Bytes(account.MonthlyBytesIn + account.MonthlyBytesOut)</strong>
+                    <span>This cycle</span>
+                </div>
+            </div>
+        </div>
+    </section>
+}
+
+@if (Model.Billing.Project is { } project)
+{
+    var usage = project.Usage;
+    var dbRatio = Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject);
+    var dbTone = ToneFor(dbRatio);
+    var bucketRatio = Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject);
+    var bucketTone = ToneFor(bucketRatio);
+    var projectOpsRatio = usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null;
+    var projectOpsTone = ToneFor(projectOpsRatio);
+    var projectStorageCap = project.Owned && Model.Billing.Account is { } owner ? StorageLimit(owner) : usage.Limits.MaxStorageBytes;
+    var projectStorageRatio = Ratio(usage.StorageBytes, projectStorageCap);
+    var projectStorageTone = ToneFor(projectStorageRatio);
+    var (pDbPct, pFilesPct, pBackupsPct) = StorageSegments(usage.DatabaseBytes, usage.ObjectBytes, usage.BackupBytes, usage.StorageBytes, projectStorageCap);
+    var pDbFallbackBytes = usage.DatabaseBytes == 0 && usage.ObjectBytes == 0 && usage.BackupBytes == 0 ? usage.StorageBytes : usage.DatabaseBytes;
+    var projectStorageSummary = ProjectStorageSummary(usage.StorageBytes, projectStorageCap, project.Owned ? Model.Billing.Account : null);
+    <section class="ts-flat-section" id="usage-project-panel" data-bu-usage-panel="project" hidden="@(!isProjectScope)">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title">Selected project quotas</h2>
+            <code class="mono muted">@usage.ProjectId</code>
+        </header>
+        <ErrorBanner Error="@Model.Billing.ProjectError" Id="usage-project-error" />
+        @if (!project.Owned)
+        {
+            <div class="ts-bu-advisory is-info" role="note" id="usage-shared-project">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail ts-row">
+                        @UiIcons.Svg("Info", 15)
+                        <span>This project runs on its owner's @Model.Billing.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug) plan limits. Changing your own plan does not affect it.</span>
+                    </p>
+                </div>
+            </div>
+        }
+        <div class="ts-bu-rails">
+            <div class="ts-bu-rail-row" id="usage-project-operations">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("Gauge", 15)<span>Operations</span></strong>
+                    <span>@usage.Period UTC</span>
+                </div>
+                @if (projectOpsRatio is { } pOps)
+                {
+                    <div class="ts-bu-rail-meter">
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Project operations"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(pOps)"
+                             aria-valuetext="@($"{Compact(usage.MonthlyRequests)} of {Compact(usage.Limits.MaxMonthlyRequests)} ({PercentLabel(pOps)})")">
+                            <span class="@($"ts-bu-rail-fill is-{projectOpsTone}")" style="@RatioFillStyle(pOps, usage.MonthlyRequests)"></span>
+                        </div>
+                    </div>
+                }
+                else if (project.Owned && Model.Billing.Account is { MonthlyRequests: > 0 } acct)
+                {
+                    <div class="ts-bu-rail-meter">
+                        <div class="ts-bu-rail-legend">
+                            <span class="tabular-nums">@PercentText(usage.MonthlyRequests, acct.MonthlyRequests) of account operations</span>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="ts-bu-rail-meter"></div>
+                }
+                <div class="ts-bu-rail-stats" title="@($"{usage.MonthlyRequests:N0} database operations")">
+                    <strong>@(usage.EffectivePlanSlug == "scale" ? $"{Compact(usage.MonthlyRequests)} / {Compact(usage.Limits.MaxMonthlyRequests)}" : Compact(usage.MonthlyRequests))</strong>
+                    <span class="@(projectOpsRatio is not null ? $"is-{projectOpsTone}" : null)">@(projectOpsRatio is { } pOpsPct ? PercentLabel(pOpsPct) : "This cycle")</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-project-databases">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("Database", 15)<span>Databases</span></strong>
+                    <span>Per-project database allowance</span>
+                </div>
+                @if (dbRatio is { } dRatio)
+                {
+                    <div class="ts-bu-rail-meter">
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Project databases"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(dRatio)"
+                             aria-valuetext="@($"{Count(usage.DatabasesCount)} of {LimitText(usage.Limits.MaxDatabasesPerProject, Count)} ({PercentLabel(dRatio)})")">
+                            <span class="@($"ts-bu-rail-fill is-{dbTone}")" style="@RatioFillStyle(dRatio, usage.DatabasesCount)"></span>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="ts-bu-rail-meter"></div>
+                }
+                <div class="ts-bu-rail-stats">
+                    <strong>@($"{Count(usage.DatabasesCount)} / {LimitText(usage.Limits.MaxDatabasesPerProject, Count)}")</strong>
+                    <span class="@(dbRatio is not null ? $"is-{dbTone}" : null)">@(dbRatio is { } dPct ? PercentLabel(dPct) : "No limit")</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-project-buckets">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("FolderOpen", 15)<span>Buckets</span></strong>
+                    <span>Object storage buckets in this project</span>
+                </div>
+                @if (bucketRatio is { } bRatio)
+                {
+                    <div class="ts-bu-rail-meter">
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Project buckets"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(bRatio)"
+                             aria-valuetext="@($"{Count(usage.BucketsCount)} of {LimitText(usage.Limits.MaxBucketsPerProject, Count)} ({PercentLabel(bRatio)})")">
+                            <span class="@($"ts-bu-rail-fill is-{bucketTone}")" style="@RatioFillStyle(bRatio, usage.BucketsCount)"></span>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="ts-bu-rail-meter"></div>
+                }
+                <div class="ts-bu-rail-stats">
+                    <strong>@($"{Count(usage.BucketsCount)} / {LimitText(usage.Limits.MaxBucketsPerProject, Count)}")</strong>
+                    <span class="@(bucketRatio is not null ? $"is-{bucketTone}" : null)">@(bucketRatio is { } bPct ? PercentLabel(bPct) : "No limit")</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-project-storage">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("HardDrive", 15)<span>Storage</span></strong>
+                    <span>@(projectStorageCap > 0 ? $"Shared account cap {Bytes(projectStorageCap)}" : "Storage breakdown · Unlimited")</span>
+                </div>
+                <div class="ts-bu-rail-meter">
+                    @if (projectStorageRatio is { } psr)
+                    {
+                        <div class="ts-bu-rail-track"
+                             role="progressbar"
+                             aria-label="Project storage"
+                             aria-valuemin="0"
+                             aria-valuemax="100"
+                             aria-valuenow="@ClampedPercent(psr)"
+                             aria-valuetext="@($"{Bytes(usage.StorageBytes)} of {Bytes(projectStorageCap)} ({PercentLabel(psr)})")">
+                            @if (pDbPct > 0d || pDbFallbackBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-db" style="@SegmentStyle(pDbPct, pDbFallbackBytes)"></span>
+                            }
+                            @if (pFilesPct > 0d || usage.ObjectBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-files" style="@SegmentStyle(pFilesPct, usage.ObjectBytes)"></span>
+                            }
+                            @if (pBackupsPct > 0d || usage.BackupBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(pBackupsPct, usage.BackupBytes)"></span>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="ts-bu-rail-track" aria-label="Storage breakdown">
+                            @if (pDbPct > 0d || pDbFallbackBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-db" style="@SegmentStyle(pDbPct, pDbFallbackBytes)"></span>
+                            }
+                            @if (pFilesPct > 0d || usage.ObjectBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-files" style="@SegmentStyle(pFilesPct, usage.ObjectBytes)"></span>
+                            }
+                            @if (pBackupsPct > 0d || usage.BackupBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(pBackupsPct, usage.BackupBytes)"></span>
+                            }
+                        </div>
+                    }
+                    <div class="ts-bu-rail-legend">
+                        <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Databases <span class="mono tabular-nums">@Bytes(usage.DatabaseBytes)</span></span>
+                        <span><span class="ts-bu-rail-dot is-files" aria-hidden="true"></span> Files <span class="mono tabular-nums">@Bytes(usage.ObjectBytes)</span></span>
+                        <span><span class="ts-bu-rail-dot is-backups" aria-hidden="true"></span> Backups <span class="mono tabular-nums">@Bytes(usage.BackupBytes)</span></span>
+                    </div>
+                </div>
+                <div class="ts-bu-rail-stats" title="@($"{usage.StorageBytes:N0} bytes")">
+                    <strong>@Bytes(usage.StorageBytes)</strong>
+                    <span class="@(projectStorageRatio is not null ? $"is-{projectStorageTone}" : null)">@projectStorageSummary</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-project-objects">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("FileText", 15)<span>Objects</span></strong>
+                    <span>Stored files across all buckets</span>
+                </div>
+                <div class="ts-bu-rail-meter"></div>
+                <div class="ts-bu-rail-stats">
+                    <strong>@Count(usage.ObjectsCount)</strong>
+                    <span>Stored</span>
+                </div>
+            </div>
+
+            <div class="ts-bu-rail-row" id="usage-project-keys">
+                <div class="ts-bu-rail-info">
+                    <strong class="ts-row">@UiIcons.Svg("KeyRound", 15)<span>API keys</span></strong>
+                    <span>Active project keys</span>
+                </div>
+                <div class="ts-bu-rail-meter"></div>
+                <div class="ts-bu-rail-stats">
+                    <strong>@Count(usage.ApiKeysCount)</strong>
+                    <span>Active</span>
+                </div>
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public UsageTabModel Model { get; set; } = default!;
+
+    private static string ToneFor(double? ratio) => ratio switch
+    {
+        >= 1d => DashboardTones.Danger,
+        >= 0.8d => DashboardTones.Warn,
+        _ => DashboardTones.Ok,
+    };
+
+    private static string ClampedPercent(double ratio) =>
+        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string PercentLabel(double ratio) =>
+        $"{Math.Max(0d, ratio * 100d).ToString("0.#", CultureInfo.InvariantCulture)}%";
+
+    private static string RatioFillStyle(double ratio, long value) =>
+        $"width:{ClampedPercent(ratio)}%;min-width:{(value > 0 ? "2px" : "0")}";
+
+    private static string SegmentStyle(double pct, long value) =>
+        $"width:{N(pct)}%;min-width:{(value > 0 ? "2px" : "0")}";
+
+    private static string ProjectStorageSummary(long projectBytes, long capBytes, AccountUsage? ownerAccount)
+    {
+        var hasAccountUsed = ownerAccount is { StorageBytes: > 0 };
+        if (capBytes > 0)
+        {
+            var capShare = $"{PercentText(projectBytes, capBytes)} of cap";
+            return hasAccountUsed
+                ? $"{capShare} · {PercentText(projectBytes, ownerAccount!.StorageBytes)} of used"
+                : capShare;
+        }
+
+        return hasAccountUsed
+            ? $"Storage breakdown · {PercentText(projectBytes, ownerAccount!.StorageBytes)} of used"
+            : "Storage breakdown · Unlimited";
+    }
+
+    private static (double Db, double Files, double Backups) StorageSegments(
+        long dbBytes,
+        long fileBytes,
+        long backupBytes,
+        long totalBytes,
+        long limitBytes)
+    {
+        var db = Math.Max(0L, dbBytes);
+        var files = Math.Max(0L, fileBytes);
+        var backups = Math.Max(0L, backupBytes);
+        var partsSum = db + files + backups;
+        if (partsSum == 0L)
+        {
+            if (totalBytes <= 0L)
+            {
+                return (0d, 0d, 0d);
+            }
+
+            var fallbackTotal = limitBytes > 0L ? Math.Clamp((double)totalBytes / limitBytes * 100d, 0d, 100d) : 100d;
+            return (fallbackTotal, 0d, 0d);
+        }
+
+        var denominator = limitBytes > 0L ? Math.Max((double)limitBytes, partsSum) : partsSum;
+        return (
+            Math.Clamp(db / denominator * 100d, 0d, 100d),
+            Math.Clamp(files / denominator * 100d, 0d, 100d),
+            Math.Clamp(backups / denominator * 100d, 0d, 100d));
+    }
+
+    private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string Count(long value) => DashboardFormat.Count(value);
+
+    private static string Bytes(long value) => DashboardFormat.Bytes(value);
+
+    private static string Compact(long value) => DashboardFormat.Compact(value);
+
+    private static string LimitText(long limit, Func<long, string> format) => limit > 0 ? format(limit) : "Unlimited";
+}

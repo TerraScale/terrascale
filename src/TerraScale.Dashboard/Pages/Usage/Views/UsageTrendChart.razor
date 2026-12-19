@@ -1,0 +1,320 @@
+@foreach (var panel in Panels)
+{
+    <section class="ts-flat-section ts-bu-trend" id="@panel.Id" data-bu-usage-panel="@panel.Scope" hidden="@panel.Hidden">
+        <header class="ts-bu-trend-head">
+            <div class="ts-row">
+                <h2 class="ts-flat-title">Daily operations</h2>
+                <span class="muted">@panel.Subtitle</span>
+            </div>
+            <div class="ts-bu-trend-legend">
+                <span class="ts-bu-trend-readout mono tabular-nums" data-bu-trend-readout data-default-readout="@panel.DefaultReadout" aria-live="polite">@panel.DefaultReadout</span>
+                <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Operations</span>
+                <span><span class="ts-bu-legend-dash" aria-hidden="true"></span> Avg pace</span>
+            </div>
+        </header>
+
+        <div class="ts-bu-trend-canvas">
+            <div class="ts-bu-trend-yaxis" style="height:156px" aria-hidden="true">
+                <span>@panel.TopTick</span>
+                <span>@panel.MidTick</span>
+                <span>0</span>
+            </div>
+            <div class="ts-bu-trend-plot">
+                <svg class="ts-bu-trend-svg" viewBox="0 0 600 156" preserveAspectRatio="none" role="group" aria-roledescription="bar chart" aria-label="@panel.AriaLabel">
+                    <line class="ts-bu-trend-grid" x1="0" x2="600" y1="@N(PlotTop)" y2="@N(PlotTop)" vector-effect="non-scaling-stroke" />
+                    <line class="ts-bu-trend-grid" x1="0" x2="600" y1="@N(PlotMid)" y2="@N(PlotMid)" vector-effect="non-scaling-stroke" />
+                    <line class="ts-bu-trend-baseline" x1="0" x2="600" y1="@N(PlotBottom)" y2="@N(PlotBottom)" stroke="var(--ts-line-strong)" stroke-width="1" vector-effect="non-scaling-stroke" />
+
+                    @foreach (var slot in panel.Slots)
+                    {
+                        <rect class="ts-bu-trend-slot"
+                              data-bu-trend-slot="@slot.Index"
+                              data-date="@slot.Date"
+                              data-ops="@slot.Requests"
+                              role="@(slot.HasBar ? null : "graphics-symbol")"
+                              tabindex="@(slot.HasBar ? null : "0")"
+                              aria-label="@slot.Tooltip"
+                              x="@N(slot.SlotX)"
+                              y="0"
+                              width="@N(slot.SlotWidth)"
+                              height="@N(SvgHeight)">
+                            <title>@slot.Tooltip</title>
+                        </rect>
+                        @if (slot.HasBar)
+                        {
+                            <rect class="ts-bu-trend-bar"
+                                  data-bu-trend-bar="@slot.Index"
+                                  data-date="@slot.Date"
+                                  data-ops="@slot.Requests"
+                                  role="graphics-symbol"
+                                  tabindex="0"
+                                  aria-label="@slot.Tooltip"
+                                  x="@N(slot.BarX)"
+                                  y="@N(slot.BarY)"
+                                  width="@N(slot.BarWidth)"
+                                  height="@N(slot.BarHeight)"
+                                  rx="1">
+                                <title>@slot.Tooltip</title>
+                            </rect>
+                        }
+                    }
+
+                    @if (panel.AvgPaceY is { } avgY)
+                    {
+                        <line class="ts-bu-trend-avg" x1="0" x2="600" y1="@N(avgY)" y2="@N(avgY)" vector-effect="non-scaling-stroke" />
+                    }
+                </svg>
+
+                @if (panel.DateTicks.Count > 0)
+                {
+                    <div class="ts-bu-trend-xaxis" aria-hidden="true">
+                        @foreach (var tick in panel.DateTicks)
+                        {
+                            <span>@tick</span>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+
+        @if (!panel.HasTraffic)
+        {
+            <div class="ts-bu-trend-zero mono" role="status">
+                <span>@panel.EmptyMessage</span>
+                @if (panel.DateRange is { Length: > 0 })
+                {
+                    <span>@panel.DateRange</span>
+                }
+            </div>
+        }
+    </section>
+}
+
+@code {
+    private const double SvgWidth = 600d;
+    private const double SvgHeight = 156d;
+    private const double PlotTop = 6d;
+    private const double PlotBottom = 150d;
+    private const double PlotHeight = PlotBottom - PlotTop;
+    private const double PlotMid = PlotTop + PlotHeight * 0.5d;
+
+    private static readonly long[] NiceFactors = [2L, 4L, 6L, 8L, 10L];
+
+    [Parameter, EditorRequired]
+    public UsageTabModel Model { get; set; } = default!;
+
+    private sealed record DaySlot(
+        int Index,
+        string Date,
+        long Requests,
+        string Tooltip,
+        double SlotX,
+        double SlotWidth,
+        bool HasBar,
+        double BarX,
+        double BarY,
+        double BarWidth,
+        double BarHeight);
+
+    private sealed record TrendPanel(
+        string Id,
+        string Scope,
+        bool Hidden,
+        string Subtitle,
+        string DefaultReadout,
+        string AriaLabel,
+        string TopTick,
+        string MidTick,
+        bool HasTraffic,
+        double? AvgPaceY,
+        IReadOnlyList<DaySlot> Slots,
+        IReadOnlyList<string> DateTicks,
+        string EmptyMessage,
+        string DateRange);
+
+    private readonly List<TrendPanel> Panels = [];
+
+    protected override void OnParametersSet()
+    {
+        Panels.Clear();
+        var isProjectScope = Model.Billing.Project is not null
+            && string.Equals(Model.InitialScope, "project", StringComparison.OrdinalIgnoreCase);
+
+        var accountSubtitle = Model.AccountTotalProjectCount > Model.AccountTrendProjectCount
+            && Model.AccountTrendProjectCount > 0
+                ? $"Top {Model.AccountTrendProjectCount} owned projects · Last 30 days"
+                : "All owned projects · Last 30 days";
+
+        Panels.Add(BuildPanel(
+            id: "usage-trend-account",
+            scope: "account",
+            hidden: isProjectScope,
+            subtitle: accountSubtitle,
+            points: Model.DailyPoints,
+            total: Model.AccountTrendTotal,
+            dailyAvg: Math.Max(0L, Model.AccountTrendDailyAvg),
+            hasTraffic: Model.AccountHasTrendTraffic,
+            emptyMessage: "No requests recorded yet in this 30-day window"));
+
+        if (Model.Billing.Project is { } selectedProject)
+        {
+            Panels.Add(BuildPanel(
+                id: "usage-trend-project",
+                scope: "project",
+                hidden: !isProjectScope,
+                subtitle: $"{ShortProjectLabel(selectedProject.Usage.ProjectId)} · Last 30 days",
+                points: Model.ProjectDailyPoints,
+                total: Model.ProjectTrendTotal,
+                dailyAvg: Math.Max(0L, Model.ProjectTrendDailyAvg),
+                hasTraffic: Model.ProjectHasTrendTraffic,
+                emptyMessage: Model.HasProjectAnalytics
+                    ? "No requests recorded yet in this 30-day window"
+                    : "Daily analytics are temporarily unavailable"));
+        }
+    }
+
+    private static TrendPanel BuildPanel(
+        string id,
+        string scope,
+        bool hidden,
+        string subtitle,
+        IReadOnlyList<UsageDailyPoint> points,
+        long total,
+        long dailyAvg,
+        bool hasTraffic,
+        string emptyMessage)
+    {
+        long peak = 0L;
+        for (var i = 0; i < points.Count; i++)
+        {
+            if (points[i].Requests > peak)
+            {
+                peak = points[i].Requests;
+            }
+        }
+
+        var rawMax = hasTraffic ? Math.Max(peak, dailyAvg) : 0L;
+        var scaleMax = hasTraffic ? NiceMax(rawMax) : 2L;
+        var midTick = scaleMax / 2L;
+
+        double? avgPaceY = hasTraffic && dailyAvg > 0L
+            ? PlotBottom - Math.Clamp((double)dailyAvg / scaleMax, 0d, 1d) * PlotHeight
+            : null;
+
+        var slots = new List<DaySlot>(points.Count);
+        if (points.Count > 0)
+        {
+            var slotWidth = SvgWidth / points.Count;
+            var barWidth = Math.Clamp(slotWidth * 0.62d, 4d, 16d);
+            for (var i = 0; i < points.Count; i++)
+            {
+                var point = points[i];
+                var slotX = i * slotWidth;
+                var tooltip = $"{point.Label}: {DashboardFormat.Count(point.Requests)} operations";
+                var hasBar = hasTraffic && point.Requests > 0;
+                var barHeight = hasBar
+                    ? Math.Max(3d, Math.Clamp((double)point.Requests / scaleMax, 0d, 1d) * PlotHeight)
+                    : 0d;
+                var barX = slotX + (slotWidth - barWidth) * 0.5d;
+                var barY = PlotBottom - barHeight;
+                slots.Add(new DaySlot(i, point.Label, point.Requests, tooltip, slotX, slotWidth, hasBar, barX, barY, barWidth, barHeight));
+            }
+        }
+
+        var dateTicks = BuildDateTicks(points);
+        var dateRange = points.Count >= 2 ? $"{points[0].Label} – {points[^1].Label} UTC" : string.Empty;
+        var defaultReadout = hasTraffic
+            ? $"{DashboardFormat.Compact(total)} total · {DashboardFormat.Compact(dailyAvg)}/day avg"
+            : "0 ops · 30d";
+        var ariaLabel = hasTraffic
+            ? $"Daily operations over the last 30 days ({subtitle}). Total {DashboardFormat.Count(total)} requests, peak {DashboardFormat.Count(peak)} in one day, average pace {DashboardFormat.Compact(dailyAvg)} per day."
+            : $"Daily operations over the last 30 days ({subtitle}). {emptyMessage}.";
+
+        return new TrendPanel(
+            id,
+            scope,
+            hidden,
+            subtitle,
+            defaultReadout,
+            ariaLabel,
+            DashboardFormat.Compact(scaleMax),
+            DashboardFormat.Compact(midTick),
+            hasTraffic,
+            avgPaceY,
+            slots,
+            dateTicks,
+            emptyMessage,
+            dateRange);
+    }
+
+    private static List<string> BuildDateTicks(IReadOnlyList<UsageDailyPoint> points)
+    {
+        if (points.Count == 0)
+        {
+            return [];
+        }
+
+        if (points.Count == 1)
+        {
+            return [points[0].Label];
+        }
+
+        var last = points.Count - 1;
+        int[] indices =
+        [
+            0,
+            (int)Math.Round(last * 0.25d, MidpointRounding.AwayFromZero),
+            (int)Math.Round(last * 0.50d, MidpointRounding.AwayFromZero),
+            (int)Math.Round(last * 0.75d, MidpointRounding.AwayFromZero),
+            last,
+        ];
+        var ticks = new List<string>(5);
+        var prev = -1;
+        for (var i = 0; i < indices.Length; i++)
+        {
+            var index = Math.Clamp(indices[i], 0, last);
+            if (index == prev)
+            {
+                continue;
+            }
+
+            prev = index;
+            ticks.Add(points[index].Label);
+        }
+
+        return ticks;
+    }
+
+    private static long NiceMax(long rawMax)
+    {
+        if (rawMax <= 2L)
+        {
+            return 2L;
+        }
+
+        var magnitude = 1L;
+        while (magnitude <= long.MaxValue / 10L && magnitude * 10L < rawMax)
+        {
+            magnitude *= 10L;
+        }
+
+        foreach (var factor in NiceFactors)
+        {
+            if (magnitude <= long.MaxValue / factor)
+            {
+                var candidate = factor * magnitude;
+                if (candidate >= rawMax)
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return rawMax % 2L == 0L ? rawMax : rawMax + 1L;
+    }
+
+    private static string ShortProjectLabel(string projectId) =>
+        projectId.Length > 24 ? string.Concat(projectId.AsSpan(0, 21), "…") : projectId;
+
+    private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+}

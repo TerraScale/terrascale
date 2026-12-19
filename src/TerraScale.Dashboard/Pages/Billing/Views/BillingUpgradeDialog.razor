@@ -1,0 +1,368 @@
+@{
+    var checkoutPlans = CheckoutPlans;
+    var providers = Model.Providers;
+}
+
+@if (checkoutPlans.Count > 0 && providers.Count > 0)
+{
+    var defaultPlan = ResolveDefaultPlan(checkoutPlans);
+    var defaultPlanProviders = Model.ProvidersFor(defaultPlan.Slug);
+    var defaultProvider = defaultPlanProviders.FirstOrDefault() ?? providers[0];
+    var initialDueAmount = Model.ProviderPriceLabel(defaultProvider, defaultPlan.Slug) ?? PricePerMonth(defaultPlan);
+    var initialDueNote = ProviderDueNote(defaultProvider, defaultPlan.Slug);
+    var initialProviderCta = ProviderCtaName(defaultProvider);
+    var currentRegions = CurrentRegionsValue;
+    var currentStorage = CurrentStorageValue;
+    var currentOps = CurrentOpsValue;
+    var currentDatabases = CurrentDatabasesValue;
+    var currentProjects = CurrentProjectsValue;
+    var defaultRegionsDiff = RegionsDiff(defaultPlan);
+    var defaultStorageDiff = StorageDiff(defaultPlan);
+    var defaultOpsDiff = OpsDiff(defaultPlan);
+    var defaultDatabasesDiff = DatabasesDiff(defaultPlan);
+    var defaultProjectsDiff = ProjectsDiff(defaultPlan);
+
+    <dialog id="billing-upgrade-dialog"
+            class="ts-bu-upgrade-dialog"
+            aria-modal="true"
+            aria-labelledby="billing-upgrade-dialog-title">
+        <form class="ts-slideover-form"
+              method="post"
+              action="@Model.CheckoutUrl"
+              data-indicator="@ModalBusy"
+              data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
+            <input type="hidden" name="planSlug" value="@defaultPlan.Slug" />
+            <input type="hidden" name="provider" value="@defaultProvider.Id" />
+
+            <header class="ts-bu-upgrade-head">
+                <div class="ts-row">
+                    <span class="ts-slideover-icon" aria-hidden="true">@UiIcons.Svg("Sparkles", 16)</span>
+                    <div class="ts-slideover-heading">
+                        <h2 class="ts-slideover-title" id="billing-upgrade-dialog-title">Upgrade plan</h2>
+                        <p class="ts-slideover-desc">Confirm unlocked quotas and choose your payment rail.</p>
+                    </div>
+                </div>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-bu-modal-close aria-label="Close upgrade dialog">
+                    @UiIcons.Svg("X", 16)
+                </button>
+            </header>
+
+            <div class="ts-drawer-error" data-drawer-error role="alert" hidden></div>
+
+            <div class="ts-bu-upgrade-grid">
+                <div>
+                    <div class="ts-stack-xs">
+                        <span class="ts-label">Plan</span>
+                        <div class="ts-bu-tier-tabs" role="group" aria-label="Choose plan">
+                            @foreach (var plan in checkoutPlans)
+                            {
+                                var isDefault = string.Equals(plan.Slug, defaultPlan.Slug, StringComparison.Ordinal);
+                                var tierAttrs = TierPriceAttributes(plan);
+                                <button type="button"
+                                        class="@(isDefault ? "ts-bu-tier-btn is-active" : "ts-bu-tier-btn")"
+                                        data-bu-modal-tier="@plan.Slug"
+                                        data-plan="@plan.Slug"
+                                        data-usd="@PricePerMonth(plan)"
+                                        data-diff-regions="@RegionsDiff(plan)"
+                                        data-diff-storage="@StorageDiff(plan)"
+                                        data-diff-ops="@OpsDiff(plan)"
+                                        data-diff-databases="@DatabasesDiff(plan)"
+                                        data-diff-projects="@ProjectsDiff(plan)"
+                                        aria-pressed="@(isDefault ? "true" : "false")"
+                                        @attributes="tierAttrs">
+                                    <strong>@plan.Name</strong>
+                                    <span data-bu-tier-price
+                                          data-usd="@PricePerMonth(plan)"
+                                          @attributes="tierAttrs">@(Model.ProviderPriceLabel(defaultProvider, plan.Slug) ?? PricePerMonth(plan))</span>
+                                </button>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="ts-stack-xs">
+                        <span class="ts-label">Payment method</span>
+                        <div class="ts-bu-provider-list" role="group" aria-label="Choose payment method">
+                            @foreach (var provider in providers)
+                            {
+                                var supported = provider.PlanSlugs.Contains(defaultPlan.Slug, StringComparer.Ordinal);
+                                var isDefaultProv = string.Equals(provider.Id, defaultProvider.Id, StringComparison.Ordinal);
+                                <button type="button"
+                                        class="@(isDefaultProv ? "ts-bu-provider-option is-active" : "ts-bu-provider-option")"
+                                        data-bu-modal-provider="@provider.Id"
+                                        data-provider="@provider.Id"
+                                        data-provider-label="@ProviderCtaName(provider)"
+                                        data-plans="@string.Join(' ', provider.PlanSlugs)"
+                                        data-note="@ProviderDueNote(provider, null)"
+                                        aria-pressed="@(isDefaultProv ? "true" : "false")"
+                                        hidden="@(!supported)"
+                                        disabled="@(!supported)"
+                                        @attributes="ProviderPlanAttributes(provider, checkoutPlans)">
+                                    <span class="ts-stack-xs">
+                                        <strong>@ProviderTitle(provider)</strong>
+                                        <span class="ts-hint">@ProviderSubline(provider)</span>
+                                    </span>
+                                    <span class="mono tabular-nums" data-bu-provider-price>@(Model.ProviderPriceLabel(provider, defaultPlan.Slug) ?? PricePerMonth(defaultPlan))</span>
+                                </button>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="ts-stack-xs">
+                        <span class="ts-label">Unlocks immediately</span>
+                        <ul class="ts-bu-diff-list">
+                            <li class="ts-bu-diff-row">
+                                <span>Regions / DB</span>
+                                <span class="@DiffClass(defaultRegionsDiff, currentRegions)" data-bu-diff-regions data-current-val="@currentRegions">@defaultRegionsDiff</span>
+                            </li>
+                            <li class="ts-bu-diff-row">
+                                <span>Storage</span>
+                                <span class="@DiffClass(defaultStorageDiff, currentStorage)" data-bu-diff-storage data-current-val="@currentStorage">@defaultStorageDiff</span>
+                            </li>
+                            <li class="ts-bu-diff-row">
+                                <span>Operations / mo</span>
+                                <span class="@DiffClass(defaultOpsDiff, currentOps)" data-bu-diff-ops data-current-val="@currentOps">@defaultOpsDiff</span>
+                            </li>
+                            <li class="ts-bu-diff-row">
+                                <span>Databases / project</span>
+                                <span class="@DiffClass(defaultDatabasesDiff, currentDatabases)" data-bu-diff-databases data-current-val="@currentDatabases">@defaultDatabasesDiff</span>
+                            </li>
+                            <li class="ts-bu-diff-row">
+                                <span>Projects</span>
+                                <span class="@DiffClass(defaultProjectsDiff, currentProjects)" data-bu-diff-projects data-current-val="@currentProjects">@defaultProjectsDiff</span>
+                            </li>
+                        </ul>
+                    </div>
+
+                    <div class="ts-bu-due-block">
+                        <span class="ts-label">Due today</span>
+                        <strong class="ts-bu-due-amount" data-bu-due-amount>@initialDueAmount</strong>
+                        <p class="ts-hint" data-bu-due-note>@initialDueNote</p>
+                    </div>
+                </div>
+            </div>
+
+            <footer class="ts-bu-upgrade-foot">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-bu-modal-close>Cancel</button>
+                <SubmitButton Busy="@ModalBusy" Variant="primary" Size="sm" Id="billing-upgrade-submit" BusyLabel="Opening checkout…" Shortcut="⌘↵">
+                    <span data-bu-submit-label>Continue to @initialProviderCta →</span>
+                </SubmitButton>
+            </footer>
+        </form>
+
+        <div class="sr-only" aria-hidden="true">
+            @foreach (var plan in checkoutPlans)
+            {
+                var planProviders = Model.ProvidersFor(plan.Slug);
+                if (planProviders.Count > 0)
+                {
+                    <select name="provider" id="@($"billing-provider-{plan.Slug}")" tabindex="-1" aria-label="@($"Payment method for {plan.Name}")">
+                        @foreach (var provider in planProviders)
+                        {
+                            <option value="@provider.Id">@BillingTabModel.ProviderOptionLabel(provider, plan.Slug)</option>
+                        }
+                    </select>
+                }
+            }
+        </div>
+    </dialog>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public BillingTabModel Model { get; set; } = default!;
+
+    private static readonly string ModalBusy = DashboardBusy.Signal(BillingRoutes.Key, "checkout", "modal");
+
+    private IReadOnlyList<BillingPlan> CheckoutPlans =>
+        [.. Model.SelfServePlans.Where(plan =>
+            Model.Card(plan) is { Action: BillingPlanAction.Checkout, Hint: null }
+            && Model.ProvidersFor(plan.Slug).Count > 0)];
+
+    private PlanLimits? CurrentLimits =>
+        Model.Account?.Limits ?? Model.PlanOf(Model.EffectiveSlug)?.Limits;
+
+    private string CurrentRegionsValue
+    {
+        get
+        {
+            var current = CurrentLimits?.MaxRegionsPerDatabase ?? 1;
+            return current == 1 ? "1 region" : $"{current} regions";
+        }
+    }
+
+    private string CurrentStorageValue =>
+        CurrentLimits is { } current ? FormatLimit(current.MaxStorageBytes, DashboardFormat.Bytes) : string.Empty;
+
+    private string CurrentOpsValue =>
+        CurrentLimits is { } current ? FormatLimit(current.MaxMonthlyRequests, DashboardFormat.Compact) : string.Empty;
+
+    private string CurrentDatabasesValue =>
+        CurrentLimits is { } current ? FormatLimit(current.MaxDatabasesPerProject, DashboardFormat.Count) : string.Empty;
+
+    private string CurrentProjectsValue =>
+        CurrentLimits is { } current ? FormatLimit(current.MaxProjects, DashboardFormat.Count) : string.Empty;
+
+    private BillingPlan ResolveDefaultPlan(IReadOnlyList<BillingPlan> checkoutPlans)
+    {
+        var preferred = Model.Forecast.ShouldRecommendUpgrade ? Model.Forecast.RecommendedPlanSlug : Model.RecommendedSlug;
+        if (preferred is { Length: > 0 })
+        {
+            var match = checkoutPlans.FirstOrDefault(plan => string.Equals(plan.Slug, preferred, StringComparison.Ordinal));
+            if (match is not null)
+            {
+                return match;
+            }
+        }
+
+        return checkoutPlans.FirstOrDefault(static plan => string.Equals(plan.Slug, "pro", StringComparison.Ordinal))
+            ?? checkoutPlans[0];
+    }
+
+    private Dictionary<string, object> TierPriceAttributes(BillingPlan plan)
+    {
+        var attrs = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var provider in Model.ProvidersFor(plan.Slug))
+        {
+            if (Model.ProviderPriceLabel(provider, plan.Slug) is { } price)
+            {
+                attrs[$"data-price-{provider.Id}"] = price;
+            }
+        }
+
+        return attrs;
+    }
+
+    private Dictionary<string, object> ProviderPlanAttributes(PaymentProviderInfo provider, IReadOnlyList<BillingPlan> plans)
+    {
+        var attrs = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var plan in plans)
+        {
+            if (Model.ProviderPriceLabel(provider, plan.Slug) is { } price)
+            {
+                attrs[$"data-price-{plan.Slug}"] = price;
+            }
+
+            attrs[$"data-note-{plan.Slug}"] = ProviderDueNote(provider, plan.Slug);
+        }
+
+        return attrs;
+    }
+
+    private string RegionsDiff(BillingPlan target)
+    {
+        var current = CurrentLimits?.MaxRegionsPerDatabase ?? 1;
+        var next = target.Limits.MaxRegionsPerDatabase ?? 3;
+        return next == current
+            ? (next == 1 ? "1 region" : $"{next} regions")
+            : $"{current} → {next} regions";
+    }
+
+    private string StorageDiff(BillingPlan target)
+    {
+        var next = FormatLimit(target.Limits.MaxStorageBytes, DashboardFormat.Bytes);
+        if (CurrentLimits is not { } current || current.MaxStorageBytes == target.Limits.MaxStorageBytes)
+        {
+            return next;
+        }
+
+        return $"{FormatLimit(current.MaxStorageBytes, DashboardFormat.Bytes)} → {next}";
+    }
+
+    private string OpsDiff(BillingPlan target)
+    {
+        var next = FormatLimit(target.Limits.MaxMonthlyRequests, DashboardFormat.Compact);
+        if (CurrentLimits is not { } current || current.MaxMonthlyRequests == target.Limits.MaxMonthlyRequests)
+        {
+            return next;
+        }
+
+        return $"{FormatLimit(current.MaxMonthlyRequests, DashboardFormat.Compact)} → {next}";
+    }
+
+    private string DatabasesDiff(BillingPlan target)
+    {
+        var next = FormatLimit(target.Limits.MaxDatabasesPerProject, DashboardFormat.Count);
+        if (CurrentLimits is not { } current || current.MaxDatabasesPerProject == target.Limits.MaxDatabasesPerProject)
+        {
+            return next;
+        }
+
+        return $"{FormatLimit(current.MaxDatabasesPerProject, DashboardFormat.Count)} → {next}";
+    }
+
+    private string ProjectsDiff(BillingPlan target)
+    {
+        var next = FormatLimit(target.Limits.MaxProjects, DashboardFormat.Count);
+        if (CurrentLimits is not { } current || current.MaxProjects == target.Limits.MaxProjects)
+        {
+            return next;
+        }
+
+        return $"{FormatLimit(current.MaxProjects, DashboardFormat.Count)} → {next}";
+    }
+
+    private static string DiffClass(string diff, string currentValue) =>
+        (currentValue.Length > 0 && string.Equals(diff, currentValue, StringComparison.Ordinal))
+            ? "ts-bu-diff-delta is-unchanged"
+            : "ts-bu-diff-delta";
+
+    private static string FormatLimit(long limit, Func<long, string> format) => limit > 0 ? format(limit) : "Unlimited";
+
+    private static string PricePerMonth(BillingPlan plan)
+    {
+        var symbol = string.Equals(plan.Currency, "usd", StringComparison.OrdinalIgnoreCase)
+            ? "$"
+            : $"{plan.Currency.ToUpperInvariant()} ";
+        var amount = (plan.MonthlyPriceCents / 100m).ToString(plan.MonthlyPriceCents % 100 == 0 ? "0" : "0.00", CultureInfo.InvariantCulture);
+        return plan.MonthlyPriceCents == 0 ? $"{symbol}0" : $"{symbol}{amount} / mo";
+    }
+
+    private static string ProviderTitle(PaymentProviderInfo provider) => provider.Id switch
+    {
+        "stripe" => "Stripe",
+        "polar" => "Polar",
+        "infinitepay" => "InfinitePay (Pix)",
+        "mercadopago" => "Mercado Pago",
+        _ => provider.Name,
+    };
+
+    private static string ProviderCtaName(PaymentProviderInfo provider) => provider.Id switch
+    {
+        "stripe" => "Stripe",
+        "polar" => "Polar",
+        "infinitepay" => "InfinitePay",
+        "mercadopago" => "Mercado Pago",
+        _ => provider.Name,
+    };
+
+    private static string ProviderSubline(PaymentProviderInfo provider) => provider.Id switch
+    {
+        "stripe" => "Card · recurring monthly · billing portal",
+        "polar" => "Global MoR · recurring monthly · tax-inclusive",
+        "infinitepay" => "Pix · 30-day prepaid pass · no auto-renewal",
+        "mercadopago" => "Pix & Card · 30-day prepaid pass · no auto-renewal",
+        _ => provider.SupportsRecurring ? "Recurring monthly" : "30-day prepaid pass",
+    };
+
+    private static string ProviderDueNote(PaymentProviderInfo provider, string? planSlug)
+    {
+        var isPro = string.Equals(planSlug, "pro", StringComparison.Ordinal);
+        return provider.Id switch
+        {
+            "stripe" when isPro => "Billed monthly via Stripe. Optional overage caps available in Usage. Cancel anytime in the billing portal.",
+            "stripe" => "Billed monthly via Stripe. Cancel anytime in the billing portal.",
+            "polar" when isPro => "Billed monthly via Polar. Tax-inclusive global checkout. Hard monthly limits apply (optional overage caps require recurring Stripe billing). Cancel anytime in the Polar portal.",
+            "polar" => "Billed monthly via Polar. Tax-inclusive global checkout. Cancel anytime in the Polar portal.",
+            "infinitepay" when isPro => "One-time 30-day prepaid Pix pass. Does not auto-renew. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            "infinitepay" => "One-time 30-day prepaid Pix pass. Does not auto-renew.",
+            "mercadopago" when isPro => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            "mercadopago" => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew.",
+            _ when provider.SupportsRecurring && isPro => $"Billed monthly via {provider.Name}. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            _ when provider.SupportsRecurring => $"Billed monthly via {provider.Name}.",
+            _ when isPro => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            _ => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew.",
+        };
+    }
+}

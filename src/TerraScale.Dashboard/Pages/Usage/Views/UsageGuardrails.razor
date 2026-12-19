@@ -1,0 +1,249 @@
+@if (Model.Billing.Account is { } account)
+{
+    <section class="ts-flat-section" id="usage-guardrails">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title">Spending guardrails</h2>
+            <span class="muted tabular-nums">@account.Period UTC</span>
+        </header>
+
+        @if (Model.Billing.SupportsGuardrails)
+        {
+            var proBaseCents = Model.Billing.PlanOf("pro")?.MonthlyPriceCents ?? 2900L;
+            var activeOpsCapCents = account.RequestBudget is { Stopped: false } activeBudget ? activeBudget.CapCents : 0;
+            var activeStorageExtra = account.StorageBudget?.ExtraGiB ?? 0;
+            var storageRateCents = account.StorageBudget?.RateCentsPerGiBMonth ?? 100;
+            var worstCaseCents = proBaseCents + activeOpsCapCents + (long)activeStorageExtra * storageRateCents;
+            <div class="ts-bu-guardrails">
+                @if (account.RequestBudget is { } budget)
+                {
+                    var remainingCents = Math.Max(0, budget.CapCents - budget.EstimatedExtraCents);
+                    <div class="ts-bu-guard-row" id="usage-request-budget">
+                        <div class="ts-bu-guard-head">
+                            <strong>Extra database operations</strong>
+                            <span class="muted mono tabular-nums">@($"{Dollars(budget.RateCentsPerMillion)} / 1M · {account.Period} UTC")</span>
+                        </div>
+                        <p class="ts-hint">One-time monthly cap · expires at UTC month end · hard-stops at cap.</p>
+                        @if (budget.CapCents > 0)
+                        {
+                            <p class="tabular-nums">@Dollars(budget.CapCents) authorized · @Dollars(budget.EstimatedExtraCents) used (@Count(budget.ExtraRequests) extra ops) · @Dollars(remainingCents) remaining.</p>
+                            <p class="ts-hint">@(budget.Stopped ? "Stopped for this month — extra operations cannot be re-authorized until next UTC month." : $"Hard-stops around {Count(budget.RequestLimit)} total operations. Stopping is final for this month and cannot be re-authorized until next UTC month.")</p>
+                        }
+                        else if (budget.Stopped)
+                        {
+                            <p class="ts-hint">Stopped for this month — extra operations cannot be re-authorized until next UTC month.</p>
+                        }
+                        @if (!budget.Stopped)
+                        {
+                            @if (budget.CapCents == 0)
+                            {
+                                <div class="ts-bu-preset-chips" role="group" aria-label="Extra operations cap presets">
+                                    @foreach (var dollars in OpsPresetDollars)
+                                    {
+                                        <button type="button"
+                                                class="ts-bu-chip"
+                                                aria-pressed="false"
+                                                data-bu-preset-target="usage-budget-cap"
+                                                data-bu-preset-value="@dollars.ToString("0.00", CultureInfo.InvariantCulture)">@OpsPresetLabel(dollars, budget.RateCentsPerMillion)</button>
+                                    }
+                                </div>
+                                <form method="post"
+                                      action="@Model.BudgetUrl"
+                                      class="ts-bu-guard-form"
+                                      data-indicator="@BudgetBusy"
+                                      data-on:submit__prevent="@ConsoleActions.Submit(Model.BudgetUrl)">
+                                    <input type="hidden" name="period" value="@account.Period" />
+                                    <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                                    <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
+                                    <label class="ts-label" for="usage-budget-cap">Monthly cap (USD)</label>
+                                    <input class="ts-input input"
+                                           type="number"
+                                           id="usage-budget-cap"
+                                           name="cap"
+                                           min="0.01"
+                                           max="1000"
+                                           step="0.01"
+                                           placeholder="15.00"
+                                           required />
+                                    <SubmitButton Busy="@BudgetBusy" Variant="primary" Size="sm">Authorize extra operations</SubmitButton>
+                                </form>
+                            }
+                            else
+                            {
+                                <form method="post"
+                                      action="@Model.BudgetUrl"
+                                      class="ts-bu-guard-form"
+                                      data-indicator="@BudgetBusy"
+                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "Stopping is final for this month. Extra operations stop now and cannot be authorized again until next UTC month. Charges already incurred stay billed.", "Stop extra operations for this month?", "Stop extra operations")">
+                                    <input type="hidden" name="period" value="@account.Period" />
+                                    <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                                    <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
+                                    <input type="hidden" name="cap" value="0" />
+                                    <SubmitButton Busy="@BudgetBusy" Variant="secondary" Size="sm">Stop extra operations for this month</SubmitButton>
+                                </form>
+                            }
+                        }
+                    </div>
+                }
+
+                @if (account.StorageBudget is { } storage)
+                {
+                    var minExtraGiB = Math.Max(1, storage.MinExtraGiB);
+                    var maxExtraGiB = Math.Max(minExtraGiB, storage.MaxExtraGiB);
+                    <div class="ts-bu-guard-row" id="usage-storage-budget">
+                        <div class="ts-bu-guard-head">
+                            <strong>Extra storage</strong>
+                            <span class="muted mono tabular-nums">@($"{Dollars(storage.RateCentsPerGiBMonth)} / GiB-mo · above {Bytes(storage.IncludedBytes)}")</span>
+                        </div>
+                        <p class="ts-hint">Averaged hourly up to @Count(storage.MaxExtraGiB) extra GiB (@Bytes(storage.IncludedBytes + storage.MaxExtraGiB * 1_073_741_824L) total). Stays active until changed or stopped.</p>
+                        @if (storage.ExtraGiB > 0)
+                        {
+                            <p class="tabular-nums">@Count(storage.ExtraGiB) GiB extra authorized · limit @Bytes(storage.StorageLimitBytes) · @Bytes(storage.BillableBytes) billable now · @Dollars(storage.EstimatedExtraCents) so far this month (max @Dollars(storage.MaxMonthlyCents)/mo).</p>
+                        }
+                        @if (storage.MinExtraGiB > 0)
+                        {
+                            <p class="ts-hint">Usage exceeds included storage. Delete data before lowering below @Count(storage.MinExtraGiB) GiB.</p>
+                        }
+                        <div class="ts-bu-preset-chips" role="group" aria-label="Extra storage presets">
+                            @foreach (var preset in StoragePresets)
+                            {
+                                var disabled = preset.GiB < storage.MinExtraGiB || preset.GiB > storage.MaxExtraGiB;
+                                var active = storage.ExtraGiB == preset.GiB;
+                                <button type="button"
+                                        class="@(active ? "ts-bu-chip is-active" : "ts-bu-chip")"
+                                        aria-pressed="@(active ? "true" : "false")"
+                                        disabled="@disabled"
+                                        data-bu-preset-target="usage-storage-extra"
+                                        data-bu-preset-value="@preset.GiB.ToString(CultureInfo.InvariantCulture)">@preset.Label</button>
+                            }
+                        </div>
+                        <div class="ts-row">
+                            <form method="post"
+                                  action="@Model.StorageBudgetUrl"
+                                  class="ts-bu-guard-form"
+                                  data-indicator="@StorageBusy"
+                                  data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                                <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                                <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
+                                <label class="ts-label" for="usage-storage-extra">Extra GiB</label>
+                                <input class="ts-input input"
+                                       type="number"
+                                       id="usage-storage-extra"
+                                       name="extra"
+                                       min="@minExtraGiB"
+                                       max="@maxExtraGiB"
+                                       step="1"
+                                       placeholder="25"
+                                       value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB.ToString(CultureInfo.InvariantCulture) : null)"
+                                       required />
+                                <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Update extra storage")</SubmitButton>
+                            </form>
+                            @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
+                            {
+                                <form method="post"
+                                      action="@Model.StorageBudgetUrl"
+                                      class="ts-bu-guard-form"
+                                      data-indicator="@StorageBusy"
+                                      data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                                    <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                                    <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
+                                    <input type="hidden" name="extra" value="0" />
+                                    <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
+                                </form>
+                            }
+                        </div>
+                    </div>
+                }
+
+                <div class="ts-bu-worst-case"
+                     id="usage-worst-case"
+                     data-bu-worst-case
+                     data-base-cents="@proBaseCents"
+                     data-storage-rate-cents="@storageRateCents"
+                     data-current-ops-cap-cents="@activeOpsCapCents"
+                     data-current-storage-extra="@activeStorageExtra">
+                    <span data-bu-worst-case-breakdown>@($"Base Pro {Dollars(proBaseCents)} + {Dollars(activeOpsCapCents)} ops cap + {Dollars((long)activeStorageExtra * storageRateCents)} storage extra")</span>
+                    <span>Worst-case cap <strong data-bu-worst-case-total>@Dollars(worstCaseCents)</strong> / mo</span>
+                </div>
+            </div>
+        }
+        else if (string.Equals(account.EffectivePlanSlug, "enterprise", StringComparison.Ordinal))
+        {
+            var enterprisePlan = Model.Billing.PlanOf("enterprise");
+            var enterpriseOpsCents = enterprisePlan?.PerMillionRequestsCents ?? 65;
+            var enterpriseStorageCents = enterprisePlan?.PerGiBMonthCents ?? 80;
+            <div class="ts-bu-advisory" id="usage-enterprise-metered">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail">@($"Metered billing active — operations ({Dollars(enterpriseOpsCents)} / 1M) and storage ({Dollars(enterpriseStorageCents)} / GiB-mo) are billed under your Enterprise agreement with no HTTP 402 hard cap.")</p>
+                </div>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">
+                    <span>Manage billing</span>
+                    @UiIcons.Svg("ArrowUpRight", 13)
+                </a>
+            </div>
+        }
+        else if (string.Equals(account.EffectivePlanSlug, "pro", StringComparison.Ordinal))
+        {
+            var hasNonStripeProvider = Model.Billing.HasLiveSubscription
+                && !string.Equals(Model.Billing.ActiveProvider, "stripe", StringComparison.Ordinal);
+            <div class="ts-bu-advisory" id="usage-hard-cap">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail">@(hasNonStripeProvider ? $"Hard monthly limits apply on {Model.Billing.ProviderName} — optional overage caps require recurring Stripe billing." : "Hard monthly limits apply on your current plan — optional overage caps require recurring Stripe billing.")</p>
+                </div>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">
+                    <span>Manage billing</span>
+                    @UiIcons.Svg("ArrowUpRight", 13)
+                </a>
+            </div>
+        }
+        else
+        {
+            <div class="ts-bu-advisory" id="usage-hard-cap">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail">Hard cap protection active — usage above included limits stops cleanly with HTTP 402 and never triggers surprise charges.</p>
+                </div>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">
+                    <span>Manage billing</span>
+                    @UiIcons.Svg("ArrowUpRight", 13)
+                </a>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public UsageTabModel Model { get; set; } = default!;
+
+    private sealed record StoragePreset(int GiB, string Label);
+
+    private static readonly decimal[] OpsPresetDollars = [15m, 30m, 75m, 150m];
+
+    private static readonly StoragePreset[] StoragePresets =
+    [
+        new(25, "+25 GiB"),
+        new(100, "+100 GiB"),
+        new(250, "+250 GiB"),
+    ];
+
+    private static readonly string BudgetBusy = DashboardBusy.Signal(UsageRoutes.Key, "budget");
+
+    private static readonly string StorageBusy = DashboardBusy.Signal(UsageRoutes.Key, "storage");
+
+    private static string OpsPresetLabel(decimal dollars, int rateCentsPerMillion)
+    {
+        var dollarText = dollars.ToString("0", CultureInfo.InvariantCulture);
+        if (rateCentsPerMillion <= 0)
+        {
+            return $"${dollarText}";
+        }
+
+        var millions = (long)Math.Round((double)dollars * 100d / rateCentsPerMillion, MidpointRounding.AwayFromZero);
+        return $"${dollarText} · +{Count(millions)}M ops";
+    }
+
+    private static string Dollars(long cents) => "$" + (cents / 100m).ToString("F2", CultureInfo.InvariantCulture);
+
+    private static string Count(long value) => DashboardFormat.Count(value);
+
+    private static string Bytes(long value) => DashboardFormat.Bytes(value);
+}

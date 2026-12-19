@@ -37,8 +37,11 @@
             <a class="ts-menu-item" href="@AccountUrl("sessions")" data-attr:href="@AccountHref("sessions")" data-on:click="@AccountClick("sessions")">
                 @UiIcons.Svg("Monitor", 15) <span>Sessions</span>
             </a>
-            <a class="ts-menu-item" href="@DashboardTabs.PageUrl("billing", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("billing")" data-on:click="@DashboardNav.Page">
-                @UiIcons.Svg("CreditCard", 15) <span>Plan &amp; billing</span>
+            <a class="ts-menu-item" href="@DashboardTabs.PageUrl(DashboardTabs.UsageKey, ActiveProjectId)" data-attr:href="@DashboardNav.NavHref(DashboardTabs.UsageKey)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Gauge", 15) <span>Usage</span>
+            </a>
+            <a class="ts-menu-item" href="@DashboardTabs.PageUrl(DashboardTabs.BillingKey, ActiveProjectId)" data-attr:href="@DashboardNav.NavHref(DashboardTabs.BillingKey)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("CreditCard", 15) <span>Billing</span>
             </a>
             <a class="ts-menu-item" href="@AccountUrl("data")" data-attr:href="@AccountHref("data")" data-on:click="@AccountClick("data")">
                 @UiIcons.Svg("Download", 15) <span>Export or delete account</span>

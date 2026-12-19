@@ -1,10 +1,24 @@
 @if (Checkout == BillingRoutes.CheckoutSuccess)
 {
-    <div class="ts-callout ts-callout-ok" role="status" id="billing-checkout-banner">
-        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CheckCircle", 18)</span>
-        <div class="ts-callout-body">
-            <strong class="ts-callout-title">Back from Stripe Checkout</strong>
-            <p class="ts-callout-text">Your plan and limits update here once Stripe confirms payment.</p>
+    var activeTitle = ActivePlanName is { Length: > 0 } planName ? $"{planName} is active" : "Your plan is active";
+    <div class="ts-bu-advisory is-info" role="status" id="billing-checkout-banner">
+        <div class="ts-bu-advisory-copy">
+            @if (HasLiveSubscription)
+            {
+                <div class="ts-row">
+                    <p class="ts-bu-advisory-title">@activeTitle</p>
+                    <StatusPill Label="Active" Tone="@DashboardTones.Ok" ShowDot="true" />
+                </div>
+            }
+            else
+            {
+                <p class="ts-bu-advisory-title">Returned from checkout</p>
+            }
+            <p class="ts-bu-advisory-detail">
+                @(HasLiveSubscription
+                    ? "Your subscription is confirmed and your updated plan limits are now in effect."
+                    : "Your plan and limits update automatically once your payment provider confirms settlement.")
+            </p>
         </div>
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Dismiss notice" data-on:click="el.closest('#billing-checkout-banner')?.remove()">
             @UiIcons.Svg("X", 16)
@@ -13,11 +27,10 @@
 }
 else if (Checkout == BillingRoutes.CheckoutCanceled)
 {
-    <div class="ts-callout ts-callout-warn" role="status" id="billing-checkout-banner">
-        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-        <div class="ts-callout-body">
-            <strong class="ts-callout-title">Checkout canceled</strong>
-            <p class="ts-callout-text">No charge was made and your current plan is unchanged.</p>
+    <div class="ts-bu-advisory is-warn" role="status" id="billing-checkout-banner">
+        <div class="ts-bu-advisory-copy">
+            <p class="ts-bu-advisory-title">Checkout canceled</p>
+            <p class="ts-bu-advisory-detail">No charge was made and your current plan is unchanged.</p>
         </div>
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Dismiss notice" data-on:click="el.closest('#billing-checkout-banner')?.remove()">
             @UiIcons.Svg("X", 16)
@@ -28,4 +41,10 @@ else if (Checkout == BillingRoutes.CheckoutCanceled)
 @code {
     [Parameter, EditorRequired]
     public string Checkout { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? ActivePlanName { get; set; }
+
+    [Parameter]
+    public bool HasLiveSubscription { get; set; }
 }

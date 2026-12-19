@@ -388,6 +388,9 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectStatus(billingTab, 200, "GET /app/_/tabs/billing");
     ok(billingTab.text.includes('id="billing-provider-hobby"') && billingTab.text.includes("InfinitePay") && billingTab.text.includes("Mercado Pago") && billingTab.text.includes("Polar"), "Billing tab renders multi-provider selector");
     ok(!billingTab.text.includes('value="stripe"'), "unconfigured Stripe never appears as a Billing checkout option");
+    const usageTab = await http.get("/app/_/tabs/usage", { headers: { cookie: `ts_session=${pixUser.token}` } });
+    expectStatus(usageTab, 200, "GET /app/_/tabs/usage");
+    ok(usageTab.text.includes('id="usage-header"') && usageTab.text.includes('id="usage-account-panel"') && usageTab.text.includes('id="usage-guardrails"'), "Usage tab renders header, account quotas, and spending guardrails");
     const setupTab = await http.get("/app/_/tabs/setup", { headers: { cookie: `ts_session=${pixUser.token}` } });
     expectStatus(setupTab, 200, "GET /app/_/tabs/setup");
     ok(setupTab.text.includes('id="setup-provider-hobby"') && setupTab.text.includes("InfinitePay") && setupTab.text.includes("Mercado Pago") && setupTab.text.includes("Polar"), "Setup tab renders multi-provider selector");

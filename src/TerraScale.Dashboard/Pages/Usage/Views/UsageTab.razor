@@ -1,0 +1,378 @@
+<ConsolePage data-tab="usage" data-plan="@Billing.EffectiveSlug">
+    <PageHeader Title="Usage" Id="usage-header" />
+
+    <div class="ts-bu-scope-bar" id="usage-scope-bar">
+        <div class="ts-row">
+            @if (Billing.Project is { } selectedProject)
+            {
+                <div class="ts-bu-scope-seg" role="group" aria-label="Usage scope">
+                    <button type="button" class="@(!IsProjectScope ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")" data-bu-usage-scope="account" aria-pressed="@(!IsProjectScope ? "true" : "false")">All owned projects</button>
+                    <button type="button" class="@(IsProjectScope ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")" data-bu-usage-scope="project" aria-pressed="@(IsProjectScope ? "true" : "false")" title="@selectedProject.Usage.ProjectId">@ShortProjectLabel(selectedProject.Usage.ProjectId)</button>
+                </div>
+            }
+            else
+            {
+                <span class="ts-bu-scope-label ts-label">All owned projects</span>
+            }
+            <span class="muted tabular-nums">@CycleReadout</span>
+        </div>
+        <div class="ts-row">
+            <Badge Tone="@PlanTone" Text="@Billing.EffectiveName" />
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">
+                <span>Manage billing</span>
+                @UiIcons.Svg("ArrowUpRight", 13)
+            </a>
+        </div>
+    </div>
+
+    <ErrorBanner Error="@Billing.AccountError" RetryUrl="@Model.PageUrl" Id="usage-account-error" />
+
+    @if (Billing.Account is { } account)
+    {
+        var forecast = Billing.Forecast;
+        var opsLimitText = OperationLimitText(account);
+        var opsRatio = OperationRatio(account);
+        var storageLimit = StorageLimit(account);
+        var storageRatio = Ratio(account.StorageBytes, storageLimit);
+        var cycleBilling = CycleBillingSummary(account);
+
+        <div data-bu-usage-panel="account" hidden="@IsProjectScope">
+            <MetricSummaryBar Id="usage-kpis-account" Class="ts-bu-kpis" AriaLabel="Account usage summary">
+                <div class="@KpiItemClass(opsRatio)" id="usage-kpi-ops">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Operations this cycle</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums" title="@($"{account.MonthlyRequests:N0} database operations")">@Compact(account.MonthlyRequests)</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(opsLimitText is { Length: > 0 } opsCap ? $"/ {opsCap}" : "Metered")</span>
+                </div>
+                <div class="@KpiItemClass(forecast.ProjectedOpsRatio)" id="usage-kpi-pace">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Daily pace</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@($"{Compact(forecast.DailyOpsRate)}/day")</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@($"Est. {Compact(forecast.ProjectedMonthEndOps)}/mo")</span>
+                </div>
+                <div class="@KpiItemClass(storageRatio)" id="usage-kpi-storage">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage used</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums" title="@($"{account.StorageBytes:N0} bytes")">@Bytes(account.StorageBytes)</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(storageLimit > 0 ? $"/ {Bytes(storageLimit)}" : "Unlimited")</span>
+                </div>
+                <div class="ts-metric-item" id="usage-kpi-billing">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("CreditCard", 14)<span>Cycle billing</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@cycleBilling.Value</strong>
+                    <span class="stat-sub ts-stat-sub tabular-nums">@cycleBilling.Sub</span>
+                </div>
+            </MetricSummaryBar>
+        </div>
+    }
+
+    @if (Billing.Project is { } scopedProject)
+    {
+        var scopedUsage = scopedProject.Usage;
+        var scopedOpsRatio = scopedUsage.EffectivePlanSlug == "scale"
+            ? Ratio(scopedUsage.MonthlyRequests, scopedUsage.Limits.MaxMonthlyRequests)
+            : null;
+        var scopedOpsSub = scopedUsage.EffectivePlanSlug == "scale" && scopedUsage.Limits.MaxMonthlyRequests > 0
+            ? $"/ {Compact(scopedUsage.Limits.MaxMonthlyRequests)}"
+            : "This cycle";
+        var scopedStorageCap = scopedProject.Owned && Billing.Account is { } ownerAccount
+            ? StorageLimit(ownerAccount)
+            : scopedUsage.Limits.MaxStorageBytes;
+        var scopedStorageRatio = Ratio(scopedUsage.StorageBytes, scopedStorageCap);
+        var scopedPlanName = Billing.NameOf(scopedUsage.EffectivePlanSlug ?? scopedUsage.PlanSlug);
+        var showOpsShare = scopedProject.Owned && Billing.Account is not null;
+        var scopedShareValue = showOpsShare
+            ? PercentText(scopedUsage.MonthlyRequests, Billing.Account!.MonthlyRequests)
+            : scopedPlanName;
+        var scopedShareSub = showOpsShare
+            ? $"{scopedPlanName} plan · {Count(scopedUsage.DatabasesCount)} DBs"
+            : scopedProject.Owned
+                ? $"{Count(scopedUsage.DatabasesCount)} DBs · {Count(scopedUsage.BucketsCount)} buckets"
+                : "Owner plan · shared project";
+
+        <div data-bu-usage-panel="project" hidden="@(!IsProjectScope)">
+            <MetricSummaryBar Id="usage-kpis-project" Class="ts-bu-kpis" AriaLabel="Project usage summary">
+                <div class="@KpiItemClass(scopedOpsRatio)" id="usage-kpi-project-ops">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Operations</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums" title="@($"{scopedUsage.MonthlyRequests:N0} database operations")">@Compact(scopedUsage.MonthlyRequests)</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@scopedOpsSub</span>
+                </div>
+                <div class="ts-metric-item" id="usage-kpi-project-pace">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>30d daily pace</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@($"{Compact(Model.ProjectTrendDailyAvg)}/day")</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(Model.ProjectHasTrendTraffic ? $"{Compact(Model.ProjectTrendTotal)} total · 30d" : "Last 30 days")</span>
+                </div>
+                <div class="@KpiItemClass(scopedStorageRatio)" id="usage-kpi-project-storage">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage used</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums" title="@($"{scopedUsage.StorageBytes:N0} bytes")">@Bytes(scopedUsage.StorageBytes)</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(scopedStorageCap > 0 ? $"/ {Bytes(scopedStorageCap)}" : "Unlimited")</span>
+                </div>
+                <div class="ts-metric-item" id="usage-kpi-project-share">
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Layers", 14)<span>@(showOpsShare ? "Ops share" : "Project plan")</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@scopedShareValue</strong>
+                    <span class="stat-sub ts-stat-sub tabular-nums">@scopedShareSub</span>
+                </div>
+            </MetricSummaryBar>
+        </div>
+    }
+
+    @if (Billing.Account is { } advisoryAccount)
+    {
+        var forecast = Billing.Forecast;
+        var isOver = IsOver(advisoryAccount);
+        var showAlert = isOver || forecast.ShouldRecommendUpgrade;
+        var isUrgent = isOver || forecast.IsUrgent;
+
+        @if (showAlert)
+        {
+            <div class="@($"ts-bu-advisory {(isUrgent ? "is-urgent" : "is-warn")}")" role="@(isUrgent ? "alert" : "status")" id="usage-advisory">
+                <div class="ts-bu-advisory-copy">
+                    <strong class="ts-bu-advisory-title ts-row">
+                        @UiIcons.Svg(isUrgent ? "AlertTriangle" : "AlertCircle", 16)
+                        <span>@forecast.Headline</span>
+                    </strong>
+                    <p class="ts-bu-advisory-detail">@forecast.Detail</p>
+                </div>
+                @if (forecast.RecommendGuardrails)
+                {
+                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#usage-guardrails">
+                        <span>Configure guardrails</span>
+                        @UiIcons.Svg("ArrowRight", 13)
+                    </a>
+                }
+                else
+                {
+                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">
+                        <span>Upgrade plan</span>
+                        @UiIcons.Svg("ArrowRight", 13)
+                    </a>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="ts-bu-advisory" role="status" id="usage-advisory">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail">@HealthyProjectionText(advisoryAccount, forecast)</p>
+                </div>
+                <span class="muted mono tabular-nums">@Billing.CycleProgress.Label</span>
+            </div>
+        }
+    }
+
+    <UsageTrendChart Model="@Model" />
+
+    <UsageQuotaRails Model="@Model" />
+
+    @if (Billing.Account is { } usageAccount)
+    {
+        var sortedProjects = SortedProjects(usageAccount.Items);
+        <section class="ts-flat-section" id="usage-projects">
+            <header class="ts-flat-head">
+                <div class="ts-row">
+                    <h2 class="ts-flat-title">Usage by project</h2>
+                    <CountBadge Count="@CollectionCounts.Known(usageAccount.Items.Count, true)" Noun="@ProjectNoun" Id="usage-projects-count" />
+                </div>
+            </header>
+            <div class="ts-bu-table-block">
+                <DataTable TItem="ProjectUsage"
+                           Items="@sortedProjects"
+                           Id="usage-projects-table"
+                           Flush="true"
+                           Compact="true"
+                           Caption="Usage by project"
+                           EmptyTitle="No owned projects yet"
+                           EmptyMessage="Create a project to see per-project operations and storage breakdown."
+                           EmptyIcon="FolderKanban">
+                    <Header>
+                        <th scope="col">Project</th>
+                        <th scope="col" class="ts-num">Operations</th>
+                        <th scope="col" class="ts-num">Storage</th>
+                        <th scope="col" class="ts-num ts-bu-col-hide-sm">DBs</th>
+                        <th scope="col" class="ts-num ts-bu-col-hide-sm">Buckets</th>
+                        <th scope="col" class="ts-num ts-bu-col-hide-sm">Objects</th>
+                        <th scope="col" class="ts-num">Ops share</th>
+                    </Header>
+                    <Row Context="item">
+                        <tr>
+                            <td>
+                                <div class="ts-row">
+                                    <a class="mono" href="@ProjectScopeUrl(item.ProjectId)" data-on:click="@DashboardNav.Page">@item.ProjectId</a>
+                                    @if (string.Equals(item.ProjectId, Model.ProjectId, StringComparison.Ordinal))
+                                    {
+                                        <Badge Tone="@DashboardTones.Accent" Text="Selected" />
+                                    }
+                                </div>
+                            </td>
+                            <td class="ts-num">
+                                <span class="ts-bu-proj-share" title="@($"{item.MonthlyRequests:N0} database operations")">
+                                    <span>@Compact(item.MonthlyRequests)</span>
+                                    <span class="ts-bu-proj-share-track" aria-hidden="true">
+                                        <span class="ts-bu-proj-share-fill" style="@($"width:{ShareWidth(item.MonthlyRequests, usageAccount.MonthlyRequests)}%;min-width:{(item.MonthlyRequests > 0 ? "2px" : "0")}")"></span>
+                                    </span>
+                                </span>
+                            </td>
+                            <td class="ts-num mono tabular-nums" title="@($"{item.StorageBytes:N0} bytes")">@Bytes(item.StorageBytes)</td>
+                            <td class="ts-num tabular-nums ts-bu-col-hide-sm">@Count(item.DatabasesCount)</td>
+                            <td class="ts-num tabular-nums ts-bu-col-hide-sm">@Count(item.BucketsCount)</td>
+                            <td class="ts-num tabular-nums ts-bu-col-hide-sm">@Count(item.ObjectsCount)</td>
+                            <td class="ts-num mono tabular-nums muted">@PercentText(item.MonthlyRequests, usageAccount.MonthlyRequests)</td>
+                        </tr>
+                    </Row>
+                </DataTable>
+                <UsageLine Id="usage-totals"
+                           Flush="false"
+                           Icon="Gauge"
+                           Label="Account total"
+                           Value="@Compact(usageAccount.MonthlyRequests)"
+                           Limit="@OperationLimitText(usageAccount)"
+                           Ratio="@OperationRatio(usageAccount)"
+                           Meta="@($"{Bytes(usageAccount.StorageBytes)} storage · {Count(usageAccount.DatabasesCount)} DBs · {Count(usageAccount.BucketsCount)} buckets · {Period}")"
+                           ExactTitle="@($"{usageAccount.MonthlyRequests:N0} database operations · {usageAccount.StorageBytes:N0} bytes")" />
+            </div>
+        </section>
+
+        <UsageGuardrails Model="@Model" />
+
+        <div class="ts-flat-section ts-flat-section-plain">
+            <details class="ts-quick-connect" id="usage-cdn-savings" data-preserve-attr="open">
+                <summary class="ts-quick-connect-summary">
+                    <span class="ts-quick-connect-heading">How much did CDN hits save?</span>
+                    <span class="ts-quick-connect-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 16)</span>
+                </summary>
+                <div class="ts-quick-connect-body ts-stack-sm">
+                    <p class="ts-hint">Enter confirmed <code>CF-Cache-Status: HIT</code> responses across your owned projects this UTC month. Stays in your browser.</p>
+                    <label class="ts-field field">
+                        <span class="ts-label field-label">Confirmed CDN hits</span>
+                        <input type="number" min="0" max="1000000000000" step="1" value="0" class="ts-input input ts-bu-cdn-input" data-bind="_usageHits" />
+                    </label>
+                    <output aria-live="polite" class="mono tabular-nums" data-text="@SavingsText(usageAccount)">0 database operations avoided</output>
+                    <span class="ts-hint">Free reads preserve your allowance. Only metered usage can reduce a bill.</span>
+                </div>
+            </details>
+        </div>
+    }
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public UsageTabModel Model { get; set; } = default!;
+
+    private sealed record CycleBillingDisplay(string Value, string Sub);
+
+    private static readonly CountNoun ProjectNoun = new("project", "projects");
+
+    private BillingTabModel Billing => Model.Billing;
+
+    private bool IsProjectScope => Billing.Project is not null
+        && string.Equals(Model.InitialScope, "project", StringComparison.OrdinalIgnoreCase);
+
+    private string Period => PeriodLabel(Billing.Account?.Period ?? Billing.Project?.Usage.Period) ?? "This month";
+
+    private string? ResetDate => ResetLabel(Billing.Account?.Period ?? Billing.Project?.Usage.Period);
+
+    private string CycleReadout => ResetDate is { Length: > 0 } reset ? $"{Period} · Resets {reset}" : Period;
+
+    private string PlanTone =>
+        Billing.Suspended || Billing.IsPastDue ? DashboardTones.Danger
+        : string.Equals(Billing.EffectiveSlug, BillingRoutes.FreeSlug, StringComparison.Ordinal) ? DashboardTones.Muted
+        : DashboardTones.Info;
+
+    private static string ShortProjectLabel(string projectId) =>
+        projectId.Length > 24 ? string.Concat(projectId.AsSpan(0, 21), "…") : projectId;
+
+    private static string ProjectScopeUrl(string projectId) =>
+        $"{DashboardTabs.PageUrl(UsageRoutes.Key, projectId)}&scope=project";
+
+    private static string KpiItemClass(double? ratio) => ratio switch
+    {
+        >= 1d => "ts-metric-item stat-danger",
+        >= 0.8d => "ts-metric-item stat-warn",
+        _ => "ts-metric-item",
+    };
+
+    private CycleBillingDisplay CycleBillingSummary(AccountUsage account)
+    {
+        if (string.Equals(account.EffectivePlanSlug, "enterprise", StringComparison.Ordinal))
+        {
+            return account.EstimatedMonthlyCostCents is { } entEst
+                ? new CycleBillingDisplay($"Est. {Dollars(entEst)}", "Metered · Enterprise")
+                : new CycleBillingDisplay("Metered", "Enterprise agreement");
+        }
+
+        if (Billing.SupportsGuardrails)
+        {
+            var proBaseCents = Billing.PlanOf("pro")?.MonthlyPriceCents ?? 2900L;
+            var activeOpsCapCents = account.RequestBudget is { Stopped: false } rb ? rb.CapCents : 0;
+            var activeStorageExtra = account.StorageBudget?.ExtraGiB ?? 0;
+            var storageRateCents = account.StorageBudget?.RateCentsPerGiBMonth ?? 100;
+            var worstCaseCents = proBaseCents + activeOpsCapCents + (long)activeStorageExtra * storageRateCents;
+            var hasCaps = activeOpsCapCents > 0 || activeStorageExtra > 0;
+            if (account.EstimatedMonthlyCostCents is { } proEst)
+            {
+                var sub = hasCaps ? $"Guardrails · max {DollarsCompact(worstCaseCents)}" : "Guardrails off · hard cap";
+                return new CycleBillingDisplay($"Est. {Dollars(proEst)}", sub);
+            }
+
+            return hasCaps
+                ? new CycleBillingDisplay($"Max {DollarsCompact(worstCaseCents)}", "Guardrails active")
+                : new CycleBillingDisplay(DollarsCompact(proBaseCents), "Guardrails off · hard cap");
+        }
+
+        if (string.Equals(account.EffectivePlanSlug, BillingRoutes.FreeSlug, StringComparison.Ordinal))
+        {
+            return new CycleBillingDisplay("$0", "Hard cap · $0 overage");
+        }
+
+        if (Billing.IsPrepaidPass)
+        {
+            return new CycleBillingDisplay(Billing.ActivePlanPriceLabel ?? "Paid upfront", $"Prepaid · {Billing.ProviderName}");
+        }
+
+        if (account.EstimatedMonthlyCostCents is { } estimate)
+        {
+            return new CycleBillingDisplay($"Est. {Dollars(estimate)}", "Hard cap at limit");
+        }
+
+        if (Billing.PlanOf(account.EffectivePlanSlug) is { MonthlyPriceCents: > 0 } plan)
+        {
+            return new CycleBillingDisplay(DollarsCompact(plan.MonthlyPriceCents), "Hard cap at limit");
+        }
+
+        return new CycleBillingDisplay("$0", "Hard cap · $0 overage");
+    }
+
+    private static string HealthyProjectionText(AccountUsage account, BillingForecast forecast)
+    {
+        var limitText = OperationLimitText(account);
+        return limitText is { Length: > 0 }
+            ? $"On track for this cycle · Projected {Compact(forecast.ProjectedMonthEndOps)} of {limitText} ops"
+            : $"{forecast.Headline} · {forecast.Detail}";
+    }
+
+    private static IReadOnlyList<ProjectUsage> SortedProjects(IReadOnlyList<ProjectUsage> items) =>
+        [.. items.OrderByDescending(static p => p.MonthlyRequests).ThenByDescending(static p => p.StorageBytes).ThenBy(static p => p.ProjectId, StringComparer.Ordinal)];
+
+    private static string ShareWidth(long used, long total) =>
+        total > 0 ? Math.Clamp((double)used / total * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture) : "0";
+
+    private string SavingsText(AccountUsage account)
+    {
+        var hitCount = "Math.min(1000000000000,Math.max(0,Math.floor(Number($_usageHits)||0)))";
+        var result = $"{hitCount}.toLocaleString('en-US') + ' database operations avoided'";
+        var plan = Billing.Plans.FirstOrDefault(item => string.Equals(item.Slug, account.EffectivePlanSlug, StringComparison.Ordinal));
+        if (plan is { Slug: "enterprise", PerMillionRequestsCents: { } rate })
+        {
+            result += $" + ' · $' + ({hitCount} * {rate} / 100000000).toFixed(2) + ' in estimated database operation fees avoided'";
+        }
+
+        return result;
+    }
+
+    private static string Dollars(long cents) => "$" + (cents / 100m).ToString("F2", CultureInfo.InvariantCulture);
+
+    private static string DollarsCompact(long cents) =>
+        "$" + (cents / 100m).ToString(cents % 100 == 0 ? "0" : "0.00", CultureInfo.InvariantCulture);
+
+    private static string Count(long value) => DashboardFormat.Count(value);
+
+    private static string Bytes(long value) => DashboardFormat.Bytes(value);
+
+    private static string Compact(long value) => DashboardFormat.Compact(value);
+}

@@ -36,7 +36,7 @@ public abstract class BillingActionEndpoint(DashboardTabScopes scopes, BillingVi
                 await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, applied.Message, applied.Title, ct);
             }),
             BillingValidationFailed invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),
-            BillingUnavailable unavailable => DashboardResponses.Toast(DashboardTones.Info, unavailable.Message, unavailable.Title),
+            BillingUnavailable unavailable => DashboardResponses.Toast(DashboardTones.Warn, unavailable.Message, unavailable.Title),
             BillingRedirectBlocked blocked => DashboardResponses.Toast(
                 DashboardTones.Danger,
                 $"{blocked.Destination} returned an unsafe redirect URL.",

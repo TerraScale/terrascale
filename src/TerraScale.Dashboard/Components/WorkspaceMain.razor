@@ -105,9 +105,10 @@ else
                         <li><span>Apps</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">H</kbd></span></li>
                         <li><span>Auth</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">A</kbd></span></li>
                         <li><span>API keys</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">K</kbd></span></li>
-                        <li><span>Team &amp; Audit</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">T</kbd></span></li>
+                        <li><span>Team</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">T</kbd></span></li>
                         <li><span>Metrics</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">M</kbd></span></li>
-                        <li><span>Billing &amp; Usage</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">B</kbd></span></li>
+                        <li><span>Usage</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">U</kbd></span></li>
+                        <li><span>Billing</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">B</kbd></span></li>
                     </ul>
                 </section>
             </div>
@@ -126,6 +127,7 @@ else
                 <span class="ts-chord-hud-item"><kbd class="ts-kbd">A</kbd> Auth</span>
                 <span class="ts-chord-hud-item"><kbd class="ts-kbd">K</kbd> Keys</span>
                 <span class="ts-chord-hud-item"><kbd class="ts-kbd">M</kbd> Metrics</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">U</kbd> Usage</span>
                 <span class="ts-chord-hud-item"><kbd class="ts-kbd">B</kbd> Billing</span>
             </span>
         </div>
@@ -147,7 +149,7 @@ else
                         </div>
                     </div>
                 }
-                <PastDueBanner Visible="@(PastDueBanner.IsActionRequired(Summary) && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" Status="@(Summary?.SubscriptionStatus ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
+                <PastDueBanner Visible="@(PastDueBanner.IsActionRequired(Summary) && Tab.Key != DashboardTabs.BillingKey)" PlanName="@(Summary?.PlanName ?? string.Empty)" Status="@(Summary?.SubscriptionStatus ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl(DashboardTabs.BillingKey, ActiveProjectId)" />
             </div>
             <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" RefineSignal="@DashboardTabs.RefineSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
                 @if (NeedsProject)
@@ -482,6 +484,7 @@ else
         "keys" => "K",
         "team" => "T",
         "metrics" => "M",
+        "usage" => "U",
         "billing" => "B",
         _ => null,
     };
@@ -499,7 +502,7 @@ else
         {
             "databases" or "explorer" or "files" or "webhooks" or "auth" => "ts-page-fluid",
             "account" => "ts-page-readable",
-            "team" or "audit" or "keys" or "metrics" or "overview" => "ts-page-standard",
+            "team" or "audit" or "keys" or "metrics" or "usage" or "billing" or "overview" => "ts-page-standard",
             _ => "ts-page-standard",
         },
     };

@@ -86,7 +86,7 @@
                                Ratio="@Model.Capacity.DatabaseRatio"
                                Meta="@CapacityMeta"
                                ActionLabel="View storage usage"
-                               ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                               ActionHref="@DashboardTabs.PageUrl(DashboardTabs.UsageKey, Model.ProjectId)"
                                ActionOnClick="@DashboardNav.Page"
                                Flush="false" />
                 }
@@ -123,7 +123,7 @@
                                    Ratio="@Model.Capacity.DatabaseRatio"
                                    Meta="@CapacityMeta"
                                    ActionLabel="View storage usage"
-                                   ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
+                                   ActionHref="@DashboardTabs.PageUrl(DashboardTabs.UsageKey, Model.ProjectId)"
                                    ActionOnClick="@DashboardNav.Page"
                                    Flush="false" />
                     }

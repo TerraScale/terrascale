@@ -22,6 +22,7 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
         var (account, accountError) = AccountOf(await accountTask);
         var (project, projectError) = await ProjectOfAsync(billing, scope.ProjectId, account, accountError, cancellationToken);
+        var now = timeProvider.GetUtcNow();
         return new BillingTabModel(
             scope.ProjectId,
             plans,
@@ -34,9 +35,10 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
             projectError,
             options.StripeEnabled || providers.Count > 0,
             scope.User.Info.EmailVerified,
-            ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+            ConsoleActions.LiveLabel(trigger, now))
         {
             Providers = providers,
+            NowUtc = now,
         };
     }
 

@@ -264,6 +264,12 @@
                     <BreakdownBarList Id="analytics-storage-breakdown"
                                       Items="@Model.StorageBreakdown"
                                       EmptyMessage="No storage data yet." />
+                    <div>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.UsageUrl" data-on:click="@DashboardNav.Page">
+                            <span>View usage &amp; quotas</span>
+                            @UiIcons.Svg("ArrowUpRight", 13)
+                        </a>
+                    </div>
                 </section>
             </div>
         </TabPanel>

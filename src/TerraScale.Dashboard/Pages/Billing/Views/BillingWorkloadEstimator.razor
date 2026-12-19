@@ -1,0 +1,445 @@
+@using System.Text.Json.Nodes
+
+@{
+    var rawOps = RawSeedOps;
+    var seedOps = SeedOpsMillions(rawOps);
+    var rawStorageBytes = Model.Account?.StorageBytes ?? 0L;
+    var seedStorage = SeedStorageGiB(rawStorageBytes);
+    var seedProjects = SeedProjects;
+    var seedRegions = SeedRegions;
+    var estimate = ComputeEstimate(seedOps, seedStorage, seedProjects, seedRegions);
+    var opsReadout = OpsReadout(seedOps, rawOps);
+    var storageReadout = StorageReadout(seedStorage, rawStorageBytes);
+    var projectsReadout = seedProjects == 1 ? "1 project" : $"{seedProjects} projects";
+}
+
+<section class="ts-flat-section" id="billing-estimator">
+    <header class="ts-flat-head">
+        <h2 class="ts-flat-title">Workload estimator</h2>
+        <span class="ts-hint">@(Model.Account is not null ? "Pre-seeded from your current cycle pace" : "Estimate monthly plan fit")</span>
+    </header>
+
+    <div class="ts-bu-estimator"
+         data-bu-estimator
+         data-current-plan="@Model.EffectiveSlug"
+         data-is-prepaid="@(Model.IsPrepaidPass ? "true" : "false")"
+         data-can-upgrade="@(CanUpgradeFromEstimator ? "true" : "false")"
+         data-checkout-plans="@CheckoutPlanSlugs"
+         data-has-portal="@(CanChangeViaPortal ? "true" : "false")"
+         data-provider-name="@Model.ProviderName"
+         data-plan-catalog="@PlanCatalogJson">
+        <div class="ts-bu-est-controls">
+            <div class="ts-bu-est-slider-row">
+                <div class="ts-bu-est-slider-head">
+                    <label for="bu-est-ops">Monthly operations</label>
+                    <output for="bu-est-ops" data-bu-est-ops-out>@opsReadout</output>
+                </div>
+                <input id="bu-est-ops"
+                       class="ts-bu-est-range"
+                       type="range"
+                       min="0"
+                       max="600"
+                       step="0.5"
+                       value="@seedOps.ToString("0.#", CultureInfo.InvariantCulture)"
+                       aria-valuetext="@OpsAriaText(seedOps, rawOps)"
+                       data-unit="millions"
+                       data-bu-est-ops
+                       data-on:input="el.closest('.ts-bu-est-slider-row')?.querySelectorAll('[data-bu-preset-value]').forEach(b => { const m = Number(b.dataset.buPresetValue) === Number(el.value); b.classList.toggle('is-active', m); b.setAttribute('aria-pressed', String(m)); })" />
+                <div class="ts-bu-preset-chips" role="group" aria-label="Monthly operations presets">
+                    @foreach (var preset in OpsPresets)
+                    {
+                        var valStr = preset.Value.ToString("0.#", CultureInfo.InvariantCulture);
+                        var isActive = rawOps >= 500_000L && Math.Abs(seedOps - preset.Value) < 0.01d;
+                        <button type="button"
+                                class="@(isActive ? "ts-bu-chip is-active" : "ts-bu-chip")"
+                                aria-pressed="@(isActive ? "true" : "false")"
+                                data-bu-preset-target="bu-est-ops"
+                                data-bu-preset-value="@valStr"
+                                data-on:click="@($"const i = document.getElementById('bu-est-ops'); if (i) {{ i.value = '{valStr}'; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }}")">@preset.Label</button>
+                    }
+                </div>
+            </div>
+
+            <div class="ts-bu-est-slider-row">
+                <div class="ts-bu-est-slider-head">
+                    <label for="bu-est-storage">Storage</label>
+                    <output for="bu-est-storage" data-bu-est-storage-out>@storageReadout</output>
+                </div>
+                <input id="bu-est-storage"
+                       class="ts-bu-est-range"
+                       type="range"
+                       min="0"
+                       max="600"
+                       step="1"
+                       value="@seedStorage.ToString(CultureInfo.InvariantCulture)"
+                       aria-valuetext="@StorageAriaText(seedStorage, rawStorageBytes)"
+                       data-bu-est-storage />
+            </div>
+
+            <div class="ts-bu-est-slider-row">
+                <div class="ts-bu-est-slider-head">
+                    <label for="bu-est-projects">Projects</label>
+                    <output for="bu-est-projects" data-bu-est-projects-out>@projectsReadout</output>
+                </div>
+                <input id="bu-est-projects"
+                       class="ts-bu-est-range"
+                       type="range"
+                       min="1"
+                       max="25"
+                       step="1"
+                       value="@seedProjects.ToString(CultureInfo.InvariantCulture)"
+                       aria-valuetext="@projectsReadout"
+                       data-bu-est-projects />
+            </div>
+
+            <div class="ts-bu-est-slider-row">
+                <div class="ts-bu-est-slider-head">
+                    <span>Regions per database</span>
+                    <div class="ts-bu-scope-seg" role="group" aria-label="Regions per database">
+                        <button type="button"
+                                class="@(seedRegions <= 1 ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")"
+                                data-bu-est-regions="1"
+                                aria-pressed="@(seedRegions <= 1 ? "true" : "false")">1 region</button>
+                        <button type="button"
+                                class="@(seedRegions > 1 ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")"
+                                data-bu-est-regions="3"
+                                aria-pressed="@(seedRegions > 1 ? "true" : "false")">3 regions</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="ts-bu-est-result">
+            <div class="ts-bu-est-fit">
+                <span class="ts-label">Recommended plan</span>
+                <strong data-bu-est-plan>@estimate.PlanName</strong>
+            </div>
+            <div class="ts-bu-est-price" data-bu-est-total>@estimate.TotalText</div>
+            <span class="ts-hint" data-bu-est-status>@estimate.StatusText</span>
+            <p class="ts-bu-est-breakdown" data-bu-est-breakdown>@estimate.Breakdown</p>
+            <p class="ts-hint">
+                Pro overage caps are opt-in and Stripe-only.
+                <a href="@($"{Model.UsageUrl}#usage-guardrails")" data-on:click="@DashboardNav.Page">@(Model.SupportsGuardrails ? "Manage guardrails" : "View guardrails")</a>
+            </p>
+            <div class="ts-bu-rail-actions">
+                @if (Model.HasLiveSubscription && Model.SupportsPortal)
+                {
+                    <form method="post"
+                          action="@Model.PortalUrl"
+                          data-bu-est-portal
+                          data-indicator="@EstPortalBusy"
+                          data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)"
+                          hidden="@estimate.HidePortalCta">
+                        <SubmitButton Busy="@EstPortalBusy" Variant="primary" Size="sm" Disabled="@(!Model.CanOpenPortal)">
+                            <span data-bu-est-portal-label>Upgrade to @estimate.PlanName in @Model.ProviderName</span>
+                        </SubmitButton>
+                    </form>
+                }
+                <button type="button"
+                        class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                        data-bu-est-cta
+                        data-bu-open-upgrade
+                        data-plan="@estimate.PlanSlug"
+                        data-sales-href="@DashboardUrls.Support"
+                        hidden="@estimate.HidePrimaryCta">
+                    @estimate.CtaLabel
+                </button>
+            </div>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public BillingTabModel Model { get; set; } = default!;
+
+    private sealed record OpsPreset(double Value, string Label);
+
+    private sealed record EstimateSummary(
+        string PlanSlug,
+        string PlanName,
+        string TotalText,
+        string Breakdown,
+        string StatusText,
+        bool HidePrimaryCta,
+        bool HidePortalCta,
+        string CtaLabel);
+
+    private static readonly string EstPortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal", "estimator");
+
+    private static readonly OpsPreset[] OpsPresets =
+    [
+        new(1d, "1M"),
+        new(10d, "10M"),
+        new(50d, "50M"),
+        new(150d, "150M"),
+        new(550d, "500M+"),
+    ];
+
+    private IReadOnlyList<BillingPlan> CheckoutPlans =>
+        [.. Model.SelfServePlans.Where(plan =>
+            Model.Card(plan) is { Action: BillingPlanAction.Checkout, Hint: null }
+            && Model.ProvidersFor(plan.Slug).Count > 0)];
+
+    private string CheckoutPlanSlugs => string.Join(' ', CheckoutPlans.Select(static p => p.Slug));
+
+    private bool CanUpgradeFromEstimator => !Model.HasLiveSubscription && CheckoutPlans.Count > 0;
+
+    private bool CanChangeViaPortal => Model.HasLiveSubscription && Model.SupportsPortal && Model.CanOpenPortal;
+
+    private string PlanCatalogJson
+    {
+        get
+        {
+            var list = new JsonArray();
+            foreach (var plan in Model.Plans
+                .Where(static p => !string.Equals(p.Slug, "scale", StringComparison.Ordinal))
+                .OrderBy(static p => p.MonthlyPriceCents))
+            {
+                var storageGiB = plan.Limits.MaxStorageBytes > 0
+                    ? (int)Math.Round(plan.Limits.MaxStorageBytes / 1_073_741_824d)
+                    : 0;
+                var maxTotalStorageGiB = string.Equals(plan.Slug, "enterprise", StringComparison.Ordinal)
+                    ? 0
+                    : plan.MaxAuthorizedStorageBytes is > 0 and var maxBytes
+                        ? (int)Math.Round(maxBytes / 1_073_741_824d)
+                        : storageGiB;
+                var extraGiBCents = plan.PerExtraGiBMonthCents ?? plan.PerGiBMonthCents ?? 0;
+                list.Add(new JsonObject
+                {
+                    ["slug"] = plan.Slug,
+                    ["name"] = plan.Name,
+                    ["cents"] = plan.MonthlyPriceCents,
+                    ["monthlyPriceCents"] = plan.MonthlyPriceCents,
+                    ["ops"] = plan.Limits.MaxMonthlyRequests,
+                    ["maxMonthlyRequests"] = plan.Limits.MaxMonthlyRequests,
+                    ["storageGiB"] = storageGiB,
+                    ["maxTotalStorageGiB"] = maxTotalStorageGiB,
+                    ["projects"] = plan.Limits.MaxProjects,
+                    ["regions"] = plan.Limits.MaxRegionsPerDatabase ?? 0,
+                    ["extraOpsCents"] = plan.PerMillionRequestsCents ?? 0,
+                    ["extraGiBCents"] = extraGiBCents,
+                    ["perExtraGiBMonthCents"] = extraGiBCents,
+                });
+            }
+
+            return list.ToJsonString();
+        }
+    }
+
+    private long RawSeedOps => Math.Max(Model.Forecast.ProjectedMonthEndOps, Model.Account?.MonthlyRequests ?? 0L);
+
+    private static double SeedOpsMillions(long raw)
+    {
+        if (raw < 500_000L)
+        {
+            return 0d;
+        }
+
+        var millions = raw / 1_000_000d;
+        return Math.Clamp(Math.Round(millions * 2d) / 2d, 0.5d, 600d);
+    }
+
+    private static int SeedStorageGiB(long bytes)
+    {
+        if (bytes < 1_073_741_824L)
+        {
+            return 0;
+        }
+
+        return Math.Clamp((int)Math.Ceiling(bytes / 1_073_741_824d), 1, 600);
+    }
+
+    private int SeedProjects => Math.Clamp(Model.Account?.ProjectsCount ?? 1, 1, 25);
+
+    private int SeedRegions => Model.Account?.Limits.MaxRegionsPerDatabase is > 1 ? 3 : 1;
+
+    private EstimateSummary ComputeEstimate(double opsMillions, int storageGiB, int projects, int regions)
+    {
+        var free = Model.PlanOf("free");
+        var hobby = Model.PlanOf("hobby");
+        var pro = Model.PlanOf("pro");
+        var enterprise = Model.PlanOf("enterprise");
+
+        var freeOpsM = free?.Limits.MaxMonthlyRequests is > 0 and var fo ? fo / 1_000_000d : 3d;
+        var freeStorageGiB = free?.Limits.MaxStorageBytes is > 0 and var fs ? (int)Math.Round(fs / 1_073_741_824d) : 5;
+        var freeProjects = free?.Limits.MaxProjects is > 0 and var fp ? fp : 1;
+        var freeRegions = free?.Limits.MaxRegionsPerDatabase is > 0 and var fr ? fr : 1;
+
+        var hobbyBase = (hobby?.MonthlyPriceCents ?? 300L) / 100d;
+        var hobbyOpsM = hobby?.Limits.MaxMonthlyRequests is > 0 and var ho ? ho / 1_000_000d : 10d;
+        var hobbyStorageGiB = hobby?.Limits.MaxStorageBytes is > 0 and var hs ? (int)Math.Round(hs / 1_073_741_824d) : 10;
+        var hobbyProjects = hobby?.Limits.MaxProjects is > 0 and var hp ? hp : 4;
+        var hobbyRegions = hobby?.Limits.MaxRegionsPerDatabase is > 0 and var hr ? hr : 1;
+
+        var proBase = (pro?.MonthlyPriceCents ?? 2900L) / 100d;
+        var proOpsM = pro?.Limits.MaxMonthlyRequests is > 0 and var po ? po / 1_000_000d : 100d;
+        var proStorageGiB = pro?.Limits.MaxStorageBytes is > 0 and var ps ? (int)Math.Round(ps / 1_073_741_824d) : 50;
+        var proMaxStorageGiB = pro?.MaxAuthorizedStorageBytes is > 0 and var pms ? (int)Math.Round(pms / 1_073_741_824d) : 500;
+        var proProjects = pro?.Limits.MaxProjects is > 0 and var pp ? pp : 20;
+        var proExtraOpsRate = (pro?.PerMillionRequestsCents ?? 75) / 100d;
+        var proExtraGiBRate = (pro?.PerExtraGiBMonthCents ?? 100) / 100d;
+
+        var enterpriseBase = (enterprise?.MonthlyPriceCents ?? 99_900L) / 100d;
+
+        string slug;
+        string name;
+        string totalText;
+        string breakdown;
+
+        if (projects > proProjects || storageGiB > proMaxStorageGiB || opsMillions > 500d)
+        {
+            slug = "enterprise";
+            name = enterprise?.Name ?? "Enterprise";
+            totalText = $"{FormatUsd(enterpriseBase)}+ / mo";
+            var reasons = new List<string>(3);
+            if (opsMillions > 500d)
+            {
+                reasons.Add(">500M ops/mo");
+            }
+
+            if (storageGiB > proMaxStorageGiB)
+            {
+                reasons.Add($">{proMaxStorageGiB} GiB storage");
+            }
+
+            if (projects > proProjects)
+            {
+                reasons.Add($">{proProjects} projects");
+            }
+
+            breakdown = $"Exceeds Pro limits ({string.Join(", ", reasons)}) · Custom Enterprise agreement";
+        }
+        else if (opsMillions <= freeOpsM && storageGiB <= freeStorageGiB && projects <= freeProjects && regions <= freeRegions)
+        {
+            slug = "free";
+            name = free?.Name ?? "Free";
+            totalText = "$0 / mo";
+            breakdown = $"Base Free $0 · within {FormatNumber(freeOpsM)}M ops, {freeStorageGiB} GiB, {freeProjects} project, {freeRegions} region";
+        }
+        else if (opsMillions <= hobbyOpsM && storageGiB <= hobbyStorageGiB && projects <= hobbyProjects && regions <= hobbyRegions)
+        {
+            slug = "hobby";
+            name = hobby?.Name ?? "Hobby";
+            totalText = $"{FormatUsd(hobbyBase)} / mo";
+            breakdown = $"Base Hobby {FormatUsd(hobbyBase)} · within {FormatNumber(hobbyOpsM)}M ops, {hobbyStorageGiB} GiB, {hobbyProjects} projects, {hobbyRegions} region";
+        }
+        else
+        {
+            slug = "pro";
+            name = pro?.Name ?? "Pro";
+            var extraOpsM = Math.Max(0d, opsMillions - proOpsM);
+            var extraOpsCost = extraOpsM * proExtraOpsRate;
+            var extraStorageGiB = Math.Max(0, storageGiB - proStorageGiB);
+            var extraStorageCost = extraStorageGiB * proExtraGiBRate;
+            var total = proBase + extraOpsCost + extraStorageCost;
+            totalText = $"{FormatUsd(total)} / mo";
+
+            var parts = new List<string>(3) { $"Base Pro {FormatUsd(proBase)}" };
+            if (extraOpsCost > 0d)
+            {
+                parts.Add($"+{FormatUsd(extraOpsCost)} extra ops ({FormatNumber(extraOpsM)}M)");
+            }
+
+            if (extraStorageCost > 0d)
+            {
+                parts.Add($"+{FormatUsd(extraStorageCost)} extra storage ({extraStorageGiB} GiB)");
+            }
+
+            if (extraOpsCost == 0d && extraStorageCost == 0d)
+            {
+                parts.Add(regions > 1 ? "includes 3-region replication" : $"within {FormatNumber(proOpsM)}M ops & {proStorageGiB} GiB included");
+            }
+
+            breakdown = string.Join(" · ", parts);
+        }
+
+        var currentSlug = Model.EffectiveSlug.ToLowerInvariant();
+        var currentRank = PlanRank(currentSlug);
+        var fitRank = PlanRank(slug);
+        var currentName = Model.EffectiveName;
+
+        var statusText = string.Equals(slug, currentSlug, StringComparison.Ordinal)
+            ? $"Fits your current {name} plan"
+            : fitRank < currentRank
+                ? $"Covered by your {currentName} plan"
+            : slug == "enterprise"
+                ? "Requires Enterprise limits"
+            : Model.HasLiveSubscription && Model.IsPrepaidPass
+                ? $"Upgrade to {name} available after your 30-day pass ends"
+            : $"Recommended upgrade from {currentName}";
+
+        var usePortal = Model.HasLiveSubscription && Model.CanOpenPortal;
+        var hidePortalCta = !usePortal || fitRank <= currentRank || slug == "enterprise";
+        var hidePrimaryCta = fitRank <= currentRank
+            || (slug != "enterprise" && (usePortal || !CanUpgradeFromEstimator));
+        var ctaLabel = slug == "enterprise" ? "Contact sales →" : $"Upgrade to {name} →";
+        return new EstimateSummary(slug, name, totalText, breakdown, statusText, hidePrimaryCta, hidePortalCta, ctaLabel);
+    }
+
+    private static int PlanRank(string slug) => slug switch
+    {
+        "free" => 0,
+        "hobby" => 1,
+        "pro" => 2,
+        "scale" => 3,
+        "enterprise" => 4,
+        _ => 0,
+    };
+
+    private static string FormatNumber(double value)
+    {
+        var rounded = Math.Round(value * 100d) / 100d;
+        return Math.Abs(rounded - Math.Round(rounded)) < 0.001d
+            ? ((long)Math.Round(rounded)).ToString("N0", CultureInfo.InvariantCulture)
+            : rounded.ToString("0.##", CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatUsd(double amount)
+    {
+        var rounded = Math.Round(amount * 100d) / 100d;
+        return Math.Abs(rounded - Math.Round(rounded)) < 0.001d
+            ? "$" + ((long)Math.Round(rounded)).ToString("N0", CultureInfo.InvariantCulture)
+            : "$" + rounded.ToString("0.00", CultureInfo.InvariantCulture);
+    }
+
+    private static string OpsReadout(double millions, long rawOps)
+    {
+        if (millions <= 0d)
+        {
+            return rawOps > 0 ? "< 0.5M / mo" : "0 / mo";
+        }
+
+        if (millions < 1d)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Math.Round(millions * 1000d):N0}K / mo");
+        }
+
+        return $"{FormatNumber(millions)}M / mo";
+    }
+
+    private static string OpsAriaText(double millions, long rawOps)
+    {
+        if (millions <= 0d)
+        {
+            return rawOps > 0 ? "Less than 0.5 million operations per month" : "0 operations per month";
+        }
+
+        if (millions < 1d)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{Math.Round(millions * 1000d):N0} thousand operations per month");
+        }
+
+        return $"{FormatNumber(millions)} million operations per month";
+    }
+
+    private static string StorageReadout(int storageGiB, long rawBytes) =>
+        storageGiB <= 0
+            ? (rawBytes > 0 ? "< 1 GiB" : "0 GiB")
+            : $"{storageGiB} GiB";
+
+    private static string StorageAriaText(int storageGiB, long rawBytes) =>
+        storageGiB <= 0
+            ? (rawBytes > 0 ? "Less than 1 GiB" : "0 GiB")
+            : $"{storageGiB} GiB";
+}

@@ -5,6 +5,7 @@ namespace TerraScale.Dashboard.Pages.Billing.Models;
 public static class BillingRoutes
 {
     public const string Key = "billing";
+    public const string UsageKey = "usage";
     public const string FreeSlug = "free";
     public const string CheckoutQuery = "checkout";
     public const string CheckoutSuccess = "success";

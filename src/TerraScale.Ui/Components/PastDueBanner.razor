@@ -14,7 +14,7 @@
 
 @code {
     public static string RetryMessage(string planName) =>
-        $"Your {planName} limits stay in effect while Stripe retries payment. Update your payment method to avoid a downgrade to Free.";
+        $"Your {planName} limits stay in effect while your payment provider retries payment. Update your payment method in Billing to avoid a downgrade to Free.";
 
     public static bool IsActionRequired(AccountSummary? summary) =>
         summary is { IsPastDue: true } or { IsPaymentIncomplete: true };
@@ -34,7 +34,7 @@
 
     private string Body => EffectiveStatus switch
     {
-        "incomplete" => "Your first payment hasn't completed yet, so Free limits apply until Stripe confirms payment.",
+        "incomplete" => "Your first payment hasn't completed yet, so Free limits apply until your payment provider confirms payment.",
         "unpaid" => $"Free limits apply until the overdue invoice for your {EffectivePlanName} plan is paid in Billing.",
         _ => RetryMessage(EffectivePlanName),
     };

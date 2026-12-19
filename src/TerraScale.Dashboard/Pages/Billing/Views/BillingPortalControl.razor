@@ -7,14 +7,14 @@
 else if (Model.PortalState is PortalNoCustomer)
 {
     <div class="ts-billing-control">
-        <span class="ts-hint">@Model.PortalBlocked</span>
+        <span class="ts-hint">@(NoCustomerText ?? Model.PortalBlocked)</span>
     </div>
 }
 else if (Model.PortalState is PortalUnknown)
 {
     <div class="ts-billing-control">
         <span class="ts-hint">@Model.PortalBlocked</span>
-        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl">Retry</a>
+        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.PageUrl" data-on:click="@DashboardNav.Page">Retry</a>
     </div>
 }
 else if (Model.PortalState is PortalSharedCustomer)
@@ -27,8 +27,11 @@ else if (Model.PortalState is PortalSharedCustomer)
 else
 {
     <div class="ts-billing-control">
-        <span class="ts-hint">@Model.PortalBlocked</span>
-        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact support</a>
+        <span class="ts-hint">@(UnavailableText ?? Model.PortalBlocked)</span>
+        @if (!Model.IsPrepaidPass)
+        {
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact support</a>
+        }
     </div>
 }
 
@@ -47,6 +50,12 @@ else
 
     [Parameter]
     public string? Id { get; set; }
+
+    [Parameter]
+    public string? NoCustomerText { get; set; }
+
+    [Parameter]
+    public string? UnavailableText { get; set; }
 
     private string Busy => DashboardBusy.Signal(BillingRoutes.Key, "portal", Key);
 }

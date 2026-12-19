@@ -1,29 +1,59 @@
 @if (Summary is { } summary)
 {
-    var tone = Tone(summary);
-    <a class="@($"ts-status-pill is-{tone} badge badge-{tone} plan-badge")"
-       href="@DashboardTabs.PageUrl("billing", ActiveProjectId)"
-       data-attr:href="@DashboardNav.NavHref("billing")"
+    var needsAttention = summary.IsPaymentIncomplete || IsUnpaid(summary) || summary.IsPastDue || IsPaused(summary);
+    var upgradeable = !needsAttention && IsUpgradeable(summary);
+    var href = upgradeable
+        ? DashboardTabs.PageUrl(DashboardTabs.BillingKey, ActiveProjectId) + "#upgrade"
+        : DashboardTabs.PageUrl(DashboardTabs.BillingKey, ActiveProjectId);
+    var navHref = upgradeable
+        ? $"{DashboardNav.NavHref(DashboardTabs.BillingKey)} + '#upgrade'"
+        : DashboardNav.NavHref(DashboardTabs.BillingKey);
+    <a class="@BadgeClass(summary, upgradeable)"
+       href="@href"
+       data-attr:href="@navHref"
        data-on:click="@DashboardNav.Page"
+       data-bu-plan-badge-upgrade="@(upgradeable ? "true" : null)"
        id="ts-plan-badge"
-       title="@Title(summary)">
-        <span class="@($"ts-status-dot is-{tone}")" aria-hidden="true"></span>
-        <span>@summary.PlanName plan</span>
+       title="@Title(summary, upgradeable)">
         @if (summary.IsPaymentIncomplete)
         {
-            <span class="plan-badge-due">· payment pending</span>
+            <span class="ts-status-dot is-warn" aria-hidden="true"></span>
+            <span>@summary.PlanName</span>
+            <span class="plan-badge-sep" aria-hidden="true">·</span>
+            <span class="plan-badge-due">Payment pending</span>
         }
         else if (IsUnpaid(summary))
         {
-            <span class="plan-badge-due">· unpaid</span>
+            <span class="ts-status-dot is-danger" aria-hidden="true"></span>
+            <span>@summary.PlanName</span>
+            <span class="plan-badge-sep" aria-hidden="true">·</span>
+            <span class="plan-badge-due">Unpaid</span>
         }
         else if (summary.IsPastDue)
         {
-            <span class="plan-badge-due">· payment due</span>
+            <span class="ts-status-dot is-danger" aria-hidden="true"></span>
+            <span>@summary.PlanName</span>
+            <span class="plan-badge-sep" aria-hidden="true">·</span>
+            <span class="plan-badge-due">Payment due</span>
         }
         else if (IsPaused(summary))
         {
-            <span class="plan-badge-due">· paused</span>
+            <span class="ts-status-dot is-warn" aria-hidden="true"></span>
+            <span>@summary.PlanName</span>
+            <span class="plan-badge-sep" aria-hidden="true">·</span>
+            <span class="plan-badge-due">Paused</span>
+        }
+        else if (upgradeable)
+        {
+            <span>@summary.PlanName</span>
+            <span class="plan-badge-sep" aria-hidden="true">·</span>
+            <span class="plan-badge-cta">Upgrade</span>
+            @UiIcons.Svg("ArrowUpRight", 12)
+        }
+        else
+        {
+            <span class="ts-status-dot is-info" aria-hidden="true"></span>
+            <span>@summary.PlanName</span>
         }
     </a>
 }
@@ -41,14 +71,17 @@
     private static bool IsPaused(AccountSummary summary) =>
         string.Equals(summary.SubscriptionStatus, "paused", StringComparison.Ordinal);
 
-    private static string Tone(AccountSummary summary) =>
-        summary.IsPaymentIncomplete ? DashboardTones.Warn
-        : summary.IsPastDue ? DashboardTones.Danger
-        : IsPaused(summary) ? DashboardTones.Warn
-        : string.Equals(summary.PlanSlug, "free", StringComparison.OrdinalIgnoreCase) ? DashboardTones.Muted
-        : DashboardTones.Info;
+    private static bool IsUpgradeable(AccountSummary summary) =>
+        string.Equals(summary.PlanSlug, "free", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(summary.PlanSlug, "hobby", StringComparison.OrdinalIgnoreCase);
 
-    private static string Title(AccountSummary summary) =>
+    private static string BadgeClass(AccountSummary summary, bool upgradeable) =>
+        summary.IsPaymentIncomplete || IsPaused(summary) ? "ts-status-pill is-warn plan-badge"
+        : IsUnpaid(summary) || summary.IsPastDue ? "ts-status-pill is-danger plan-badge"
+        : upgradeable ? "ts-status-pill is-accent plan-badge plan-badge-upgrade"
+        : "ts-status-pill is-info plan-badge";
+
+    private static string Title(AccountSummary summary, bool upgradeable) =>
         summary.IsPaymentIncomplete
             ? "First payment not finished. Open billing."
             : IsUnpaid(summary)
@@ -57,5 +90,7 @@
                     ? $"{summary.PlanName} plan: payment due. Open billing to update your payment method."
                     : IsPaused(summary)
                         ? $"{summary.PlanName} plan: subscription paused. Open billing."
-                        : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
+                        : upgradeable
+                            ? $"{summary.PlanName} plan. Upgrade in Billing."
+                            : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
 }

@@ -584,7 +584,7 @@
       return;
     }
     const region = document.getElementById('ts-tab');
-    if (!region || region.closest('[inert], [aria-busy="true"]') || region.querySelector('.tab-loading')) return;
+    if (!region || region.closest('[hidden], [inert], [aria-busy="true"]') || region.querySelector('.tab-loading')) return;
     if (!section) {
       pendingSectionUrl = '';
       if (hash === '#databases-create-collection-slideover' || hash === '#explorer-insert-drawer') {
@@ -603,7 +603,7 @@
       return;
     }
     if (!focusHashes.includes(hash)) {
-      if (active) section.scrollIntoView({ block: 'start' });
+      section.scrollIntoView({ block: 'start' });
       pendingSectionUrl = '';
       return;
     }
@@ -910,6 +910,7 @@
       k: 'keys',
       t: 'team',
       m: 'metrics',
+      u: 'usage',
       b: 'billing'
     };
     let chordTimer = 0;
@@ -1095,7 +1096,7 @@
         }
       });
     });
-    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current'] });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current', 'hidden'] });
   }
 
   window.__tsHighlightJson = function (el, text) {

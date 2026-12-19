@@ -50,13 +50,27 @@ public sealed record BillingTabModel(
 {
     public IReadOnlyList<PaymentProviderInfo> Providers { get; init; } = [];
 
+    public DateTimeOffset NowUtc { get; init; }
+
+    public BillingCycleProgress CycleProgress => BillingForecastCalculator.ComputeCycle(this);
+
+    public BillingForecast Forecast => BillingForecastCalculator.ComputeForecast(this);
+
     public string ActiveProvider => Subscription?.Provider is { Length: > 0 } provider ? provider : "stripe";
 
     public string ProviderName => ProviderDisplayName(ActiveProvider);
 
     public bool IsPrepaidPass => ActiveProvider is "infinitepay" or "mercadopago";
 
+    public string? ActivePlanPriceLabel =>
+        IsPrepaidPass && Providers.FirstOrDefault(p => string.Equals(p.Id, ActiveProvider, StringComparison.Ordinal)) is { } provider
+            ? ProviderPriceLabel(provider, SubscribedSlug)
+            : null;
+
     public bool SupportsPortal => Subscription?.SupportsPortal ?? !IsPrepaidPass;
+
+    public bool SupportsGuardrails =>
+        Account is { EffectivePlanSlug: "pro" } pro && (pro.RequestBudget is not null || pro.StorageBudget is not null);
 
     public bool AnyProviderEnabled => StripeEnabled || Providers.Count > 0;
 
@@ -93,6 +107,46 @@ public sealed record BillingTabModel(
         };
     }
 
+    public string? ProviderPriceLabel(PaymentProviderInfo provider, string planSlug)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        if (planSlug is not { Length: > 0 } || !provider.PlanSlugs.Contains(planSlug, StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        var cadence = provider.SupportsRecurring ? "/ mo" : "/ 30d";
+        if (provider.PlanPricesCents is { } prices && prices.TryGetValue(planSlug, out var providerCents))
+        {
+            return FormatProviderPrice(providerCents, provider.Currency, cadence);
+        }
+
+        if (PlanOf(planSlug) is { } plan)
+        {
+            var currency = plan.Currency is { Length: > 0 } planCurrency ? planCurrency : provider.Currency;
+            return FormatProviderPrice(plan.MonthlyPriceCents, currency, cadence);
+        }
+
+        return null;
+    }
+
+    private static string FormatProviderPrice(long cents, string currency, string cadence)
+    {
+        if (string.Equals(currency, "brl", StringComparison.OrdinalIgnoreCase))
+        {
+            var brl = (cents / 100m).ToString("F2", CultureInfo.InvariantCulture).Replace('.', ',');
+            return $"R$ {brl} {cadence}";
+        }
+
+        var amount = (cents / 100m).ToString(cents % 100 == 0 ? "0" : "0.00", CultureInfo.InvariantCulture);
+        if (string.Equals(currency, "usd", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"${amount} {cadence}";
+        }
+
+        return $"{currency.ToUpperInvariant()} {amount} {cadence}";
+    }
+
     public string SubscribedSlug => Subscription?.PlanSlug ?? Account?.PlanSlug ?? BillingRoutes.FreeSlug;
 
     public string EffectiveSlug =>
@@ -116,7 +170,8 @@ public sealed record BillingTabModel(
         : $"Update payment method in {ProviderName}";
 
     public IReadOnlyList<BillingPlan> SelfServePlans =>
-        [.. Plans.Where(static plan => !string.Equals(plan.Slug, "enterprise", StringComparison.Ordinal))];
+        [.. Plans.Where(static plan => !string.Equals(plan.Slug, "enterprise", StringComparison.Ordinal)
+            && !string.Equals(plan.Slug, "scale", StringComparison.Ordinal))];
 
     public BillingPlan? EnterprisePlan => PlanOf("enterprise");
 
@@ -146,6 +201,9 @@ public sealed record BillingTabModel(
 
     public bool HasStripeCustomer => Subscription?.StripeCustomerId is { Length: > 0 };
 
+    private bool HasPortalCustomer =>
+        HasStripeCustomer || (HasLiveSubscription && string.Equals(ActiveProvider, "polar", StringComparison.Ordinal));
+
     public bool CanOpenPortal => PortalState is PortalAvailable;
 
     private bool SharedCustomer => Subscription?.CheckoutBlockedReason == BillingFailures.SharedCustomerCode;
@@ -154,12 +212,12 @@ public sealed record BillingTabModel(
         !AnyProviderEnabled || !SupportsPortal ? new PortalUnavailable()
         : SubscriptionError is not null ? new PortalUnknown()
         : SharedCustomer ? new PortalSharedCustomer()
-        : !HasStripeCustomer ? new PortalNoCustomer()
+        : !HasPortalCustomer ? new PortalNoCustomer()
         : new PortalAvailable();
 
     public string? PortalBlocked => PortalState switch
     {
-        PortalUnavailable when IsPrepaidPass => "Prepaid Pix and Mercado Pago passes do not auto-renew and have no external billing portal.",
+        PortalUnavailable when IsPrepaidPass => $"{ProviderName} passes are prepaid for 30 days, never auto-renew, and do not use an external billing portal.",
         PortalUnavailable => BillingRoutes.StripeMissing,
         PortalUnknown => "Your subscription details couldn’t be loaded. Retry to manage billing.",
         PortalSharedCustomer => "Contact support to resolve the shared billing customer before managing billing.",
@@ -192,6 +250,12 @@ public sealed record BillingTabModel(
     public string PortalUrl => BillingRoutes.PortalUrl(ProjectId);
 
     public string AccountUrl => DashboardTabs.PageUrl(BillingRoutes.AccountKey, ProjectId);
+
+    public string UsageUrl => DashboardTabs.PageUrl(BillingRoutes.UsageKey, ProjectId);
+
+    public string UsageBudgetUrl => ConsoleActions.Url(BillingRoutes.UsageKey, "request-budget", ProjectId);
+
+    public string UsageStorageBudgetUrl => ConsoleActions.Url(BillingRoutes.UsageKey, "storage-budget", ProjectId);
 
     public string SubscribedName => Subscription?.PlanName ?? NameOf(SubscribedSlug);
 

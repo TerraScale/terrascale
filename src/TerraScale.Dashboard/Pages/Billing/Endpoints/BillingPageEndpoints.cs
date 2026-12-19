@@ -9,6 +9,8 @@ namespace TerraScale.Dashboard.Pages.Billing.Endpoints;
 
 internal static class BillingRenderer
 {
+    private const string CheckoutSlotSelector = "#billing-checkout-slot";
+
     public static DatastarResponse Fragment(BillingViewModel viewModel, DashboardTabScope scope) =>
         DatastarResults.Stream((writer, cancellationToken) => RenderAsync(viewModel, writer, scope, null, cancellationToken));
 
@@ -19,8 +21,19 @@ internal static class BillingRenderer
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
+        _ = await RenderModelAsync(viewModel, writer, scope, trigger, cancellationToken);
+    }
+
+    private static async ValueTask<BillingTabModel> RenderModelAsync(
+        BillingViewModel viewModel,
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        DashboardLiveEvent? trigger,
+        CancellationToken cancellationToken)
+    {
         var model = await viewModel.LoadAsync(scope, trigger, cancellationToken);
         await DashboardResponses.PatchTabAsync<BillingTab>(writer, DashboardResponses.Parameters((nameof(BillingTab.Model), model)), cancellationToken);
+        return model;
     }
 
     public static async ValueTask RenderCheckoutAsync(
@@ -32,11 +45,15 @@ internal static class BillingRenderer
         CancellationToken cancellationToken)
     {
         var rendered = live.RenderMark();
-        await RenderAsync(viewModel, writer, scope, null, cancellationToken);
+        var model = await RenderModelAsync(viewModel, writer, scope, null, cancellationToken);
+        var hasActiveSubscription = model.HasLiveSubscription && !model.Suspended;
         await writer.PatchComponentAsync<CheckoutBanner>(
-            DashboardResponses.Parameters((nameof(CheckoutBanner.Checkout), checkout)),
-            BillingRoutes.AlertsSelector,
-            DatastarPatchMode.Append,
+            DashboardResponses.Parameters(
+                (nameof(CheckoutBanner.Checkout), checkout),
+                (nameof(CheckoutBanner.ActivePlanName), model.EffectiveName),
+                (nameof(CheckoutBanner.HasLiveSubscription), hasActiveSubscription)),
+            CheckoutSlotSelector,
+            DatastarPatchMode.Inner,
             cancellationToken);
         await DashboardResponses.ReplaceUrlAsync(writer, DashboardTabs.PageUrl(BillingRoutes.Key, scope.ProjectId), cancellationToken);
         await DashboardResponses.RepointStreamAsync(

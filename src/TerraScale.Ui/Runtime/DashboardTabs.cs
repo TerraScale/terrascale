@@ -48,6 +48,8 @@ public static class DashboardTabs
     public const string ObserveSection = "Observe";
     public const string AccountSection = "Account";
     public const string MetricsKey = "metrics";
+    public const string UsageKey = "usage";
+    public const string BillingKey = "billing";
     public const string AdminKey = "admin";
     public const string ConsoleSignInKey = "signin";
     public const string DatabasesKey = "databases";
@@ -75,8 +77,9 @@ public static class DashboardTabs
         new(Team, "Team", AccessSection, "Users", "Project members, roles, invites and access controls.", true),
         new(Audit, "Audit log", AccessSection, "ScrollText", "Chronological security timeline of project changes, actors and targets.", true),
         new(MetricsKey, "Metrics", ObserveSection, "LineChart", "Request volume, latency and error rates per project.", true),
+        new(UsageKey, "Usage", ObserveSection, "Gauge", "Account and project consumption, trends, quotas, and spending guardrails.", false),
         new("health", "Service status", ObserveSection, "Activity", "Current service availability and last check.", false, InNav: false),
-        new("billing", "Billing & Usage", AccountSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
+        new(BillingKey, "Billing", AccountSection, "CreditCard", "Subscription, payment rails, invoices, plans, and workload estimator.", false),
         new("account", "Account", AccountSection, "UserRound", "Profile, security, sessions and account deletion.", false, Live: false, InNav: false),
         new(SetupKey, "Get started", WorkspaceSection, "Sparkles", "Choose a plan, then create your first project and database.", false, Live: false, InNav: false),
         new(AdminKey, "Admin", AccountSection, "Sliders", "Manage platform feature gates and account overrides.", false, Live: false),
