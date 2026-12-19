@@ -23,8 +23,25 @@ public static class SchemaVersionsLoader
         ArgumentNullException.ThrowIfNull(state);
         var tenancy = sdk.Tenancy(projectId);
         var failures = new List<ApiFailure>();
-        var tenant = state.Tenant.Length > 0 ? tenancy.GetTenantAsync(state.Tenant, ct) : null;
-        var listed = await tenancy.ListSchemaTemplatesAsync(new PageOptions(SchemaVersionsRoutes.VersionsPageSize, Optional(state.Page)), ct);
+        var tenantTask = state.Tenant.Length > 0 ? tenancy.GetTenantAsync(state.Tenant, ct) : null;
+        var listedTask = tenancy.ListSchemaTemplatesAsync(new PageOptions(SchemaVersionsRoutes.VersionsPageSize, Optional(state.Page)), ct);
+        var sourcesTask = state.Section == SchemaVersionsRoutes.AuthorSection
+            ? SchemaSourcesAsync(tenancy, state.Tenant, ct)
+            : null;
+        var pilotMatchesTask = state.Section == SchemaVersionsRoutes.RolloutSection && state.TenantSearch.Length > 0
+            ? tenancy.ListTenantsAsync(new TenantDirectoryQuery(state.TenantSearch, Limit: SchemaVersionsRoutes.TenantMatches), ct)
+            : null;
+        var pilotDirectoryTask = state.Section == SchemaVersionsRoutes.RolloutSection
+            ? tenancy.ListDatabaseDirectoryAsync(
+                new DatabaseDirectoryQuery(
+                    Optional(state.DbSearch),
+                    Optional(state.Tenant),
+                    Limit: SchemaVersionsRoutes.DirectoryPageSize,
+                    Cursor: Optional(state.DbCursor),
+                    AcrossTenants: state.AcrossTenants),
+                ct)
+            : null;
+        var listed = await listedTask;
         var page = listed switch
         {
             SchemaTemplateList list => list,
@@ -34,7 +51,7 @@ public static class SchemaVersionsLoader
         var selected = state.HasVersion
             ? await FindAsync(tenancy, page.Items, state.Name, state.Version ?? 0, failures, ct)
             : state.Section == SchemaVersionsRoutes.AuthorSection || page.Items.Count == 0 ? null : page.Items[0];
-        var activeTenant = tenant is null ? null : (await tenant) switch
+        var activeTenant = tenantTask is null ? null : (await tenantTask) switch
         {
             TenantInfo info => info,
             ApiFailure failure => Fail<TenantInfo?>(failures, failure, null),
@@ -42,9 +59,9 @@ public static class SchemaVersionsLoader
         var model = new SchemaVersionsModel(projectId, state, rows, page.NextCursor, selected, null, null, null, [], null, activeTenant);
         model = state.Section switch
         {
-            SchemaVersionsRoutes.AuthorSection when draft is not null => model with { Draft = draft, SchemaSources = await SchemaSourcesAsync(tenancy, model.State.Tenant, ct) },
-            SchemaVersionsRoutes.AuthorSection => await AuthorAsync(sdk, tenancy, model, failures, ct),
-            SchemaVersionsRoutes.RolloutSection => model with { Pilot = await PilotAsync(tenancy, state, activeTenant, ct) },
+            SchemaVersionsRoutes.AuthorSection when draft is not null => model with { Draft = draft, SchemaSources = await sourcesTask! },
+            SchemaVersionsRoutes.AuthorSection => await AuthorAsync(sdk, model, sourcesTask!, failures, ct),
+            SchemaVersionsRoutes.RolloutSection => model with { Pilot = await BuildPilotAsync(pilotMatchesTask, pilotDirectoryTask!, activeTenant) },
             SchemaVersionsRoutes.JobsSection => model with { Jobs = await SchemaVersionJobsLoader.LoadAsync(tenancy, state, selected, ct) },
             string => model,
         };
@@ -84,12 +101,11 @@ public static class SchemaVersionsLoader
 
     private static async Task<SchemaVersionsModel> AuthorAsync(
         TerraScaleClient sdk,
-        TenancyClient tenancy,
         SchemaVersionsModel model,
+        Task<IReadOnlyList<DatabaseInfo>> sources,
         List<ApiFailure> failures,
         CancellationToken ct)
     {
-        var sources = SchemaSourcesAsync(tenancy, model.State.Tenant, ct);
         var state = model.State;
         var draftName = SchemaDraftRules.IsName(state.Name) ? state.Name : "app";
         var (template, source) = state.Base switch
@@ -141,19 +157,11 @@ public static class SchemaVersionsLoader
         };
     }
 
-    private static async Task<SchemaPilotView> PilotAsync(TenancyClient tenancy, SchemaVersionsState state, TenantInfo? scoped, CancellationToken ct)
+    private static async Task<SchemaPilotView> BuildPilotAsync(
+        Task<ListTenantsOutcome>? matches,
+        Task<ListDatabaseDirectoryOutcome> directory,
+        TenantInfo? scoped)
     {
-        var matches = state.TenantSearch.Length > 0
-            ? tenancy.ListTenantsAsync(new TenantDirectoryQuery(state.TenantSearch, Limit: SchemaVersionsRoutes.TenantMatches), ct)
-            : null;
-        var directory = tenancy.ListDatabaseDirectoryAsync(
-            new DatabaseDirectoryQuery(
-                Optional(state.DbSearch),
-                Optional(state.Tenant),
-                Limit: SchemaVersionsRoutes.DirectoryPageSize,
-                Cursor: Optional(state.DbCursor),
-                AcrossTenants: state.AcrossTenants),
-            ct);
         var failures = new List<ApiFailure>();
         IReadOnlyList<TenantInfo> found = matches is null ? [] : (await matches) switch
         {

@@ -39,7 +39,7 @@ body {
   --scalar-color-blue: var(--ts-tone-blue);
   --scalar-color-green: var(--ts-ok);
   --scalar-color-yellow: var(--ts-warn);
-  --scalar-color-orange: var(--ts-tone-amber);
+  --scalar-color-orange: var(--ts-cat-sky);
   --scalar-color-red: var(--ts-danger);
   --scalar-color-purple: var(--ts-tone-sky);
   --scalar-radius: var(--ts-r-md);
@@ -131,13 +131,17 @@ body {
   text-decoration: none;
 }
 
-.ts-api-brand-mark {
+.ts-api-brand-mark,
+.ts-api-brand .ts-brand-icon {
   width: 24px;
   height: 27px;
   flex: none;
+  display: block;
+  color: var(--ts-accent);
 }
 
-.ts-api-brand-word {
+.ts-api-brand-word,
+.ts-api-brand .ts-brand-wordmark {
   color: var(--ts-ink);
   font: 500 1.0625rem / 1 var(--ts-font-sans);
   letter-spacing: -0.02em;

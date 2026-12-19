@@ -24,6 +24,8 @@ internal static class ContainersViewModel
         DashboardTones.Danger,
         "unexpected_response");
 
+    private const int MaxDetailConcurrency = 6;
+
     internal static async ValueTask<ContainersTabModel> LoadAsync(
         TerraScaleClient client,
         string projectId,
@@ -32,66 +34,114 @@ internal static class ContainersViewModel
         bool containerUsageEnabled,
         CancellationToken cancellationToken)
     {
-        var project = initialProject;
-        if (project?.Id != projectId)
+        var hasInitial = initialProject?.Id == projectId;
+        if (hasInitial)
         {
-            var outcome = await client.Projects.GetProjectAsync(projectId, cancellationToken);
-            if (outcome is ApiFailure failure)
+            if (initialProject!.Role != ProjectRoles.Owner)
             {
-                return new ContainersTabModel(projectId, ContainersAccess.Owner, [], DashboardErrorMapper.Map(failure));
+                return new ContainersTabModel(initialProject.Id, ContainersAccess.OwnerOnly, []);
             }
 
-            project = outcome switch
+            if (!containersEnabled)
             {
-                ProjectInfo info => info,
-                ApiFailure => default!,
+                return new ContainersTabModel(initialProject.Id, ContainersAccess.Disabled, []);
+            }
+        }
+
+        var projectTask = hasInitial ? null : client.Projects.GetProjectAsync(projectId, cancellationToken);
+        var listTask = containersEnabled ? client.Apps.ListContainersAsync(projectId, cancellationToken) : null;
+        var usageTask = containersEnabled && containerUsageEnabled ? client.Apps.GetContainerUsageAsync(projectId, cancellationToken) : null;
+
+        try
+        {
+            if (projectTask is not null && listTask is not null)
+            {
+                await Task.WhenAll(projectTask, listTask);
+            }
+
+            ProjectInfo project;
+            if (hasInitial)
+            {
+                project = initialProject!;
+            }
+            else
+            {
+                var outcome = await projectTask!;
+                if (outcome is ApiFailure failure)
+                {
+                    return new ContainersTabModel(projectId, ContainersAccess.Owner, [], DashboardErrorMapper.Map(failure));
+                }
+
+                project = outcome switch
+                {
+                    ProjectInfo info => info,
+                    ApiFailure => default!,
+                };
+
+                if (project.Role != ProjectRoles.Owner)
+                {
+                    return new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []);
+                }
+
+                if (!containersEnabled)
+                {
+                    return new ContainersTabModel(project.Id, ContainersAccess.Disabled, []);
+                }
+            }
+
+            var listed = await listTask!;
+            var model = listed switch
+            {
+                ApiFailure { Code: DisabledCode } => new ContainersTabModel(project.Id, ContainersAccess.Disabled, []),
+                ApiFailure { Code: OwnerSessionCode } => new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []),
+                ApiFailure failure when failure.StatusCode == StatusCodes.Status403Forbidden => new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []),
+                ApiFailure failure => new ContainersTabModel(project.Id, ContainersAccess.Owner, [], DashboardErrorMapper.Map(failure)),
+                JsonElement body => ContainerJson.Services(body) is { } services
+                    ? new ContainersTabModel(project.Id, ContainersAccess.Owner, await DetailsAsync(client, project.Id, services, cancellationToken))
+                    : new ContainersTabModel(project.Id, ContainersAccess.Owner, [], UnreadableResponse),
+            };
+
+            if (model.Access != ContainersAccess.Owner || model.Error is not null)
+            {
+                return model;
+            }
+
+            if (usageTask is null)
+            {
+                return model with { UsageCollected = false };
+            }
+
+            var usage = await usageTask;
+            return usage switch
+            {
+                ApiFailure { Code: UsageOffCode } => model with { UsageCollected = false },
+                ApiFailure failure => model with { UsageError = DashboardErrorMapper.Map(failure) },
+                JsonElement body => ContainerJson.Usage(body) is { } view
+                    ? model with { Usage = view }
+                    : model with { UsageError = UnreadableResponse },
             };
         }
-
-        if (project.Role != ProjectRoles.Owner)
+        finally
         {
-            return new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []);
+            await ObserveAsync(listTask);
+            await ObserveAsync(usageTask);
+        }
+    }
+
+    private static async ValueTask ObserveAsync<T>(Task<T>? task)
+    {
+        if (task is null || task.IsCompletedSuccessfully)
+        {
+            return;
         }
 
-        if (!containersEnabled)
+        try
         {
-            return new ContainersTabModel(project.Id, ContainersAccess.Disabled, []);
+            await task;
         }
-
-        var listTask = client.Apps.ListContainersAsync(project.Id, cancellationToken);
-        var usageTask = containerUsageEnabled ? client.Apps.GetContainerUsageAsync(project.Id, cancellationToken) : null;
-        var listed = await listTask;
-
-        var model = listed switch
+        catch (OperationCanceledException)
         {
-            ApiFailure { Code: DisabledCode } => new ContainersTabModel(project.Id, ContainersAccess.Disabled, []),
-            ApiFailure { Code: OwnerSessionCode } => new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []),
-            ApiFailure failure when failure.StatusCode == StatusCodes.Status403Forbidden => new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []),
-            ApiFailure failure => new ContainersTabModel(project.Id, ContainersAccess.Owner, [], DashboardErrorMapper.Map(failure)),
-            JsonElement body => ContainerJson.Services(body) is { } services
-                ? new ContainersTabModel(project.Id, ContainersAccess.Owner, await DetailsAsync(client, project.Id, services, cancellationToken))
-                : new ContainersTabModel(project.Id, ContainersAccess.Owner, [], UnreadableResponse),
-        };
-
-        if (model.Access != ContainersAccess.Owner || model.Error is not null)
-        {
-            return model;
         }
-
-        if (usageTask is null)
-        {
-            return model with { UsageCollected = false };
-        }
-
-        var usage = await usageTask;
-        return usage switch
-        {
-            ApiFailure { Code: UsageOffCode } => model with { UsageCollected = false },
-            ApiFailure failure => model with { UsageError = DashboardErrorMapper.Map(failure) },
-            JsonElement body => ContainerJson.Usage(body) is { } view
-                ? model with { Usage = view }
-                : model with { UsageError = UnreadableResponse },
-        };
     }
 
     private static async Task<IReadOnlyList<ContainerServiceView>> DetailsAsync(
@@ -100,17 +150,43 @@ internal static class ContainersViewModel
         IReadOnlyList<ContainerServiceView> services,
         CancellationToken cancellationToken)
     {
-        var details = await Task.WhenAll(services.Select(service => client.Apps.GetContainerAsync(projectId, service.Service, cancellationToken)));
+        if (services.Count == 0)
+        {
+            return [];
+        }
+
         var merged = new ContainerServiceView[services.Count];
+        var pending = new List<int>(services.Count);
         for (var i = 0; i < services.Count; i++)
         {
-            var listed = services[i];
-            merged[i] = details[i] switch
+            if (services[i].HistoryLoaded)
             {
-                ApiFailure { Code: WrongRegionCode } => listed with { ManagedInRegion = listed.Region },
-                ApiFailure failure => listed with { DetailError = DashboardErrorMapper.Map(failure) },
-                JsonElement body => ContainerJson.Detail(body) ?? listed with { DetailError = UnreadableResponse },
+                merged[i] = services[i];
+            }
+            else
+            {
+                pending.Add(i);
+            }
+        }
+
+        if (pending.Count > 0)
+        {
+            var options = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Min(MaxDetailConcurrency, pending.Count),
+                CancellationToken = cancellationToken,
             };
+            await Parallel.ForEachAsync(pending, options, async (index, ct) =>
+            {
+                var listed = services[index];
+                var detail = await client.Apps.GetContainerAsync(projectId, listed.Service, ct);
+                merged[index] = detail switch
+                {
+                    ApiFailure { Code: WrongRegionCode } => listed with { ManagedInRegion = listed.Region },
+                    ApiFailure failure => listed with { DetailError = DashboardErrorMapper.Map(failure) },
+                    JsonElement body => ContainerJson.Detail(body) ?? listed with { DetailError = UnreadableResponse },
+                };
+            });
         }
 
         return [.. merged.OrderBy(static service => service.Service, StringComparer.Ordinal)];

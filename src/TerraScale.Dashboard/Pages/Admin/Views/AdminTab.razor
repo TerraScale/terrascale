@@ -1,3 +1,4 @@
+@inject TimeProvider Clock
 <ConsolePage Class="admin-gates" data-section="gates">
     <PageHeader Title="Admin" Count="@GatesCount" Noun="@GateNoun" Id="admin-header">
         <Actions>
@@ -58,7 +59,7 @@
             </div>
             <div class="ts-metric-item" id="admin-last-change">
                 <span class="stat-label ts-stat-label">Last gate change</span>
-                <strong class="stat-value ts-stat-value tabular-nums">@LastChange</strong>
+                <strong class="stat-value ts-stat-value tabular-nums ts-nowrap" title="@LastChangeTitle">@LastChange</strong>
                 <span class="stat-sub ts-stat-sub">@LastChangeBy</span>
             </div>
         </MetricSummaryBar>
@@ -156,10 +157,14 @@
             ? "No exceptions"
             : $"Across {DashboardFormat.Count(Model.OverriddenGateCount)} {(Model.OverriddenGateCount == 1 ? "gate" : "gates")}";
 
+    private string? LastChangeTitle => Model is { AuditError: null, Audit: [var latest, ..] }
+        ? DashboardFormat.Date(latest.CreatedAt)
+        : null;
+
     private string LastChange => Model switch
     {
         { AuditError: not null } => "Unavailable",
-        { Audit: [var latest, ..] } => DashboardFormat.Date(latest.CreatedAt),
+        { Audit: [var latest, ..] } => Relative(latest.CreatedAt, Clock.GetUtcNow()),
         _ => "None yet",
     };
 
@@ -169,4 +174,23 @@
         { Audit: [var latest, ..] } => $"{latest.ActorLabel} · {latest.TargetId}",
         _ => "No changes",
     };
+
+    private static string Relative(DateTimeOffset at, DateTimeOffset now)
+    {
+        var delta = at - now;
+        var future = delta > TimeSpan.Zero;
+        var span = future ? delta : -delta;
+        var amount = span switch
+        {
+            { TotalMinutes: < 1 } => null,
+            { TotalHours: < 1 } => Unit((int)span.TotalMinutes, "min"),
+            { TotalDays: < 1 } => Unit((int)span.TotalHours, "hr"),
+            { TotalDays: < 60 } => Unit((int)span.TotalDays, "day"),
+            { TotalDays: < 730 } => Unit((int)(span.TotalDays / 30), "mo"),
+            _ => Unit((int)(span.TotalDays / 365), "yr"),
+        };
+        return amount is null ? "Just now" : future ? $"In {amount}" : $"{amount} ago";
+    }
+
+    private static string Unit(int value, string unit) => $"{value} {unit}";
 }

@@ -486,6 +486,7 @@
     gap: 10px;
   }
   #explorer-grid-table th, #explorer-grid-table td { padding: 8px 10px; font-size: var(--ts-t-label); }
+  #explorer-grid-table thead th > .ts-btn { padding-inline: 0; min-height: 28px; }
   .schema-row {
     display: grid; grid-template-columns: minmax(140px, 1.2fr) 120px minmax(0, 1fr) auto; align-items: center; gap: 10px;
     padding: 10px 12px; border-bottom: 1px solid var(--ts-line);

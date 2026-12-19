@@ -12,8 +12,8 @@ public static class DashboardErrorMapper
 {
     public static DashboardError Map(ApiFailure failure) => failure switch
     {
-        ValidationFailed v => new("Check the details", Describe(v.Code, "Check the values you entered and try again."), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
-        Unauthorized u => new("Sign in required", Describe(u.Code, "Sign in again to continue."), StatusCodes.Status401Unauthorized, DashboardTones.Danger, u.Code),
+        ValidationFailed v => new(v.Code == ApiErrorCodes.InvalidMfaCode ? "Invalid verification code" : "Check the details", Describe(v.Code, "Check the values you entered and try again."), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
+        Unauthorized u => new(UnauthorizedTitle(u.Code), Describe(u.Code, "Sign in again to continue."), StatusCodes.Status401Unauthorized, DashboardTones.Danger, u.Code),
         PlanLimitExceeded p => new("Plan limit reached", p.Message, StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code),
         Forbidden { Code: SignInMethodDisabled } f => new("Sign-in method turned off", "This sign-in method is turned off. Sign in with your email and password, or reset your password if you don’t have one.", StatusCodes.Status403Forbidden, DashboardTones.Warn, f.Code),
         Forbidden f => new("Access denied", Describe(f.Code, "You don’t have permission to do this."), StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code),
@@ -31,6 +31,13 @@ public static class DashboardErrorMapper
     private const string SignInMethodDisabled = "sign_in_method_disabled";
 
     private const string CheckOutcome = "We couldn’t confirm the result. Refresh and check your changes before trying again.";
+
+    private static string UnauthorizedTitle(string code) => code switch
+    {
+        ApiErrorCodes.InvalidCredentials => "Couldn’t sign in",
+        ApiErrorCodes.InvalidMfaCode => "Invalid verification code",
+        _ => "Sign in required",
+    };
 
     private static string Describe(string code, string fallback) => code switch
     {

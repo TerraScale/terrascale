@@ -643,6 +643,16 @@
     overflow-x: auto;
   }
 
+  .ts-legal-prose .ts-card > .ts-table-wrap,
+  .legal-prose .ts-card > .ts-table-wrap,
+  .ts-legal-prose .ts-card > .table-wrap,
+  .legal-prose .ts-card > .table-wrap {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
   .ts-legal-prose .table,
   .legal-prose .table,
   .ts-legal-table,

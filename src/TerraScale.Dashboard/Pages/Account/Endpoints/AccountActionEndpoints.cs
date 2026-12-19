@@ -27,17 +27,26 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
             AccountMfaRecoveryOpened opened => DatastarResults.Stream((writer, ct) => RenderAndOpenRecoveryAsync(writer, scope, opened.Modal, ct)),
             AccountValidationFailed invalid when ActionPath == AccountRoutes.MfaConfirmAction =>
                 DashboardErrorMapper.Banner(new ValidationFailed(ApiErrorCodes.InvalidMfaCode, invalid.Message), "#ts-mfa-confirm-error"),
+            AccountValidationFailed invalid when ActionPath == AccountRoutes.PasswordAction =>
+                PatchInlineError(new DashboardError("Check the details", invalid.Message, StatusCodes.Status400BadRequest, DashboardTones.Warn, "validation_error"), "#account-password-error"),
             AccountValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             AccountApiFailed failed when ActionPath == AccountRoutes.MfaConfirmAction =>
                 DashboardErrorMapper.Banner(failed.Failure, "#ts-mfa-confirm-error"),
+            AccountApiFailed failed when ActionPath == AccountRoutes.PasswordAction =>
+                PatchInlineError(DashboardErrorMapper.Map(failed.Failure), "#account-password-error"),
+            AccountApiFailed failed when ActionPath == AccountRoutes.ProfileAction =>
+                DashboardErrorMapper.Toast(failed.Failure),
             AccountApiFailed failed => failed.RefreshTab
                 ? WorkspaceResponses.Failure(failed.Failure, AccountRenderer.For(viewModel, scope))
                 : DashboardErrorMapper.Toast(failed.Failure),
             AccountRevokePartlyFailed partly => PartlyRevoked(scope, partly),
-            AccountStepUpRefused refused => WorkspaceResponses.Failure(refused.Error, AccountRenderer.ForStepUp(viewModel, scope, refused)),
-            AccountDownloadReady download => DashboardResponses.ThenReset(
-                DatastarResults.Script(AccountStepUpViewModel.DownloadScript(download)),
-                AccountRoutes.ExportFormId),
+            AccountStepUpRefused refused => PatchInlineError(refused.Error, $"#account-{refused.Section}-error"),
+            AccountDownloadReady download => DatastarResults.Stream(async (writer, ct) =>
+            {
+                await writer.PatchElementsAsync(string.Empty, $"#account-{AccountRoutes.ExportSection}-error", DatastarPatchMode.Inner, ct);
+                await writer.ExecuteScriptAsync(AccountStepUpViewModel.DownloadScript(download), autoRemove: true, ct);
+                await DashboardResponses.ResetFormAsync(writer, AccountRoutes.ExportFormId, ct);
+            }),
         };
     }
 
@@ -45,6 +54,17 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken);
+
+    private static DatastarResponse PatchInlineError(DashboardError error, string selector) =>
+        DatastarResults.Stream(async (writer, ct) =>
+        {
+            await writer.PatchComponentAsync<ErrorBanner>(
+                DashboardResponses.Parameters((nameof(ErrorBanner.Error), error)),
+                selector,
+                DatastarPatchMode.Inner,
+                ct);
+            await DashboardResponses.PatchToastAsync(writer, error.Tone, error.Message, error.Title, ct);
+        });
 
     private DatastarResponse PartlyRevoked(DashboardTabScope scope, AccountRevokePartlyFailed partly)
     {

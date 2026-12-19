@@ -27,11 +27,7 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
         return await RunAsync(scope, projectId, form, view, cancellationToken) switch
         {
             DatabaseRedirected redirected => DatastarResults.Redirect(redirected.Url),
-            DatabaseMutated mutated => WorkspaceResponses.Success(
-                mutated.Title,
-                mutated.Message,
-                DatabasesRenderer.For(viewModel, scope, view, mutated.SelectedDatabase, collection),
-                DatabasesRoutes.FormId(mutated.ResetFormId, projectId, mutated.SelectedDatabase, collection)),
+            DatabaseMutated mutated => FinishMutated(mutated, scope, projectId, view, collection),
             DatabaseValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             DatabaseApiFailed failed => ToastOnly
                 ? DashboardErrorMapper.Toast(failed.Failure)
@@ -39,6 +35,23 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
                     failed.Failure,
                     DatabasesRenderer.For(viewModel, scope, view, failed.SelectedDatabase, collection)),
         };
+    }
+
+    private DatastarResponse FinishMutated(
+        DatabaseMutated mutated,
+        DashboardTabScope scope,
+        string projectId,
+        WorkspaceView view,
+        string collection)
+    {
+        var response = WorkspaceResponses.Success(
+            mutated.Title,
+            mutated.Message,
+            DatabasesRenderer.For(viewModel, scope, view, mutated.SelectedDatabase, collection),
+            DatabasesRoutes.FormId(mutated.ResetFormId, projectId, mutated.SelectedDatabase, collection));
+        return ActionPath is "delete" or "backups/restore"
+            ? response.Then(static (writer, ct) => writer.ExecuteScriptAsync("document.querySelectorAll('dialog[open]').forEach(d => d.close());", autoRemove: true, ct))
+            : response;
     }
 
     protected virtual bool ToastOnly => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create";
@@ -54,6 +67,8 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
 public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
 {
     protected override string ActionPath => "create";
+
+    protected override bool ToastOnly => true;
 
     protected override ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,
@@ -74,6 +89,8 @@ public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, Databases
 public sealed class DatabasesDeleteEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
 {
     protected override string ActionPath => "delete";
+
+    protected override bool ToastOnly => true;
 
     protected override ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,
@@ -114,6 +131,8 @@ public sealed class DatabaseBackupCreateEndpoint(DashboardTabScopes scopes, Data
 {
     protected override string ActionPath => "backups/create";
 
+    protected override bool ToastOnly => true;
+
     protected override ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,
         string projectId,
@@ -130,6 +149,8 @@ public sealed class DatabaseBackupCreateEndpoint(DashboardTabScopes scopes, Data
 public sealed class DatabaseBackupRestoreEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
 {
     protected override string ActionPath => "backups/restore";
+
+    protected override bool ToastOnly => true;
 
     protected override ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,

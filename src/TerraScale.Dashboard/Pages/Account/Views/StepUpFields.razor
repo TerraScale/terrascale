@@ -30,7 +30,7 @@ else
 {
     @if (Model.AskPassword || Model.AskCode)
     {
-        <div class="ts-callout ts-callout-info stack-sm">
+        <div class="ts-callout ts-callout-info stack-sm" style="align-items: stretch">
             <div class="ts-row">
                 <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Lock", 15)</span>
                 <strong class="ts-callout-title">Confirm your identity</strong>
@@ -61,7 +61,9 @@ else
         </div>
     }
 }
-<ErrorBanner Error="@Model.Error" Id="@Model.FieldId("error")" />
+<div id="@Model.FieldId("error")">
+    <ErrorBanner Error="@Model.Error" />
+</div>
 
 @code {
     [Parameter, EditorRequired]

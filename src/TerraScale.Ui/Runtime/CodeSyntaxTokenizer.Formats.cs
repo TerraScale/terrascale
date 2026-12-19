@@ -2,7 +2,7 @@ namespace TerraScale.Ui.Runtime;
 
 public static partial class CodeSyntaxTokenizer
 {
-    private static void TokenizeJson(string code, int startIndex, List<CodeSyntaxToken> tokens)
+    private static void TokenizeJson(string code, int startIndex, ref TokenBuffer tokens)
     {
         var i = startIndex;
         var length = code.Length;
@@ -20,7 +20,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Comment, code, start, i);
+                tokens.Add(CodeTokenKind.Comment, start, i);
                 continue;
             }
 
@@ -30,7 +30,7 @@ public static partial class CodeSyntaxTokenizer
                 i = ScanQuoted(code, i, '"', allowEscape: true);
                 var next = SkipWhitespace(code, i);
                 var kind = next < length && code[next] == ':' ? CodeTokenKind.Type : CodeTokenKind.StringLiteral;
-                Add(tokens, kind, code, start, i);
+                tokens.Add(kind, start, i);
                 continue;
             }
 
@@ -43,7 +43,7 @@ public static partial class CodeSyntaxTokenizer
                 }
 
                 i = ScanNumber(code, i);
-                Add(tokens, CodeTokenKind.Number, code, start, i);
+                tokens.Add(CodeTokenKind.Number, start, i);
                 continue;
             }
 
@@ -57,17 +57,17 @@ public static partial class CodeSyntaxTokenizer
 
                 var word = code[start..i];
                 var kind = word is "true" or "false" or "null" ? CodeTokenKind.Keyword : CodeTokenKind.Plain;
-                Add(tokens, kind, code, start, i);
+                tokens.Add(kind, start, i);
                 continue;
             }
 
             var plainStart = i;
             i++;
-            Add(tokens, CodeTokenKind.Plain, code, plainStart, i);
+            tokens.Add(CodeTokenKind.Plain, plainStart, i);
         }
     }
 
-    private static void TokenizeShell(string code, List<CodeSyntaxToken> tokens)
+    private static void TokenizeShell(string code, ref TokenBuffer tokens)
     {
         var i = 0;
         var length = code.Length;
@@ -80,7 +80,7 @@ public static partial class CodeSyntaxTokenizer
             if (ch == '\n' || ch == '\r')
             {
                 var prevWasContinuation = i > 0 && code[i - 1] == '\\';
-                Add(tokens, CodeTokenKind.Plain, code, i, i + 1);
+                tokens.Add(CodeTokenKind.Plain, i, i + 1);
                 i++;
                 if (!prevWasContinuation)
                 {
@@ -98,7 +98,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Plain, code, start, i);
+                tokens.Add(CodeTokenKind.Plain, start, i);
                 continue;
             }
 
@@ -110,7 +110,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Comment, code, start, i);
+                tokens.Add(CodeTokenKind.Comment, start, i);
                 continue;
             }
 
@@ -118,7 +118,7 @@ public static partial class CodeSyntaxTokenizer
             {
                 var start = i;
                 i = ScanQuoted(code, i, ch, allowEscape: ch == '"');
-                Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+                tokens.Add(CodeTokenKind.StringLiteral, start, i);
                 expectCommand = false;
                 continue;
             }
@@ -148,7 +148,7 @@ public static partial class CodeSyntaxTokenizer
                     }
                 }
 
-                Add(tokens, CodeTokenKind.Type, code, start, i);
+                tokens.Add(CodeTokenKind.Type, start, i);
                 expectCommand = false;
                 continue;
             }
@@ -157,14 +157,14 @@ public static partial class CodeSyntaxTokenizer
             {
                 var start = i;
                 i += ch == '&' || (ch == '|' && i + 1 < length && code[i + 1] == '|') ? 2 : 1;
-                Add(tokens, CodeTokenKind.Plain, code, start, i);
+                tokens.Add(CodeTokenKind.Plain, start, i);
                 expectCommand = true;
                 continue;
             }
 
             if (ch == '\\' && i + 1 < length && code[i + 1] is '\n' or '\r')
             {
-                Add(tokens, CodeTokenKind.Plain, code, i, i + 1);
+                tokens.Add(CodeTokenKind.Plain, i, i + 1);
                 i++;
                 continue;
             }
@@ -178,7 +178,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Type, code, start, i);
+                tokens.Add(CodeTokenKind.Type, start, i);
                 expectCommand = false;
                 continue;
             }
@@ -195,13 +195,13 @@ public static partial class CodeSyntaxTokenizer
                 var eq = word.IndexOf('=', StringComparison.Ordinal);
                 if (eq > 0 && IsIdentStart(word[0]))
                 {
-                    Add(tokens, CodeTokenKind.Type, code, start, start + eq);
-                    Add(tokens, CodeTokenKind.Plain, code, start + eq, start + eq + 1);
-                    Add(tokens, CodeTokenKind.StringLiteral, code, start + eq + 1, i);
+                    tokens.Add(CodeTokenKind.Type, start, start + eq);
+                    tokens.Add(CodeTokenKind.Plain, start + eq, start + eq + 1);
+                    tokens.Add(CodeTokenKind.StringLiteral, start + eq + 1, i);
                 }
                 else
                 {
-                    Add(tokens, CodeTokenKind.Keyword, code, start, i);
+                    tokens.Add(CodeTokenKind.Keyword, start, i);
                     expectCommand = word is "sudo" or "env" or "export";
                 }
 
@@ -211,22 +211,52 @@ public static partial class CodeSyntaxTokenizer
             if (char.IsAsciiDigit(ch) && (i == 0 || code[i - 1] is ' ' or '\t' or '='))
             {
                 var start = i;
-                var end = ScanNumber(code, i);
+                var end = ScanShellNumber(code, i);
                 if (end == length || code[end] is ' ' or '\t' or '\n' or '\r' or ';' or '|')
                 {
                     i = end;
-                    Add(tokens, CodeTokenKind.Number, code, start, i);
+                    tokens.Add(CodeTokenKind.Number, start, i);
                     continue;
                 }
+
+                var wordEnd = i;
+                while (wordEnd < length && !char.IsWhiteSpace(code[wordEnd]) && code[wordEnd] is not ('|' or ';' or '&' or '\'' or '"'))
+                {
+                    wordEnd++;
+                }
+
+                i = wordEnd;
+                tokens.Add(CodeTokenKind.Plain, start, i);
+                continue;
             }
 
             var plainStart = i;
             i++;
-            Add(tokens, CodeTokenKind.Plain, code, plainStart, i);
+            tokens.Add(CodeTokenKind.Plain, plainStart, i);
         }
     }
 
-    private static void TokenizeHttp(string code, List<CodeSyntaxToken> tokens)
+    private static int ScanShellNumber(string code, int index)
+    {
+        var i = index;
+        while (i < code.Length && char.IsAsciiDigit(code[i]))
+        {
+            i++;
+        }
+
+        if (i < code.Length && code[i] == '.' && i + 1 < code.Length && char.IsAsciiDigit(code[i + 1]))
+        {
+            i++;
+            while (i < code.Length && char.IsAsciiDigit(code[i]))
+            {
+                i++;
+            }
+        }
+
+        return i;
+    }
+
+    private static void TokenizeHttp(string code, ref TokenBuffer tokens)
     {
         var i = 0;
         var length = code.Length;
@@ -236,7 +266,7 @@ public static partial class CodeSyntaxTokenizer
         {
             if (inBody)
             {
-                TokenizeJson(code, i, tokens);
+                TokenizeJson(code, i, ref tokens);
                 return;
             }
 
@@ -247,7 +277,7 @@ public static partial class CodeSyntaxTokenizer
 
             if (contentEnd == lineStart)
             {
-                Add(tokens, CodeTokenKind.Plain, code, lineStart, nextLine);
+                tokens.Add(CodeTokenKind.Plain, lineStart, nextLine);
                 i = nextLine;
                 inBody = true;
                 continue;
@@ -256,17 +286,17 @@ public static partial class CodeSyntaxTokenizer
             var firstNonSpace = SkipSpaces(code, lineStart);
             if (firstNonSpace < contentEnd && code[firstNonSpace] is '{' or '[')
             {
-                TokenizeJson(code, lineStart, tokens);
+                TokenizeJson(code, lineStart, ref tokens);
                 return;
             }
 
-            TokenizeHttpLine(code, lineStart, contentEnd, tokens);
-            Add(tokens, CodeTokenKind.Plain, code, contentEnd, nextLine);
+            TokenizeHttpLine(code, lineStart, contentEnd, ref tokens);
+            tokens.Add(CodeTokenKind.Plain, contentEnd, nextLine);
             i = nextLine;
         }
     }
 
-    private static void TokenizeHttpLine(string code, int start, int end, List<CodeSyntaxToken> tokens)
+    private static void TokenizeHttpLine(string code, int start, int end, ref TokenBuffer tokens)
     {
         var space = code.IndexOf(' ', start, end - start);
         if (space > start)
@@ -274,17 +304,17 @@ public static partial class CodeSyntaxTokenizer
             var first = code[start..space];
             if (HttpMethods.Contains(first))
             {
-                Add(tokens, CodeTokenKind.Keyword, code, start, space);
+                tokens.Add(CodeTokenKind.Keyword, start, space);
                 var httpIndex = code.IndexOf(" HTTP/", space, end - space, StringComparison.Ordinal);
                 if (httpIndex >= 0)
                 {
-                    Add(tokens, CodeTokenKind.StringLiteral, code, space, httpIndex);
-                    Add(tokens, CodeTokenKind.Plain, code, httpIndex, httpIndex + 1);
-                    Add(tokens, CodeTokenKind.Keyword, code, httpIndex + 1, end);
+                    tokens.Add(CodeTokenKind.StringLiteral, space, httpIndex);
+                    tokens.Add(CodeTokenKind.Plain, httpIndex, httpIndex + 1);
+                    tokens.Add(CodeTokenKind.Keyword, httpIndex + 1, end);
                 }
                 else
                 {
-                    Add(tokens, CodeTokenKind.StringLiteral, code, space, end);
+                    tokens.Add(CodeTokenKind.StringLiteral, space, end);
                 }
 
                 return;
@@ -292,7 +322,7 @@ public static partial class CodeSyntaxTokenizer
 
             if (first.StartsWith("HTTP/", StringComparison.Ordinal))
             {
-                Add(tokens, CodeTokenKind.Keyword, code, start, space);
+                tokens.Add(CodeTokenKind.Keyword, start, space);
                 var statusStart = SkipSpaces(code, space);
                 var statusEnd = statusStart;
                 while (statusEnd < end && char.IsAsciiDigit(code[statusEnd]))
@@ -300,9 +330,9 @@ public static partial class CodeSyntaxTokenizer
                     statusEnd++;
                 }
 
-                Add(tokens, CodeTokenKind.Plain, code, space, statusStart);
-                Add(tokens, CodeTokenKind.Number, code, statusStart, statusEnd);
-                Add(tokens, CodeTokenKind.Plain, code, statusEnd, end);
+                tokens.Add(CodeTokenKind.Plain, space, statusStart);
+                tokens.Add(CodeTokenKind.Number, statusStart, statusEnd);
+                tokens.Add(CodeTokenKind.Plain, statusEnd, end);
                 return;
             }
         }
@@ -310,18 +340,18 @@ public static partial class CodeSyntaxTokenizer
         var colon = code.IndexOf(':', start, end - start);
         if (colon > start)
         {
-            Add(tokens, CodeTokenKind.Type, code, start, colon);
-            Add(tokens, CodeTokenKind.Plain, code, colon, colon + 1);
+            tokens.Add(CodeTokenKind.Type, start, colon);
+            tokens.Add(CodeTokenKind.Plain, colon, colon + 1);
             var valStart = SkipSpaces(code, colon + 1);
-            Add(tokens, CodeTokenKind.Plain, code, colon + 1, valStart);
-            Add(tokens, CodeTokenKind.StringLiteral, code, valStart, end);
+            tokens.Add(CodeTokenKind.Plain, colon + 1, valStart);
+            tokens.Add(CodeTokenKind.StringLiteral, valStart, end);
             return;
         }
 
-        Add(tokens, CodeTokenKind.Plain, code, start, end);
+        tokens.Add(CodeTokenKind.Plain, start, end);
     }
 
-    private static void TokenizeMarkup(string code, List<CodeSyntaxToken> tokens)
+    private static void TokenizeMarkup(string code, ref TokenBuffer tokens)
     {
         var i = 0;
         var length = code.Length;
@@ -333,17 +363,17 @@ public static partial class CodeSyntaxTokenizer
                 var start = i;
                 var close = code.IndexOf("-->", i + 4, StringComparison.Ordinal);
                 i = close < 0 ? length : close + 3;
-                Add(tokens, CodeTokenKind.Comment, code, start, i);
+                tokens.Add(CodeTokenKind.Comment, start, i);
                 continue;
             }
 
             if (code[i] == '<')
             {
-                Add(tokens, CodeTokenKind.Plain, code, i, i + 1);
+                tokens.Add(CodeTokenKind.Plain, i, i + 1);
                 i++;
                 if (i < length && code[i] is '/' or '!' or '?')
                 {
-                    Add(tokens, CodeTokenKind.Plain, code, i, i + 1);
+                    tokens.Add(CodeTokenKind.Plain, i, i + 1);
                     i++;
                 }
 
@@ -353,7 +383,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Keyword, code, tagStart, i);
+                tokens.Add(CodeTokenKind.Keyword, tagStart, i);
 
                 while (i < length && code[i] != '>')
                 {
@@ -362,7 +392,7 @@ public static partial class CodeSyntaxTokenizer
                     {
                         var strStart = i;
                         i = ScanQuoted(code, i, ch, allowEscape: false);
-                        Add(tokens, CodeTokenKind.StringLiteral, code, strStart, i);
+                        tokens.Add(CodeTokenKind.StringLiteral, strStart, i);
                         continue;
                     }
 
@@ -374,17 +404,17 @@ public static partial class CodeSyntaxTokenizer
                             i++;
                         }
 
-                        Add(tokens, CodeTokenKind.Type, code, attrStart, i);
+                        tokens.Add(CodeTokenKind.Type, attrStart, i);
                         continue;
                     }
 
-                    Add(tokens, CodeTokenKind.Plain, code, i, i + 1);
+                    tokens.Add(CodeTokenKind.Plain, i, i + 1);
                     i++;
                 }
 
                 if (i < length && code[i] == '>')
                 {
-                    Add(tokens, CodeTokenKind.Plain, code, i, i + 1);
+                    tokens.Add(CodeTokenKind.Plain, i, i + 1);
                     i++;
                 }
 
@@ -397,7 +427,7 @@ public static partial class CodeSyntaxTokenizer
                 i++;
             }
 
-            Add(tokens, CodeTokenKind.Plain, code, textStart, i);
+            tokens.Add(CodeTokenKind.Plain, textStart, i);
         }
     }
 }

@@ -10,7 +10,9 @@ internal static class ContainerJson
         var services = new List<ContainerServiceView>(items.GetArrayLength());
         foreach (var item in items.EnumerateArray())
         {
-            services.Add(Service(item, []));
+            services.Add(item.TryGetProperty("releases", out var releases) && releases.ValueKind == JsonValueKind.Array
+                ? DetailOf(item)
+                : Service(item, []));
         }
 
         return (IReadOnlyList<ContainerServiceView>)services;

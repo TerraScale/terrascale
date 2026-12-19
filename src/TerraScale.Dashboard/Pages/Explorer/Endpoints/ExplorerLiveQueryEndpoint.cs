@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Dashboard.Pages.Explorer.Models;
 using TerraScale.Dashboard.Pages.Explorer.ViewModels;
 using TerraScale.Dashboard.Pages.Explorer.Views;
@@ -22,10 +23,20 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
         var state = ExplorerState.From(WorkspaceView.FromRequest(HttpContext, ExplorerRoutes.Key)) with { Offset = 0 };
-        return scopes.RespondStreamAsync(HttpContext, ExplorerRoutes.Key, scope => OpenAsync(scope, state, cancellationToken), cancellationToken);
+        var view = DashboardUrls.Query(HttpContext, ExplorerRoutes.ViewQuery);
+        var includeCards = !string.Equals(view, ExplorerRoutes.GridView, StringComparison.Ordinal);
+        var includeGrid = !string.Equals(view, ExplorerRoutes.CardsView, StringComparison.Ordinal);
+        var initialSnapshot = DashboardUrls.Query(HttpContext, ExplorerRoutes.SnapshotQuery);
+        return scopes.RespondStreamAsync(HttpContext, ExplorerRoutes.Key, scope => OpenAsync(scope, state, includeCards, includeGrid, initialSnapshot, cancellationToken), cancellationToken);
     }
 
-    private async ValueTask<DatastarResponse> OpenAsync(DashboardTabScope scope, ExplorerState state, CancellationToken cancellationToken)
+    private async ValueTask<DatastarResponse> OpenAsync(
+        DashboardTabScope scope,
+        ExplorerState state,
+        bool includeCards,
+        bool includeGrid,
+        string initialSnapshot,
+        CancellationToken cancellationToken)
     {
         if (scope.ProjectId is not { Length: > 0 } projectId || !ExplorerRoutes.IsTarget(state) || state.Collection.Length == 0)
         {
@@ -40,8 +51,8 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         var database = scope.Client.Database(projectId, state.Database);
         return await database.GetCollectionAsync(state.Collection, cancellationToken) switch
         {
-            CollectionDefinition definition => Stream(scope, projectId, database, state, definition),
-            ApiFailure when state.FilterField.Length == 0 => Stream(scope, projectId, database, state, null),
+            CollectionDefinition definition => Stream(scope, projectId, database, state, definition, includeCards, includeGrid, initialSnapshot),
+            ApiFailure when state.FilterField.Length == 0 => Stream(scope, projectId, database, state, null, includeCards, includeGrid, initialSnapshot),
             ApiFailure failure => DatastarResults.Stream((writer, ct) =>
                 StatusAsync(writer, false, $"Filter unavailable · {DashboardErrorMapper.Map(failure).Message}", ct)),
         };
@@ -52,33 +63,48 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         string projectId,
         DatabaseClient database,
         ExplorerState state,
-        CollectionDefinition? definition)
+        CollectionDefinition? definition,
+        bool includeCards,
+        bool includeGrid,
+        string initialSnapshot)
     {
         if (ExplorerQuery.ValidationProblem(state, definition) is { } problem)
         {
             return WorkspaceResponses.Invalid(problem);
         }
 
-        var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>
         {
-            var list = new DatastarLiveList<LiveRows, LiveRowView>(writer, view, timeProvider);
-            var grid = new LiveGrid(writer, projectId, state, definition);
+            DatastarLiveList<LiveRows, LiveRowView>? list = includeCards
+                ? new DatastarLiveList<LiveRows, LiveRowView>(writer, View(projectId, state), timeProvider)
+                : null;
+            LiveGrid? grid = includeGrid
+                ? new LiveGrid(writer, projectId, state, definition, timeProvider, initialSnapshot, emitSignals: list is null)
+                : null;
             DatastarLiveListOutcome outcome;
             await using (var session = ExplorerLive.OpenSession(database))
             {
                 using var query = ExplorerLive.OpenQuery(session, state, definition);
-                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var cards = list.RunAsync(query, lifetime.Token).AsTask();
-                var table = grid.RunAsync(query, lifetime.Token);
-                var finished = await Task.WhenAny(cards, table);
-                if (finished == cards || !finished.IsCompletedSuccessfully)
+                if (list is not null && grid is not null)
                 {
-                    await lifetime.CancelAsync();
-                }
+                    using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var cards = list.RunAsync(query, lifetime.Token).AsTask();
+                    var table = grid.RunAsync(query, lifetime.Token).AsTask();
+                    var finished = await Task.WhenAny(cards, table);
+                    if (finished == cards || !finished.IsCompletedSuccessfully)
+                    {
+                        await lifetime.CancelAsync();
+                    }
 
-                await Task.WhenAll(cards, table);
-                outcome = await cards;
+                    await Task.WhenAll(cards, table);
+                    outcome = await cards;
+                }
+                else
+                {
+                    outcome = list is not null
+                        ? await list.RunAsync(query, ct)
+                        : await grid!.RunAsync(query, ct);
+                }
             }
 
             await (outcome switch
@@ -92,8 +118,8 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
     private async ValueTask FallbackAsync(
         DatastarWriter writer,
         DashboardTabScope scope,
-        DatastarLiveList<LiveRows, LiveRowView> list,
-        LiveGrid grid,
+        DatastarLiveList<LiveRows, LiveRowView>? list,
+        LiveGrid? grid,
         CollectionClient collection,
         ExplorerState state,
         CollectionDefinition? definition,
@@ -113,8 +139,16 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 var result = await ExplorerViewModel.RunQueryAsync(collection, state, definition, ct);
                 if (result.Page is { } page)
                 {
-                    await grid.ShowAsync(page.Items, ct);
-                    await list.ShowAsync(page.Items, page.Total, trigger is null ? "Live · change feed" : "Live · updated", ct);
+                    var label = trigger is null ? "Live · change feed" : "Live · updated";
+                    if (grid is not null)
+                    {
+                        await grid.ShowAsync(page.Items, page.Total, label, ct);
+                    }
+
+                    if (list is not null)
+                    {
+                        await list.ShowAsync(page.Items, page.Total, label, ct);
+                    }
                 }
                 else
                 {
@@ -154,39 +188,139 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             }),
             cancellationToken: cancellationToken);
 
-    private sealed class LiveGrid(DatastarWriter writer, string projectId, ExplorerState state, CollectionDefinition? definition)
+    private sealed class LiveGrid(
+        DatastarWriter writer,
+        string projectId,
+        ExplorerState state,
+        CollectionDefinition? definition,
+        TimeProvider timeProvider,
+        string initialSnapshot,
+        bool emitSignals) : IDatastarBatch
     {
         private const string BodySelector = "#" + ExplorerRoutes.GridBodyId;
+        private readonly DatastarThrottle throttle = new(timeProvider, DatastarThrottle.LiveInterval);
         private IReadOnlyList<string>? columns;
         private IReadOnlyList<StoredDocument> shown = [];
+        private IReadOnlyList<StoredDocument> pending = [];
+        private long? total;
+        private string status = "Live · subscribed";
+        private int changes;
+        private bool synced;
 
-        public async Task RunAsync(LiveQuery query, CancellationToken cancellationToken)
+        public TimeSpan? Due => throttle.Due;
+
+        public async ValueTask<DatastarLiveListOutcome> RunAsync(LiveQuery query, CancellationToken cancellationToken)
         {
             try
             {
-                await foreach (var change in query.ChangesAsync(cancellationToken))
+                await using var stream = query.ChangesAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
+                while (await DatastarHeartbeat.NextAsync(writer, stream, timeProvider, cancellationToken, this))
                 {
-                    await (change switch
+                    var rejected = await (stream.Current switch
                     {
-                        LiveReset reset => ShowAsync(reset.Result.Items, cancellationToken),
-                        LiveDelta => ShowAsync(query.Current.Items, cancellationToken),
-                        LiveFailed => ValueTask.CompletedTask,
+                        LiveReset reset => QueueReset(reset.Result.Items, reset.Result.Total, "Live · subscribed"),
+                        LiveDelta delta => QueueDelta(query.Current.Items, delta),
+                        LiveFailed failed => FailedAsync(failed.Error, cancellationToken),
                     });
+                    if (rejected is { } error)
+                    {
+                        return new DatastarLiveListRejected(error);
+                    }
+
+                    if (throttle.IsDue)
+                    {
+                        await FlushAsync(cancellationToken);
+                    }
+                }
+
+                if (throttle.Due is not null)
+                {
+                    await FlushAsync(cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                return new DatastarLiveListCompleted();
             }
+
+            return new DatastarLiveListCompleted();
         }
 
-        public async ValueTask ShowAsync(IReadOnlyList<StoredDocument> items, CancellationToken cancellationToken)
+        public async ValueTask ShowAsync(IReadOnlyList<StoredDocument> items, long? count, string label, CancellationToken cancellationToken)
         {
-            if (ReferenceEquals(items, shown) && columns is not null)
+            await QueueReset(items, count, label);
+            await FlushAsync(cancellationToken);
+        }
+
+        public async ValueTask FlushAsync(CancellationToken cancellationToken)
+        {
+            var next = ExplorerRoutes.GridColumns(definition, pending);
+            if (!synced
+                && initialSnapshot.Length > 0
+                && string.Equals(initialSnapshot, ExplorerRoutes.GridSnapshotHash(next, pending, total), StringComparison.Ordinal))
+            {
+                columns = next;
+                shown = pending;
+                synced = true;
+            }
+            else
+            {
+                await RenderItemsAsync(pending, next, cancellationToken);
+                synced = true;
+            }
+
+            if (emitSignals)
+            {
+                var stamp = timeProvider.GetUtcNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                var label = changes == 0 ? status : $"Live · {(changes == 1 ? "1 change" : $"{changes.ToString(CultureInfo.InvariantCulture)} changes")} at {stamp}";
+                await SignalsAsync(total, label, active: true, cancellationToken);
+            }
+
+            changes = 0;
+            throttle.Flushed();
+        }
+
+        private ValueTask<LiveError?> QueueReset(IReadOnlyList<StoredDocument> items, long? count, string label)
+        {
+            pending = items;
+            total = count;
+            status = label;
+            changes = 0;
+            throttle.Mark();
+            return ValueTask.FromResult<LiveError?>(null);
+        }
+
+        private ValueTask<LiveError?> QueueDelta(IReadOnlyList<StoredDocument> items, LiveDelta delta)
+        {
+            pending = items;
+            total = delta.Total ?? total;
+            changes += delta.Ops.Count;
+            throttle.Mark();
+            return ValueTask.FromResult<LiveError?>(null);
+        }
+
+        private async ValueTask<LiveError?> FailedAsync(LiveError error, CancellationToken cancellationToken)
+        {
+            if (!error.Retryable)
+            {
+                return error;
+            }
+
+            if (emitSignals)
+            {
+                await SignalsAsync(null, "Reconnecting…", active: false, cancellationToken);
+            }
+
+            return null;
+        }
+
+        private async ValueTask RenderItemsAsync(IReadOnlyList<StoredDocument> items, IReadOnlyList<string> next, CancellationToken cancellationToken)
+        {
+            if (ReferenceEquals(items, shown) && columns is not null && columns.SequenceEqual(next, StringComparer.Ordinal))
             {
                 return;
             }
 
-            var next = ExplorerRoutes.GridColumns(definition, items);
             var headerChanged = columns is null || !columns.SequenceEqual(next, StringComparer.Ordinal);
             if (headerChanged)
             {
@@ -204,6 +338,21 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             }
 
             shown = items;
+        }
+
+        private ValueTask SignalsAsync(long? count, string label, bool active, CancellationToken cancellationToken)
+        {
+            var signals = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [ExplorerRoutes.LiveStatusSignal] = label,
+                [ExplorerRoutes.LiveActiveSignal] = active,
+            };
+            if (count is { } value)
+            {
+                signals[ExplorerRoutes.LiveTotalSignal] = value;
+            }
+
+            return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), cancellationToken: cancellationToken);
         }
 
         private async ValueTask PatchRowsAsync(IReadOnlyList<StoredDocument> items, CancellationToken cancellationToken)

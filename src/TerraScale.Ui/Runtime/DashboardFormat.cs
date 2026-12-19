@@ -32,6 +32,9 @@ public static class DashboardFormat
     public static string Date(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
 
+    public static string ShortDate(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
+
     public static string Time(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
 

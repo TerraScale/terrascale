@@ -27,8 +27,17 @@ public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Clie
     public ValueTask ResetFormAsync(DatastarWriter writer, string formId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        var selector = DashboardJson.JsString($"{TabSelector} #{formId}");
-        return writer.ExecuteScriptAsync($"document.querySelector({selector})?.reset();", autoRemove: true, cancellationToken);
+        var scopeSelector = Tab.ProjectScoped
+            ? TabSelector
+            : $"{DashboardTabs.MainSelector}[data-tab='{Tab.Key}'] {DashboardTabs.TargetSelector}";
+        var selector = DashboardJson.JsString($"{scopeSelector} #{formId}");
+        return writer.ExecuteScriptAsync(
+            $"(() => {{ const el = document.querySelector({selector}); if (!el) return; "
+            + "const dialog = el.matches('dialog.ts-slideover') ? el : el.closest('dialog.ts-slideover'); "
+            + "const form = el.matches('form') ? el : el.querySelector('form'); "
+            + "if (dialog?.open) dialog.close(); form?.reset(); })();",
+            autoRemove: true,
+            cancellationToken);
     }
 }
 

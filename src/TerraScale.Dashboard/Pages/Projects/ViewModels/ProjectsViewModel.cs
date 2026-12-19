@@ -7,6 +7,8 @@ namespace TerraScale.Dashboard.Pages.Projects.ViewModels;
 public sealed class ProjectsViewModel(TimeProvider timeProvider)
 {
     private const int MaxMetricsProjects = 12;
+    private const int MaxMetricsConcurrency = 6;
+    private const int RegionSampleLimit = 10;
 
     public async ValueTask<ProjectsModel> LoadAsync(
         DashboardTabScope scope,
@@ -175,7 +177,8 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
             }
         }
 
-        var tasks = targets.Select(project => LoadProjectMetricsAsync(sdk, project, cancellationToken)).ToArray();
+        using var gate = new SemaphoreSlim(MaxMetricsConcurrency, MaxMetricsConcurrency);
+        var tasks = targets.Select(project => LoadProjectMetricsAsync(sdk, project, gate, cancellationToken)).ToArray();
         var results = await Task.WhenAll(tasks);
         var map = new Dictionary<string, ProjectMetrics>(results.Length, StringComparer.Ordinal);
         foreach (var (projectId, metrics) in results)
@@ -192,36 +195,50 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     private static async Task<(string ProjectId, ProjectMetrics? Metrics)> LoadProjectMetricsAsync(
         TerraScaleClient sdk,
         ProjectInfo project,
+        SemaphoreSlim gate,
         CancellationToken cancellationToken)
     {
-        var projectId = project.Id;
-        var counts = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
-        ProjectMetrics? sampled = await DatabaseTargets.ChoicesAsync(sdk, projectId, null, null, cancellationToken) switch
+        await gate.WaitAsync(cancellationToken);
+        try
         {
-            DatabaseChoices choices => MetricsOf(choices),
-            ApiFailure => null,
-        };
-        var result = await counts switch
+            var projectId = project.Id;
+            var counts = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
+            var directory = sdk.Tenancy(projectId).ListDatabaseDirectoryAsync(
+                new DatabaseDirectoryQuery(Limit: RegionSampleLimit),
+                cancellationToken);
+            ProjectMetrics? sampled = await directory switch
+            {
+                DatabaseDirectoryPage page => MetricsOf(page),
+                ApiFailure => null,
+            };
+            var result = await counts switch
+            {
+                DatabaseCapacity { Used: { } total } capacity => new ProjectMetrics(
+                    (int)Math.Min(total, int.MaxValue),
+                    sampled?.Regions ?? [],
+                    Breakdown: ProjectMetrics.DatabaseBreakdown(capacity, project.IsPlatform)),
+                DatabaseCapacity or ApiFailure => sampled is null ? null : sampled with { AtLeast = true },
+            };
+            return (projectId, result);
+        }
+        finally
         {
-            DatabaseCapacity { Used: { } total } capacity => new ProjectMetrics(
-                (int)Math.Min(total, int.MaxValue), sampled?.Regions ?? [], Breakdown: ProjectMetrics.DatabaseBreakdown(capacity, project.IsPlatform)),
-            DatabaseCapacity or ApiFailure => sampled is null ? null : sampled with { AtLeast = true },
-        };
-        return (projectId, result);
+            gate.Release();
+        }
     }
 
-    private static ProjectMetrics MetricsOf(DatabaseChoices choices)
+    private static ProjectMetrics MetricsOf(DatabaseDirectoryPage page)
     {
-        var regions = choices.Items
-            .SelectMany(static db => db.Regions)
+        var regions = page.Items
+            .SelectMany(static entry => entry.Database.Regions)
             .Where(static region => !string.IsNullOrWhiteSpace(region))
             .Select(static region => region.Trim().ToUpperInvariant())
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        return choices.Total is { } total
-            ? new ProjectMetrics((int)Math.Min(total, int.MaxValue), regions)
-            : new ProjectMetrics(choices.Items.Count, regions, AtLeast: true);
+        return page.NextCursor is not { Length: > 0 }
+            ? new ProjectMetrics((int)Math.Min(page.Total ?? page.Items.Count, int.MaxValue), regions)
+            : new ProjectMetrics(page.Items.Count, regions, AtLeast: true);
     }
 
     private static string? ActiveOf(IReadOnlyList<ProjectInfo> projects, string? requested) =>

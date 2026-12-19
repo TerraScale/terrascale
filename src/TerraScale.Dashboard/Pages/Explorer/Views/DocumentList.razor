@@ -1,4 +1,4 @@
-<section class="stack" id="@ExplorerRoutes.DocumentsId" data-collection="@State.Collection" data-live-gone-note="@ExplorerRoutes.HeldNote">
+<section class="stack" id="@ExplorerRoutes.DocumentsId" data-collection="@State.Collection" data-live-gone-note="@ExplorerRoutes.HeldNote" data-init="@(Items is { Count: > 0 } ? OpenPendingEditor : null)">
     <div data-live-empty hidden="@(Items is { Count: > 0 })">
         <ExplorerEmptyResults State="@State" ProjectId="@ProjectId" Id="explorer-documents-empty" />
     </div>
@@ -10,6 +10,11 @@
 </section>
 
 @code {
+    private const string OpenPendingEditor =
+        "const id = window.__tsPendingEditDocId; if (!id) return; delete window.__tsPendingEditDocId; "
+        + "requestAnimationFrame(() => { const card = document.getElementById('doc-' + id); const editor = card?.querySelector('details'); "
+        + "if (editor) { editor.open = true; editor.querySelector('summary')?.focus({preventScroll: true}); editor.scrollIntoView({block: 'center'}); } });";
+
     [Parameter]
     public IReadOnlyList<StoredDocument>? Items { get; set; }
 

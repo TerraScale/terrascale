@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Dashboard.Pages.Explorer.Models;
 using TerraScale.Dashboard.Pages.Explorer.ViewModels;
 using TerraScale.Dashboard.Pages.Explorer.Views;
@@ -86,17 +87,22 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
         string status,
         CancellationToken cancellationToken,
         bool active = false,
-        string? eventId = null) =>
-        writer.PatchSignalsAsync(
-            DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                [ExplorerRoutes.FeedStatusSignal] = status,
-                [ExplorerRoutes.FeedIndicatorSignal] = active,
-                ["_explorerFeedRetrying"] = false,
-            }),
-            false,
-            eventId,
-            cancellationToken);
+        string? eventId = null,
+        bool? hasItems = null)
+    {
+        var signals = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [ExplorerRoutes.FeedStatusSignal] = status,
+            [ExplorerRoutes.FeedIndicatorSignal] = active,
+            ["_explorerFeedRetrying"] = false,
+        };
+        if (hasItems is { } itemsPresent)
+        {
+            signals["_explorerFeedHasItems"] = itemsPresent;
+        }
+
+        return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), false, eventId, cancellationToken);
+    }
 
     private sealed class FeedBatch(DatastarWriter writer, string feedId, TimeProvider timeProvider, bool resuming) : IDatastarBatch
     {
@@ -154,26 +160,32 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
 
             if (pending.Count > 0)
             {
-                var remove = $"#{feedId}-empty";
                 if (replayWindow > 0)
                 {
-                    remove += "," + string.Join(',', pending.Select(change => $"#{feedId} > article[data-event-seq='{change.Seq}']"));
+                    var remove = string.Join(',', pending.Select(change => $"#{feedId} > article[data-event-seq='{change.Seq}']"));
                     replayWindow -= pending.Count;
+                    await writer.RemoveElementsAsync(remove, cancellationToken);
                 }
 
-                await writer.RemoveElementsAsync(remove, cancellationToken);
                 await writer.PatchComponentAsync<LiveFeedItems>(
                     DashboardResponses.Parameters((nameof(LiveFeedItems.Changes), pending.ToArray())),
                     $"#{feedId}",
                     DatastarPatchMode.Prepend,
                     cancellationToken);
-                await writer.RemoveElementsAsync($"#{feedId} > article:nth-child(n+{ExplorerRoutes.MaxFeedItems + 1})", cancellationToken);
+                var trimScript =
+                    $"(() => {{ const root = document.getElementById({DashboardJson.JsString(feedId)}); if (!root) return; "
+                    + $"const paused = document.querySelector({DashboardJson.JsString($"#{feedId}-panel [data-feed-pause]")})?.getAttribute('aria-pressed') === 'true'; "
+                    + "const articles = [...root.querySelectorAll(':scope > article')]; "
+                    + "const targets = paused ? articles.filter(a => a.style.display === 'none') : articles; "
+                    + $"for (let i = {ExplorerRoutes.MaxFeedItems.ToString(CultureInfo.InvariantCulture)}; i < targets.length; i++) targets[i].remove(); }})()";
+                await writer.ExecuteScriptAsync(trimScript, autoRemove: true, cancellationToken);
             }
 
             if (status is { } text)
             {
                 var eventId = pending.Count > 0 ? pending[^1].EventId : NoCursor;
-                await StatusAsync(writer, text, cancellationToken, active: true, eventId: eventId);
+                bool? hasItems = pending.Count > 0 ? true : resync is not null ? false : null;
+                await StatusAsync(writer, text, cancellationToken, active: true, eventId: eventId, hasItems: hasItems);
             }
 
             pending.Clear();

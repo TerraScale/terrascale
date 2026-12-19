@@ -371,6 +371,10 @@
 
     private string LiveSignals => $"{{{ExplorerRoutes.LiveTotalSignal}: {(Model.Page?.Total ?? -1).ToString(CultureInfo.InvariantCulture)}}}";
 
+    private string? GridSnapshot => !Model.State.Cards && Model.Definition is { } definition && Model.Page is { } page
+        ? ExplorerRoutes.GridSnapshotHash(ExplorerRoutes.GridColumns(definition, page.Items), page.Items, page.Total)
+        : null;
+
     private const string LiveFetch =
         "if (evt.detail.el === el) { "
         + "if (evt.detail.type === 'started') { $_explorerLiveActive = false; $_explorerLiveStatus = 'Connecting…' } "
@@ -378,5 +382,5 @@
         + "if (evt.detail.type === 'retries-failed') { $_explorerLiveActive = false; $_explorerLiveStatus = 'Updates stopped' } }";
 
     private string LiveInit =>
-        $"@get({DashboardJson.JsString(Model.State.LiveQueryUrl(Model.ProjectId))}, {{requestCancellation: 'cleanup', retry: 'always', retryInterval: 2000, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 20}})";
+        $"@get({DashboardJson.JsString(Model.State.LiveQueryUrl(Model.ProjectId, GridSnapshot))}, {{requestCancellation: 'cleanup', retry: 'always', retryInterval: 2000, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 20}})";
 }

@@ -129,7 +129,7 @@ public sealed record HealthSnapshot(
     {
         var available = string.Equals(response.Status, "ready", StringComparison.OrdinalIgnoreCase);
         var limited = response.Limited;
-        var label = limited ? "Limited" : available ? "Ready" : "Unavailable";
+        var label = limited ? "Limited" : available ? "Operational" : "Unavailable";
         var tone = available && !limited ? DashboardTones.Ok : available ? DashboardTones.Warn : DashboardTones.Danger;
         var detail = limited
             ? "Serving requests with limited capacity."
@@ -167,7 +167,7 @@ public sealed record HealthSnapshot(
             new HealthCheckItem(
                 "Discovery API",
                 "/discovery",
-                "Healthy",
+                "Operational",
                 DashboardTones.Ok,
                 latencyMs,
                 "Topology and capability metadata loaded.",
@@ -230,7 +230,7 @@ public sealed record HealthSnapshot(
         {
             checks.Add(new HealthCheckItem(
                 "Realtime streams",
-                realtime.Transport,
+                string.IsNullOrWhiteSpace(realtime.Transport) ? null : realtime.Transport.Trim().ToUpperInvariant(),
                 realtime.Enabled ? "Operational" : "Disabled",
                 realtime.Enabled ? DashboardTones.Ok : DashboardTones.Muted,
                 null,
@@ -315,7 +315,10 @@ public sealed record HealthSnapshot(
                     continue;
                 }
                 var meta = RegionCatalog.Resolve(peer.Region);
-                var name = string.IsNullOrWhiteSpace(peer.Name) ? meta.Name : peer.Name;
+                var name = string.IsNullOrWhiteSpace(peer.Name)
+                    || string.Equals(peer.Name.Trim(), peer.Region?.Trim(), StringComparison.OrdinalIgnoreCase)
+                    ? meta.Name
+                    : peer.Name.Trim();
                 var code = string.IsNullOrWhiteSpace(peer.Region) ? meta.Code.ToUpperInvariant() : peer.Region.ToUpperInvariant();
                 var isPrimary = string.Equals(peer.Region, activeMeta.Code, StringComparison.OrdinalIgnoreCase);
                 var (label, tone) = MapRegionStatus(peer.Status);
@@ -361,6 +364,16 @@ public sealed record HealthSnapshot(
             return string.Empty;
         }
 
-        return Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.Host : url.Trim();
+        var host = Uri.TryCreate(url, UriKind.Absolute, out var parsed)
+            ? (parsed.IsLoopback ? string.Empty : parsed.Host)
+            : url.Trim();
+        if (host.Length == 0
+            || string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || System.Net.IPAddress.TryParse(host, out _))
+        {
+            return string.Empty;
+        }
+
+        return host;
     }
 }

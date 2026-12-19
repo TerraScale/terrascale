@@ -67,6 +67,9 @@ public sealed class DeleteAppActionEndpoint(DashboardTabScopes scopes, Dashboard
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
         AppsViewModel.DeleteAsync(scope.Client, projectId, form, cancellationToken);
 
-    protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AppsTabEndpoint.RenderAppsAsync(writer, scope, options.HostingEnabled, cancellationToken);
+    protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        await writer.ExecuteScriptAsync("document.querySelectorAll('dialog.confirm-dialog[open]').forEach(d => d.close());", autoRemove: true, cancellationToken);
+        await AppsTabEndpoint.RenderAppsAsync(writer, scope, options.HostingEnabled, cancellationToken);
+    }
 }

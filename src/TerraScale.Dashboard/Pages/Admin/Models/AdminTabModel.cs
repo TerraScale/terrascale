@@ -19,9 +19,11 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public const string Tab = DashboardTabs.AdminKey;
     public const string GateQuery = "gate";
     public const string OwnerQuery = "owner";
+    public const string AuditQuery = "audit";
     public const string Action = "gates/change";
     public const string OverrideForm = "feature-override";
     public const int AuditCount = 8;
+    public const int FullAuditCount = 100;
 
     public IReadOnlyList<AdminGate> Gates { get; init; } = [];
 
@@ -30,6 +32,10 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public DashboardError? Error { get; init; }
 
     public bool Denied { get; init; }
+
+    public bool ShowAudit { get; init; }
+
+    public bool LookupOwnerInvalid { get; init; }
 
     public IReadOnlyList<AuditLogEntry> Audit { get; init; } = [];
 
@@ -52,9 +58,13 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public string OverrideFilter { get; } = DashboardBusy.Signal("admin-override-filter", ProjectId, SelectedKey);
 
+    public string AuditFilter { get; } = DashboardBusy.Signal("admin-audit-filter", ProjectId);
+
     public string ChangeUrl => ConsoleActions.Url(Tab, Action, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
 
-    public string AuditUrl => DashboardAuthSections.PageUrl(DashboardAuthSections.Audit, ProjectId);
+    public string AuditUrl => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Tab, null), (AuditQuery, "1"), (OwnerQuery, LookupOwner));
+
+    public string AuditNavigate => DashboardNav.InTab(WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Tab, null), (AuditQuery, "1"), (OwnerQuery, LookupOwner)));
 
     public AdminGate? Find(string key) => Gates.FirstOrDefault(gate => string.Equals(gate.Key, key, StringComparison.Ordinal));
 

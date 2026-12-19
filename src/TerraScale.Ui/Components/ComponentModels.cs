@@ -19,7 +19,8 @@ public sealed record ScopePillOption(
     string? Description = null,
     string? Group = null,
     bool Disabled = false,
-    bool Danger = false);
+    bool Danger = false,
+    bool Warn = false);
 
 public sealed record BreakdownBarItem(
     string Label,

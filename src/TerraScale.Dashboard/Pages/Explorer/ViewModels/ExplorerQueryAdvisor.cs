@@ -120,26 +120,26 @@ public static partial class ExplorerQueryAdvisor
         var hasSearchable = HasSearchableFields(definition);
         if (!hasSearchable)
         {
-            pathLabel = "FTS5 (no searchable fields)";
+            pathLabel = "Full-text search (no searchable fields)";
             pathTone = DashboardTones.Warn;
             matchedIndex = null;
-            planSummary = $"Full-text search queries FTS5 on '{definition.Name}', but no Text fields are marked Searchable on this Schema-full collection.";
+            planSummary = $"Full-text search queries the full-text search index on '{definition.Name}', but no Text fields are marked Searchable on this Schema-full collection.";
             recommendations.Add(new ExplorerRecommendation(
                 ExplorerRecommendationKind.Search,
                 DashboardTones.Warn,
                 "Mark at least one Text field as Searchable",
-                "Strict Schema collections only populate the FTS5 index for fields explicitly marked Searchable, so search queries match zero documents until a field is marked.",
-                "Open Databases → Schema builder and add or recreate a Text field with Searchable enabled, or filter directly on an indexed field instead.",
+                "Strict Schema collections only populate the full-text search index for fields explicitly marked Searchable, so search queries match zero documents until a field is marked.",
+                "Open Databases → Schema and add or recreate a Text field with Searchable enabled, or filter directly on an indexed field instead.",
                 TargetCollection: definition.Name));
         }
         else
         {
-            pathLabel = "Full-text FTS5";
+            pathLabel = "Full-text search";
             pathTone = DashboardTones.Ok;
-            matchedIndex = $"fts_{definition.Name} (FTS5)";
+            matchedIndex = $"full-text index on {definition.Name}";
             planSummary = state.FilterField.Length > 0
-                ? $"FTS5 index resolves tokenized matches first, then filters candidates on '{state.FilterField}' ({state.FilterOp})."
-                : $"FTS5 index resolves tokenized matches and ranks results by relevance on '{definition.Name}'.";
+                ? $"Full-text search index resolves tokenized matches first, then filters candidates on '{state.FilterField}' ({state.FilterOp})."
+                : $"Full-text search index resolves tokenized matches and ranks results by relevance on '{definition.Name}'.";
         }
 
         if (!string.Equals(state.Sort, ExplorerState.DefaultSort, StringComparison.Ordinal))
@@ -148,8 +148,8 @@ public static partial class ExplorerQueryAdvisor
                 ExplorerRecommendationKind.Search,
                 DashboardTones.Info,
                 $"Sort by '{spec.Sort.Field}' is ignored during full-text search",
-                "SearchAsync always orders matches by FTS5 BM25 relevance rather than a field sort.",
-                "Clear the full-text search input to sort by a field, or omit custom sort parameters when calling SearchAsync."));
+                "Full-text search always orders matches by relevance ranking rather than a field sort.",
+                "Clear the full-text search input to sort by a field, or omit custom sort parameters when running full-text search."));
         }
 
         if (state.FilterField.Length > 0
@@ -162,8 +162,8 @@ public static partial class ExplorerQueryAdvisor
                 ExplorerRecommendationKind.Index,
                 DashboardTones.Info,
                 $"Consider indexing '{state.FilterField}' for non-search filters",
-                $"FTS5 narrows candidates during search, but '{state.FilterField}' has no B-tree index if this same '{state.FilterOp}' filter runs without full-text search.",
-                $"Create index '{suggestion.IndexName}' on ({suggestion.FieldsText}) in Schema builder if applications also run filtered queries on '{state.FilterField}'.",
+                $"The full-text search index narrows candidates during search, but '{state.FilterField}' has no field index if this same '{state.FilterOp}' filter runs without full-text search.",
+                $"Create index '{suggestion.IndexName}' on ({suggestion.FieldsText}) in Schema if applications also run filtered queries on '{state.FilterField}'.",
                 suggestion,
                 BuildCreateIndexSnippet(suggestion),
                 definition.Name));
@@ -198,18 +198,18 @@ public static partial class ExplorerQueryAdvisor
 
         if (IsRootJsonField(definition, sortField))
         {
-            planSummary = $"Sorting by root JSON column '{sortField}' scans '{definition.Name}' and builds a temporary B-tree.";
+            planSummary = $"Sorting by root JSON field '{sortField}' scans '{definition.Name}' and runs a temporary sort.";
             recommendations.Add(new ExplorerRecommendation(
                 ExplorerRecommendationKind.Schema,
                 DashboardTones.Warn,
                 $"Avoid sorting on root JSON field '{sortField}'",
-                $"'{sortField}' is stored as a JSON document column, so sorting on the whole column forces a full scan and temporary sort.",
+                $"'{sortField}' is stored as a JSON object field, so sorting on the whole field forces a full scan and temporary sort.",
                 $"Sort by a typed scalar field or a nested path such as '{sortField}.key' and create an index on that path.",
                 TargetCollection: definition.Name));
             return;
         }
 
-        planSummary = $"No index leads with '{sortField}', so the database scans '{definition.Name}' and builds a temporary B-tree to sort.";
+        planSummary = $"No index leads with '{sortField}', so the database scans '{definition.Name}' and runs a temporary sort.";
         var suggestion = BuildIndexSuggestion(definition.Name, [sortField], existingNames);
         var defaultNote = string.Equals(sortField, "updatedAt", StringComparison.Ordinal)
             ? "TerraScale creates default indexes on createdAt and Ref fields, but updatedAt is not indexed automatically."
@@ -219,7 +219,7 @@ public static partial class ExplorerQueryAdvisor
             DashboardTones.Warn,
             $"Add index on '{sortField}' to eliminate temp sort",
             defaultNote,
-            $"Create index '{suggestion.IndexName}' on ({suggestion.FieldsText}) in Schema builder so the database can stream rows in '{sortField}' order (ascending or descending).",
+            $"Create index '{suggestion.IndexName}' on ({suggestion.FieldsText}) in Schema so the database can stream rows in '{sortField}' order (ascending or descending).",
             suggestion,
             BuildCreateIndexSnippet(suggestion),
             definition.Name));
@@ -312,7 +312,7 @@ public static partial class ExplorerQueryAdvisor
                 pathLabel = "Index seek + sort";
                 pathTone = largeSort ? DashboardTones.Warn : DashboardTones.Info;
                 matchedIndex = DescribeIndex(filterIndex);
-                planSummary = $"{DescribeIndex(filterIndex)} accelerates filtering on '{filterField}', but ordering by '{sortField}' sorts matched rows in a temporary B-tree.";
+                planSummary = $"{DescribeIndex(filterIndex)} accelerates filtering on '{filterField}', but ordering by '{sortField}' requires sorting matched rows.";
                 if (!filterIsRootJson && !sortIsRootJson)
                 {
                     var comp = BuildIndexSuggestion(definition.Name, [filterField, sortField], existingNames);
@@ -351,7 +351,7 @@ public static partial class ExplorerQueryAdvisor
                     DashboardTones.Warn,
                     $"Add composite index ({filterField}, {sortField})",
                     $"No index leads with '{filterField}'. Putting equality filter '{filterField}' before sort field '{sortField}' lets the database seek directly and avoid a temporary sort.",
-                    $"Create index '{comp.IndexName}' on ({comp.FieldsText}) in Schema builder.",
+                    $"Create index '{comp.IndexName}' on ({comp.FieldsText}) in Schema.",
                     comp,
                     BuildCreateIndexSnippet(comp),
                     definition.Name));
@@ -364,7 +364,7 @@ public static partial class ExplorerQueryAdvisor
                     DashboardTones.Warn,
                     $"Add index on '{filterField}'",
                     $"No index leads with '{filterField}', forcing a full collection scan.",
-                    $"Create index '{single.IndexName}' on ({single.FieldsText}) in Schema builder.",
+                    $"Create index '{single.IndexName}' on ({single.FieldsText}) in Schema.",
                     single,
                     BuildCreateIndexSnippet(single),
                     definition.Name));
@@ -418,7 +418,7 @@ public static partial class ExplorerQueryAdvisor
                 DashboardTones.Warn,
                 fields.Count > 1 ? $"Add index ({filterField}, {sortField}) for IN filter" : $"Add index on '{filterField}' for IN filter",
                 $"Membership filter '{filterField} (in)' scans '{definition.Name}' without a leading index on '{filterField}'.",
-                $"Create index '{suggested.IndexName}' on ({suggested.FieldsText}) so each value in the list seeks via B-tree.",
+                $"Create index '{suggested.IndexName}' on ({suggested.FieldsText}) so each value in the list uses an index lookup.",
                 suggested,
                 BuildCreateIndexSnippet(suggested),
                 definition.Name));
@@ -434,7 +434,7 @@ public static partial class ExplorerQueryAdvisor
                     pathLabel = "Indexed range scan";
                     pathTone = DashboardTones.Ok;
                     matchedIndex = DescribeIndex(filterIndex);
-                    planSummary = $"B-tree range scan on {DescribeIndex(filterIndex)} satisfies both '{filterField} ({op})' and '{sortField}' ordering.";
+                    planSummary = $"Index range scan on {DescribeIndex(filterIndex)} satisfies both '{filterField} ({op})' and '{sortField}' ordering.";
                     return;
                 }
 
@@ -442,14 +442,14 @@ public static partial class ExplorerQueryAdvisor
                 pathLabel = "Range scan + sort";
                 pathTone = largeSort ? DashboardTones.Info : DashboardTones.Ok;
                 matchedIndex = DescribeIndex(filterIndex);
-                planSummary = $"B-tree range scan on {DescribeIndex(filterIndex)} narrows rows, then the database sorts matched rows by '{sortField}'.";
+                planSummary = $"Index range scan on {DescribeIndex(filterIndex)} narrows rows, then the database sorts matched rows by '{sortField}'.";
                 if (largeSort)
                 {
                     recommendations.Add(new ExplorerRecommendation(
                         ExplorerRecommendationKind.Schema,
                         DashboardTones.Info,
-                        $"Range filter on '{filterField}' cannot share B-tree order with sort on '{sortField}'",
-                        $"A B-tree range scan ({op}) stops prefix sort elimination for a second column, so the database sorts the matched subset by '{sortField}'.",
+                        $"Range filter on '{filterField}' cannot share index order with sort on '{sortField}'",
+                        $"An index range scan ({op}) stops prefix sort elimination for a second field, so the database sorts the matched subset by '{sortField}'.",
                         $"If ordering by '{filterField}' fits the use case, sort by '{filterField}' to eliminate the temporary sort step."));
                 }
 
@@ -472,7 +472,7 @@ public static partial class ExplorerQueryAdvisor
                 DashboardTones.Warn,
                 $"Add index on '{filterField}' for range queries",
                 $"Range filter '{filterField} ({op})' currently scans '{definition.Name}'.{(sameField ? " Indexing it also eliminates the temporary sort." : $" Note: a range predicate on '{filterField}' still requires sorting matched rows by '{sortField}'.")}",
-                $"Create index '{rangeIndex.IndexName}' on ({rangeIndex.FieldsText}) in Schema builder.",
+                $"Create index '{rangeIndex.IndexName}' on ({rangeIndex.FieldsText}) in Schema.",
                 rangeIndex,
                 BuildCreateIndexSnippet(rangeIndex),
                 definition.Name));
@@ -484,23 +484,23 @@ public static partial class ExplorerQueryAdvisor
             pathLabel = sortIndex is not null ? "Full scan (sort-ordered)" : "Scan + temp sort";
             pathTone = DashboardTones.Warn;
             matchedIndex = sortIndex is not null ? DescribeIndex(sortIndex) : null;
-            var compiledForm = op switch
+            var scanKind = op switch
             {
-                "contains" => "instr(field, ...)",
-                "iContains" => "LIKE '%...%'",
-                _ => "substr(field, 1, length(...))",
+                "contains" => "a case-sensitive substring scan",
+                "iContains" => "a case-insensitive substring scan",
+                _ => "a prefix scan",
             };
-            planSummary = $"Operator '{op}' compiles to {compiledForm} on '{filterField}', which cannot use a B-tree index seek.";
+            planSummary = $"Operator '{op}' runs {scanKind} on '{filterField}', which cannot use a standard index seek.";
             var fieldDef = definition.Fields.FirstOrDefault(f => string.Equals(f.Name, filterField, StringComparison.Ordinal));
             var needsSearchableFlag = definition.Mode == CollectionMode.Schema && fieldDef is { Type: FieldType.Text, Searchable: false };
             var action = needsSearchableFlag
-                ? $"Enable Searchable on '{filterField}' (in Schema builder) and use Full-text search (SearchAsync) for tokenized text matching. Do not add a B-tree index for '{op}'."
-                : $"Use Full-text search (SearchAsync) backed by FTS5 for tokenized text queries instead of scanning every row with '{op}'. Adding a B-tree index will not accelerate '{op}'.";
+                ? $"Enable Searchable on '{filterField}' (in Schema) and use full-text search for tokenized text matching. Do not add a standard field index for '{op}'."
+                : $"Use full-text search backed by the full-text search index for tokenized text queries instead of scanning every row with '{op}'. Adding a standard field index will not accelerate '{op}'.";
             recommendations.Add(new ExplorerRecommendation(
                 ExplorerRecommendationKind.Search,
                 DashboardTones.Warn,
-                $"'{op}' on '{filterField}' scans rows — use FTS5 search for text matching",
-                $"TerraScale compiles '{op}' to {compiledForm}, which prevents the database from using a B-tree index on '{filterField}'.",
+                $"'{op}' on '{filterField}' scans rows — use full-text search for text matching",
+                $"Operator '{op}' performs {scanKind}, which prevents the database from using an index on '{filterField}'.",
                 action,
                 SdkSnippet: BuildSearchSnippet(definition.Name, spec.Limit),
                 TargetCollection: needsSearchableFlag ? definition.Name : null));
@@ -525,12 +525,12 @@ public static partial class ExplorerQueryAdvisor
         pathLabel = sortIndex is not null ? "Full scan (sort-ordered)" : "Scan + temp sort";
         pathTone = DashboardTones.Info;
         matchedIndex = sortIndex is not null ? DescribeIndex(sortIndex) : null;
-        planSummary = $"Operator '{op}' on '{filterField}' does not narrow to a bounded B-tree range, so the database scans rows{(sortIndex is not null ? $" in {DescribeIndex(sortIndex)} order" : string.Empty)}.";
+        planSummary = $"Operator '{op}' on '{filterField}' does not narrow to a bounded index range, so the database scans rows{(sortIndex is not null ? $" in {DescribeIndex(sortIndex)} order" : string.Empty)}.";
         recommendations.Add(new ExplorerRecommendation(
             ExplorerRecommendationKind.Schema,
             DashboardTones.Info,
-            $"'{op}' on '{filterField}' cannot seek a B-tree index",
-            $"Negation and non-null checks ('{op}') typically match a large portion of the collection and cannot seek via a B-tree prefix.",
+            $"'{op}' on '{filterField}' cannot use an index seek",
+            $"Negation and non-null checks ('{op}') typically match a large portion of the collection and cannot seek via an index prefix.",
             "Prefer positive 'eq' or 'in' predicates on an indexed field when possible, or pair with an indexed sort field and small Limit for early exit."));
     }
 
@@ -578,7 +578,7 @@ public static partial class ExplorerQueryAdvisor
                 DashboardTones.Warn,
                 $"Index '{targetSchema.Name}.{resolved.TargetField}' for included relation '{includeName}'",
                 $"Hydrating include '{includeName}' queries '{targetSchema.Name}' with '{resolved.TargetField} IN (...)', which currently scans '{targetSchema.Name}'.",
-                $"Create index '{suggestion.IndexName}' on '{targetSchema.Name}' ({suggestion.FieldsText}) in Schema builder.",
+                $"Create index '{suggestion.IndexName}' on '{targetSchema.Name}' ({suggestion.FieldsText}) in Schema.",
                 suggestion,
                 BuildCreateIndexSnippet(suggestion),
                 targetSchema.Name));
@@ -667,9 +667,9 @@ public static partial class ExplorerQueryAdvisor
             recommendations.Add(new ExplorerRecommendation(
                 ExplorerRecommendationKind.Schema,
                 DashboardTones.Info,
-                $"Promote '{field}' from Hybrid _extra JSON to a typed column",
-                $"'{field}' is undeclared on Hybrid collection '{definition.Name}', so queries extract it via json_extract(_extra, '$.{field}') and cannot use the compiled simple-query fast path.",
-                $"Add '{field}' as a typed field in Databases → Schema builder (Hybrid backfills existing values) and index it if queried frequently.",
+                $"Promote unindexed field '{field}' to a typed schema field",
+                $"'{field}' is an unindexed field on Hybrid collection '{definition.Name}', so queries extract it from dynamic JSON storage and cannot use the compiled simple-query fast path.",
+                $"Add '{field}' as a typed field in Databases → Schema (Hybrid backfills existing values) and index it if queried frequently.",
                 TargetCollection: definition.Name));
         }
     }

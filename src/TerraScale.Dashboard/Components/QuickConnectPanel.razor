@@ -11,15 +11,15 @@
     <div class="ts-quick-connect-body">
         <p class="ts-quick-connect-sub muted">@Subtitle</p>
         <div class="ts-quick-connect-pills">
-            <CopyPill Value="@BaseUrl" Label="endpoint URL" />
-            <CopyPill Value="@ProjectId" Label="project ID" />
+            <CopyPill Prefix="Endpoint" Value="@BaseUrl" Label="endpoint URL" />
+            <CopyPill Prefix="Project ID" Value="@ProjectId" Label="project ID" />
             @if (!string.IsNullOrWhiteSpace(DatabaseName))
             {
-                <CopyPill Value="@DatabaseName" Label="database name" />
+                <CopyPill Prefix="Database" Value="@DatabaseName" Label="database name" />
             }
             @if (!string.IsNullOrWhiteSpace(CollectionName))
             {
-                <CopyPill Value="@CollectionName" Label="collection name" />
+                <CopyPill Prefix="Collection" Value="@CollectionName" Label="collection name" />
             }
         </div>
         <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.For(Options.PublicUri, ProjectId, DatabaseName, CollectionName)" Class="ts-quick-connect-code" />

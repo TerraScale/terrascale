@@ -5,9 +5,12 @@
                   ConfirmLabel="Delete project"
                   CancelLabel="Cancel"
                   Danger="true"
+                  ConfirmText="@Project.Name"
+                  ConfirmPlaceholder="@Project.Name"
                   Action="@ActionUrl"
-                  SubmitExpression="@ConsoleActions.Submit(ActionUrl)">
+                  SubmitExpression="@DeleteSubmitExpression">
         <input type="hidden" name="target" value="@Project.Id" />
+        <input type="hidden" name="confirmName" value="" />
         <div class="stack-sm">
             <ul class="danger-list">
                 <li>Every database with its collections, documents and indexes</li>
@@ -18,19 +21,6 @@
             </ul>
             <p class="muted">Your account, other projects, and subscription are not affected.</p>
         </div>
-        <FormField Label="@($"Type {Project.Name} to confirm")" For="@ConfirmInputId" Required="true">
-            <input class="ts-input input mono"
-                   id="@ConfirmInputId"
-                   name="confirmName"
-                   type="text"
-                   required
-                   autocomplete="off"
-                   spellcheck="false"
-                   placeholder="@Project.Name"
-                   pattern="@Pattern"
-                   title="@($"Type {Project.Name} exactly")"
-                   data-confirm-input="@Project.Name" />
-        </FormField>
     </ConfirmModal>
 </div>
 
@@ -46,9 +36,6 @@
 
     private string DialogId => $"project-delete-{Project.Id}";
 
-    private string ConfirmInputId => $"project-delete-confirm-{Project.Id}";
-
-    private const string PatternSyntax = "^$\\.*+?()[]{}|/";
-
-    private string Pattern => string.Concat(Project.Name.Select(static c => PatternSyntax.Contains(c, StringComparison.Ordinal) ? $"\\{c}" : $"{c}"));
+    private string DeleteSubmitExpression =>
+        $"const c = el.querySelector('[data-confirm-input]'); const h = el.querySelector('input[name=confirmName]'); if (c && h) h.value = c.value; {ConsoleActions.Submit(ActionUrl)}";
 }

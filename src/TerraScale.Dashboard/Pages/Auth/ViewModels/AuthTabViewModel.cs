@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Primitives;
+using TerraScale.Dashboard.Pages.Admin.Models;
 using TerraScale.Dashboard.Pages.Auth.Models;
 using TerraScale.Dashboard.Pages.Keys.Models;
 using TerraScale.Dashboard.Runtime;
@@ -234,7 +235,7 @@ internal static class AuthTabViewModel
             },
             GateCount = gatesOutcome switch
             {
-                IReadOnlyList<FeatureGate> items => items.Count,
+                IReadOnlyList<FeatureGate> items => model.IsPlatform ? PlatformGates.WithDefaults(items).Count : items.Count,
                 ApiFailure => null,
             },
             Audit = [.. audited.Audit.Take(OverviewAuditCount)],

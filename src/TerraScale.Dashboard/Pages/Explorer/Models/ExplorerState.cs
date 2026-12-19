@@ -87,6 +87,8 @@ public sealed record ExplorerState(
 
     public string Tenant { get; init; } = string.Empty;
 
+    public bool Cards { get; init; }
+
     public string? TenantFilter => Tenant.Length > 0 ? Tenant : null;
 
     public bool CanQuery => InputError is null;
@@ -145,6 +147,7 @@ public sealed record ExplorerState(
         {
             InputError = problems.Count > 0 ? string.Join(" ", problems) : null,
             Tenant = view[DatabaseTargets.DatabaseQuery].Length > 0 ? view[DatabaseTargets.TenantQuery] : string.Empty,
+            Cards = string.Equals(view[ExplorerRoutes.ViewQuery], ExplorerRoutes.CardsView, StringComparison.Ordinal),
         };
     }
 
@@ -160,17 +163,24 @@ public sealed record ExplorerState(
 
     public string StreamUrl(string projectId) => Url(DashboardTabs.StreamUrl(ExplorerRoutes.Key, projectId));
 
-    public string LiveQueryUrl(string projectId) =>
-        (this with { Offset = 0 }).Url(WorkspaceExpressions.WithQuery(ExplorerRoutes.LiveQueryRoute, (DashboardTabScopes.ProjectQuery, projectId)));
+    public string LiveQueryUrl(string projectId) => LiveQueryUrl(projectId, null);
+
+    public string LiveQueryUrl(string projectId, string? snapshot) =>
+        WorkspaceExpressions.WithQuery(
+            (this with { Offset = 0 }).Url(WorkspaceExpressions.WithQuery(ExplorerRoutes.LiveQueryRoute, (DashboardTabScopes.ProjectQuery, projectId))),
+            (ExplorerRoutes.ViewQuery, Cards ? null : ExplorerRoutes.GridView),
+            (ExplorerRoutes.SnapshotQuery, snapshot));
+
+    public ExplorerState WithCards(bool cards) => this with { Cards = cards };
 
     public string FragmentAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).FragmentUrl(projectId);
 
     public static ExplorerState Initial(string database, string collection) =>
         new(database, collection, string.Empty, [], DefaultSort, DefaultLimit, 0, string.Empty, "eq", string.Empty);
 
-    public ExplorerState Reset() => Initial(Database, Collection) with { Tenant = Tenant };
+    public ExplorerState Reset() => Initial(Database, Collection) with { Tenant = Tenant, Cards = Cards };
 
-    public ExplorerState Select(string collection) => Initial(Database, collection) with { Tenant = Tenant };
+    public ExplorerState Select(string collection) => Initial(Database, collection) with { Tenant = Tenant, Cards = Cards };
 
     private string Url(string baseUrl) =>
         WorkspaceExpressions.WithQuery(
@@ -186,7 +196,8 @@ public sealed record ExplorerState(
             ("field", FilterField),
             ("op", FilterField.Length > 0 ? FilterOp : null),
             ("value", FilterField.Length > 0 ? FilterValue : null),
-            (ExplorerRoutes.FeedQuery, Feed ? "1" : null));
+            (ExplorerRoutes.FeedQuery, Feed ? "1" : null),
+            (ExplorerRoutes.ViewQuery, Cards ? ExplorerRoutes.CardsView : null));
 
     public string TargetKey(string projectId) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{projectId}\u001f{Tenant}\u001f{Database}\u001f{Collection}")))[..16];

@@ -30,7 +30,22 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         var speculativeDetailTask = requestedBucket.Length > 0
             ? DetailAsync(files, requestedBucket, prefix, cursor, cancellationToken)
             : null;
-        await Task.WhenAll(new Task?[] { listedTask, usageTask, projectTask, speculativeDetailTask }.OfType<Task>());
+        var listed = await listedTask;
+        var (buckets, listError) = listed switch
+        {
+            IReadOnlyList<BucketInfo> items => (items, (DashboardError?)null),
+            ApiFailure failure => ((IReadOnlyList<BucketInfo>)[], DashboardErrorMapper.Map(failure)),
+        };
+        Task<BucketDetailModel?>? detailTask = null;
+        if (listError is null)
+        {
+            var chosen = DashboardSelection.RequestedOrFirst(buckets, requestedBucket, static bucket => bucket.Name);
+            detailTask = speculativeDetailTask is not null && string.Equals(chosen, requestedBucket, StringComparison.Ordinal)
+                ? speculativeDetailTask
+                : DetailAsync(files, chosen, prefix, cursor, cancellationToken);
+        }
+
+        await Task.WhenAll(new Task?[] { detailTask, speculativeDetailTask, usageTask, projectTask }.OfType<Task>().Distinct());
         GetProjectOutcome project = initialProject is not null ? initialProject : await projectTask!;
         var (role, error) = project switch
         {
@@ -42,45 +57,12 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             ProjectUsage projectUsage => projectUsage,
             ApiFailure => null,
         };
-        return await listedTask switch
+        if (listError is not null)
         {
-            IReadOnlyList<BucketInfo> buckets => await WithDetailAsync(
-                files,
-                projectId,
-                buckets,
-                requestedBucket,
-                speculativeDetailTask,
-                prefix,
-                cursor,
-                error,
-                now,
-                trigger,
-                role,
-                usage,
-                cancellationToken),
-            ApiFailure failure => new FilesTabModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, role, options.MaxUploadBytes, options.PublicUri, usage),
-        };
-    }
+            return new FilesTabModel(projectId, [], null, actionError ?? listError, now, trigger, role, options.MaxUploadBytes, options.PublicUri, usage);
+        }
 
-    private async ValueTask<FilesTabModel> WithDetailAsync(
-        FilesClient files,
-        string projectId,
-        IReadOnlyList<BucketInfo> buckets,
-        string requestedBucket,
-        Task<BucketDetailModel?>? speculativeDetailTask,
-        string prefix,
-        string cursor,
-        DashboardError? error,
-        DateTimeOffset now,
-        DashboardLiveEvent? trigger,
-        string? role,
-        ProjectUsage? usage,
-        CancellationToken cancellationToken)
-    {
-        var chosen = DashboardSelection.RequestedOrFirst(buckets, requestedBucket, static bucket => bucket.Name);
-        var detail = speculativeDetailTask is not null && string.Equals(chosen, requestedBucket, StringComparison.Ordinal)
-            ? await speculativeDetailTask
-            : await DetailAsync(files, chosen, prefix, cursor, cancellationToken);
+        var detail = detailTask is not null ? await detailTask : null;
         return new FilesTabModel(projectId, buckets, detail, error, now, trigger, role, options.MaxUploadBytes, options.PublicUri, usage);
     }
 
@@ -122,18 +104,22 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             content,
             new UploadOptions { ContentType = FilesRoutes.ContentTypeOf(input.File.ContentType), CreateOnly = !replace },
             cancellationToken);
-        var note = uploaded is ObjectInfo uploadedInfo
-            ? await UploadNoteAsync(files, input, uploadedInfo, cancellationToken)
-            : string.Empty;
         return uploaded switch
         {
-            ObjectInfo stored => new FilesMutated(
-                replace ? "Replaced" : "Uploaded",
-                $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).{note}",
-                ResetUpload: true),
+            ObjectInfo stored => UploadedOutcome(stored, input.Prefix, replace),
             ApiFailure failure when !replace && IsExisting(failure) => new FilesOverwriteNeeded(input.Bucket, key),
             ApiFailure failure => new FilesApiFailed(failure),
         };
+    }
+
+    private static FilesMutated UploadedOutcome(ObjectInfo stored, string prefix, bool replace)
+    {
+        var outside = OutsidePrefix(stored.Key, prefix);
+        return new FilesMutated(
+            replace ? "Replaced" : "Uploaded",
+            $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).{outside}",
+            ResetUpload: true,
+            UploadedKey: outside.Length == 0 ? stored.Key : null);
     }
 
     private const string PrefixRule = "Use a path prefix of up to 512 UTF-8 bytes with no control characters.";
@@ -146,26 +132,6 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         prefix.Length > 0 && !key.StartsWith(prefix, StringComparison.Ordinal)
             ? $" It is outside the prefix '{prefix}' you are browsing, so it is not listed here."
             : string.Empty;
-
-    private static async Task<string> UploadNoteAsync(FilesClient files, UploadObjectInput input, ObjectInfo stored, CancellationToken cancellationToken)
-    {
-        var outside = OutsidePrefix(stored.Key, input.Prefix);
-        if (outside.Length > 0)
-        {
-            return outside;
-        }
-
-        var cursor = FilesRoutes.SanitizeCursor(input.Cursor);
-        var page = new PageOptions(FilesRoutes.ObjectPageSize, cursor.Length > 0 ? cursor : null);
-        var listed = await files.ListObjectsAsync(input.Bucket, page, input.Prefix.Length > 0 ? input.Prefix : null, cancellationToken);
-        return listed switch
-        {
-            ItemPage<ObjectInfo> objects => objects.Items.Any(item => string.Equals(item.Key, stored.Key, StringComparison.Ordinal))
-                ? string.Empty
-                : " It is not on the page currently shown.",
-            ApiFailure => string.Empty,
-        };
-    }
 
     public static async ValueTask<FilesCommandOutcome> CreateBucketAsync(
         FilesClient files,

@@ -76,23 +76,20 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
     private static DatastarResponse Respond(ExplorerCommandOutcome outcome, string projectId, ExplorerState state, WorkspaceRender render, bool streamOwnsRows) => outcome switch
     {
         ExplorerRefresh refresh => WorkspaceResponses.Success(refresh.Title, refresh.Message, render),
-        ExplorerInserted inserted => Patched(inserted.Title, inserted.Message, (writer, ct) => inserted.Definition is { } definition
-            ? ExplorerRenderer.PatchInsertBodyAsync(writer, projectId, state, definition, ct)
-            : ValueTask.CompletedTask).Then((writer, ct) => DashboardResponses.ResetFormAsync(writer, state.InsertFormId(projectId), ct)),
+        ExplorerInserted inserted => streamOwnsRows
+            ? Patched(inserted.Title, inserted.Message, (writer, ct) => inserted.Definition is { } definition
+                ? ExplorerRenderer.PatchInsertBodyAsync(writer, projectId, state, definition, ct)
+                : ValueTask.CompletedTask).Then((writer, ct) => DashboardResponses.ResetFormAsync(writer, state.InsertFormId(projectId), ct))
+            : WorkspaceResponses.Success(inserted.Title, inserted.Message, render, state.InsertFormId(projectId)),
         ExplorerImported imported => WorkspaceResponses.Success(imported.Title, imported.Message, render, state.ImportFormId(projectId)),
         ExplorerDocumentSaved saved => Patched(saved.Title, saved.Message, async (writer, ct) =>
         {
             await ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, pendingOnly: false, ct);
             await writer.ExecuteScriptAsync(DatastarLiveListScript.Settle(ExplorerRoutes.RowId(saved.Editor.Document.Id)), autoRemove: true, ct);
         }),
-        ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, async (writer, ct) =>
-        {
-            if (!streamOwnsRows)
-            {
-                await writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId) + $"[data-target='{state.TargetKey(projectId)}']", ct);
-                await writer.RemoveElementsAsync(ExplorerRoutes.GridRowSelector(removed.DocumentId), ct);
-            }
-        }),
+        ExplorerDocumentRemoved removed => streamOwnsRows
+            ? DashboardResponses.Toast(DashboardTones.Ok, removed.Message, removed.Title)
+            : WorkspaceResponses.Success(removed.Title, removed.Message, render),
         ExplorerVersionConflict conflict => Warned(conflict.Error, (writer, ct) => conflict.Editor is { } editor
             ? ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, pendingOnly: false, ct)
             : ValueTask.CompletedTask),

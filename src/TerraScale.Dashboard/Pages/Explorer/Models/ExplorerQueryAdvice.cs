@@ -18,11 +18,11 @@ public sealed record ExplorerEffectiveIndex(
 {
     public string KindLabel => Kind switch
     {
-        ExplorerIndexKind.PrimaryKey => "primary key",
-        ExplorerIndexKind.Declared => Unique ? "declared unique" : "declared",
-        ExplorerIndexKind.ImplicitUnique => "unique field",
-        ExplorerIndexKind.ImplicitDefault => "engine default",
-        _ => "index",
+        ExplorerIndexKind.PrimaryKey => "Primary key",
+        ExplorerIndexKind.Declared => Unique ? "Declared unique" : "Declared",
+        ExplorerIndexKind.ImplicitUnique => "Unique field",
+        ExplorerIndexKind.ImplicitDefault => "Engine default",
+        _ => "Index",
     };
 
     public string FieldsText => string.Join(", ", Fields);

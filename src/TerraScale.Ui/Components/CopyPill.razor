@@ -1,4 +1,8 @@
 <span class="@RootClass">
+    @if (Prefix is { Length: > 0 })
+    {
+        <span class="ts-copy-pill-prefix">@Prefix</span>
+    }
     <code class="ts-copy-pill-code mono" title="@Value">@DisplayText</code>
     <button type="button"
             class="ts-copy-pill-btn ts-copy-btn copy-btn"
@@ -17,6 +21,9 @@
 
     [Parameter]
     public string? Display { get; set; }
+
+    [Parameter]
+    public string? Prefix { get; set; }
 
     [Parameter]
     public string Label { get; set; } = "value";

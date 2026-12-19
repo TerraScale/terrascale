@@ -48,6 +48,13 @@ public sealed class ExplorerCollectionCreateEndpoint(DashboardTabScopes scopes, 
             var rendered = live.RenderMark();
             var model = await viewModel.LoadAsync(scope, state, null, null, ct);
             await ExplorerRenderer.PatchAsync(writer, model, ct);
+            await writer.PatchSignalsAsync(
+                DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["_explorerView"] = "grid",
+                    ["_explorerFiltersOpen"] = false,
+                }),
+                cancellationToken: ct);
             await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(model.State.StreamUrl(projectId), rendered), ct);
             await DashboardResponses.ReplaceUrlAsync(writer, model.State.PageUrl(projectId), ct);
             await writer.ExecuteScriptAsync(

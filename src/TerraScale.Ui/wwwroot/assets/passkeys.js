@@ -1,8 +1,7 @@
 (function () {
   if (!window.PublicKeyCredential || !navigator.credentials) {
     var style = document.createElement('style');
-    style.textContent = '[data-passkey-login], [data-passkey-register], [data-action-open="passkey-create"] { display: none !important; }'
-      + '.auth-alt-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }';
+    style.textContent = '[data-passkey-login], [data-passkey-register], [data-action-open="passkey-create"] { display: none !important; }';
     document.head.appendChild(style);
     return;
   }
@@ -132,9 +131,9 @@
         method: 'POST',
         credentials: 'same-origin'
       });
-      var opt = await optRes.json();
+      var opt = await optRes.json().catch(function () { return {}; });
       if (!optRes.ok) {
-        setStatus(statusEl, 'Could not start passkey registration.', true);
+        setStatus(statusEl, opt.message || 'Could not start passkey registration.', true);
         return;
       }
       var publicKey = {
@@ -174,9 +173,9 @@
           transports: transports
         })
       });
-      var verify = await verifyRes.json();
+      var verify = await verifyRes.json().catch(function () { return {}; });
       if (!verifyRes.ok) {
-        setStatus(statusEl, 'Could not save passkey.', true);
+        setStatus(statusEl, verify.message || 'Could not save passkey.', true);
         return;
       }
       window.location.reload();

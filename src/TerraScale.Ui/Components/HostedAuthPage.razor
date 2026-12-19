@@ -33,6 +33,7 @@
             Subtitle="@subtitle"
             Branding="@Brand"
             Hosted="@Hosted"
+            Preview="@Preview"
             Lang="@Language"
             HomeUrl="@Routes.Home"
             FallbackName="@AppName">
@@ -73,10 +74,10 @@
         }
         <form class="ts-stack stack"
               method="@(Preview ? null : "post")"
-              action="@(Preview ? null : Routes.Submit)"
+              action="@(Preview ? "#" : string.IsNullOrWhiteSpace(Routes.Submit) ? "#" : Routes.Submit)"
               aria-labelledby="auth-title"
               data-signals="@(Interactive ? "{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" : null)"
-              data-on:submit="@(Interactive ? "if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" : null)"
+              data-on:submit="@(Interactive ? "evt.preventDefault(); if ($_busy) { return; } $_busy = true; el.submit()" : null)"
               data-on:pageshow__window="@(Interactive ? "evt.persisted && ($_busy = false)" : null)">
             @Alerts
             @if (Error is { Length: > 0 })
@@ -113,9 +114,8 @@
                         <p class="ts-field-error" id="auth-email-error" role="alert" data-show="$_emailError" style="display: none">@(Pt ? $"Digite um e-mail completo, como {placeholder}." : $"Enter a complete email address, like {placeholder}.")</p>
                     }
                 </FormField>
-                <FormField For="auth-password" Hint="@(registering ? ResolvedPasswordHint : null)">
-                    <div class="field-label-row">
-                        <label class="ts-label field-label" for="auth-password">@(Pt ? "Senha" : "Password")</label>
+                <FormField Label="@(Pt ? "Senha" : "Password")" For="auth-password" Hint="@(registering ? ResolvedPasswordHint : null)">
+                    <LabelAction>
                         @if (forgot)
                         {
                             @if (Interactive)
@@ -127,27 +127,29 @@
                                 <a href="@(Preview ? "#" : Routes.ForgotPassword)" id="auth-forgot-password" class="field-link">@(Pt ? "Esqueceu a senha?" : "Forgot password?")</a>
                             }
                         }
-                    </div>
-                    <div class="password-control">
-                        <input id="auth-password" class="ts-input input" type="password" name="password"
-                               minlength="@(registering ? PasswordMinLength.ToString(CultureInfo.InvariantCulture) : null)" maxlength="256"
-                               autocomplete="@(registering ? "new-password" : "current-password")" required
-                               autofocus="@(Interactive && Error is null && !HasAlert && !registering && Email.Length > 0)"
-                               aria-describedby="@(registering ? (Interactive ? "auth-password-hint auth-password-remaining" : "auth-password-hint") : null)"
-                               data-attr:type="@(Interactive ? "$_showPw ? 'text' : 'password'" : null)"
-                               data-on:input="@(Interactive && registering ? "$_remaining = el.value.length ? Math.max(0, el.minLength - el.value.length) : 0" : null)" />
-                        @if (Interactive)
+                    </LabelAction>
+                    <ChildContent>
+                        <div class="password-control">
+                            <input id="auth-password" class="ts-input input" type="password" name="password"
+                                   minlength="@(registering ? PasswordMinLength.ToString(CultureInfo.InvariantCulture) : null)" maxlength="256"
+                                   autocomplete="@(registering ? "new-password" : "current-password")" required
+                                   autofocus="@(Interactive && Error is null && !HasAlert && !registering && Email.Length > 0)"
+                                   aria-describedby="@(registering ? (Interactive ? "auth-password-hint auth-password-remaining" : "auth-password-hint") : null)"
+                                   data-attr:type="@(Interactive ? "$_showPw ? 'text' : 'password'" : null)"
+                                   data-on:input="@(Interactive && registering ? "$_remaining = el.value.length ? Math.max(0, el.minLength - el.value.length) : 0" : null)" />
+                            @if (Interactive)
+                            {
+                                <button type="button" class="password-toggle" aria-controls="auth-password" aria-label="@(Pt ? "Mostrar senha" : "Show password")" data-attr:aria-label="@(Pt ? "$_showPw ? 'Ocultar senha' : 'Mostrar senha'" : "$_showPw ? 'Hide password' : 'Show password'")" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
+                                    <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
+                                    <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
+                                </button>
+                            }
+                        </div>
+                        @if (Interactive && registering)
                         {
-                            <button type="button" class="password-toggle" aria-controls="auth-password" aria-label="@(Pt ? "Mostrar senha" : "Show password")" data-attr:aria-label="@(Pt ? "$_showPw ? 'Ocultar senha' : 'Mostrar senha'" : "$_showPw ? 'Hide password' : 'Show password'")" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
-                                <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
-                                <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
-                            </button>
+                            <p class="ts-hint" id="auth-password-remaining" role="status" data-show="$_remaining > 0" style="display: none" data-text="@(Pt ? "$_remaining === 1 ? 'Falta mais um caractere' : 'Faltam ' + $_remaining + ' caracteres'" : "$_remaining === 1 ? 'One more character needed' : $_remaining + ' more characters needed'")"></p>
                         }
-                    </div>
-                    @if (Interactive && registering)
-                    {
-                        <p class="ts-hint" id="auth-password-remaining" role="status" data-show="$_remaining > 0" style="display: none" data-text="@(Pt ? "$_remaining === 1 ? 'Falta mais um caractere' : 'Faltam ' + $_remaining + ' caracteres'" : "$_remaining === 1 ? 'One more character needed' : $_remaining + ' more characters needed'")"></p>
-                    }
+                    </ChildContent>
                 </FormField>
             }
             @if (Interactive)
@@ -166,7 +168,7 @@
         @if (passwordless)
         {
             <DividerLabel Text="@(Pt ? "ou use outro método" : "or use another method")" />
-            <form class="auth-alt-actions" method="@(Preview ? null : "post")" action="@(Preview ? null : Routes.EmailCode ?? Routes.MagicLink)">
+            <form class="auth-alt-actions" method="@(Preview ? null : "post")" action="@(Preview ? "#" : Routes.EmailCode ?? Routes.MagicLink ?? "#")">
                 <input type="hidden" name="step" value="prepare" />
                 @if (Routes.Next is { } altNext)
                 {
@@ -221,7 +223,7 @@
     public const string RegisterMode = "register";
     public const string LogoutMode = "logout";
     public const string EmailPattern = @"(?!\.)(?![^@]*\.\.)(?![^@]*\.@)[^@]{1,64}@.+\..+";
-    public const string CarryEmail = "const input = document.getElementById('auth-email'); if (input && input.value && !input.reportValidity()) { evt.preventDefault(); return; } if (input && el.form && el.form.elements.email) el.form.elements.email.value = input.value.trim()";
+    public const string CarryEmail = "const input = document.getElementById('auth-email'); if (input && el.form && el.form.elements.email) el.form.elements.email.value = input.validity.valid ? input.value.trim() : ''";
 
     [Parameter]
     public string Mode { get; set; } = LoginMode;

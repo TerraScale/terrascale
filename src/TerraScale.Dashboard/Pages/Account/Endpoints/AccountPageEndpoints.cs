@@ -24,9 +24,6 @@ internal static class AccountRenderer
     public static WorkspaceRender For(AccountViewModel viewModel, DashboardTabScope scope) =>
         (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, error, null, cancellationToken);
 
-    public static WorkspaceRender ForStepUp(AccountViewModel viewModel, DashboardTabScope scope, AccountStepUpRefused refused) =>
-        (writer, _, cancellationToken) => RenderAsync(viewModel, writer, scope, null, refused, cancellationToken);
-
     public static ValueTask PatchMfaSetupAsync(DatastarWriter writer, MfaSetupModalModel model, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);

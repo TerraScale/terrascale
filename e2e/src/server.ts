@@ -29,7 +29,7 @@ export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
 
 export const serverLimits = {
-  authRateLimitPerMinute: 100,
+  authRateLimitPerMinute: 300,
   maxObjectBytes: 1_048_576,
   stripeWebhookSecret: "whsec_terrascale_e2e_webhook_secret",
   stripeHobbyPriceId: "price_terrascale_e2e_hobby",

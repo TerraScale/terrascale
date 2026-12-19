@@ -194,11 +194,24 @@ public sealed partial class DatabasesViewModel
         CancellationToken cancellationToken)
     {
         var detailTask = DetailAsync(sdk, projectId, info.Name, query.Collection, query.Range, cancellationToken);
-        var recentTask = interactive ? RecordRecentAsync(sdk, projectId, info.Name, cancellationToken) : Task.FromResult<DashboardPreferenceState?>(null);
+        var recentTask = interactive ? RecordRecentAsync(sdk, projectId, info.Name, cancellationToken) : null;
         var context = info.Tenant is { } binding
             ? known ?? await TenantContextAsync(sdk, projectId, binding.TenantId, cancellationToken)
             : null;
         var detail = await detailTask;
+        DashboardPreferenceState? recent = null;
+        if (recentTask is not null)
+        {
+            if (recentTask.IsCompletedSuccessfully)
+            {
+                recent = await recentTask;
+            }
+            else
+            {
+                _ = recentTask.ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+
         var cleared = query with { Search = string.Empty, Cursor = string.Empty, Type = string.Empty, AcrossTenants = false, Filters = DirectoryFilters.None, Overview = false };
         var effective = info.Tenant is { } owner
             ? cleared with { View = DatabasesViews.Tenants, Tenant = owner.TenantId, Database = info.Name }
@@ -209,7 +222,7 @@ public sealed partial class DatabasesViewModel
             null,
             null)
         {
-            Preferences = await recentTask,
+            Preferences = recent,
         };
     }
 
@@ -284,12 +297,25 @@ public sealed partial class DatabasesViewModel
             ApiFailure => [],
         };
 
-    private static async Task<DashboardPreferenceState?> RecordRecentAsync(TerraScaleClient sdk, string projectId, string database, CancellationToken cancellationToken) =>
-        await sdk.Projects.RecordRecentDatabaseAsync(projectId, database, cancellationToken) switch
+    private static async Task<DashboardPreferenceState?> RecordRecentAsync(TerraScaleClient sdk, string projectId, string database, CancellationToken cancellationToken)
+    {
+        try
         {
-            DashboardPreferenceState state => state,
-            ApiFailure => null,
-        };
+            return await sdk.Projects.RecordRecentDatabaseAsync(projectId, database, cancellationToken) switch
+            {
+                DashboardPreferenceState state => state,
+                ApiFailure => null,
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
 
     private static async Task<TenancyState> TenancyAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken) =>
         await sdk.Tenancy(projectId).GetSettingsAsync(cancellationToken) switch

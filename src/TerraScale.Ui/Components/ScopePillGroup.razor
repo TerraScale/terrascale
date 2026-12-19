@@ -123,7 +123,8 @@
     {
         var selected = IsSelected(option.Value) ? " is-selected" : string.Empty;
         var danger = option.Danger ? " is-danger" : string.Empty;
+        var warn = !option.Danger && option.Warn ? " is-warn" : string.Empty;
         var disabled = option.Disabled ? " is-disabled" : string.Empty;
-        return $"ts-scope-pill{selected}{danger}{disabled}";
+        return $"ts-scope-pill{selected}{danger}{warn}{disabled}";
     }
 }

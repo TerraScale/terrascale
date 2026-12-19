@@ -25,7 +25,9 @@ public sealed record AuthBranding(
     public const int MaxAsideBody = 280;
     public const int MaxUrl = 2048;
 
-    public static IReadOnlyList<string> Accents { get; } = ["blue", "indigo", "teal", "amber", "rose"];
+    public static IReadOnlyList<string> Accents { get; } = ["blue", "sky", "teal", "emerald", "slate"];
+
+    private static readonly IReadOnlyList<string> LegacyAccents = ["indigo", "amber", "rose"];
 
     public static IReadOnlyList<string> Themes { get; } = ["dark", "light"];
 
@@ -71,7 +73,7 @@ public sealed record AuthBranding(
     {
         BrandName = (BrandName ?? string.Empty).Trim(),
         LogoUrl = (LogoUrl ?? string.Empty).Trim(),
-        Accent = (Accent ?? string.Empty).Trim(),
+        Accent = CanonicalAccent(Accent),
         Theme = (Theme ?? string.Empty).Trim(),
         Layout = (Layout ?? string.Empty).Trim(),
         Heading = (Heading ?? string.Empty).Trim(),
@@ -86,7 +88,7 @@ public sealed record AuthBranding(
     {
         if (Text(BrandName, MaxBrandName, "Brand name") is { } brand) { return brand; }
         if (Url(LogoUrl, "Logo URL") is { } logo) { return logo; }
-        if (!Accents.Contains(Accent, StringComparer.Ordinal)) { return $"Accent must be one of: {string.Join(", ", Accents)}."; }
+        if (!Accents.Contains(Accent, StringComparer.Ordinal) && !LegacyAccents.Contains(Accent, StringComparer.Ordinal)) { return $"Accent must be one of: {string.Join(", ", Accents)}."; }
         if (!Themes.Contains(Theme, StringComparer.Ordinal)) { return $"Theme must be one of: {string.Join(", ", Themes)}."; }
         if (!Layouts.Contains(Layout, StringComparer.Ordinal)) { return $"Layout must be one of: {string.Join(", ", Layouts)}."; }
         if (Text(Heading, MaxHeading, "Heading") is { } heading) { return heading; }
@@ -102,6 +104,18 @@ public sealed record AuthBranding(
         && uri.Scheme == Uri.UriSchemeHttps
         && uri.UserInfo.Length == 0
         && uri.Host.Length > 0;
+
+    private static string CanonicalAccent(string? accent)
+    {
+        var trimmed = (accent ?? string.Empty).Trim();
+        return trimmed switch
+        {
+            "indigo" => "blue",
+            "amber" => "slate",
+            "rose" => "slate",
+            _ => trimmed,
+        };
+    }
 
     private static string? Text(string value, int max, string label) =>
         value.Length > max ? $"{label} must be at most {max} characters."

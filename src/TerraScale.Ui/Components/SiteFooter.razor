@@ -13,7 +13,10 @@
                 <p class="ts-site-footer-summary">Multi-region document database with schema-full collections, live queries, files, and auth.</p>
                 @if (StatusUrl is { Length: > 0 })
                 {
-                    <StatusPill Label="All systems operational" Tone="@DashboardTones.Ok" Href="@StatusUrl" />
+                    <a class="ts-status-pill is-muted" href="@StatusUrl" rel="noopener noreferrer">
+                        @UiIcons.Svg("Activity", 14)
+                        <span>System status</span>
+                    </a>
                 }
             </div>
             <div class="ts-site-footer-col">

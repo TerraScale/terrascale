@@ -9,7 +9,7 @@
 :root {
   color-scheme: light dark;
   font-family: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --r-sm: 4px;
   --r-md: 6px;
   --r-lg: 8px;
@@ -62,6 +62,11 @@
   --accent-hover: light-dark(#1947c7, #6290ff);
 }
 
+[data-accent="sky"] {
+  --accent: light-dark(#0284c7, #38bdf8);
+  --accent-hover: light-dark(#0369a1, #7dd3fc);
+}
+
 [data-accent="teal"] {
   --accent: light-dark(#0d9488, #14b8a6);
   --accent-hover: light-dark(#0f766e, #2dd4bf);
@@ -70,6 +75,11 @@
 [data-accent="emerald"] {
   --accent: light-dark(#059669, #10b981);
   --accent-hover: light-dark(#047857, #34d399);
+}
+
+[data-accent="slate"] {
+  --accent: light-dark(#475569, #94a3b8);
+  --accent-hover: light-dark(#334155, #cbd5e1);
 }
 
 [data-accent="amber"] {

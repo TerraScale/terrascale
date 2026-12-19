@@ -61,14 +61,14 @@ public abstract class ConsoleCommandEndpoint(DashboardTabScopes scopes) : Worksp
         DatastarResults.Stream(async (writer, cancellationToken) =>
         {
             await RenderTabAsync(writer, scope, view, cancellationToken);
-            if (reveal is not null)
-            {
-                await reveal.PatchAsync(writer, cancellationToken);
-            }
-
             if (resetFormId is { Length: > 0 })
             {
                 await scope.ResetFormAsync(writer, resetFormId, cancellationToken);
+            }
+
+            if (reveal is not null)
+            {
+                await reveal.PatchAsync(writer, cancellationToken);
             }
 
             await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);

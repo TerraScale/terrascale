@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Explorer.Models;
@@ -14,6 +16,10 @@ public static class ExplorerRoutes
     public const string ExportLimitQuery = "exportLimit";
     public const string DocumentQuery = "id";
     public const string FeedQuery = "feed";
+    public const string ViewQuery = "view";
+    public const string CardsView = "cards";
+    public const string GridView = "grid";
+    public const string SnapshotQuery = "snap";
     public const string ExportSearchNote = "Export streams the filter and sort above; it cannot apply full-text search. Clear the search to export, or narrow the filter instead.";
     public const string DocumentsId = "explorer-documents";
     public const string GridBodyId = "explorer-grid-body";
@@ -27,6 +33,7 @@ public static class ExplorerRoutes
     public const int MaxFeedItems = 40;
     public const string LiveQueryName = "explorer";
     public const string FilterOpSignal = "_filterOp";
+    public const string SearchSignal = "_explorerSearch";
     public const string PatchMode = "patch";
     public const string ReplaceMode = "replace";
 
@@ -37,6 +44,26 @@ public static class ExplorerRoutes
     public static string RowId(string documentId) => $"doc-{documentId}";
 
     public static string GridRowId(string documentId) => $"grid-row-{documentId}";
+
+    public static string GridSnapshotHash(IReadOnlyList<string> columns, IReadOnlyList<StoredDocument> items, long? total)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        ArgumentNullException.ThrowIfNull(items);
+        var builder = new StringBuilder(columns.Count * 12 + items.Count * 36 + 16);
+        builder.Append(total?.ToString(CultureInfo.InvariantCulture) ?? "none").Append('\u001e');
+        foreach (var column in columns)
+        {
+            builder.Append(column).Append('\u001f');
+        }
+
+        builder.Append('\u001e');
+        foreach (var item in items)
+        {
+            builder.Append(item.Id).Append(':').Append(item.UpdatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)).Append('\u001f');
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())))[..16];
+    }
 
     public static IReadOnlyList<string> GridColumns(CollectionDefinition? definition, IReadOnlyList<StoredDocument> items)
     {

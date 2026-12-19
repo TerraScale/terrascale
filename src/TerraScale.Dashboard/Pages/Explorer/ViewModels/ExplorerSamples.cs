@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using TerraScale.Dashboard.Pages.Explorer.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -11,6 +13,13 @@ public static class ExplorerSamples
     private const int MaxDocumentChars = 256 * 1024;
 
     public const int MaxPreviewChars = 2048;
+
+    private static readonly JsonSerializerOptions CompactJson = new(JsonSerializerDefaults.Web)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     public static (string Text, bool Complete) Preview(string json)
     {
@@ -97,6 +106,15 @@ public static class ExplorerSamples
             .Where(pair => !include.Contains(pair.Key, StringComparer.Ordinal) && !ExplorerRoutes.System.Contains(pair.Key, StringComparer.Ordinal))
             .ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         return WorkspaceJson.Format(values);
+    }
+
+    public static string Compact(StoredDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var values = document.Data
+            .Where(static pair => !ExplorerRoutes.System.Contains(pair.Key, StringComparer.Ordinal))
+            .ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
+        return JsonSerializer.Serialize(values, CompactJson);
     }
 
     public static JsonObject EditableObject(StoredDocument document)

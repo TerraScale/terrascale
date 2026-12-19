@@ -88,7 +88,8 @@
         get: () => choice,
         resolved: resolvedTheme,
         set: setChoice,
-        cycle: () => setChoice(resolvedTheme() === 'dark' ? 'light' : 'dark')
+        cycle: () => setChoice(resolvedTheme() === 'dark' ? 'light' : 'dark'),
+        sync: apply
       };
       apply();
       document.addEventListener('DOMContentLoaded', apply);
@@ -117,26 +118,6 @@
     </script>
     @if (BodyClass == "app-page")
     {
-    <script>
-    (function () {
-      var root = document.documentElement;
-      try {
-        var saved = JSON.parse(localStorage.getItem('ts_console_variants') || '{}');
-        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-          Object.keys(saved).forEach(function (name) {
-            var value = saved[name];
-            if (/^[a-z]{2,16}$/.test(name) && typeof value === 'string' && /^[a-z]$/.test(value)) {
-              root.setAttribute('data-v-' + name, value);
-            }
-          });
-        }
-        var reviewParam = new URLSearchParams(location.search).get('variants');
-        if (reviewParam === '1') localStorage.setItem('ts_console_variants_review', '1');
-        if (reviewParam === '0') localStorage.removeItem('ts_console_variants_review');
-        if (localStorage.getItem('ts_console_variants_review') === '1') root.setAttribute('data-variant-review', '');
-      } catch {}
-    })();
-    </script>
     <script src="@StaticAssets["assets/region-map.js"]" defer></script>
     }
     @HeadContent

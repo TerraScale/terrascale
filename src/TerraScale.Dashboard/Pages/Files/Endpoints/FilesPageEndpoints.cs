@@ -8,7 +8,7 @@ namespace TerraScale.Dashboard.Pages.Files.Endpoints;
 
 internal static class FilesRenderer
 {
-    public static async ValueTask RenderAsync(
+    public static async ValueTask<FilesTabModel> RenderModelAsync(
         FilesViewModel viewModel,
         DatastarWriter writer,
         DashboardTabScope scope,
@@ -33,7 +33,20 @@ internal static class FilesRenderer
             writer,
             DashboardResponses.Parameters((nameof(FilesTab.Model), model)),
             cancellationToken);
+        return model;
     }
+
+    public static async ValueTask RenderAsync(
+        FilesViewModel viewModel,
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        string requestedBucket,
+        string prefix,
+        string cursor,
+        DashboardLiveEvent? trigger,
+        DashboardError? actionError,
+        CancellationToken cancellationToken) =>
+        await RenderModelAsync(viewModel, writer, scope, requestedBucket, prefix, cursor, trigger, actionError, cancellationToken);
 
     public static WorkspaceRender For(FilesViewModel viewModel, DashboardTabScope scope, string bucket, string prefix, string cursor) =>
         (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, bucket, prefix, cursor, null, error, cancellationToken);

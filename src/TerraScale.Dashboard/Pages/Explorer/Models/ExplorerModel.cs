@@ -16,6 +16,8 @@ public sealed record ExplorerModel(
     bool Cold = false,
     ExplorerQueryAdvice? Advice = null)
 {
+    public IReadOnlyList<DatabaseInfo> Databases { get; init; } = [];
+
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
 
     public bool HasDatabase => Target is not null;

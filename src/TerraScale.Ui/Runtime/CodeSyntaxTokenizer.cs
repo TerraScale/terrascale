@@ -1,7 +1,14 @@
+using System.Collections.Concurrent;
+
 namespace TerraScale.Ui.Runtime;
 
 public static partial class CodeSyntaxTokenizer
 {
+    private const int MaxCacheEntries = 512;
+    private const int MaxCachedCodeLength = 32768;
+
+    private static readonly ConcurrentDictionary<(SyntaxLanguage Language, string Code), IReadOnlyList<CodeSyntaxToken>> Cache = new();
+
     public static IReadOnlyList<CodeSyntaxToken> Tokenize(string? code, string? language)
     {
         if (string.IsNullOrEmpty(code))
@@ -15,53 +22,105 @@ public static partial class CodeSyntaxTokenizer
             return [new CodeSyntaxToken(CodeTokenKind.Plain, code)];
         }
 
+        var cacheable = code.Length <= MaxCachedCodeLength;
+        var cacheKey = (resolved, code);
+        if (cacheable && Cache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
         var tokens = new List<CodeSyntaxToken>(Math.Min(code.Length / 4 + 8, 512));
+        var buffer = new TokenBuffer(code, tokens);
         switch (resolved)
         {
             case SyntaxLanguage.CSharp:
             case SyntaxLanguage.TypeScript:
             case SyntaxLanguage.Go:
             case SyntaxLanguage.Rust:
-                TokenizeCode(code, resolved, tokens);
+                TokenizeCode(code, resolved, ref buffer);
                 break;
             case SyntaxLanguage.Json:
-                TokenizeJson(code, 0, tokens);
+                TokenizeJson(code, 0, ref buffer);
                 break;
             case SyntaxLanguage.Shell:
-                TokenizeShell(code, tokens);
+                TokenizeShell(code, ref buffer);
                 break;
             case SyntaxLanguage.Http:
-                TokenizeHttp(code, tokens);
+                TokenizeHttp(code, ref buffer);
                 break;
             case SyntaxLanguage.Markup:
-                TokenizeMarkup(code, tokens);
+                TokenizeMarkup(code, ref buffer);
                 break;
             default:
-                tokens.Add(new CodeSyntaxToken(CodeTokenKind.Plain, code));
+                buffer.Add(CodeTokenKind.Plain, 0, code.Length);
                 break;
         }
 
-        return tokens;
+        buffer.FlushPlain();
+        IReadOnlyList<CodeSyntaxToken> result = tokens.ToArray();
+        if (cacheable)
+        {
+            if (Cache.Count >= MaxCacheEntries)
+            {
+                Cache.Clear();
+            }
+
+            Cache.TryAdd(cacheKey, result);
+        }
+
+        return result;
     }
 
-    private static void Add(List<CodeSyntaxToken> tokens, CodeTokenKind kind, string code, int start, int end)
+    private ref struct TokenBuffer(string code, List<CodeSyntaxToken> tokens)
     {
-        if (end <= start)
+        private int plainStart = -1;
+        private int plainEnd = -1;
+
+        public void Add(CodeTokenKind kind, int start, int end)
         {
-            return;
+            if (end <= start)
+            {
+                return;
+            }
+
+            if (kind == CodeTokenKind.Plain)
+            {
+                if (plainStart < 0)
+                {
+                    plainStart = start;
+                    plainEnd = end;
+                    return;
+                }
+
+                if (plainEnd == start)
+                {
+                    plainEnd = end;
+                    return;
+                }
+
+                FlushPlain();
+                plainStart = start;
+                plainEnd = end;
+                return;
+            }
+
+            FlushPlain();
+            tokens.Add(new CodeSyntaxToken(kind, code[start..end]));
         }
 
-        var slice = code[start..end];
-        if (kind == CodeTokenKind.Plain && tokens.Count > 0 && tokens[^1].Kind == CodeTokenKind.Plain)
+        public void FlushPlain()
         {
-            tokens[^1] = new CodeSyntaxToken(CodeTokenKind.Plain, tokens[^1].Text + slice);
-            return;
-        }
+            if (plainStart >= 0 && plainEnd > plainStart)
+            {
+                tokens.Add(new CodeSyntaxToken(CodeTokenKind.Plain, code[plainStart..plainEnd]));
+            }
 
-        tokens.Add(new CodeSyntaxToken(kind, slice));
+            plainStart = -1;
+            plainEnd = -1;
+        }
     }
 
-    private static void TokenizeCode(string code, SyntaxLanguage language, List<CodeSyntaxToken> tokens)
+    private static void TokenizeCode(string code, SyntaxLanguage language, ref TokenBuffer tokens)
     {
         var keywords = KeywordsFor(language);
         var i = 0;
@@ -80,7 +139,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Comment, code, start, i);
+                tokens.Add(CodeTokenKind.Comment, start, i);
                 continue;
             }
 
@@ -94,16 +153,16 @@ public static partial class CodeSyntaxTokenizer
                 }
 
                 i = Math.Min(i + 2, length);
-                Add(tokens, CodeTokenKind.Comment, code, start, i);
+                tokens.Add(CodeTokenKind.Comment, start, i);
                 continue;
             }
 
-            if (language == SyntaxLanguage.CSharp && TryReadCSharpString(code, ref i, tokens))
+            if (language == SyntaxLanguage.CSharp && TryReadCSharpString(code, ref i, ref tokens))
             {
                 continue;
             }
 
-            if (language == SyntaxLanguage.Rust && TryReadRustStringOrLifetime(code, ref i, tokens))
+            if (language == SyntaxLanguage.Rust && TryReadRustStringOrLifetime(code, ref i, ref tokens))
             {
                 continue;
             }
@@ -112,7 +171,7 @@ public static partial class CodeSyntaxTokenizer
             {
                 var start = i;
                 i = ScanQuoted(code, i, ch, allowEscape: !(ch == '`' && language == SyntaxLanguage.Go));
-                Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+                tokens.Add(CodeTokenKind.StringLiteral, start, i);
                 continue;
             }
 
@@ -120,7 +179,7 @@ public static partial class CodeSyntaxTokenizer
             {
                 var start = i;
                 i = ScanNumber(code, i);
-                Add(tokens, CodeTokenKind.Number, code, start, i);
+                tokens.Add(CodeTokenKind.Number, start, i);
                 continue;
             }
 
@@ -137,18 +196,18 @@ public static partial class CodeSyntaxTokenizer
                 if (language == SyntaxLanguage.Rust && i < length && code[i] == '!')
                 {
                     i++;
-                    Add(tokens, CodeTokenKind.Function, code, start, i);
+                    tokens.Add(CodeTokenKind.Function, start, i);
                     continue;
                 }
 
                 var kind = ClassifyIdentifier(code, start, i, word, language, keywords);
-                Add(tokens, kind, code, start, i);
+                tokens.Add(kind, start, i);
                 continue;
             }
 
             var plainStart = i;
             i++;
-            Add(tokens, CodeTokenKind.Plain, code, plainStart, i);
+            tokens.Add(CodeTokenKind.Plain, plainStart, i);
         }
     }
 
@@ -218,7 +277,7 @@ public static partial class CodeSyntaxTokenizer
         return CodeTokenKind.Plain;
     }
 
-    private static bool TryReadCSharpString(string code, ref int i, List<CodeSyntaxToken> tokens)
+    private static bool TryReadCSharpString(string code, ref int i, ref TokenBuffer tokens)
     {
         var start = i;
         var pos = i;
@@ -276,7 +335,7 @@ public static partial class CodeSyntaxTokenizer
             }
 
             i = pos;
-            Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+            tokens.Add(CodeTokenKind.StringLiteral, start, i);
             return true;
         }
 
@@ -301,21 +360,21 @@ public static partial class CodeSyntaxTokenizer
             }
 
             i = pos;
-            Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+            tokens.Add(CodeTokenKind.StringLiteral, start, i);
             return true;
         }
 
         if (hasDollar)
         {
             i = ScanQuoted(code, pos, '"', allowEscape: true);
-            Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+            tokens.Add(CodeTokenKind.StringLiteral, start, i);
             return true;
         }
 
         return false;
     }
 
-    private static bool TryReadRustStringOrLifetime(string code, ref int i, List<CodeSyntaxToken> tokens)
+    private static bool TryReadRustStringOrLifetime(string code, ref int i, ref TokenBuffer tokens)
     {
         var ch = code[i];
         if (ch == 'r' && (i == 0 || !IsIdentPart(code[i - 1])))
@@ -356,7 +415,7 @@ public static partial class CodeSyntaxTokenizer
                 }
 
                 i = pos;
-                Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+                tokens.Add(CodeTokenKind.StringLiteral, start, i);
                 return true;
             }
         }
@@ -368,14 +427,14 @@ public static partial class CodeSyntaxTokenizer
             {
                 var end = ScanQuoted(code, i, '\'', allowEscape: true);
                 i = end;
-                Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+                tokens.Add(CodeTokenKind.StringLiteral, start, i);
                 return true;
             }
 
             if (i + 2 < code.Length && code[i + 2] == '\'' && code[i + 1] != '\'')
             {
                 i += 3;
-                Add(tokens, CodeTokenKind.StringLiteral, code, start, i);
+                tokens.Add(CodeTokenKind.StringLiteral, start, i);
                 return true;
             }
 
@@ -387,7 +446,7 @@ public static partial class CodeSyntaxTokenizer
                     i++;
                 }
 
-                Add(tokens, CodeTokenKind.Type, code, start, i);
+                tokens.Add(CodeTokenKind.Type, start, i);
                 return true;
             }
         }

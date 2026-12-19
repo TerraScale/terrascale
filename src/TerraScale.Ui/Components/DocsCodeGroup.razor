@@ -30,14 +30,17 @@
                 <span class="row ts-code-actions"
                       data-show="@($"${SignalName} === {index}")"
                       style="@(index == 0 ? null : "display: none")">
-                    @if (tab.Language is { Length: > 0 })
+                    @if (Tabs.Count == 1 && tab.Language is { Length: > 0 })
                     {
                         <span class="badge badge-muted mono">@tab.Language</span>
                     }
                     <button type="button"
-                            class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                            class="ts-btn ts-btn-secondary ts-btn-sm ts-copy-btn copy-btn"
                             aria-label="@($"Copy {tab.Label} code")"
-                            data-on:click="@CopyExpressionFor(index)">Copy</button>
+                            data-on:click="@CopyExpressionFor(index)">
+                        @UiIcons.Svg("Copy", 14)
+                        <span data-copy-label>Copy</span>
+                    </button>
                 </span>
             }
         </div>

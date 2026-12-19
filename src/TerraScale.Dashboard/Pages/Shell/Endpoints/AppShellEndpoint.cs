@@ -58,9 +58,16 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             requested,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
-        if (!user.Products.Allows(tab.Key) || tab.Key == DashboardTabs.AdminKey && !state.PlatformOwner)
+        if ((tab.Key is DashboardTabs.AdminKey or DashboardTabs.ConsoleSignInKey) && state.ProjectsError is { } gateProjectsError)
         {
-            return Results.NotFound();
+            return RenderMessage(
+                new ShellMessageModel("Could not load projects", gateProjectsError, DashboardUrls.CurrentPathAndQuery(HttpContext), "Try again"),
+                StatusCodes.Status503ServiceUnavailable);
+        }
+
+        if (!user.Products.Allows(tab.Key) || (tab.Key is DashboardTabs.AdminKey or DashboardTabs.ConsoleSignInKey) && !state.PlatformOwner)
+        {
+            return RazorResults.Page<NotFoundPage>(DashboardResponses.Parameters(), StatusCodes.Status404NotFound);
         }
 
         if (requested.Length > 0 && state.ActiveProject is null)

@@ -63,5 +63,5 @@ public static class ConsoleActions
     public static string LiveLabel(DashboardLiveEvent? trigger, DateTimeOffset renderedAt) =>
         trigger is not null
             ? $"Refreshed {DashboardFormat.Time(renderedAt)}"
-            : $"Rendered {DashboardFormat.Time(renderedAt)}";
+            : $"Updated {DashboardFormat.Time(renderedAt)}";
 }

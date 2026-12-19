@@ -138,7 +138,7 @@ public static class WebhooksRoutes
     }
 
     public static string PageUrl(string projectId, string? webhookId, string? before = null, string? database = null, string? tenant = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseQuery, database), (TenantQuery, database is null ? null : tenant), (WebhookQuery, webhookId), (BeforeQuery, before)) + "#webhook-deliveries";
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseQuery, database), (TenantQuery, database is null ? null : tenant), (WebhookQuery, webhookId), (BeforeQuery, before));
 
     public static string FragmentUrl(string projectId, string? webhookId, string? before = null, string? database = null, string? tenant = null) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseQuery, database), (TenantQuery, database is null ? null : tenant), (WebhookQuery, webhookId), (BeforeQuery, before));

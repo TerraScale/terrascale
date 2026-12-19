@@ -62,8 +62,8 @@ public static class DashboardResponses
         ArgumentException.ThrowIfNullOrWhiteSpace(valueExpression);
         var restore = DashboardJson.JsString(label);
         return $"(navigator.clipboard ? navigator.clipboard.writeText({valueExpression}) : Promise.reject(new Error('clipboard unavailable')))"
-            + $".then(() => {{ el.textContent = 'Copied'; el.classList.add('is-copied'); setTimeout(() => {{ el.textContent = {restore}; el.classList.remove('is-copied'); }}, 1800); }})"
-            + $".catch(() => {{ el.textContent = 'Copy failed'; setTimeout(() => el.textContent = {restore}, 2400); }})";
+            + $".then(() => {{ const target = el.querySelector('[data-copy-label]') || el; target.textContent = 'Copied'; el.classList.add('is-copied'); setTimeout(() => {{ target.textContent = {restore}; el.classList.remove('is-copied'); }}, 1800); }})"
+            + $".catch(() => {{ const target = el.querySelector('[data-copy-label]') || el; target.textContent = 'Copy failed'; setTimeout(() => target.textContent = {restore}, 2400); }})";
     }
 
     public static ValueTask RepointStreamAsync(DatastarWriter writer, string? streamUrl, CancellationToken cancellationToken = default)

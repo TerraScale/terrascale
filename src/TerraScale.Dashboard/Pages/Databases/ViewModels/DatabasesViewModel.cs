@@ -5,9 +5,9 @@ namespace TerraScale.Dashboard.Pages.Databases.ViewModels;
 
 public sealed partial class DatabasesViewModel(TimeProvider timeProvider, DashboardOptions options)
 {
-    private bool? backupsEnabled;
+    private sealed record CachedDiscovery(bool? BackupsEnabled, IReadOnlyList<string> Regions);
 
-    private IReadOnlyList<string>? regions;
+    private CachedDiscovery? cachedDiscovery;
 
     public async ValueTask<DatabasesModel> LoadAsync(
         TerraScaleClient sdk,
@@ -24,16 +24,17 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(query);
         var now = timeProvider.GetUtcNow();
+        var cached = Volatile.Read(ref cachedDiscovery);
         if (projectId.Length == 0)
         {
-            return new DatabasesModel(projectId, query, new StandardListing(new DirectoryPage([], null, null, null)), actionError, now, trigger, null, regions)
+            return new DatabasesModel(projectId, query, new StandardListing(new DirectoryPage([], null, null, null)), actionError, now, trigger, null, cached?.Regions)
             {
                 IsPlatform = string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal),
             };
         }
 
-        Task<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> discoveryTask = backupsEnabled is not null && regions is not null
-            ? Task.FromResult<(bool? BackupsEnabled, IReadOnlyList<string> Regions)>((backupsEnabled, regions))
+        Task<CachedDiscovery> discoveryTask = cached is not null
+            ? Task.FromResult(cached)
             : DiscoveryAsync(sdk, cancellationToken).AsTask();
         var tenancyTask = TenancyAsync(sdk, projectId, cancellationToken);
         var capacityTask = CapacityAsync(sdk, projectId, cancellationToken);
@@ -41,9 +42,21 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         DirectoryResolution resolution;
         if (query.IsBare)
         {
-            preferences = await PreferencesAsync(sdk, projectId, cancellationToken);
+            using var speculativeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var preferencesTask = PreferencesAsync(sdk, projectId, cancellationToken);
+            var speculativeTask = ResolveAsync(sdk, projectId, view, query, interactive, speculativeCts.Token);
+            preferences = await preferencesTask;
             var effective = ApplyDefault(query, preferences.DefaultView);
-            resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, cancellationToken);
+            if (Same(query, effective))
+            {
+                resolution = await speculativeTask;
+            }
+            else
+            {
+                await speculativeCts.CancelAsync();
+                await ((Task)speculativeTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, cancellationToken);
+            }
         }
         else
         {
@@ -53,7 +66,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             preferences = await preferencesTask;
             resolution = await resolutionTask;
         }
-        var (known, knownRegions) = await discoveryTask;
+        var discovery = await discoveryTask;
         var final = resolution.Effective;
         return new DatabasesModel(
             projectId,
@@ -62,8 +75,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             actionError ?? resolution.Error,
             now,
             trigger,
-            known,
-            knownRegions)
+            discovery.BackupsEnabled,
+            discovery.Regions)
         {
             Tenancy = await tenancyTask,
             Capacity = await capacityTask,
@@ -85,15 +98,20 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         && string.Equals(requested.Range, final.Range, StringComparison.Ordinal)
         && requested.Overview == final.Overview;
 
-    private async ValueTask<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
+    private async ValueTask<CachedDiscovery> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
     {
         var result = await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
         {
-            DiscoveryResponse discovery => (discovery.Capabilities?.Backups.Enabled, discovery.Regions.Select(static peer => peer.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
-            ApiFailure => ((bool?)null, (IReadOnlyList<string>)[]),
+            DiscoveryResponse discovery => new CachedDiscovery(
+                discovery.Capabilities?.Backups.Enabled,
+                discovery.Regions.Select(static peer => peer.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
+            ApiFailure => new CachedDiscovery(null, []),
         };
-        backupsEnabled = result.Item1;
-        regions = result.Item2;
+        if (result.BackupsEnabled is not null || result.Regions.Count > 0)
+        {
+            Volatile.Write(ref cachedDiscovery, result);
+        }
+
         return result;
     }
 

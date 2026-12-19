@@ -1,4 +1,4 @@
-<div class="@CssClass" id="@Id" style="@($"--ts-master-width: {SidebarWidth}")" data-has-selection="@(HasSelection ? "true" : "false")">
+<div class="@CssClass" id="@Id" style="@($"--ts-master-w: {SidebarWidth}")" data-has-selection="@(HasSelection ? "true" : "false")">
     @if (!HasSelection && MasterContent is null && EmptyContent is not null)
     {
         <div class="ts-master-detail-empty">@EmptyContent</div>

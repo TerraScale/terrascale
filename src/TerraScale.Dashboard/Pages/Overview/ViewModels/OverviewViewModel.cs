@@ -21,23 +21,23 @@ public static class OverviewViewModel
         var manage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
         var trafficTask = LoadTrafficAsync(sdk, projectId, range, clock, cancellationToken).AsTask();
         var databasesTask = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
-        var bucketsTask = PagedListing.BucketsAsync(sdk.Files(projectId), cancellationToken);
+        var usageTask = sdk.Billing.GetProjectUsageAsync(projectId, cancellationToken);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
         var appsTask = hostingEnabled ? sdk.Apps.ListAsync(projectId, cancellationToken) : null;
-        var keysTask = manage ? PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken) : null;
         var webhooksTask = manage ? sdk.Webhooks(projectId).ListAsync(cancellationToken) : null;
         var activityTask = manage
             ? sdk.Projects.ListAuditLogsAsync(projectId, new PageOptions(OverviewRoutes.ActivityLimit, null), cancellationToken: cancellationToken)
             : null;
         await Task.WhenAll(
-            new Task?[] { trafficTask, databasesTask, bucketsTask, membersTask, appsTask, keysTask, webhooksTask, activityTask }
+            new Task?[] { trafficTask, databasesTask, usageTask, membersTask, appsTask, webhooksTask, activityTask }
                 .OfType<Task>());
 
         var databases = DatabasesOf(await databasesTask, project.IsPlatform);
-        var buckets = CountOf(await bucketsTask, "Object storage buckets");
+        var usage = await usageTask;
+        var buckets = UsageCountOf(usage, static item => item.BucketsCount, "Object storage buckets");
         var members = MembersOf(await membersTask);
         var apps = appsTask is null ? OverviewCount.HostingOff : AppsOf(await appsTask);
-        var keys = keysTask is null ? OverviewCount.Restricted : CountOf(await keysTask, "Project API keys");
+        var keys = !manage ? OverviewCount.Restricted : UsageCountOf(usage, static item => item.ApiKeysCount, "Project API keys");
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);
 
@@ -84,9 +84,9 @@ public static class OverviewViewModel
         ApiFailure failure => Failed(failure),
     };
 
-    private static OverviewCount CountOf<T>(PagedListingOutcome<T> outcome, string detail) => outcome switch
+    private static OverviewCount UsageCountOf(GetProjectUsageOutcome outcome, Func<ProjectUsage, int> count, string detail) => outcome switch
     {
-        IReadOnlyList<T> items => new(items.Count, detail),
+        ProjectUsage usage => new(count(usage), detail),
         ApiFailure failure => Failed(failure),
     };
 

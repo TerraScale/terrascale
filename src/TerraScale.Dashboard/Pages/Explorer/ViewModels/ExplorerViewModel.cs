@@ -24,13 +24,31 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         }
 
         var requested = state.Database.Length > 0;
+        var choicesTask = DatabaseTargets.ChoicesAsync(scope.Client, projectId, null, null, cancellationToken);
         var targetTask = requested
             ? DatabaseTargets.ResolveAsync(scope.Client, projectId, state.Database, state.TenantFilter, cancellationToken)
-            : DatabaseTargets.FirstAsync(scope.Client, projectId, cancellationToken);
+            : null;
         var openTask = requested && SchemaForms.IsName(state.Database)
             ? OpenAsync(scope.Client, projectId, state.Database, state, cancellationToken)
             : null;
-        var (target, targetError) = TargetOf(await targetTask);
+        IReadOnlyList<DatabaseInfo> databases;
+        DatabaseTarget? target;
+        DashboardError? targetError;
+        if (targetTask is not null)
+        {
+            await Task.WhenAll(targetTask, choicesTask);
+            (target, targetError) = TargetOf(await targetTask);
+            databases = await choicesTask switch
+            {
+                DatabaseChoices choices => choices.Items,
+                ApiFailure => [],
+            };
+        }
+        else
+        {
+            (target, targetError, databases) = FirstChoiceOf(await choicesTask);
+        }
+
         if (target is null)
         {
             if (openTask is not null)
@@ -38,16 +56,23 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
                 await openTask;
             }
 
-            return empty with { Error = actionError ?? targetError };
+            return empty with { Error = actionError ?? targetError, Databases = databases };
         }
 
         var resolved = state.For(target.Name, requested ? state.Collection : string.Empty) with { Tenant = target.TenantId ?? string.Empty };
-        var model = empty with { State = resolved, Target = target };
+        var model = empty with { State = resolved, Target = target, Databases = databases };
         var opened = openTask is not null && string.Equals(target.Name, state.Database, StringComparison.Ordinal)
             ? await openTask
             : await OpenAsync(scope.Client, projectId, target.Name, resolved, cancellationToken);
         return opened.Model(model, target.Name, resolved);
     }
+
+    private static (DatabaseTarget? Target, DashboardError? Error, IReadOnlyList<DatabaseInfo> Databases) FirstChoiceOf(DatabaseChoicesOutcome outcome) => outcome switch
+    {
+        DatabaseChoices { Items: [var first, ..] } choices => (new DatabaseTarget(first, null), null, choices.Items),
+        DatabaseChoices choices => (null, null, choices.Items),
+        ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Database unavailable" }, []),
+    };
 
     private static (DatabaseTarget? Target, DashboardError? Error) TargetOf(DatabaseTargetOutcome outcome) => outcome switch
     {

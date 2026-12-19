@@ -5,7 +5,7 @@
         <strong class="ts-callout-title"><span class="mono ts-object-key">@Key</span> already exists in @Bucket</strong>
         <p class="ts-callout-text">Nothing was uploaded. Replace the file or choose another path.</p>
         <div class="ts-row">
-            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">Replace file</button>
+            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-busy-label="Replacing…"><span data-submit-label>Replace file</span></button>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@CancelExpression">Change path</button>
         </div>
     </div>

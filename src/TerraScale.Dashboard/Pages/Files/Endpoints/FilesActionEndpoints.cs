@@ -30,11 +30,29 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
             return WorkspaceResponses.Invalid("Use up to 63 lowercase letters, numbers or underscores for the bucket name. Start with a letter.");
         }
 
-        var render = FilesRenderer.For(viewModel, scope, bucket, FilesRoutes.PrefixOf(view), FilesRoutes.CursorOf(view));
+        var prefix = FilesRoutes.PrefixOf(view);
+        var cursor = FilesRoutes.CursorOf(view);
+        var render = FilesRenderer.For(viewModel, scope, bucket, prefix, cursor);
         var outcome = await ExecuteCommandAsync(FilesFor(scope, projectId), projectId, bucket, form, cancellationToken);
         return outcome switch
         {
             FilesRedirected redirected => DatastarResults.Redirect(redirected.Url),
+            FilesMutated { UploadedKey: { Length: > 0 } uploadedKey } mutated => DatastarResults.Stream(async (writer, ct) =>
+            {
+                var model = await FilesRenderer.RenderModelAsync(viewModel, writer, scope, bucket, prefix, cursor, null, null, ct);
+                if (mutated.ResetUpload)
+                {
+                    await DashboardResponses.ResetFormAsync(writer, FilesRoutes.UploadFormId(projectId, bucket), ct);
+                }
+
+                var listed = model.Detail is { Error: null } detail
+                    && string.Equals(detail.Name, bucket, StringComparison.Ordinal)
+                    && detail.Objects.Any(item => string.Equals(item.Key, uploadedKey, StringComparison.Ordinal));
+                var message = model.Detail is { Error: null } && !listed
+                    ? $"{mutated.Message} It is not on the page currently shown."
+                    : mutated.Message;
+                await DashboardResponses.PatchToastAsync(writer, DashboardTones.Ok, message, mutated.Title, ct);
+            }),
             FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetUpload ? FilesRoutes.UploadFormId(projectId, bucket) : null),
             FilesValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             FilesApiFailed failed when creatingBucket => DashboardErrorMapper.Toast(failed.Failure),

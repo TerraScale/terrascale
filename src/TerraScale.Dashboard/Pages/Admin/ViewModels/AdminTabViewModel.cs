@@ -39,9 +39,14 @@ internal static class AdminTabViewModel
     internal static async ValueTask<AdminTabModel> LoadAsync(DashboardTabScope scope, string platformProjectId, WorkspaceView view, CancellationToken cancellationToken)
     {
         var selected = view[AdminTabModel.GateQuery];
+        var showAudit = string.Equals(view[AdminTabModel.AuditQuery], "1", StringComparison.Ordinal) && selected.Length == 0;
         var lookup = view[AdminTabModel.OwnerQuery];
         lookup = lookup.Length > OwnerIdMaxLength ? lookup[..OwnerIdMaxLength] : lookup;
-        var empty = new AdminTabModel(platformProjectId, string.Empty, selected, lookup);
+        var empty = new AdminTabModel(platformProjectId, string.Empty, selected, lookup)
+        {
+            ShowAudit = showAudit,
+            LookupOwnerInvalid = lookup.Length > 0 && ValidateOwner(lookup) is not null,
+        };
         return await AuthorizeAsync(scope, platformProjectId, cancellationToken) switch
         {
             AdminOwner owner => await LoadOwnerAsync(scope, empty with { OwnerId = owner.Project.OwnerId }, cancellationToken),
@@ -55,7 +60,8 @@ internal static class AdminTabViewModel
         var platformProjectId = model.ProjectId;
         var features = scope.Client.Auth.Features(platformProjectId);
         var gatesTask = features.ListAsync(cancellationToken);
-        var auditTask = scope.Client.Projects.ListAuditLogsAsync(platformProjectId, new PageOptions(AdminTabModel.AuditCount), null, AuditPrefix, cancellationToken);
+        var auditLimit = model.ShowAudit ? AdminTabModel.FullAuditCount : AdminTabModel.AuditCount;
+        var auditTask = scope.Client.Projects.ListAuditLogsAsync(platformProjectId, new PageOptions(auditLimit), null, AuditPrefix, cancellationToken);
         await Task.WhenAll(gatesTask, auditTask);
         model = await gatesTask switch
         {
