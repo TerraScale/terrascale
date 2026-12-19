@@ -9,6 +9,7 @@ import { containersPhase } from "./src/phases/containers.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { livePhase } from "./src/phases/live.ts";
+import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
@@ -24,6 +25,7 @@ const phases = {
   platform_dogfood: platformDogfoodPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
+  mcp: mcpPhase,
   read_cdn: readCdnPhase,
   live: livePhase,
   files_billing: filesBillingPhase,

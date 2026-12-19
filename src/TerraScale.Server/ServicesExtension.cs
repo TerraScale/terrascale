@@ -30,6 +30,7 @@ using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Features.Live;
+using TerraScale.Server.Features.Mcp;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Realtime;
@@ -565,6 +566,7 @@ public static class ServicesExtension
             app.UseMiddleware<RequestMetricsMiddleware>();
             app.UseMiddleware<LocalRateLimiterMiddleware>();
             app.UseMiddleware<CookieCsrfMiddleware>();
+            app.UseTerraScaleMcp();
             app.UseMiddleware<DatabaseRegionProxyMiddleware>();
             var registry = app.Services.GetService<ContainerRegistry>() is not null
                 || (app.Services.GetRequiredService<ContainerAuthorityConfig>().Node is { } authority

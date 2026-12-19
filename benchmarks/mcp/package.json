@@ -1,0 +1,6 @@
+{
+  "name": "terrascale-mcp-bench",
+  "private": true,
+  "type": "module",
+  "scripts": { "bench": "bun bench.ts" }
+}

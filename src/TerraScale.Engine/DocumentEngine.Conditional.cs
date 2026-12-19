@@ -378,48 +378,64 @@ public sealed partial class DocumentEngine
             return new DatabaseStorageInfo(databaseKey, "cold", false, 0, 0, 0, 0, 0, tombstoneHlc);
         }
 
+        if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var lease))
+        {
+            using (lease)
+            {
+                return await ReadDatabaseStorageInfoAsync(lease.Connection, databaseKey, true, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         var hot = _hot.IsHot(databaseKey);
         var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             DatabaseNotLocal => new DatabaseStorageInfo(databaseKey, "cold", false, 0, 0, 0, 0, 0, tombstoneHlc),
-            SqliteConnection conn => await ReadDatabaseStorageInfoAsync(conn, databaseKey, hot, ApproximateDiskBytes(conn.DataSource), tombstoneHlc, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await ReadAndCloseAsync(conn, databaseKey, hot, tombstoneHlc, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    private static async ValueTask<DatabaseStorageInfoOutcome> ReadDatabaseStorageInfoAsync(
+    private static async ValueTask<DatabaseStorageInfoOutcome> ReadAndCloseAsync(
         SqliteConnection conn,
         string databaseKey,
         bool hot,
-        long bytes,
         long tombstoneHlc,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var counted = await SqliteAdapter.QueryAsync(conn, transaction: null, "SELECT COUNT(*) FROM _ts_collections;", [], static reader => reader.GetInt32(0), cancellationToken).ConfigureAwait(false);
-            var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
-            var epoch = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-            return (counted, stats, epoch) switch
-            {
-                (IReadOnlyList<int> count, OpLogStats s, long restoreEpoch) => new DatabaseStorageInfo(
-                    databaseKey,
-                    hot ? "hot" : "local",
-                    hot,
-                    bytes,
-                    count.Count > 0 ? count[0] : 0,
-                    s.LastSeq,
-                    s.MaxHlc,
-                    restoreEpoch,
-                    tombstoneHlc),
-                (SqliteBusy b, _, _) => StorageFailure.Busy(b.Detail),
-                (SqliteStorageFailure f, _, _) => new StorageFailure(f.Detail),
-                (_, StorageFailure f, _) => f,
-                (_, _, StorageFailure f) => f,
-            };
+            return await ReadDatabaseStorageInfoAsync(conn, databaseKey, hot, tombstoneHlc, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private readonly record struct StorageStats(int CollectionCount, long LastSeq, long MaxHlc, string Epoch);
+
+    private static async ValueTask<DatabaseStorageInfoOutcome> ReadDatabaseStorageInfoAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        bool hot,
+        long tombstoneHlc,
+        CancellationToken cancellationToken)
+    {
+        const string sql = """
+            SELECT (SELECT COUNT(*) FROM _ts_collections),
+                   (SELECT COALESCE(MAX(seq), 0) FROM _ts_oplog),
+                   (SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog),
+                   COALESCE((SELECT value FROM _ts_meta WHERE key = @epoch LIMIT 1), '0');
+            """;
+        var rows = await SqliteAdapter.QueryAsync(conn, null, sql, [("@epoch", RestoreEpochMetaKey)],
+            static r => new StorageStats(r.GetInt32(0), r.GetInt64(1), r.GetInt64(2), r.GetString(3)), cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<StorageStats> found when found is [var stats] && long.TryParse(stats.Epoch, NumberStyles.Integer, CultureInfo.InvariantCulture, out var epoch)
+                => new DatabaseStorageInfo(databaseKey, hot ? "hot" : "local", hot, ApproximateDiskBytes(conn.DataSource),
+                    stats.CollectionCount, stats.LastSeq, stats.MaxHlc, epoch, tombstoneHlc),
+            IReadOnlyList<StorageStats> => new StorageFailure($"Meta value '{RestoreEpochMetaKey}' is not an integer."),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
     }
 
     private static ExpectedVersionOutcome? ParseExpectedVersion(string? raw)

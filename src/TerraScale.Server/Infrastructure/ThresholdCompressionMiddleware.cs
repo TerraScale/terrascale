@@ -382,7 +382,8 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return false;
         }
 
-        if (value.Equals("/discovery", StringComparison.OrdinalIgnoreCase)
+        if (path.StartsWithSegments("/mcp")
+            || value.Equals("/discovery", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/ready", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/health", StringComparison.OrdinalIgnoreCase)
             || value.EndsWith("/download", StringComparison.OrdinalIgnoreCase)

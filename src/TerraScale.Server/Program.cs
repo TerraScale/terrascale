@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Mcp;
 using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.Hosting;
@@ -51,6 +52,7 @@ builder.AddTerraScaleTelemetry(config, trustedProxies);
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
     .AddTerraScaleHttp(config)
+    .AddTerraScaleMcp()
     .AddTerraScaleProjects()
     .AddTerraScaleAuth(config)
     .AddTerraScaleBilling()
@@ -72,6 +74,7 @@ builder.Services
 
 var app = builder.Build();
 
+app.MapTerraScaleMcp();
 app.UseTerraScalePipeline(config);
 app.MapStaticAssets();
 app.MapTerraScaleEndpoints();

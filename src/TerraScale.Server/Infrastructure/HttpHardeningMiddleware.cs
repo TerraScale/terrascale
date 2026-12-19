@@ -287,7 +287,8 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         path.StartsWith("/fonts/", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsAlwaysNoStoreApiRoute(string path) =>
-        string.Equals(path, "/discovery", StringComparison.OrdinalIgnoreCase)
+        MatchesApiRoot(path, "/mcp")
+        || string.Equals(path, "/discovery", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/ready", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/regions", StringComparison.OrdinalIgnoreCase);

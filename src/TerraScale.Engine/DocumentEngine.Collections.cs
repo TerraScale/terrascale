@@ -12,10 +12,10 @@ public sealed partial class DocumentEngine
         string databaseKey,
         CancellationToken cancellationToken = default)
     {
-        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunListCollectionsAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope scope => await RunListCollectionsAsync(scope, databaseKey, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => Array.Empty<CollectionDefinition>(),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -142,13 +142,13 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<ListCollectionsOutcome> RunListCollectionsAsync(
-        SqliteConnection conn,
+        HotConnectionScope scope,
         string databaseKey,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        using (scope)
         {
-            var loaded = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var loaded = await LoadCatalogAsync(databaseKey, scope.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
             return loaded switch
             {
                 CompiledSchemaCatalog catalog => (IReadOnlyList<CollectionDefinition>)catalog.Schemas.Values.OrderBy(static c => c.Name, StringComparer.Ordinal).ToArray(),
