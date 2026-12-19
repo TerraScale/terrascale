@@ -1,4 +1,4 @@
-<form class="stack-sm explorer-filter-bar"
+<form class="stack explorer-filter-bar"
       id="explorer-query"
       method="get"
       data-show="$_explorerView === 'grid' || $_explorerView === 'cards' || $_explorerView === 'query'"
@@ -107,7 +107,7 @@
         }
     </datalist>
 
-    <div class="ts-section-flat stack-sm" id="explorer-query-builder" data-show="$_explorerFiltersOpen || $_explorerView === 'query'" style="@(HasActiveFilter ? null : "display: none")">
+    <div class="ts-flat-section" id="explorer-query-builder" data-show="$_explorerFiltersOpen || $_explorerView === 'query'" style="@(HasActiveFilter ? null : "display: none")">
         <div class="ts-filter-triple">
             <label class="ts-field field">
                 <span class="ts-label field-label">Filter field</span>
@@ -134,7 +134,7 @@
                 <input class="ts-input input" name="include" value="@Model.State.IncludeText" placeholder="@RelationHint(Definition)" list="explorer-relations" />
             </label>
             <div class="ts-field field">
-                <span class="ts-label field-label">Sample templates</span>
+                <span class="ts-label field-label">Presets</span>
                 <div class="row">
                     <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" disabled="@Model.State.IsSearch" data-on:click="@ApplySortTemplate("-createdAt")">Newest first</button>
                     <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" disabled="@Model.State.IsSearch" data-on:click="@ApplySortTemplate("-updatedAt")">Recently updated</button>
@@ -146,11 +146,11 @@
             </div>
         </div>
 
-        <div class="row-between">
-            <span class="ts-hint field-hint">Prefix a sort path with <code>-</code> for descending order. Press Ctrl+Enter or ⌘+Enter to run.</span>
+        <div class="ts-flat-head">
+            <span class="ts-hint field-hint">Prefix sort with <code>-</code> for descending.</span>
             <div class="row">
                 <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@ResetUrl" data-on:click="@ResetClick">Reset all</a>
-                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Play", 13) Run query</SubmitButton>
+                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Shortcut="⌘↵">@UiIcons.Svg("Play", 13) Run query</SubmitButton>
             </div>
         </div>
     </div>

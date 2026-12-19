@@ -1,25 +1,37 @@
-<div class="ts-stack" id="database-danger" data-database="@Detail.Name">
-    <div class="ts-settings-list">
-        <SettingsSectionRow Title="Move database to cold storage"
-                            Description="Compress and offload this database to cold storage. ID lookups and small pages in ID order can leave it cold. Larger queries and writes load it automatically."
-                            Id="database-danger-evict">
-            <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
-                <input type="hidden" name="db" value="@Detail.Name" />
-                <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
-                <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
-            </form>
-        </SettingsSectionRow>
+<div id="database-danger" data-database="@Detail.Name">
+    <section class="ts-flat-section">
+        <div class="ts-settings-list">
+            <SettingsSectionRow Title="Move database to cold storage"
+                                Description="Offload to cold storage; larger queries and writes rehydrate automatically."
+                                Id="database-danger-evict">
+                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                    <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                </form>
+            </SettingsSectionRow>
+        </div>
+    </section>
 
-        <SettingsSectionRow Title="Delete database"
-                            Description="@($"Permanently delete '{Detail.Name}', {DeleteConsequence}. Applications lose access immediately.")"
-                            Tone="@DashboardTones.Danger"
-                            Id="database-danger-delete">
-            <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-on:click="@OpenDeleteModal">
-                @UiIcons.Svg("Trash", 14)
-                <span>Delete database</span>
-            </button>
-        </SettingsSectionRow>
-    </div>
+    <section class="ts-flat-section">
+        <div class="danger-zone ts-stack-sm" id="database-danger-zone" role="region" aria-labelledby="database-danger-title"
+             style="padding: 18px 20px; border: 1px solid color-mix(in oklab, var(--ts-danger) 36%, transparent); border-radius: var(--ts-r-lg); background: transparent;">
+            <header class="ts-flat-head">
+                <h3 class="ts-flat-title text-danger" id="database-danger-title">Danger zone</h3>
+            </header>
+            <div class="ts-settings-list" style="border-bottom: 0; border-top-color: color-mix(in oklab, var(--ts-danger) 24%, transparent);">
+                <SettingsSectionRow Title="Delete database"
+                                    Description="@($"Permanently delete '{Detail.Name}' and {DeleteConsequence}. This cannot be undone.")"
+                                    Tone="@DashboardTones.Danger"
+                                    Id="database-danger-delete">
+                    <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-on:click="@OpenDeleteModal">
+                        @UiIcons.Svg("Trash", 14)
+                        <span>Delete database</span>
+                    </button>
+                </SettingsSectionRow>
+            </div>
+        </div>
+    </section>
 
     <div data-on:click="@CloseModalHandler">
         <ConfirmModal Id="@DeleteModalId"

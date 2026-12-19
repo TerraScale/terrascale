@@ -1,37 +1,37 @@
-@if (TriggerLabel is { Length: > 0 })
+@if (!string.IsNullOrWhiteSpace(TriggerLabel))
 {
     <button type="button" class="@TriggerClass" data-slideover-open="@Id"
-            data-shortcut="@TriggerShortcut"
-            aria-keyshortcuts="@(TriggerShortcut is { Length: > 0 } ? TriggerShortcut.ToLowerInvariant() : null)"
+            data-shortcut="@TrimmedTriggerShortcut"
+            aria-keyshortcuts="@(TrimmedTriggerShortcut?.ToLowerInvariant())"
             aria-haspopup="dialog" aria-controls="@Id">
-        @if (TriggerIcon is { Length: > 0 })
+        @if (TriggerIcon?.Trim() is { Length: > 0 } triggerIcon)
         {
-            @UiIcons.Svg(TriggerIcon, 16)
+            @UiIcons.Svg(triggerIcon, 16)
         }
         <span>@TriggerLabel</span>
-        @if (TriggerShortcut is { Length: > 0 })
+        @if (TrimmedTriggerShortcut is { Length: > 0 } shortcut)
         {
-            <kbd class="ts-btn-kbd" aria-hidden="true">@TriggerShortcut</kbd>
+            <kbd class="ts-btn-kbd" aria-hidden="true">@shortcut</kbd>
         }
     </button>
 }
 
-<dialog class="@DialogClasses" data-preserve-attr="open" id="@Id" aria-labelledby="@TitleId" aria-describedby="@(Description is { Length: > 0 } ? DescId : null)">
+<dialog class="@DialogClasses" data-preserve-attr="open" id="@Id" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(HasDescription ? DescId : null)">
     <div class="ts-slideover-panel">
         <header class="ts-slideover-header">
-            @if (Icon is { Length: > 0 })
+            @if (Icon?.Trim() is { Length: > 0 } icon)
             {
-                <span class="ts-slideover-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
+                <span class="ts-slideover-icon" aria-hidden="true">@UiIcons.Svg(icon, 18)</span>
             }
             <div class="ts-slideover-heading">
                 <div class="ts-slideover-title-row">
                     <h2 class="ts-slideover-title" id="@TitleId">@Title</h2>
-                    @if (Badge is { Length: > 0 })
+                    @if (Badge?.Trim() is { Length: > 0 } badge)
                     {
-                        <span class="badge badge-accent ts-slideover-badge">@Badge</span>
+                        <span class="badge badge-accent ts-slideover-badge">@badge</span>
                     }
                 </div>
-                @if (Description is { Length: > 0 })
+                @if (HasDescription)
                 {
                     <p class="ts-slideover-desc" id="@DescId">@Description</p>
                 }
@@ -47,10 +47,10 @@
                     <div class="ts-slideover-body">
                         @ChildContent
                     </div>
-                    <aside class="ts-dialog-context" aria-label="@(ContextTitle is { Length: > 0 } ? ContextTitle : "Context")">
-                        @if (ContextTitle is { Length: > 0 })
+                    <aside class="ts-dialog-context" aria-label="@(TrimmedContextTitle ?? "Context")">
+                        @if (TrimmedContextTitle is { Length: > 0 } contextTitle)
                         {
-                            <h3 class="ts-dialog-context-title">@ContextTitle</h3>
+                            <h3 class="ts-dialog-context-title">@contextTitle</h3>
                         }
                         <div class="ts-dialog-context-body">
                             @ContextPanel
@@ -151,6 +151,12 @@
 
     [Parameter]
     public string? Badge { get; set; }
+
+    private bool HasDescription => !string.IsNullOrWhiteSpace(Description);
+
+    private string? TrimmedTriggerShortcut => TriggerShortcut?.Trim() is { Length: > 0 } s ? s : null;
+
+    private string? TrimmedContextTitle => ContextTitle?.Trim() is { Length: > 0 } ct ? ct : null;
 
     private string TitleId => $"{Id}-title";
 

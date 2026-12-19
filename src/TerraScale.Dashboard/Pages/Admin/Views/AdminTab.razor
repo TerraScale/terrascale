@@ -1,5 +1,5 @@
 <ConsolePage Class="admin-gates" data-section="gates">
-    <PageHeader Eyebrow="Platform" Title="Admin" Count="@GatesCount" Noun="@GateNoun" Description="Manage feature access across all regions." Id="admin-header">
+    <PageHeader Title="Admin" Count="@GatesCount" Noun="@GateNoun" Id="admin-header">
         <Actions>
             @if (!Model.Denied && Model.Error is null && Model.SelectedKey.Length > 0)
             {
@@ -54,7 +54,7 @@
             <div class="ts-metric-item" id="admin-changed">
                 <span class="stat-label ts-stat-label">Edited defaults</span>
                 <strong class="stat-value ts-stat-value tabular-nums">@DashboardFormat.Count(Model.SavedCount)</strong>
-                <span class="stat-sub ts-stat-sub">@(Model.SavedCount == 0 ? "All defaults intact" : "Reset a gate to return to its built-in default")</span>
+                <span class="stat-sub ts-stat-sub">@(Model.SavedCount == 0 ? "Built-in defaults" : "Custom defaults active")</span>
             </div>
             <div class="ts-metric-item" id="admin-last-change">
                 <span class="stat-label ts-stat-label">Last gate change</span>
@@ -77,12 +77,9 @@
             </div>
         }
 
-        <section class="ts-card ts-card-flush" aria-labelledby="admin-gates-heading">
-            <header class="ts-card-header">
-                <div class="stack-xs">
-                    <h2 class="card-title" id="admin-gates-heading">Platform gates</h2>
-                    <p class="card-sub">Overrides take priority over defaults. As platform owner, you always have access to Apps, Containers and Registry.</p>
-                </div>
+        <section class="ts-flat-section ts-flat-section-plain" aria-labelledby="admin-gates-heading">
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title" id="admin-gates-heading">Platform gates</h2>
                 <TableFilter Signal="@Model.Filter" TableId="admin-gate-list" Placeholder="Search gates…" Label="Search platform gates" Total="@Model.Gates.Count" Noun="@GateNoun" />
             </header>
             <DataTable TItem="AdminGate" Items="@Model.Gates" Id="admin-gate-list" Flush="true" Caption="Platform gates" EmptyTitle="No platform gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">

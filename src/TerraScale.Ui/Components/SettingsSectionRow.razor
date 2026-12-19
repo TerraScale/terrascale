@@ -1,7 +1,7 @@
 <section class="@RowClass" id="@Id">
     <div class="ts-settings-row-info">
         <h3 class="ts-settings-row-title">@Title</h3>
-        @if (Description is { Length: > 0 })
+        @if (!string.IsNullOrWhiteSpace(Description))
         {
             <p class="ts-settings-row-desc">@Description</p>
         }

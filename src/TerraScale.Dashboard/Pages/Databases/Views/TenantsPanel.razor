@@ -14,7 +14,7 @@ else if (Model.IsPlatform && !Model.Tenancy.Enabled)
 else if (!Model.Tenancy.Enabled)
 {
     <EmptyState Title="Give each customer their own databases" Icon="Users" Id="databases-tenants-optin"
-                Message="Tenants group databases by person, organization or your own label. Each tenant gets separate databases per environment and service, with an optional pinned schema version.">
+                Message="Group isolated databases per customer, organization or workspace.">
         <form action="@Model.StateActionUrl("tenancy/settings")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("tenancy/settings"))">
             <input type="hidden" name="enabled" value="true" />
             <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm">
@@ -23,12 +23,11 @@ else if (!Model.Tenancy.Enabled)
             </button>
         </form>
     </EmptyState>
-    <p class="ts-hint">Turning tenants on adds Person and Organization types with one default <code class="mono">main</code> database each. You can rename them or add your own.</p>
 }
 else
 {
     <ProvisioningIssues Model="@Model" />
-    <section class="ts-card ts-card-flush ts-db-table" aria-labelledby="databases-tenants-title">
+    <section class="ts-db-table" aria-labelledby="databases-tenants-title">
         <div class="ts-db-section-head ts-dir-section-head">
             <div class="ts-dir-section-title">
                 <h3 class="sr-only" id="databases-tenants-title">@Title</h3>
@@ -87,7 +86,7 @@ else
                        ActionLabel="View storage usage"
                        ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
                        ActionOnClick="@DashboardNav.Page"
-                       Flush="true" />
+                       Flush="false" />
         }
     </section>
 
@@ -152,7 +151,6 @@ else
         @<SlideOverForm Id="databases-tenant-add"
                         FormId="@DatabasesRoutes.FormId(DatabasesRoutes.TenantCreateFormId, Model.ProjectId)"
                         Title="Add tenant"
-                        Description="The same type and external ID always return the same tenant."
                         TriggerLabel="Add tenant"
                         TriggerIcon="UserPlus"
                         TriggerShortcut="N"

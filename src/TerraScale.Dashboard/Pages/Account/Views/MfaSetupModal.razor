@@ -2,7 +2,7 @@
     <div class="ts-modal modal">
         <div class="modal-header">
             <div class="ts-row">
-                <h2 class="card-title" id="ts-mfa-setup-title" tabindex="-1">Set up two-factor authentication</h2>
+                <h2 class="ts-modal-title" id="ts-mfa-setup-title" tabindex="-1">Set up two-factor authentication</h2>
                 <StatusPill Label="Shown once" Tone="@DashboardTones.Warn" />
             </div>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon btn btn-ghost" aria-label="Close setup dialog" data-on:click="@DashboardDialog.Dismiss">
@@ -13,7 +13,7 @@
             <div class="stack-sm">
                 @if (Model.Qr is { } qr)
                 {
-                    <p class="muted" id="ts-mfa-setup-help">Scan this QR code with your authenticator app or copy the manual setup key, save your recovery codes, then verify with a 6-digit code.</p>
+                    <p class="muted" id="ts-mfa-setup-help">Scan the QR code or copy the setup key, save your recovery codes, then verify with a 6-digit code.</p>
                     <div class="ts-row">
                         <svg class="qr-code" id="ts-mfa-qr" viewBox="@($"0 0 {qr.ViewSize} {qr.ViewSize}")" role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges">
                             <rect width="@qr.ViewSize" height="@qr.ViewSize" fill="#ffffff" />
@@ -36,7 +36,7 @@
                 }
                 else
                 {
-                    <p class="muted" id="ts-mfa-setup-help">Copy the setup key into your authenticator app, save your recovery codes, then verify with a 6-digit code.</p>
+                    <p class="muted" id="ts-mfa-setup-help">Copy the setup key, save your recovery codes, then verify with a 6-digit code.</p>
                     <div class="stack-xs">
                         <span class="ts-label">Manual setup key</span>
                         <span class="ts-hint">Time-based (TOTP), 6 digits, 30-second interval.</span>
@@ -63,7 +63,7 @@
                     <span>I saved my recovery codes somewhere safe.</span>
                 </label>
                 <div id="ts-mfa-confirm-error"></div>
-                <FormField Label="6-digit authenticator code" For="ts-mfa-code" Required="true" Hint="Enter the current code displayed in your authenticator app.">
+                <FormField Label="6-digit authenticator code" For="ts-mfa-code" Required="true">
                     <OtpCodeInput Name="code" Id="ts-mfa-code" Placeholder="000 000" Autofocus="false" DescribedBy="ts-mfa-confirm-error" />
                 </FormField>
                 <div class="ts-row">

@@ -4,47 +4,40 @@
 }
 else
 {
-    <div class="ts-stack" id="database-backups" data-database="@Detail.Name">
-        <section class="ts-card card ts-card-flush">
-            <div class="ts-card-header ts-row-between">
-                <div>
-                    <div class="ts-page-title-row">
-                        <h3 class="card-title">Backups</h3>
-                        <CountBadge Count="@CollectionCounts.Known(Detail.Backups.Count, Detail.BackupsError is null)" Noun="@BackupNoun" Id="database-backups-count" />
-                    </div>
-                    <p class="card-sub">Restoring replaces this database. Export files separately. To verify a download, compare its SHA-256 checksum after decompression.</p>
-                </div>
-                <SlideOverForm Id="databases-create-backup-slideover"
-                               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.BackupFormId, Model.ProjectId, Detail.Name)"
-                               Title="Create backup"
-                               Description="@($"Capture a point-in-time snapshot of '{Detail.Name}'. Hosted snapshots are stored in São Paulo (gru).")"
-                               TriggerLabel="Create backup"
-                               TriggerIcon="Archive"
-                               TriggerShortcut="N"
-                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
-                               Action="@Model.ActionUrl("backups/create")"
-                               SubmitLabel="Create backup"
-                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
-                    <input type="hidden" name="db" value="@Detail.Name" />
-                    <FormField Label="Backup label" For="backup-create-label" Hint="Optional human-readable label up to 120 characters (for example, before-migration).">
-                        <input class="ts-input input" id="backup-create-label" name="label" placeholder="before-migration" maxlength="120" autocomplete="off" />
-                    </FormField>
-                </SlideOverForm>
-            </div>
-
-            <div class="ts-card-body ts-stack-sm">
-                <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "ts-callout ts-callout-ok" : "ts-callout ts-callout-info")"
-                     role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
-                    <div class="ts-row">
+    <div id="database-backups" data-database="@Detail.Name">
+        <section class="ts-flat-section">
+            <ActionToolbar AriaLabel="Backup actions" Class="ts-flat-head">
+                <LeftContent>
+                    <CountBadge Count="@CollectionCounts.Known(Detail.Backups.Count, Detail.BackupsError is null)" Noun="@BackupNoun" Id="database-backups-count" />
+                    <div class="ts-row" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
                         <StatusPill Label="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")"
                                     Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" />
-                        <span>@Model.BackupScheduleText(Detail)</span>
+                        <span class="muted">@Model.BackupScheduleText(Detail)</span>
                     </div>
-                </div>
-                <ErrorBanner Error="@Detail.BackupsError" />
-            </div>
+                </LeftContent>
+                <RightContent>
+                    <SlideOverForm Id="databases-create-backup-slideover"
+                                   FormId="@DatabasesRoutes.FormId(DatabasesRoutes.BackupFormId, Model.ProjectId, Detail.Name)"
+                                   Title="Create backup"
+                                   Description="@($"Capture a point-in-time snapshot of '{Detail.Name}' in São Paulo (gru).")"
+                                   TriggerLabel="Create backup"
+                                   TriggerIcon="Archive"
+                                   TriggerShortcut="N"
+                                   TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                                   Action="@Model.ActionUrl("backups/create")"
+                                   SubmitLabel="Create backup"
+                                   SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <FormField Label="Backup label" For="backup-create-label" Hint="Optional label up to 120 characters (for example, before-migration).">
+                            <input class="ts-input input" id="backup-create-label" name="label" placeholder="before-migration" maxlength="120" autocomplete="off" />
+                        </FormField>
+                    </SlideOverForm>
+                </RightContent>
+            </ActionToolbar>
 
-            <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Flush="true" Compact="true" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
+            <ErrorBanner Error="@Detail.BackupsError" />
+
+            <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Compact="true" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
                 <EmptyActions>
                     <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-backup-slideover">
                         @UiIcons.Svg("Archive", 14)

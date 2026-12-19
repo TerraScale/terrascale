@@ -74,8 +74,8 @@
     --ts-tok-type: #38d6ff;
     --ts-tok-fn: #22ebd2;
     --ts-tok-com: #7e8694;
-    --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 18px 40px -12px rgb(0 0 0 / 0.60);
-    --ts-shadow-hover: 0 12px 24px -10px rgb(0 0 0 / 0.42);
+    --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 12px 28px -12px rgb(0 0 0 / 0.50);
+    --ts-shadow-hover: none;
     --ts-font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     --ts-font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
     --ts-w-body: 400;
@@ -119,7 +119,7 @@
     --ts-wrap-max: 1920px;
     --ts-wrap-wide: 1920px;
     --ts-wrap-readable: 960px;
-    --ts-console-max: 1320px;
+    --ts-console-max: 1920px;
     --ts-gutter: clamp(20px, 4vw, 64px);
   }
 
@@ -175,7 +175,7 @@
     --ts-tok-type: #0284c7;
     --ts-tok-fn: #0d9488;
     --ts-tok-com: #6b7280;
-    --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 18px 40px -12px rgb(18 20 24 / 0.18);
-    --ts-shadow-hover: 0 12px 24px -10px rgb(18 20 24 / 0.12);
+    --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 12px 28px -12px rgb(18 20 24 / 0.14);
+    --ts-shadow-hover: none;
   }
 }

@@ -1,6 +1,6 @@
 @inject DashboardOptions Options
 <ConsolePage data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole" data-signals__ifmissing="@DefaultSignals" data-signals="@ExplicitSectionSignals">
-    <PageHeader Id="team-header" Eyebrow="Access" Title="@HeaderTitle" Description="@HeaderDescription">
+    <PageHeader Id="team-header" Eyebrow="Access" Title="@HeaderTitle">
         <Actions>
             <CopyPill Value="@Model.ProjectId" Label="project ID" />
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm ts-team-audit-link" href="@Model.AuditLogUrl" data-on:click="@DashboardNav.Page">
@@ -232,7 +232,7 @@
             <ErrorBanner Error="@Model.MembersError" Id="team-members-error" />
         }
 
-        <div class="ts-card ts-card-flush ts-team-table-card">
+        <div class="ts-team-surface">
             <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Flush="true" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project." EmptyIcon="Users">
                 <Header>
                     <th scope="col">Member</th>
@@ -325,7 +325,7 @@
                 <span class="muted">No members match your current filter.</span>
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ResetMembersFilter">Reset filters</button>
             </div>
-            <footer class="ts-usage-line ts-usage-line-flush ts-team-usage-line" id="team-metrics" role="status" aria-label="Team summary">
+            <footer class="ts-usage-line ts-team-usage-line" id="team-metrics" role="status" aria-label="Team summary">
                 <div class="ts-usage-line-main ts-team-usage-counts">
                     <span class="ts-usage-line-icon" aria-hidden="true">@UiIcons.Svg("Users", 14)</span>
                     <span class="ts-team-usage-stat tabular-nums" id="team-stat-members">
@@ -396,9 +396,9 @@
         }
         else
         {
-            <div class="ts-card ts-card-flush">
-                <header class="ts-card-header ts-row-between">
-                    <h2 class="card-title">Pending invites</h2>
+            <div class="ts-team-surface">
+                <header class="ts-team-section-head">
+                    <h2 class="ts-team-section-title">Pending invites</h2>
                     <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="team-invite-drawer" aria-haspopup="dialog" aria-controls="team-invite-drawer">
                         @UiIcons.Svg("UserPlus", 14)
                         <span>Invite member</span>
@@ -464,10 +464,7 @@
 
     <section class="ts-team-panel" id="team-roles" role="tabpanel" aria-labelledby="tab-team-roles" data-show="@SectionActive("roles")" style="@PanelStyle("roles")">
         <div class="ts-matrix-toolbar">
-            <div class="ts-stack-xs">
-                <h2 class="card-title">Role × capability matrix</h2>
-                <p class="card-sub">Compare scoped access across every surface in this project. Focus a role to inspect its exact boundaries.</p>
-            </div>
+            <h2 class="ts-team-section-title">Role permissions</h2>
             <div class="ts-team-role-chips" role="group" aria-label="Focus role column">
                 @{
                     var matrixAllActive = $"${MatrixRoleSignal} === 'all'";
@@ -496,7 +493,7 @@
             </div>
         </div>
 
-        <div class="ts-card ts-card-flush ts-matrix-card" id="team-role-matrix">
+        <div class="ts-team-surface ts-matrix-surface" id="team-role-matrix">
             <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Role capability matrix">
                 <table class="table ts-table ts-matrix-table">
                     <caption class="sr-only">Role capability matrix</caption>
@@ -568,7 +565,7 @@
         <div class="ts-role-cards" id="team-role-guide">
             @foreach (var (role, description) in TeamRoutes.RoleDescriptions)
             {
-                <div class="ts-role-card" data-role="@role" data-class:is-focused="@MatrixFocused(role)">
+                <div class="ts-role-card" data-role="@role" data-class:is-focused="@MatrixFocused(role)" data-class:is-dimmed="@MatrixDimmed(role)">
                     <div class="ts-role-card-head">
                         <Badge Tone="@TeamRoutes.RoleTone(role)" Text="@RoleLabel(role)" />
                         <span class="ts-access-scope is-@role">@TeamRoutes.RoleScopeSummary(role)</span>
@@ -638,10 +635,6 @@
         : null;
 
     private string HeaderTitle => Model.ProjectName.Length > 0 ? $"{Model.ProjectName} team" : "Team";
-
-    private string HeaderDescription => IsPlatform
-        ? "Only the platform owner can access this project. Team invitations are disabled."
-        : "Scoped project access, role assignments, and pending invitations.";
 
     private bool InvitesKnown => Model.CanManage && !Model.IsPersonal && !IsPlatform && Model.MembersError is null;
 

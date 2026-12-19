@@ -66,10 +66,10 @@
         <CreateCollectionSlideOver ProjectId="@Model.ProjectId" Database="@Detail.Name" Action="@Model.ActionUrl("collections/create")" />
     }
 
-    <div id="db-overview" role="tabpanel" aria-labelledby="tab-db-overview" tabindex="0" data-show="$_dbTab === 'overview'">
+    <div id="db-overview" class="ts-stack-lg" role="tabpanel" aria-labelledby="tab-db-overview" tabindex="0" data-show="$_dbTab === 'overview'">
         @if (IsPreferences)
         {
-            <p class="ts-hint">Console preferences for <strong>@Opened.Tenant?.DisplayName</strong> include pinned databases, recent selections and personal filters. Each project stores shared views in its own database.</p>
+            <p class="ts-hint">Personal console preferences for <strong>@Opened.Tenant?.DisplayName</strong>.</p>
         }
         <DatabaseOverviewPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" />
     </div>
@@ -107,20 +107,25 @@
         }
         else if (Opened.Info.Tenant is { } binding)
         {
-            <div class="ts-stack" id="database-connect">
-                <p>Use your trusted backend to verify membership and select the tenant. Keep the admin key on the server.</p>
+            <section class="ts-flat-section ts-flat-section-plain" id="database-connect">
+                <p class="ts-hint">Verify membership on your server and keep the admin key private.</p>
                 <CodeSnippet Title="Open this tenant database" Language="typescript" Code="@Connect(binding)" Id="tenant-connect" />
-                <div>Database handle <CopyPill Value="@Detail.Name" Display="@DatabasesRoutes.ShortHandle(Detail.Name)" Label="database handle" /></div>
-                <a href="/docs/sdk-typescript#tenant-databases">Personal databases and tenant access</a>
-            </div>
+                <div class="ts-row-between">
+                    <div class="ts-row">
+                        <span class="muted">Database handle</span>
+                        <CopyPill Value="@Detail.Name" Display="@DatabasesRoutes.ShortHandle(Detail.Name)" Label="database handle" />
+                    </div>
+                    <a href="/docs/sdk-typescript#tenant-databases">Tenant access docs</a>
+                </div>
+            </section>
         }
         else
         {
-            <div class="ts-stack" id="database-connect">
+            <section class="ts-flat-section ts-flat-section-plain" id="database-connect">
                 <QuickConnectPanel ProjectId="@Model.ProjectId" DatabaseName="@Detail.Name" CollectionName="@(Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name)" Id="database-quick-connect">
                     <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Model.ProjectId" />
                 </QuickConnectPanel>
-            </div>
+            </section>
         }
     </div>
 
@@ -182,12 +187,6 @@
                 .ToArray();
         }
     }
-
-    private string SelectCollectionSchema(string collectionName) =>
-        $"if ({DashboardNav.PlainClick}) {{ $_dbTab = 'schema'; }} {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";
-
-    private const string OpenSchema =
-        "$_dbTab = 'schema'; history.replaceState(history.state, '', location.pathname + location.search + '#db-schema')";
 
     private const string TabFromHash =
         "$_dbTab = ['#db-schema', '#databases-schema', '#schema-builder', '#db-collections', '#database-collections'].includes(location.hash) ? 'schema' "

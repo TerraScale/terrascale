@@ -1,4 +1,4 @@
-<div class="ts-sv-rollout ts-stack" id="schema-versions-rollout">
+<div class="ts-sv-rollout" id="schema-versions-rollout">
     @if (Model.Selected is not { } selected)
     {
         <EmptyState Title="Pick a published version" Message="Rollouts use immutable versions. Publish one under Author, or choose an existing version." Icon="Rocket" Compact="true">
@@ -15,31 +15,31 @@
         var requested = rollout?.Requested ?? [];
         var checkedOnPage = pilot?.Databases.Count(entry => requested.Contains(entry.Database.Name, StringComparer.Ordinal)) ?? 0;
         var rolloutUrl = Model.ActionUrl(SchemaVersionsRoutes.RolloutAction);
-        <div class="ts-row-between ts-sv-detail-head">
-            <div class="ts-stack-xs">
+        <header class="ts-flat-section ts-flat-section-plain">
+            <div class="ts-flat-head ts-sv-detail-head">
                 <div class="ts-row">
-                    <h3 class="card-title">Roll out <span class="mono">@selected.Name v@(selected.Version)</span></h3>
+                    <h3 class="ts-flat-title mono">@selected.Name v@(selected.Version)</h3>
                     <StatusPill Label="Additive only" Tone="@DashboardTones.Info" ShowDot="false" />
+                    <span class="muted">@SchemaVersionText.Summary(selected.Collections)</span>
                 </div>
-                <p class="card-sub">@SchemaVersionText.Summary(selected.Collections). Preview the changes before you apply them. Existing data stays in place.</p>
+                <div class="ts-sv-inline">
+                    <label class="sr-only" for="schema-versions-rollout-version">Version to roll out</label>
+                    <select class="ts-select select mono" id="schema-versions-rollout-version" data-on:change="@DashboardNav.SelectedPage">
+                        @if (!Model.Versions.Any(row => IsSelected(row.Info)))
+                        {
+                            <option value="" selected data-url="@Model.VersionUrl(selected, SchemaVersionsRoutes.RolloutSection)">@selected.Name v@(selected.Version)</option>
+                        }
+                        @foreach (var row in Model.Versions)
+                        {
+                            <option value="@($"{row.Info.Name}:{row.Info.Version}")" selected="@IsSelected(row.Info)" data-url="@Model.VersionUrl(row.Info, SchemaVersionsRoutes.RolloutSection)">@row.Info.Name v@(row.Info.Version)@(row.Latest ? " · latest" : string.Empty)</option>
+                        }
+                    </select>
+                </div>
             </div>
-            <div class="ts-sv-inline">
-                <label class="sr-only" for="schema-versions-rollout-version">Version to roll out</label>
-                <select class="ts-select select mono" id="schema-versions-rollout-version" data-on:change="@DashboardNav.SelectedPage">
-                    @if (!Model.Versions.Any(row => IsSelected(row.Info)))
-                    {
-                        <option value="" selected data-url="@Model.VersionUrl(selected, SchemaVersionsRoutes.RolloutSection)">@selected.Name v@(selected.Version)</option>
-                    }
-                    @foreach (var row in Model.Versions)
-                    {
-                        <option value="@($"{row.Info.Name}:{row.Info.Version}")" selected="@IsSelected(row.Info)" data-url="@Model.VersionUrl(row.Info, SchemaVersionsRoutes.RolloutSection)">@row.Info.Name v@(row.Info.Version)@(row.Latest ? " · latest" : string.Empty)</option>
-                    }
-                </select>
-            </div>
-        </div>
+        </header>
 
-        <section class="ts-sv-step ts-stack-sm" aria-labelledby="schema-versions-scope-title">
-            <h4 class="ts-label" id="schema-versions-scope-title"><span class="ts-sv-step-no" aria-hidden="true">1</span> Scope the pilot</h4>
+        <section class="ts-sv-step ts-flat-section" aria-labelledby="schema-versions-scope-title">
+            <h4 class="ts-flat-title" id="schema-versions-scope-title"><span class="ts-sv-step-no" aria-hidden="true">1</span> Scope the pilot</h4>
             <div class="ts-sv-scope">
                 <form action="@SchemaVersionsRoutes.FormAction" method="get" role="search" aria-label="Find a tenant" class="ts-sv-inline" data-on:submit__prevent="@SearchSubmit">
                     @Hidden(SchemaVersionsRoutes.TenantSearchField, SchemaVersionsRoutes.DbCursorField)
@@ -100,14 +100,14 @@
             }
         </section>
 
-        <form class="ts-sv-step ts-stack-sm" action="@rolloutUrl" method="post" aria-labelledby="schema-versions-pick-title"
+        <form class="ts-sv-step ts-flat-section" action="@rolloutUrl" method="post" aria-labelledby="schema-versions-pick-title"
               data-signals="@SelectionSignals(checkedOnPage)"
               data-indicator="@Model.Busy("preview")"
               data-on:submit__prevent="@ConsoleActions.Submit(rolloutUrl)">
             @Hidden()
             <input type="hidden" name="@SchemaDraftForm.Op" value="@SchemaVersionsActions.PreviewOp" />
-            <div class="ts-row-between">
-                <h4 class="ts-label" id="schema-versions-pick-title"><span class="ts-sv-step-no" aria-hidden="true">2</span> Pick up to @SchemaVersionsRoutes.MaxRolloutDatabases databases</h4>
+            <div class="ts-flat-head">
+                <h4 class="ts-flat-title" id="schema-versions-pick-title"><span class="ts-sv-step-no" aria-hidden="true">2</span> Pick up to @SchemaVersionsRoutes.MaxRolloutDatabases databases</h4>
                 <span class="muted tabular-nums" role="status"><span data-text="$_svSel">@SchemaVersionText.Count(checkedOnPage)</span> selected</span>
             </div>
             <ErrorBanner Error="@pilot?.Error" Id="schema-versions-pilot-error" />
@@ -117,49 +117,47 @@
             }
             else
             {
-                <div class="ts-card ts-card-flush">
-                    <DataTable TItem="DatabaseDirectoryEntry" Items="@pilot.Databases" Id="schema-versions-pilot-table" Flush="true" Caption="Databases for the pilot">
-                        <Header>
-                            <th scope="col"><span class="sr-only">Select</span></th>
-                            <th scope="col">Database</th>
-                            <th scope="col">Pinned schema</th>
-                        </Header>
-                        <Row Context="entry">
-                            @{
-                                var database = entry.Database;
-                                var binding = database.Tenant;
-                                var checkId = $"schema-versions-pick-{database.Name}";
-                            }
-                            <tr>
-                                <td class="ts-sv-check-cell">
-                                    <input type="checkbox" id="@checkId" name="@SchemaVersionsActions.DatabasesField" value="@database.Name"
-                                           checked="@requested.Contains(database.Name, StringComparer.Ordinal)" data-on:change="@CountSelected" />
-                                </td>
-                                <td>
-                                    <label class="ts-stack-xs" for="@checkId" title="@database.Name">
-                                        <span class="mono">@(binding?.Name ?? database.Name)</span>
-                                        @if (binding is not null)
-                                        {
-                                            <span class="muted">@(entry.TenantDisplayName is { Length: > 0 } owner ? $"{owner} · " : string.Empty)@binding.Environment · @binding.Service</span>
-                                        }
-                                    </label>
-                                </td>
-                                <td>
-                                    @if (binding is { Template: { Length: > 0 } pinned })
+                <DataTable TItem="DatabaseDirectoryEntry" Items="@pilot.Databases" Id="schema-versions-pilot-table" Caption="Databases for the pilot">
+                    <Header>
+                        <th scope="col"><span class="sr-only">Select</span></th>
+                        <th scope="col">Database</th>
+                        <th scope="col">Pinned schema</th>
+                    </Header>
+                    <Row Context="entry">
+                        @{
+                            var database = entry.Database;
+                            var binding = database.Tenant;
+                            var checkId = $"schema-versions-pick-{database.Name}";
+                        }
+                        <tr>
+                            <td class="ts-sv-check-cell">
+                                <input type="checkbox" id="@checkId" name="@SchemaVersionsActions.DatabasesField" value="@database.Name"
+                                       checked="@requested.Contains(database.Name, StringComparer.Ordinal)" data-on:change="@CountSelected" />
+                            </td>
+                            <td>
+                                <label class="ts-stack-xs" for="@checkId" title="@database.Name">
+                                    <span class="mono">@(binding?.Name ?? database.Name)</span>
+                                    @if (binding is not null)
                                     {
-                                        var same = pinned == selected.Name && binding.Version == selected.Version;
-                                        <span class="@(same ? "badge badge-ok mono" : "badge badge-muted mono")">@pinned v@(binding.Version)</span>
-                                        <span class="muted">@(binding.State == "pending" ? "Awaiting first write" : binding.State)</span>
+                                        <span class="muted">@(entry.TenantDisplayName is { Length: > 0 } owner ? $"{owner} · " : string.Empty)@binding.Environment · @binding.Service</span>
                                     }
-                                    else
-                                    {
-                                        <span class="muted">None</span>
-                                    }
-                                </td>
-                            </tr>
-                        </Row>
-                    </DataTable>
-                </div>
+                                </label>
+                            </td>
+                            <td>
+                                @if (binding is { Template: { Length: > 0 } pinned })
+                                {
+                                    var same = pinned == selected.Name && binding.Version == selected.Version;
+                                    <span class="@(same ? "badge badge-ok mono" : "badge badge-muted mono")">@pinned v@(binding.Version)</span>
+                                    <span class="muted">@(binding.State == "pending" ? "Awaiting first write" : binding.State)</span>
+                                }
+                                else
+                                {
+                                    <span class="muted">None</span>
+                                }
+                            </td>
+                        </tr>
+                    </Row>
+                </DataTable>
                 <PaginationBar Id="schema-versions-pilot-pages"
                                AriaLabel="Database pages"
                                Summary="@(pilot.Total == 1 ? "1 database" : pilot.Total is { } total ? $"{DashboardFormat.Count(total)} databases" : null)"
@@ -168,7 +166,7 @@
                                PrevOnClick="@DashboardNav.Page"
                                NextHref="@(pilot.NextCursor is { } next ? Model.Url(Model.State with { DbCursor = next }) : null)"
                                NextOnClick="@DashboardNav.Page" />
-                <p class="ts-hint">Selections apply to this page. Preview never writes.</p>
+                <p class="ts-hint">Preview never writes; selections apply to this page.</p>
             }
             <div class="ts-row">
                 <SubmitButton Busy="@Model.Busy("preview")" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Eye" BusyLabel="Previewing…"

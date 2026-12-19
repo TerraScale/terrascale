@@ -1,12 +1,11 @@
-<section class="ts-section-flat" aria-labelledby="admin-gate-heading" data-gate="@Gate.Key">
-    <header class="ts-card-header">
+<section class="ts-flat-section ts-flat-section-plain" aria-labelledby="admin-gate-heading" data-gate="@Gate.Key">
+    <header class="ts-flat-head">
         <div class="stack-xs">
             <div class="ts-row">
                 <span class="muted" aria-hidden="true">@UiIcons.Svg(Gate.Definition.Icon, 18)</span>
-                <h2 class="card-title" id="admin-gate-heading" tabindex="-1">@Gate.Definition.Label</h2>
+                <h2 class="ts-flat-title" id="admin-gate-heading" tabindex="-1">@Gate.Definition.Label</h2>
                 <StatusPill Label="@(Gate.DefaultEnabled ? "On by default" : "Off by default")" Tone="@(Gate.DefaultEnabled ? DashboardTones.Ok : DashboardTones.Muted)" />
             </div>
-            <p class="card-sub">@Gate.Definition.Description</p>
             <div class="ts-row">
                 <Badge Tone="@DashboardTones.Muted" Text="@($"Built-in: {Gate.Definition.MissingLabel.ToLowerInvariant()}")" />
                 @if (Gate.Definition.OwnerRetains)
@@ -40,28 +39,23 @@
         </div>
     }
 
-    <div class="ts-card-body">
-        <SettingsSectionRow Id="admin-default-section"
-                            Title="Platform default"
-                            Description="@DefaultDescription">
+    <div class="ts-profile-settings">
+        <SettingsSectionRow Id="admin-default-section" Title="Platform default">
             <AdminDefaultSwitch Model="@Model" Gate="@Gate" />
         </SettingsSectionRow>
 
         @if (Gate.Definition.AllowsOverrides)
         {
-            <SettingsSectionRow Id="admin-override-section"
-                                Title="Add owner override"
-                                Description="Give one account owner a different setting from the default. Use their user ID.">
+            <SettingsSectionRow Id="admin-override-section" Title="Add owner override">
                 <form class="stack" id="@AdminTabModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
                     <input type="hidden" name="operation" value="override" />
                     <input type="hidden" name="key" value="@Gate.Key" />
-                    <FormField Label="Owner ID" For="admin-override-owner" Hint="The account owner’s user ID. Letters, numbers, dots, underscores, hyphens or colons." Required="true">
+                    <FormField Label="Owner ID" For="admin-override-owner" Required="true">
                         <input id="admin-override-owner" class="ts-input input mono" name="tenantId" value="@Model.LookupOwner" placeholder="usr_…" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" />
                     </FormField>
                     <SwitchControl Name="enabled"
                                    Id="admin-override-enabled"
                                    Label="@($"Turn on {Gate.Definition.Label} for this owner")"
-                                   Description="@(Gate.DefaultEnabled ? "Starts off because the default is on." : "Starts on because the default is off.")"
                                    Checked="@(!Gate.DefaultEnabled)"
                                    Value="true"
                                    UncheckedValue="false"
@@ -74,16 +68,13 @@
         }
         else
         {
-            <SettingsSectionRow Id="admin-override-section"
-                                Title="Owner overrides"
-                                Description="Signups happen before an account has an owner ID, so this gate only has a platform default." />
+            <SettingsSectionRow Id="admin-override-section" Title="Owner overrides" Description="Global gate." />
         }
 
         @if (Gate.Saved)
         {
             <SettingsSectionRow Id="admin-reset-section"
                                 Title="Reset to built-in"
-                                Description="@ResetDescription"
                                 Tone="@(Gate.AtBuiltInDefault ? null : DashboardTones.Danger)">
                 <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("reset")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, ResetEffect, $"Reset {Gate.Definition.Label}?", "Reset gate")">
                     <input type="hidden" name="operation" value="reset" />
@@ -97,11 +88,11 @@
 
 @if (Gate.Definition.AllowsOverrides)
 {
-    <section class="ts-card ts-card-flush" aria-labelledby="admin-overrides-heading">
-        <header class="ts-card-header">
-            <div class="stack-xs">
-                <h3 class="card-title" id="admin-overrides-heading">Owner overrides</h3>
-                <p class="card-sub">@OverrideSummary</p>
+    <section class="ts-flat-section" aria-labelledby="admin-overrides-heading">
+        <header class="ts-flat-head">
+            <div class="ts-row">
+                <h3 class="ts-flat-title" id="admin-overrides-heading">Owner overrides</h3>
+                <CountBadge Count="@CollectionCounts.Of(Gate.Overrides.Count)" Noun="@OverrideNoun" />
             </div>
             @if (Gate.Overrides.Count > 0)
             {
@@ -171,16 +162,6 @@
     private AdminGate? Blocker =>
         Gate.Definition.Requires is { } required && Model.Find(required) is { DefaultEnabled: false } dependency ? dependency : null;
 
-    private string DefaultDescription =>
-        Gate.Definition.OwnerRetains
-            ? $"Applies to every owner without an override. Built-in: {Gate.Definition.MissingLabel.ToLowerInvariant()}. You keep access as the platform owner."
-            : $"Applies to {(Gate.Definition.AllowsOverrides ? "every owner without an override" : "everyone")}. Built-in: {Gate.Definition.MissingLabel.ToLowerInvariant()}.";
-
-    private string ResetDescription =>
-        Gate.AtBuiltInDefault
-            ? "This gate matches its built-in setting. Resetting removes the saved copy."
-            : $"Return to {Gate.Definition.MissingLabel.ToLowerInvariant()} and remove {OverrideCountText}.";
-
     private string ResetEffect =>
         $"{Gate.Definition.Label} returns to its built-in default ({(Gate.Definition.EnabledWhenMissing ? "on" : "off")})"
         + (Gate.Overrides.Count > 0 ? $" and {OverrideCountText} {(Gate.Overrides.Count == 1 ? "is" : "are")} removed." : ".");
@@ -188,20 +169,6 @@
     private string OverrideCountText => Gate.Overrides.Count == 0
         ? "no overrides"
         : $"{DashboardFormat.Count(Gate.Overrides.Count)} owner {(Gate.Overrides.Count == 1 ? "override" : "overrides")}";
-
-    private string OverrideSummary
-    {
-        get
-        {
-            if (Gate.Overrides.Count == 0)
-            {
-                return "No overrides · every owner follows the default.";
-            }
-
-            var on = Gate.Overrides.Count(static item => item.Enabled);
-            return $"{OverrideCountText} · {DashboardFormat.Count(on)} on, {DashboardFormat.Count(Gate.Overrides.Count - on)} off";
-        }
-    }
 
     private string ToggleConfirm(FeatureOverride item)
     {

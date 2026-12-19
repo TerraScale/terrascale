@@ -13,33 +13,33 @@
             <StatusPill Label="Seeded" Tone="@DashboardTones.Ok" />
         </div>
         <div class="modal-body stack" id="projects-seed-message">
-            <p class="muted">Sample relational and schemaless collections were added without overwriting existing rows.</p>
+            <p class="muted">Sample relational and schemaless collections added without overwriting existing rows.</p>
             <KeyValueMetaRow AriaLabel="Starter demo summary">
                 <div class="ts-kv-item">
                     <dt class="stat-label">Project ID</dt>
-                    <dd style="margin: 0"><CopyPill Value="@ProjectId" Label="project id" /></dd>
+                    <dd><CopyPill Value="@ProjectId" Label="project id" /></dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="stat-label">Database</dt>
-                    <dd class="mono" style="margin: 0">@Report.Database</dd>
+                    <dd class="mono">@Report.Database</dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="stat-label">Customers</dt>
-                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Count(Report.Customers)</dd>
+                    <dd class="tabular-nums">@DashboardFormat.Count(Report.Customers)</dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="stat-label">Orders</dt>
-                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Count(Report.Orders)</dd>
+                    <dd class="tabular-nums">@DashboardFormat.Count(Report.Orders)</dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="stat-label">Events</dt>
-                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Count(Report.Events)</dd>
+                    <dd class="tabular-nums">@DashboardFormat.Count(Report.Events)</dd>
                 </div>
                 @if (Report.Created.Count > 0)
                 {
                     <div class="ts-kv-item">
                         <dt class="stat-label">Created</dt>
-                        <dd class="mono" style="margin: 0">@string.Join(", ", Report.Created)</dd>
+                        <dd class="mono">@string.Join(", ", Report.Created)</dd>
                     </div>
                 }
             </KeyValueMetaRow>

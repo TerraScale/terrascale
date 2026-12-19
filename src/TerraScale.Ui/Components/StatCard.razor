@@ -1,76 +1,10 @@
 @if (Href is { Length: > 0 } href)
 {
-    <a class="@CardClass" href="@href" id="@Id" data-on:click="@OnClickExpression">
-        <div class="stat-top ts-stat-top">
-            <span class="stat-label ts-stat-label">@Label</span>
-            @if (Icon is { Length: > 0 })
-            {
-                <span class="stat-icon ts-stat-icon" aria-hidden="true">@UiIcons.Svg(Icon, 16)</span>
-            }
-        </div>
-        <div class="ts-stat-main">
-            @if (ValueExpression is { Length: > 0 } expression)
-            {
-                <strong class="stat-value ts-stat-value" title="@Title" data-text="@expression">@Value</strong>
-            }
-            else
-            {
-                <strong class="stat-value ts-stat-value" title="@Title">@Value</strong>
-            }
-            @if (Delta is { Length: > 0 })
-            {
-                <span class="@($"ts-status-pill is-{SafeTone(DeltaTone)} ts-stat-delta")">@Delta</span>
-            }
-        </div>
-        @if (Subtitle is { Length: > 0 })
-        {
-            <span class="stat-sub ts-stat-sub" title="@Subtitle">@Subtitle</span>
-        }
-        @if (Ratio is { } ratio)
-        {
-            <div class="progress ts-stat-progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100"
-                 aria-valuenow="@RoundedPercent(ratio)" aria-valuetext="@($"{Label}: {Percent(ratio)}%")">
-                <div class="@($"progress-bar {ProgressTone(ratio)}")" style="@($"width: {Percent(ratio)}%")"></div>
-            </div>
-        }
-    </a>
+    <a class="@CardClass" href="@href" id="@Id" data-on:click="@OnClickExpression">@Body</a>
 }
 else
 {
-    <div class="@CardClass" id="@Id">
-        <div class="stat-top ts-stat-top">
-            <span class="stat-label ts-stat-label">@Label</span>
-            @if (Icon is { Length: > 0 })
-            {
-                <span class="stat-icon ts-stat-icon" aria-hidden="true">@UiIcons.Svg(Icon, 16)</span>
-            }
-        </div>
-        <div class="ts-stat-main">
-            @if (ValueExpression is { Length: > 0 } expression)
-            {
-                <strong class="stat-value ts-stat-value" title="@Title" data-text="@expression">@Value</strong>
-            }
-            else
-            {
-                <strong class="stat-value ts-stat-value" title="@Title">@Value</strong>
-            }
-            @if (Delta is { Length: > 0 })
-            {
-                <span class="@($"ts-status-pill is-{SafeTone(DeltaTone)} ts-stat-delta")">@Delta</span>
-            }
-        </div>
-        @if (Subtitle is { Length: > 0 })
-        {
-            <span class="stat-sub ts-stat-sub" title="@Subtitle">@Subtitle</span>
-        }
-        @if (Ratio is { } ratio)
-        {
-            <div class="progress ts-stat-progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100"
-                 aria-valuenow="@RoundedPercent(ratio)" aria-valuetext="@($"{Label}: {Percent(ratio)}%")">
-                <div class="@($"progress-bar {ProgressTone(ratio)}")" style="@($"width: {Percent(ratio)}%")"></div>
-            </div>
-        }
-    </div>
+    <div class="@CardClass" id="@Id">@Body</div>
 }
 
 @code {
@@ -115,6 +49,34 @@ else
 
     [Parameter]
     public string? OnClickExpression { get; set; }
+
+    private RenderFragment Body => @<text>
+        <div class="stat-top ts-stat-top">
+            <span class="stat-label ts-stat-label">@Label</span>
+            @if (Icon?.Trim() is { Length: > 0 } icon)
+            {
+                <span class="stat-icon ts-stat-icon" aria-hidden="true">@UiIcons.Svg(icon, 16)</span>
+            }
+        </div>
+        <div class="ts-stat-main">
+            <strong class="stat-value ts-stat-value" title="@Title" data-text="@(ValueExpression is { Length: > 0 } ? ValueExpression : null)">@Value</strong>
+            @if (!string.IsNullOrWhiteSpace(Delta))
+            {
+                <span class="@($"ts-status-pill is-{SafeTone(DeltaTone)} ts-stat-delta")">@Delta</span>
+            }
+        </div>
+        @if (!string.IsNullOrWhiteSpace(Subtitle))
+        {
+            <span class="stat-sub ts-stat-sub" title="@Subtitle">@Subtitle</span>
+        }
+        @if (Ratio is { } ratio && double.IsFinite(ratio))
+        {
+            <div class="progress ts-stat-progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100"
+                 aria-valuenow="@RoundedPercent(ratio)" aria-valuetext="@($"{Label}: {Percent(ratio)}%")">
+                <div class="@($"progress-bar {ProgressTone(ratio)}")" style="@($"width: {Percent(ratio)}%")"></div>
+            </div>
+        }
+    </text>;
 
     private string CardClass
     {

@@ -65,7 +65,7 @@ else
             data-doc-updated="@updatedText"
             data-doc-json="@rawJson">
             <td class="ts-nowrap">
-                <div class="row">
+                <div class="ts-media" style="gap: 6px">
                     <code class="mono" title="@doc.Id">@ShortId(doc.Id)</code>
                     <NewBadge CreatedAt="@doc.CreatedAt" />
                     <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy="@doc.Id" aria-label="@($"Copy document id {doc.Id}")">
@@ -82,7 +82,7 @@ else
                 }
                 else if (value.ValueKind == JsonValueKind.Null)
                 {
-                    <td><span class="mono muted">null</span></td>
+                    <td class="ts-grid-cell-null">null</td>
                 }
                 else
                 {
@@ -102,7 +102,7 @@ else
                     </button>
                     <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson">
                         @UiIcons.Svg("Copy", 13)
-                        <span data-copy-label>Copy JSON</span>
+                        <span data-copy-label>Copy</span>
                     </button>
                     @if (ProjectId is { Length: > 0 } projectId)
                     {

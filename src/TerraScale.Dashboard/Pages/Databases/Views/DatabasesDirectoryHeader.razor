@@ -1,5 +1,5 @@
 <div class="ts-db-directory-head">
-    <PageHeader Eyebrow="Data" Title="@(Model.IsPlatform ? "Console databases" : "Databases")" Id="databases-header" />
+    <PageHeader Title="@(Model.IsPlatform ? "Console databases" : "Databases")" Id="databases-header" />
     <div class="ts-db-tabs-row">
         <SubTabBar AriaLabel="Database views" Id="databases-views" Class="ts-db-tabs">
             @foreach (var tab in Model.Tabs)

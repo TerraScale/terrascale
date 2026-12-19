@@ -1,10 +1,10 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 @if (Model.Advice is { } advice && Model.Definition is { } definition)
 {
-    <section class="ts-section-flat stack-sm" id="explorer-query-advisor" aria-label="Query performance and index recommendations">
-        <div class="row-between">
+    <section class="ts-flat-section" id="explorer-query-advisor" data-show="$_explorerView === 'grid' || $_explorerView === 'cards'" aria-label="Query performance and index recommendations">
+        <header class="ts-flat-head">
             <div class="row">
-                <strong>@UiIcons.Svg("Zap", 14) Query advisor</strong>
+                <span class="ts-media" style="gap: 6px">@UiIcons.Svg("Zap", 14)<h3 class="ts-flat-title">Query advisor</h3></span>
                 <Badge Tone="@advice.PathTone" Dot="true" Text="@advice.PathLabel" />
                 @if (advice.ObservedDuration is not null)
                 {
@@ -18,63 +18,69 @@
             <div class="row">
                 @if (advice.Recommendations.Count == 0)
                 {
-                    <Badge Tone="@DashboardTones.Ok" Text="No index gaps detected" />
+                    <Badge Tone="@DashboardTones.Ok" Text="No index gaps" />
                 }
                 else
                 {
                     <Badge Tone="@(advice.HasWarnings ? DashboardTones.Warn : DashboardTones.Info)" Text="@RecommendationSummary(advice)" />
                 }
             </div>
-        </div>
+        </header>
 
-        <p class="muted">@advice.PlanSummary</p>
-
-        <div class="row muted">
-            <span class="mono">@advice.ShapeSummary</span>
-            @if (advice.MatchedIndex is { } matched)
-            {
-                <span>· Index: <span class="mono">@matched</span></span>
-            }
-            @if (!advice.IndexesFromServer)
-            {
-                <span>· Live index catalog unavailable; analyzed from collection schema.</span>
-            }
+        <div class="stack-xs">
+            <p class="muted ts-measure">@advice.PlanSummary</p>
+            <div class="row muted">
+                <span class="mono">@advice.ShapeSummary</span>
+                @if (advice.MatchedIndex is { } matched)
+                {
+                    <span>· Index: <span class="mono">@matched</span></span>
+                }
+                @if (!advice.IndexesFromServer)
+                {
+                    <span>· Analyzed from schema</span>
+                }
+            </div>
         </div>
 
         @if (advice.Recommendations.Count > 0)
         {
-            <div class="stack-sm" id="explorer-query-recommendations">
+            <div class="stack" id="explorer-query-recommendations">
                 @foreach (var item in advice.Recommendations)
                 {
-                    <article class="ts-section-flat stack-sm" data-recommendation-kind="@item.Kind">
-                        <div class="row-between">
+                    <article class="ts-flat-section" data-recommendation-kind="@item.Kind">
+                        <div class="ts-flat-head">
                             <div class="row">
                                 <Badge Tone="@item.Tone" Text="@item.SeverityLabel" />
                                 <Badge Tone="@DashboardTones.Muted" Text="@item.KindLabel" />
-                                <strong>@item.Title</strong>
+                                <strong class="ts-flat-title">@item.Title</strong>
                             </div>
                             @if (item.TargetCollection is { } target)
                             {
-                                <a class="btn btn-secondary btn-sm" href="@SchemaBuilderUrl(target)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Open schema builder</a>
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaBuilderUrl(target)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Open schema builder</a>
                             }
                         </div>
-                        <p class="muted">@item.Reason</p>
-                        <p>@item.Action</p>
+                        <div class="stack-xs">
+                            <p class="muted ts-measure">@item.Reason</p>
+                            <p class="ts-measure">@item.Action</p>
+                        </div>
                         @if (item.SuggestedIndex is { } suggested)
                         {
-                            <div class="schema-row row-between">
-                                <span class="row">
-                                    <Badge Tone="@DashboardTones.Info" Text="suggested index" />
-                                    <span class="mono">@suggested.Collection · @suggested.IndexName (@suggested.FieldsText)</span>
-                                </span>
-                                <span class="field-hint">Review and create manually in Schema builder or SDK.</span>
+                            <div class="ts-settings-list">
+                                <div class="ts-schema-row">
+                                    <span class="row">
+                                        <Badge Tone="@DashboardTones.Info" Text="Suggested index" />
+                                        <span class="mono">@suggested.Collection · @suggested.IndexName (@suggested.FieldsText)</span>
+                                    </span>
+                                </div>
                             </div>
                         }
                         @if (item.SdkSnippet is { } snippet)
                         {
-                            <details class="inline-edit">
-                                <summary class="btn btn-ghost btn-sm">@UiIcons.Svg("Code", 13) SDK snippet</summary>
-                                <CodeSnippet Title="@SnippetTitle(item)" Language="csharp" Code="@snippet" />
+                            <details>
+                                <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">@UiIcons.Svg("Code", 13) SDK snippet</summary>
+                                <div style="margin-top: var(--ts-s-3)">
+                                    <CodeSnippet Title="@SnippetTitle(item)" Language="csharp" Code="@snippet" />
+                                </div>
                             </details>
                         }
                     </article>
@@ -82,10 +88,10 @@
             </div>
         }
 
-        <details class="inline-edit" id="explorer-effective-indexes" data-preserve-attr="open">
-            <summary class="btn btn-ghost btn-sm">@UiIcons.Svg("Layers", 13) Effective indexes on @definition.Name (@advice.EffectiveIndexes.Count)</summary>
-            <div class="table-wrap">
-                <table class="table">
+        <details id="explorer-effective-indexes" data-preserve-attr="open">
+            <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">@UiIcons.Svg("Layers", 13) Effective indexes on @definition.Name (@advice.EffectiveIndexes.Count)</summary>
+            <div class="ts-table-wrap table-wrap" style="margin-top: var(--ts-s-3)">
+                <table class="ts-table table">
                     <caption class="sr-only">Effective indexes on @definition.Name</caption>
                     <thead>
                         <tr>
@@ -106,7 +112,6 @@
                     </tbody>
                 </table>
             </div>
-            <span class="field-hint">Estimated from the executed query shape, collection schema, and @(advice.IndexesFromServer ? "live SDK ListIndexesAsync metadata" : "collection definition metadata"). No indexes are modified automatically.</span>
         </details>
     </section>
 }

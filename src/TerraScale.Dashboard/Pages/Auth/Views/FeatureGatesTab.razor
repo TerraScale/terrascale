@@ -1,5 +1,11 @@
-<div class="stack-lg feature-gates" data-project="@Model.ProjectId">
-    <PageHeader Eyebrow="Auth" Title="Feature gates" Count="@GatesCount" Noun="@GateNoun" Description="@HeaderDescription" Id="auth-header">
+<div class="ts-stack-lg feature-gates" data-project="@Model.ProjectId">
+    <PageHeader Title="Feature gates" Id="auth-header">
+        <Badges>
+            @if (Model.Error is null && Model.SelectedKey.Length == 0 && GatesCount is { } count)
+            {
+                <CountBadge Count="@count" Noun="@GateNoun" Id="auth-header-count" />
+            }
+        </Badges>
         <Actions>
             @if (Model.Error is null && Model.SelectedKey.Length > 0)
             {
@@ -50,24 +56,21 @@
         {
             @if (!Model.IsPlatform)
             {
-            <section class="ts-section-flat" aria-labelledby="feature-create-section">
-                <SettingsSectionRow Id="feature-create-section"
-                                    Title="New feature gate"
-                                    Description="Create a key your backend checks, and choose whether it starts enabled or disabled for all tenants.">
-                    <form class="stack" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+            <section class="ts-flat-section" aria-labelledby="feature-create-section">
+                <SettingsSectionRow Id="feature-create-section" Title="New feature gate">
+                    <form class="ts-stack" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
                         <input type="hidden" name="operation" value="create" />
-                        <FormField Label="Feature key" For="feature-key" Hint="Start with a letter or number. Use letters, numbers, dots, underscores, or hyphens." Required="true">
+                        <FormField Label="Feature key" For="feature-key" Hint="Letters, numbers, dots, underscores, or hyphens." Required="true">
                             <input id="feature-key" name="key" class="ts-input input mono" placeholder="beta-search" autocomplete="off" spellcheck="false" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*" />
                         </FormField>
                         <SwitchControl Name="enabled"
                                        Id="feature-default"
                                        Label="Enabled by default"
-                                       Description="Leave this off to enable the feature for individual tenants first."
                                        Checked="false"
                                        Value="true"
                                        UncheckedValue="false"
                                        OnChangeExpression="el.setAttribute('aria-checked', el.checked ? 'true' : 'false')" />
-                        <div class="row">
+                        <div class="ts-row">
                             <SubmitButton Busy="@Model.Busy("create")" Icon="Plus" BusyLabel="Creating…" Shortcut="⌘↵">Create gate</SubmitButton>
                         </div>
                     </form>
@@ -75,18 +78,15 @@
             </section>
             }
 
-            <section class="ts-card ts-card-flush" aria-labelledby="feature-gates-list-heading">
-                <header class="ts-card-header">
-                    <div class="stack-xs">
-                        <h2 class="card-title" id="feature-gates-list-heading">Configured gates</h2>
-                        <p class="card-sub">@ConfiguredSummary</p>
-                    </div>
+            <section class="ts-flat-section" aria-labelledby="feature-gates-list-heading">
+                <header class="ts-flat-head">
+                    <h2 class="ts-flat-title" id="feature-gates-list-heading">Configured gates</h2>
                     @if (Model.Gates.Count > 0)
                     {
                         <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" Total="@Model.Gates.Count" Noun="@GateNoun" />
                     }
                 </header>
-                <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Flush="true" Caption="Configured feature gates" EmptyTitle="No feature gates configured" EmptyMessage="Create a disabled gate above to try a feature with selected tenants first." EmptyIcon="ShieldCheck">
+                <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Flush="true" Caption="Configured feature gates" EmptyTitle="No feature gates" EmptyMessage="Create a gate above to manage tenant rollouts." EmptyIcon="ShieldCheck">
                     <EmptyActions>
                         <a class="ts-btn ts-btn-secondary ts-btn-sm" href="#feature-key">Enter a feature key</a>
                     </EmptyActions>
@@ -133,21 +133,12 @@
 
     private static readonly CountNoun GateNoun = new("gate", "gates");
 
-    private string HeaderDescription => Model.IsPlatform
-        ? "Platform gates control console features for every account owner. Apps, Containers and Registry stay off until enabled, and the platform owner always keeps them."
-        : "Set a default for all tenants, then select a gate to add tenant overrides. Your backend checks the key before allowing access.";
-
     private CollectionCount? GatesCount => Model.Error switch
     {
         null => CollectionCounts.Of(Model.Gates.Count),
         { NeedsAdminRole: true } => null,
         _ => CollectionCounts.Unknown,
     };
-
-    private string ConfiguredSummary =>
-        Model.Gates.Count == 0
-            ? "No feature gates configured yet."
-            : $"{DashboardFormat.Count(Model.Gates.Count)} {(Model.Gates.Count == 1 ? "gate" : "gates")} · {DashboardFormat.Count(Model.TotalOverrideCount)} {(Model.IsPlatform ? "owner" : "tenant")} {(Model.TotalOverrideCount == 1 ? "override" : "overrides")}";
 
     private string DefaultConfirm(FeatureGate item)
     {

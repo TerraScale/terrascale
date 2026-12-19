@@ -15,21 +15,30 @@
 }
 
 <ConsolePage data-tab="@AppsTabModel.Tab"
-     data-project="@Model.ProjectId"
-     data-signals="@rootSignals"
-     data-on:datastar-fetch__window="@createBusyListener">
+             data-project="@Model.ProjectId"
+             data-signals="@rootSignals"
+             data-on:datastar-fetch__window="@createBusyListener">
     <PageHeader Eyebrow="Build"
                 Title="Apps"
                 Count="@AppsCount"
                 Noun="@AppNoun"
-                Description="@(Model.Error is null && !Model.CanManage ? "Only project owners and admins can deploy apps, roll back releases, or delete apps." : "Deploy C# WebAssembly apps with live HTTPS endpoints and instant rollbacks.")"
                 Id="apps-header">
+        <Badges>
+            @if (AppsCount is { } appsCount)
+            {
+                <CountBadge Count="@appsCount" Noun="@AppNoun" Id="apps-header-count" />
+            }
+            @if (Model.Error is null && !Model.CanManage)
+            {
+                <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
+            }
+        </Badges>
         <Actions>
             @if (Model.Error is null)
             {
-                <div class="ts-row">
-                    <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-shortcut="R" aria-keyshortcuts="r" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
-                        @UiIcons.Svg("RefreshCw", 15) <span>Refresh</span> <kbd class="ts-btn-kbd" aria-hidden="true">R</kbd>
+                <div class="ts-row" style="gap: 8px">
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-shortcut="R" aria-keyshortcuts="r" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+                        @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span> <kbd class="ts-btn-kbd" aria-hidden="true">R</kbd>
                     </button>
                     @if (Model.CanManage && Model.Apps.Count < AppsTabModel.MaxAppsPerProject)
                     {
@@ -41,7 +50,7 @@
                                        TriggerLabel="Create app"
                                        TriggerIcon="Plus"
                                        TriggerShortcut="N"
-                                       TriggerClass="ts-btn ts-btn-primary btn btn-primary"
+                                       TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                        Action="@Model.DeployUrl"
                                        SubmitLabel="Deploy app"
                                        BusySignal="@createBusy"
@@ -55,11 +64,11 @@
     </PageHeader>
     @if (Model.Error is { Code: "hosting_disabled" })
     {
-        <EmptyState Icon="Globe" Title="App hosting is unavailable" Message="You can still preview your app locally with ts dev." />
+        <EmptyState Icon="Globe" Flush="true" Title="App hosting is unavailable" Message="You can still preview your app locally with ts dev." />
     }
     else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
     {
-        <EmptyState Icon="ShieldCheck" Title="You don’t have access to these apps" Message="Ask a project owner for read access or choose another project." />
+        <EmptyState Icon="ShieldCheck" Flush="true" Title="You don’t have access to these apps" Message="Ask a project owner for read access or choose another project." />
     }
     else if (Model.Error is { } error)
     {
@@ -67,28 +76,11 @@
     }
     else
     {
-        <MetricSummaryBar AriaLabel="Apps summary">
-            <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Layers", 14) App quota</span>
-                <strong class="stat-value">@DashboardFormat.Count(Model.Apps.Count) / @DashboardFormat.Count(AppsTabModel.MaxAppsPerProject)</strong>
-                <span class="stat-sub">@(Model.Apps.Count >= AppsTabModel.MaxAppsPerProject ? "Project quota reached" : $"{DashboardFormat.Count(AppsTabModel.MaxAppsPerProject - Model.Apps.Count)} slots remaining")</span>
-            </div>
-            <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Rocket", 14) Active deployments</span>
-                <strong class="stat-value">@DashboardFormat.Count(Model.ActiveDeployments)</strong>
-                <span class="stat-sub">@($"{DashboardFormat.Count(Model.TotalReleases)} total {(Model.TotalReleases == 1 ? "release" : "releases")}")</span>
-            </div>
-            <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Globe", 14) Latest deploy</span>
-                <strong class="stat-value">@(Model.LatestUpdatedAt is { } latest ? DashboardFormat.Date(latest) : "—")</strong>
-                <span class="stat-sub">Each app gets its own HTTPS host</span>
-            </div>
-        </MetricSummaryBar>
-
         @if (Model.Apps.Count == 0)
         {
             <div class="ts-overview-split">
                 <EmptyState Icon="Rocket"
+                            Flush="true"
                             Title="No apps deployed yet"
                             Message="Upload a .wasm app bundle built with ts build to launch a live HTTPS endpoint in seconds.">
                     @if (Model.CanManage)
@@ -99,21 +91,19 @@
                     }
                 </EmptyState>
 
-                <section class="ts-section-flat stack" id="apps-getting-started">
-                    <div class="ts-card-header">
-                        <div class="stack-xs">
-                            <h3 class="card-title">Deploy with the TerraScale CLI</h3>
-                            <p class="card-sub">Scaffold, preview locally, and deploy directly to this project.</p>
-                        </div>
+                <section class="ts-flat-section ts-flat-section-plain" id="apps-getting-started">
+                    <header class="ts-flat-head">
+                        <h2 class="ts-flat-title">Deploy with the TerraScale CLI</h2>
                         <CopyPill Value="@Model.ProjectId" Label="project ID" />
-                    </div>
+                    </header>
                     <CodeSnippet Title="CLI quickstart" Language="bash" Code="@Model.CliQuickstart" />
                 </section>
             </div>
+            @AppsQuota
         }
         else
         {
-            <div class="stack-lg">
+            <div>
                 @foreach (var app in Model.Apps)
                 {
                     var activeRelease = AppsTabModel.ActiveRelease(app);
@@ -121,21 +111,27 @@
                     var deployPanelId = AppsTabModel.DeployPanelId(app.Name);
                     var deleteDialogId = AppsTabModel.DeleteDialogId(app.Name);
 
-                    <ResourceCard Id="@($"app-{app.Name}")"
-                                  Title="@app.Name"
-                                  Icon="Globe"
-                                  StatusLabel="Live"
-                                  StatusTone="@DashboardTones.Ok">
-                        <ActionsContent>
+                    <section class="ts-flat-section" id="@($"app-{app.Name}")" aria-labelledby="@($"app-title-{app.Name}")">
+                        <header class="ts-flat-head">
+                            <div class="ts-row" style="gap: 10px">
+                                <span class="muted" aria-hidden="true">@UiIcons.Svg("Globe", 16)</span>
+                                <h2 class="ts-flat-title mono" id="@($"app-title-{app.Name}")">@app.Name</h2>
+                                <StatusPill Label="Live" Tone="@DashboardTones.Ok" />
+                                <DomainBadgeLink Host="@AppsTabModel.DisplayHost(app.Url)"
+                                                 Href="@app.Url"
+                                                 StatusLabel="HTTPS active"
+                                                 StatusTone="@DashboardTones.Ok" />
+                            </div>
                             @if (Model.CanManage)
                             {
-                                <div class="ts-row">
+                                <div class="ts-row" style="gap: 8px">
                                     <button type="button"
                                             class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
                                             aria-controls="@deployPanelId"
                                             data-attr:aria-expanded="@($"${deployToggle} ? 'true' : 'false'")"
                                             data-on:click="@($"${deployToggle} = !${deployToggle}")">
-                                        @UiIcons.Svg("Upload", 14) Deploy release
+                                        @UiIcons.Svg("Upload", 14)
+                                        <span>Deploy release</span>
                                     </button>
                                     <button type="button"
                                             class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
@@ -143,170 +139,163 @@
                                             aria-controls="@deleteDialogId"
                                             aria-label="@($"Delete {app.Name}")"
                                             data-on:click="@($"document.getElementById('{deleteDialogId}')?.showModal()")">
-                                        @UiIcons.Svg("Trash", 14) Delete
+                                        @UiIcons.Svg("Trash", 14)
+                                        <span>Delete</span>
                                     </button>
                                 </div>
                             }
-                        </ActionsContent>
-                        <ChildContent>
-                            <div class="ts-stack">
-                                <div>
-                                    <DomainBadgeLink Host="@AppsTabModel.DisplayHost(app.Url)"
-                                                     Href="@app.Url"
-                                                     StatusLabel="HTTPS active"
-                                                     StatusTone="@DashboardTones.Ok" />
-                                </div>
+                        </header>
 
-                                <KeyValueMetaRow AriaLabel="@($"App details for {app.Name}")">
-                                    <div class="ts-kv-item">
-                                        <dt class="stat-label">Active version</dt>
-                                        <dd style="margin: 0">
-                                            <CopyPill Value="@app.Version" Display="@AppsTabModel.ShortVersion(app.Version)" Label="active version" />
-                                        </dd>
-                                    </div>
-                                    <div class="ts-kv-item">
-                                        <dt class="stat-label">Last deployed</dt>
-                                        <dd class="mono" style="margin: 0">@DashboardFormat.Date(app.UpdatedAt)</dd>
-                                    </div>
-                                    <div class="ts-kv-item">
-                                        <dt class="stat-label">Database</dt>
-                                        <dd style="margin: 0">
-                                            @if (activeRelease?.Database is { } binding)
-                                            {
-                                                <span class="mono">@binding.Name</span>
-                                                <span class="muted"> · @(binding.ReadOnly ? "read only" : "read and write")</span>
-                                            }
-                                            else
-                                            {
-                                                <span class="muted">None</span>
-                                            }
-                                        </dd>
-                                    </div>
-                                    <div class="ts-kv-item">
-                                        <dt class="stat-label">Releases</dt>
-                                        <dd class="mono" style="margin: 0">@DashboardFormat.Count(app.Releases.Count)</dd>
-                                    </div>
-                                </KeyValueMetaRow>
-
-                                @if (Model.CanManage)
-                                {
-                                    <div id="@deployPanelId"
-                                         class="ts-stack"
-                                         style="display: none; padding-top: 16px; border-top: 1px solid var(--ts-line)"
-                                         data-show="@($"${deployToggle}")">
-                                        <div class="ts-row-between">
-                                            <div class="ts-stack-xs">
-                                                <strong class="card-title">Deploy new release</strong>
-                                                <span class="muted">Replaces version <span class="mono">@AppsTabModel.ShortVersion(app.Version)</span> immediately while keeping app data.</span>
-                                            </div>
-                                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${deployToggle} = false")">
-                                                @UiIcons.Svg("X", 14) Close
-                                            </button>
-                                        </div>
-                                        <AppUpload Model="@Model" Current="@app" />
-                                    </div>
-                                }
-
-                                <div style="overflow-x: auto; margin-inline: -20px; margin-bottom: -20px; border-top: 1px solid var(--ts-line)">
-                                    @if (app.Releases.Count == 0)
+                        <KeyValueMetaRow AriaLabel="@($"App details for {app.Name}")">
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Active version</dt>
+                                <dd>
+                                    <CopyPill Value="@app.Version" Display="@AppsTabModel.ShortVersion(app.Version)" Label="active version" />
+                                </dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Last deployed</dt>
+                                <dd class="mono tabular-nums">@DashboardFormat.Date(app.UpdatedAt)</dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Database</dt>
+                                <dd>
+                                    @if (activeRelease?.Database is { } binding)
                                     {
-                                        <EmptyState Flush="true" Compact="true" Title="No releases recorded" Message="Deploy a .wasm app bundle to publish a release." />
+                                        <span class="mono">@binding.Name</span>
+                                        <span class="muted"> · @(binding.ReadOnly ? "read only" : "read and write")</span>
                                     }
                                     else
                                     {
-                                        <table class="table ts-table ts-table-compact">
-                                            <caption class="sr-only">@($"Release history for {app.Name}")</caption>
-                                            <thead>
-                                                <tr>
-                                                    <th scope="col">Version</th>
-                                                    <th scope="col">Created</th>
-                                                    <th scope="col">Size</th>
-                                                    <th scope="col">Database</th>
-                                                    <th scope="col">Deployment</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                @foreach (var release in app.Releases)
-                                                {
-                                                    var isActive = string.Equals(release.Version, app.Version, StringComparison.Ordinal);
-                                                    <tr class="@(isActive ? "selectable active" : null)">
-                                                        <td>
-                                                            <span class="ts-row" style="gap: 6px">
-                                                                <CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" />
-                                                                <NewBadge CreatedAt="@release.CreatedAt" />
-                                                            </span>
-                                                        </td>
-                                                        <td class="muted ts-nowrap">@DashboardFormat.Date(release.CreatedAt)</td>
-                                                        <td class="mono ts-nowrap" title="@($"{DashboardFormat.Count(release.Bytes)} bytes")">@DashboardFormat.Bytes(release.Bytes)</td>
-                                                        <td>
-                                                            @if (release.Database is { } access)
-                                                            {
-                                                                <span class="mono">@access.Name</span>
-                                                                <span class="muted"> · @(access.ReadOnly ? "read only" : "read and write")</span>
-                                                            }
-                                                            else
-                                                            {
-                                                                <span class="muted">None</span>
-                                                            }
-                                                        </td>
-                                                        <td class="ts-nowrap">
-                                                            @if (isActive)
-                                                            {
-                                                                <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
-                                                            }
-                                                            else if (Model.CanManage)
-                                                            {
-                                                                var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, app.Name, release.Version);
-                                                                <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(app, release)">
-                                                                    <input type="hidden" name="app" value="@app.Name" />
-                                                                    <input type="hidden" name="version" value="@release.Version" />
-                                                                    <input type="hidden" name="expectedVersion" value="@app.Version" />
-                                                                    <SubmitButton Busy="@busy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" AriaLabel="@($"Roll back {app.Name} to {AppsTabModel.ShortVersion(release.Version)}")">Roll back</SubmitButton>
-                                                                </form>
-                                                            }
-                                                            else
-                                                            {
-                                                                <StatusPill Label="Previous" Tone="@DashboardTones.Muted" ShowDot="false" />
-                                                            }
-                                                        </td>
-                                                    </tr>
-                                                }
-                                            </tbody>
-                                        </table>
+                                        <span class="muted">None</span>
                                     }
-                                </div>
+                                </dd>
                             </div>
-                        </ChildContent>
-                    </ResourceCard>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Releases</dt>
+                                <dd class="mono tabular-nums">@DashboardFormat.Count(app.Releases.Count)</dd>
+                            </div>
+                        </KeyValueMetaRow>
 
-                    @if (Model.CanManage)
-                    {
-                        <div data-on:click="@ModalCloseExpr">
-                            <ConfirmModal Id="@deleteDialogId"
-                                          Title="@($"Delete {app.Name}?")"
-                                          Message="@($"Permanently deletes {app.Name}, all {DashboardFormat.Count(app.Releases.Count)} {(app.Releases.Count == 1 ? "release" : "releases")}, and its stored state. This cannot be undone.")"
-                                          ConfirmLabel="Delete app"
-                                          Danger="true"
-                                          ConfirmText="@app.Name"
-                                          ConfirmPlaceholder="@app.Name"
-                                          Action="@Model.DeleteUrl"
-                                          SubmitExpression="@Model.DeleteSubmitExpression">
-                                <input type="hidden" name="app" value="@app.Name" />
-                            </ConfirmModal>
-                        </div>
-                    }
+                        @if (Model.CanManage)
+                        {
+                            <section id="@deployPanelId"
+                                     class="ts-flat-section"
+                                     style="display: none"
+                                     data-show="@($"${deployToggle}")">
+                                <header class="ts-flat-head">
+                                    <h3 class="ts-flat-title">Deploy new release</h3>
+                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${deployToggle} = false")">
+                                        @UiIcons.Svg("X", 14)
+                                        <span>Close</span>
+                                    </button>
+                                </header>
+                                <AppUpload Model="@Model" Current="@app" />
+                            </section>
+                        }
+
+                        @if (app.Releases.Count == 0)
+                        {
+                            <EmptyState Flush="true" Compact="true" Title="No releases recorded" Message="Deploy a .wasm app bundle to publish a release." />
+                        }
+                        else
+                        {
+                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Release history for {app.Name}")">
+                                <table class="table ts-table ts-table-compact">
+                                    <caption class="sr-only">@($"Release history for {app.Name}")</caption>
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">Version</th>
+                                            <th scope="col">Created</th>
+                                            <th scope="col">Size</th>
+                                            <th scope="col">Database</th>
+                                            <th scope="col">Deployment</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var release in app.Releases)
+                                        {
+                                            var isActive = string.Equals(release.Version, app.Version, StringComparison.Ordinal);
+                                            <tr class="@(isActive ? "selectable active" : null)">
+                                                <td>
+                                                    <span class="ts-row" style="gap: 6px">
+                                                        <CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" />
+                                                        <NewBadge CreatedAt="@release.CreatedAt" />
+                                                    </span>
+                                                </td>
+                                                <td class="muted ts-nowrap">@DashboardFormat.Date(release.CreatedAt)</td>
+                                                <td class="mono ts-nowrap tabular-nums" title="@($"{DashboardFormat.Count(release.Bytes)} bytes")">@DashboardFormat.Bytes(release.Bytes)</td>
+                                                <td>
+                                                    @if (release.Database is { } access)
+                                                    {
+                                                        <span class="mono">@access.Name</span>
+                                                        <span class="muted"> · @(access.ReadOnly ? "read only" : "read and write")</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="muted">None</span>
+                                                    }
+                                                </td>
+                                                <td class="ts-nowrap">
+                                                    @if (isActive)
+                                                    {
+                                                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                                                    }
+                                                    else if (Model.CanManage)
+                                                    {
+                                                        var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, app.Name, release.Version);
+                                                        <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(app, release)">
+                                                            <input type="hidden" name="app" value="@app.Name" />
+                                                            <input type="hidden" name="version" value="@release.Version" />
+                                                            <input type="hidden" name="expectedVersion" value="@app.Version" />
+                                                            <SubmitButton Busy="@busy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" AriaLabel="@($"Roll back {app.Name} to {AppsTabModel.ShortVersion(release.Version)}")">Roll back</SubmitButton>
+                                                        </form>
+                                                    }
+                                                    else
+                                                    {
+                                                        <StatusPill Label="Previous" Tone="@DashboardTones.Muted" ShowDot="false" />
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </section>
                 }
             </div>
 
-            <section class="ts-stack" id="apps-getting-started" style="padding-top: 20px; border-top: 1px solid var(--ts-line)">
-                <div class="ts-row-between">
-                    <div class="ts-stack-xs">
-                        <h3 class="card-title">Deploy with the TerraScale CLI</h3>
-                        <p class="muted">Build and deploy directly from your terminal using project <CopyPill Value="@Model.ProjectId" Label="project ID" />.</p>
-                    </div>
-                </div>
+            @AppsQuota
+
+            <section class="ts-flat-section" id="apps-getting-started">
+                <header class="ts-flat-head">
+                    <h2 class="ts-flat-title">Deploy with the TerraScale CLI</h2>
+                    <CopyPill Value="@Model.ProjectId" Label="project ID" />
+                </header>
                 <CodeSnippet Title="CLI commands" Language="bash" Code="@Model.CliQuickstart" />
             </section>
+
+            @if (Model.CanManage)
+            {
+                @foreach (var app in Model.Apps)
+                {
+                    var deleteDialogId = AppsTabModel.DeleteDialogId(app.Name);
+                    <div data-on:click="@ModalCloseExpr">
+                        <ConfirmModal Id="@deleteDialogId"
+                                      Title="@($"Delete {app.Name}?")"
+                                      Message="@($"Permanently deletes {app.Name}, all {DashboardFormat.Count(app.Releases.Count)} {(app.Releases.Count == 1 ? "release" : "releases")}, and its stored state. This cannot be undone.")"
+                                      ConfirmLabel="Delete app"
+                                      Danger="true"
+                                      ConfirmText="@app.Name"
+                                      ConfirmPlaceholder="@app.Name"
+                                      Action="@Model.DeleteUrl"
+                                      SubmitExpression="@Model.DeleteSubmitExpression">
+                            <input type="hidden" name="app" value="@app.Name" />
+                        </ConfirmModal>
+                    </div>
+                }
+            }
         }
     }
 </ConsolePage>
@@ -320,6 +309,23 @@
         { Code: "hosting_disabled" } or { StatusCode: StatusCodes.Status403Forbidden } => null,
         _ => CollectionCounts.Unknown,
     };
+
+    private double AppQuotaRatio => (double)Model.Apps.Count / AppsTabModel.MaxAppsPerProject;
+
+    private string AppsQuotaMeta => Model.Apps.Count == 0
+        ? $"{DashboardFormat.Count(AppsTabModel.MaxAppsPerProject)} slots available"
+        : Model.LatestUpdatedAt is { } latest
+            ? $"{DashboardFormat.Count(Model.ActiveDeployments)} live · {DashboardFormat.Count(Model.TotalReleases)} {(Model.TotalReleases == 1 ? "release" : "releases")} · updated {DashboardFormat.Date(latest)}"
+            : $"{DashboardFormat.Count(Model.ActiveDeployments)} live · {DashboardFormat.Count(Model.TotalReleases)} {(Model.TotalReleases == 1 ? "release" : "releases")}";
+
+    private RenderFragment AppsQuota => @<UsageLine Id="apps-quota"
+                                                    Icon="Layers"
+                                                    Label="Apps"
+                                                    Value="@DashboardFormat.Count(Model.Apps.Count)"
+                                                    Limit="@DashboardFormat.Count(AppsTabModel.MaxAppsPerProject)"
+                                                    Ratio="@AppQuotaRatio"
+                                                    Meta="@AppsQuotaMeta"
+                                                    Flush="false" />;
 
     private const string ModalCloseExpr =
         "if (evt.target.closest('[data-modal-close]') || evt.target.tagName === 'DIALOG') { const d = evt.target.closest('dialog'); d?.querySelector('form')?.reset(); d?.close(); }";

@@ -155,14 +155,14 @@
                             <span class="files-empty-drop-desc">@EmptyDropDescription</span>
                             <span class="files-empty-drop-actions">
                                 <span class="ts-btn ts-btn-primary ts-btn-sm">@UiIcons.Svg("Upload", 15)<span>Upload file</span></span>
-                                <span class="files-empty-drop-hint mono">Drag &amp; drop here · Paste ⌘V in dialog</span>
+                                <span class="files-empty-drop-hint mono">Paste ⌘V in dialog</span>
                             </span>
                         </button>
                     </div>
                 }
                 else
                 {
-                    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files"
+                    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files" Flush="true"
                                EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
                         <EmptyActions>
                             @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
@@ -232,8 +232,8 @@
     private bool IsEmptyBucketDropzone => Detail.Objects.Count == 0 && Detail.Prefix.Length == 0 && Detail.IsFirstPage && UploadDrawer is not null;
 
     private string EmptyDropDescription => Model.MaxUploadBytes > 0
-        ? $"Drop any file onto this bucket or click to upload. Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per object with SHA-256 verification."
-        : "Drop any file onto this bucket or click to upload with SHA-256 verification.";
+        ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per object · SHA-256 verified"
+        : "SHA-256 verified on upload";
 
     internal static string ShortId(string value) => value.Length > 10 ? $"{value[..5]}…{value[^4..]}" : value;
 

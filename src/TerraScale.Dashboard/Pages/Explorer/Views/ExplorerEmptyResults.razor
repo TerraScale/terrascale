@@ -6,13 +6,13 @@
 }
 else if (Filtered)
 {
-    <EmptyState Title="No matching documents" Message="Clear the query to see all documents in this collection." Id="@Id" Icon="Search" Flush="true" Compact="true">
+    <EmptyState Title="No matching documents" Message="Clear filters to see all documents." Id="@Id" Icon="Search" Flush="true" Compact="true">
         <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Initial.PageUrl(ProjectId)" data-on:click="@DashboardNav.InTab(Initial.FragmentUrl(ProjectId))">Clear filters</a>
     </EmptyState>
 }
 else
 {
-    <EmptyState Title="No documents yet" Message="Insert a JSON document to start querying this collection." Id="@Id" Icon="Table" Flush="true" Compact="true">
+    <EmptyState Title="No documents yet" Message="Insert a JSON document to get started." Id="@Id" Icon="Table" Flush="true" Compact="true">
         <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="explorer-insert-drawer" aria-haspopup="dialog">Insert document</button>
     </EmptyState>
 }

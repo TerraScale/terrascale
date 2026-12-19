@@ -93,7 +93,7 @@
             }
             else
             {
-                <section class="ts-card ts-card-flush ts-db-table" aria-label="@(Model.IsPlatform ? "Shared databases" : "Standard databases")">
+                <section class="ts-db-table" aria-label="@(Model.IsPlatform ? "Shared databases" : "Standard databases")">
                     <DatabaseDirectoryToolbar Model="@Model" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)"
                                               Placeholder="@SearchPlaceholder" SearchLabel="@SearchPlaceholder.TrimEnd('…')">
                         @if (page.Rows.Count > 0)
@@ -125,7 +125,7 @@
                                    ActionLabel="View storage usage"
                                    ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
                                    ActionOnClick="@DashboardNav.Page"
-                                   Flush="true" />
+                                   Flush="false" />
                     }
                 </section>
                 @if (standard.Matches is { Searched: true } matches)

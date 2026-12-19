@@ -1,19 +1,19 @@
-<article class="ts-card stack-sm live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id" data-target="@State.TargetKey(ProjectId)" data-live-row>
+<article class="ts-card live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id" data-target="@State.TargetKey(ProjectId)" data-live-row>
     <LiveRowView Document="@Document" ProjectId="@ProjectId" State="@State" Flash="@Flash" />
     <details id="@($"docedit-{Document.Id}-{State.TargetKey(ProjectId)}")" data-preserve-attr="open" data-live-hold data-on:toggle="@LoadEditor">
         <summary class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-label="@($"Edit document {Document.Id}")">
             @UiIcons.Svg("Pencil", 13)
             <span>Edit JSON</span>
         </summary>
-        <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}-{State.TargetKey(ProjectId)}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
+        <form action="@ActionUrl("update")" method="post" class="stack" style="margin-top: var(--ts-s-3)" id="@($"docform-{Document.Id}-{State.TargetKey(ProjectId)}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
             <ExplorerTargetFields State="@State" />
             <input type="hidden" name="id" value="@Document.Id" />
             <div class="row" role="radiogroup" aria-label="Write mode" data-preserve-attr="inert" data-attr:inert="@($"${UpdateBusy}")">
-                <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.PatchMode" checked /> PATCH · send only changed fields</label>
-                <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.ReplaceMode" /> PUT · replace whole document</label>
+                <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.PatchMode" checked /> PATCH · changed fields</label>
+                <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.ReplaceMode" /> PUT · replace document</label>
             </div>
-            <div class="stack-sm" id="@State.EditorId(ProjectId, Document.Id)" data-ignore-morph data-editor-pending>
-                <span class="muted" role="status">Loading the latest version…</span>
+            <div class="stack" id="@State.EditorId(ProjectId, Document.Id)" data-ignore-morph data-editor-pending>
+                <span class="ts-inline-loading" role="status">Loading latest version…</span>
             </div>
         </form>
     </details>

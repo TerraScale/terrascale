@@ -1,13 +1,10 @@
-<section class="ts-card ts-card-flush card" id="webhook-deliveries" data-webhook-id="@Model.Webhook?.Id" data-signals__ifmissing="@PanelSignals">
-    <header class="ts-card-header">
-        <div>
-            <h2 class="card-title">Delivery log</h2>
-            <p class="card-sub">@($"Signed attempts newest first, up to {WebhooksRoutes.DeliveryLimit} per page. Counts cover this page. Updates live as deliveries land.")</p>
-        </div>
+<section class="ts-flat-section" id="webhook-deliveries" data-webhook-id="@Model.Webhook?.Id" data-signals__ifmissing="@PanelSignals">
+    <header class="ts-flat-head">
+        <h2 class="ts-flat-title">Delivery log</h2>
         @if (Model.Webhook is not null)
         {
-            <div class="ts-row">
-                <StatusPill Label="@($"{Model.Delivered} delivered")" Tone="@DashboardTones.Ok" Class="tabular-nums" />
+            <div class="ts-row" style="gap: 8px">
+                <StatusPill Label="@($"{Model.Delivered} delivered")" Tone="@(Model.Delivered > 0 ? DashboardTones.Ok : DashboardTones.Muted)" Class="tabular-nums" />
                 <StatusPill Label="@($"{Model.Failed} failed")" Tone="@(Model.Failed > 0 ? DashboardTones.Danger : DashboardTones.Muted)" Class="tabular-nums" />
                 <button type="button"
                         class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
@@ -23,9 +20,7 @@
     </header>
     @if (Model.Error is not null)
     {
-        <div class="ts-card-body">
-            <ErrorBanner Error="@Model.Error" />
-        </div>
+        <ErrorBanner Error="@Model.Error" />
     }
     @if (Model.Webhook is null)
     {
@@ -35,37 +30,36 @@
     {
         @if (Model.Deliveries.Count > 0)
         {
-            <div class="ts-card-body">
-                <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by ID, event, status, or HTTP code…" Label="Filter deliveries on this page">
-                    <RangeSegmentedControl AriaLabel="Filter by delivery status">
-                        <button type="button"
-                                class="ts-segmented-item"
-                                data-class:is-active="@($"${DeliveriesStatus} === ''")"
-                                data-attr:aria-pressed="@($"${DeliveriesStatus} === '' ? 'true' : 'false'")"
-                                data-on:click="@($"${DeliveriesStatus} = ''")">All</button>
-                        <button type="button"
-                                class="ts-segmented-item tabular-nums"
-                                data-class:is-active="@($"${DeliveriesStatus} === 'failed'")"
-                                data-attr:aria-pressed="@($"${DeliveriesStatus} === 'failed' ? 'true' : 'false'")"
-                                data-on:click="@($"${DeliveriesStatus} = 'failed'")">Failed (@Model.Failed)</button>
-                        <button type="button"
-                                class="ts-segmented-item tabular-nums"
-                                data-class:is-active="@($"${DeliveriesStatus} === 'retrying'")"
-                                data-attr:aria-pressed="@($"${DeliveriesStatus} === 'retrying' ? 'true' : 'false'")"
-                                data-on:click="@($"${DeliveriesStatus} = 'retrying'")">Retrying (@Model.Retrying)</button>
-                        <button type="button"
-                                class="ts-segmented-item tabular-nums"
-                                data-class:is-active="@($"${DeliveriesStatus} === 'delivered'")"
-                                data-attr:aria-pressed="@($"${DeliveriesStatus} === 'delivered' ? 'true' : 'false'")"
-                                data-on:click="@($"${DeliveriesStatus} = 'delivered'")">Delivered (@Model.Delivered)</button>
-                    </RangeSegmentedControl>
-                </TableFilter>
-            </div>
+            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by ID, event, status, or HTTP code…" Label="Filter deliveries on this page">
+                <RangeSegmentedControl AriaLabel="Filter by delivery status">
+                    <button type="button"
+                            class="ts-segmented-item"
+                            data-class:is-active="@($"${DeliveriesStatus} === ''")"
+                            data-attr:aria-pressed="@($"${DeliveriesStatus} === '' ? 'true' : 'false'")"
+                            data-on:click="@($"${DeliveriesStatus} = ''")">All</button>
+                    <button type="button"
+                            class="ts-segmented-item tabular-nums"
+                            data-class:is-active="@($"${DeliveriesStatus} === 'failed'")"
+                            data-attr:aria-pressed="@($"${DeliveriesStatus} === 'failed' ? 'true' : 'false'")"
+                            data-on:click="@($"${DeliveriesStatus} = 'failed'")">Failed (@Model.Failed)</button>
+                    <button type="button"
+                            class="ts-segmented-item tabular-nums"
+                            data-class:is-active="@($"${DeliveriesStatus} === 'retrying'")"
+                            data-attr:aria-pressed="@($"${DeliveriesStatus} === 'retrying' ? 'true' : 'false'")"
+                            data-on:click="@($"${DeliveriesStatus} = 'retrying'")">Retrying (@Model.Retrying)</button>
+                    <button type="button"
+                            class="ts-segmented-item tabular-nums"
+                            data-class:is-active="@($"${DeliveriesStatus} === 'delivered'")"
+                            data-attr:aria-pressed="@($"${DeliveriesStatus} === 'delivered' ? 'true' : 'false'")"
+                            data-on:click="@($"${DeliveriesStatus} = 'delivered'")">Delivered (@Model.Delivered)</button>
+                </RangeSegmentedControl>
+            </TableFilter>
         }
         <DataTable TItem="WebhookDeliveryInfo"
                    Items="@Model.Deliveries"
                    Id="webhook-deliveries-table"
                    Flush="true"
+                   Compact="true"
                    Caption="Webhook deliveries"
                    EmptyTitle="@(Model.LinkExpired ? "This page link is no longer valid" : "No deliveries yet")"
                    EmptyMessage="@(Model.LinkExpired ? "The deliveries this page started from are gone. Open the newest page instead." : "Send a test ping or trigger a subscribed event to see deliveries here.")"
@@ -77,14 +71,14 @@
                 }
                 else if (Model.Error is null)
                 {
-                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" form="webhook-test" data-attr:disabled="@($"${Model.Busy("test", Model.Webhook.Id)}")">Send test ping</button>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" form="webhook-test" data-attr:disabled="@($"${Model.Busy("test", Model.Webhook.Id)}")">Send test ping</button>
                 }
             </EmptyActions>
             <Header>
-                <th>Event &amp; delivery</th>
-                <th>Status</th>
-                <th>Attempts &amp; latency</th>
-                <th><span class="sr-only">Actions</span></th>
+                <th scope="col">Event &amp; delivery</th>
+                <th scope="col">Status</th>
+                <th scope="col">Attempts &amp; latency</th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
             </Header>
             <Row Context="delivery">
                 <DeliveryLogRow Delivery="@delivery"
@@ -99,16 +93,15 @@
         </DataTable>
         @if (!Model.LinkExpired && (!Model.IsNewestPage || Model.NextCursor is { Length: > 0 }))
         {
-            <div class="ts-card-footer" id="webhook-deliveries-pager">
-                <PaginationBar Summary="@Model.PagerSummary"
-                               PrevHref="@(!Model.IsNewestPage ? Model.PageUrl(null) : null)"
-                               PrevLabel="Newest"
-                               PrevOnClick="@(!Model.IsNewestPage ? DashboardNav.InTab(Model.PageFragmentUrl(null)) : null)"
-                               NextHref="@(Model.NextCursor is { Length: > 0 } nextHref ? Model.PageUrl(nextHref) : null)"
-                               NextLabel="Older deliveries"
-                               NextOnClick="@(Model.NextCursor is { Length: > 0 } nextFragment ? DashboardNav.InTab(Model.PageFragmentUrl(nextFragment)) : null)"
-                               AriaLabel="Delivery log pagination" />
-            </div>
+            <PaginationBar Id="webhook-deliveries-pager"
+                           Summary="@Model.PagerSummary"
+                           PrevHref="@(!Model.IsNewestPage ? Model.PageUrl(null) : null)"
+                           PrevLabel="Newest"
+                           PrevOnClick="@(!Model.IsNewestPage ? DashboardNav.InTab(Model.PageFragmentUrl(null)) : null)"
+                           NextHref="@(Model.NextCursor is { Length: > 0 } nextHref ? Model.PageUrl(nextHref) : null)"
+                           NextLabel="Older deliveries"
+                           NextOnClick="@(Model.NextCursor is { Length: > 0 } nextFragment ? DashboardNav.InTab(Model.PageFragmentUrl(nextFragment)) : null)"
+                           AriaLabel="Delivery log pagination" />
         }
     }
 </section>

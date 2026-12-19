@@ -1,86 +1,80 @@
-<SecurityMethodCard Id="account-mfa"
-                    Title="Authenticator app (TOTP)"
-                    Description="Require a 6-digit RFC 6238 code every time you sign in."
-                    StatusLabel="@StatusLabel"
-                    StatusTone="@StatusTone"
-                    Icon="ShieldCheck">
-    <ActionsContent>
+<div class="ts-settings-panel stack" id="account-mfa">
+    <div class="ts-flat-head">
+        <div class="ts-row">
+            <span class="muted" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 16)</span>
+            <span class="ts-flat-title">Authenticator app (TOTP)</span>
+            <StatusPill Label="@StatusLabel" Tone="@StatusTone" />
+        </div>
         @if (Model.Status is { Enabled: false })
         {
             <form action="@Model.SetupUrl" method="post" data-indicator="@Model.SetupBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.SetupUrl)">
                 <SubmitButton Busy="@Model.SetupBusy" Variant="primary" Size="sm">Set up authenticator app</SubmitButton>
             </form>
         }
-    </ActionsContent>
-    <ChildContent>
-        @if (Model.Status is not { } status)
-        {
-            <span class="muted">Two-factor status is unavailable right now. Reload the page to try again.</span>
-        }
-        else if (status.Enabled)
-        {
-            <div class="stack">
-                <div class="ts-row">
-                    <span class="muted" id="account-mfa-summary">Enabled @(status.EnabledAt is { } since ? $"since {DashboardFormat.Date(since)}" : string.Empty) · @MfaPanelModel.RecoveryText(status.RecoveryCodesRemaining)</span>
-                    @if (status.RecoveryCodesRemaining <= 2)
-                    {
-                        <StatusPill Label="Low recovery codes" Tone="@DashboardTones.Warn" />
-                    }
-                </div>
-
-                <details class="stack-sm">
-                    <summary class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
-                        @UiIcons.Svg("RefreshCw", 14)
-                        <span>Regenerate recovery codes</span>
-                    </summary>
-                    <form action="@Model.RegenerateUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaRegenerateFormId" data-indicator="@Model.RegenerateBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RegenerateUrl, "Your existing recovery codes will stop working and 8 new single-use codes will be generated.", "Regenerate recovery codes?", "Generate new codes", danger: false)">
-                        <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
-                            @if (PasswordRequired is not false)
-                            {
-                                <FormField Label="Current password" For="account-mfa-regen-password" Required="@(PasswordRequired is true)">
-                                    <input class="ts-input input" id="account-mfa-regen-password" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
-                                </FormField>
-                            }
-                            <FormField Label="6-digit authenticator code" For="account-mfa-regen-code" Required="true">
-                                <OtpCodeInput Name="code" Id="account-mfa-regen-code" Placeholder="000 000" Autofocus="false" />
-                            </FormField>
-                        </div>
-                        <div>
-                            <SubmitButton Busy="@Model.RegenerateBusy" Variant="secondary" Size="sm">Generate 8 new codes</SubmitButton>
-                        </div>
-                    </form>
-                </details>
-
-                <details class="stack-sm">
-                    <summary class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">
-                        @UiIcons.Svg("Shield", 14)
-                        <span>Disable two-factor</span>
-                    </summary>
-                    <form action="@Model.DisableUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaDisableFormId" data-indicator="@Model.DisableBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DisableUrl, "Sign-in will no longer require an authenticator code. Your recovery codes will stop working.", "Disable two-factor authentication?", "Disable")">
-                        <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
-                            @if (PasswordRequired is not false)
-                            {
-                                <FormField Label="Current password" For="account-mfa-disable-password" Required="@(PasswordRequired is true)">
-                                    <input class="ts-input input" id="account-mfa-disable-password" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
-                                </FormField>
-                            }
-                            <FormField Label="Authenticator or recovery code" For="account-mfa-disable-code" Required="true">
-                                <OtpCodeInput Name="code" Id="account-mfa-disable-code" Placeholder="000 000 or ABCD-EFGH" AllowRecoveryCode="true" Autofocus="false" />
-                            </FormField>
-                        </div>
-                        <div>
-                            <SubmitButton Busy="@Model.DisableBusy" Variant="danger" Size="sm">Disable two-factor</SubmitButton>
-                        </div>
-                    </form>
-                </details>
+    </div>
+    @if (Model.Status is not { } status)
+    {
+        <span class="muted">Two-factor status is unavailable right now. Reload the page to try again.</span>
+    }
+    else if (status.Enabled)
+    {
+        <div class="stack">
+            <div class="ts-row">
+                <span class="muted" id="account-mfa-summary">Enabled @(status.EnabledAt is { } since ? $"since {DashboardFormat.Date(since)}" : string.Empty) · @MfaPanelModel.RecoveryText(status.RecoveryCodesRemaining)</span>
+                @if (status.RecoveryCodesRemaining <= 2)
+                {
+                    <StatusPill Label="Low recovery codes" Tone="@DashboardTones.Warn" />
+                }
             </div>
-        }
-        else
-        {
-            <p class="muted">Scan a QR code with Google Authenticator, 1Password, Authy, or any TOTP app, confirm one 6-digit code, and store 8 single-use recovery codes somewhere safe.</p>
-        }
-    </ChildContent>
-</SecurityMethodCard>
+
+            <details class="stack-sm">
+                <summary class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                    @UiIcons.Svg("RefreshCw", 14)
+                    <span>Regenerate recovery codes</span>
+                </summary>
+                <form action="@Model.RegenerateUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaRegenerateFormId" data-indicator="@Model.RegenerateBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RegenerateUrl, "Your existing recovery codes will stop working and 8 new single-use codes will be generated.", "Regenerate recovery codes?", "Generate new codes", danger: false)">
+                    <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
+                        @if (PasswordRequired is not false)
+                        {
+                            <FormField Label="Current password" For="account-mfa-regen-password" Required="@(PasswordRequired is true)">
+                                <input class="ts-input input" id="account-mfa-regen-password" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
+                            </FormField>
+                        }
+                        <FormField Label="6-digit authenticator code" For="account-mfa-regen-code" Required="true">
+                            <OtpCodeInput Name="code" Id="account-mfa-regen-code" Placeholder="000 000" Autofocus="false" />
+                        </FormField>
+                    </div>
+                    <div>
+                        <SubmitButton Busy="@Model.RegenerateBusy" Variant="secondary" Size="sm">Generate 8 new codes</SubmitButton>
+                    </div>
+                </form>
+            </details>
+
+            <details class="stack-sm">
+                <summary class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">
+                    @UiIcons.Svg("Shield", 14)
+                    <span>Disable two-factor</span>
+                </summary>
+                <form action="@Model.DisableUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaDisableFormId" data-indicator="@Model.DisableBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DisableUrl, "Sign-in will no longer require an authenticator code. Your recovery codes will stop working.", "Disable two-factor authentication?", "Disable")">
+                    <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
+                        @if (PasswordRequired is not false)
+                        {
+                            <FormField Label="Current password" For="account-mfa-disable-password" Required="@(PasswordRequired is true)">
+                                <input class="ts-input input" id="account-mfa-disable-password" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
+                            </FormField>
+                        }
+                        <FormField Label="Authenticator or recovery code" For="account-mfa-disable-code" Required="true">
+                            <OtpCodeInput Name="code" Id="account-mfa-disable-code" Placeholder="000 000 or ABCD-EFGH" AllowRecoveryCode="true" Autofocus="false" />
+                        </FormField>
+                    </div>
+                    <div>
+                        <SubmitButton Busy="@Model.DisableBusy" Variant="danger" Size="sm">Disable two-factor</SubmitButton>
+                    </div>
+                </form>
+            </details>
+        </div>
+    }
+</div>
 
 @code {
     [Parameter]

@@ -1,7 +1,7 @@
 <ConsolePage Class="@(Model.Console ? "auth-tab" : "auth-tab auth-section-layout")" data-tab="@Model.TabKey" data-project="@(Model.FormProjectId ?? string.Empty)" data-section="@Model.Section.Key">
     @if (Model.Console)
     {
-        <PageHeader Id="auth-header" Eyebrow="Account" Title="Console sign-in" Description="The TerraScale sign-in page at /login. It is the same hosted page your app users get, run on TerraScale’s own platform project.">
+        <PageHeader Id="auth-header" Title="Console sign-in">
             <Actions>
                 <StatusPill Label="@(Model.Page is { Customized: true } ? "Customized" : "Default")"
                             Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
@@ -27,6 +27,7 @@
             {
                 <ErrorBanner Error="@consoleError" RetryUrl="@Model.Link(Model.Section.Key)" />
             }
+            <div class="ts-stack-lg">
             @switch (Model.Section.Key)
             {
                 case AuthSections.Social:
@@ -39,6 +40,7 @@
                     <AuthMethodsSection Model="@Model" Social="false" />
                     break;
             }
+            </div>
         }
     }
     else
@@ -71,14 +73,14 @@
                 }
             </ul>
         </nav>
-        <div class="auth-body stack-lg">
+        <div class="auth-body ts-stack-lg">
             @if (Model.Section.Key == AuthSections.Features && Model.Gates is { } gates)
             {
                 <FeatureGatesTab Model="@gates" />
             }
             else
             {
-                <PageHeader Id="auth-header" Eyebrow="Auth" Title="@Model.Section.Label" />
+                <PageHeader Id="auth-header" Title="@Model.Section.Label" />
                 @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.Audit))
                 {
                     <ErrorBanner Error="@pageError" RetryUrl="@Model.Link(Model.Section.Key)" />

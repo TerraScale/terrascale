@@ -4,7 +4,7 @@
         <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CheckCircle", 18)</span>
         <div class="ts-callout-body">
             <strong class="ts-callout-title">Back from Stripe Checkout</strong>
-            <p class="ts-callout-text">If you completed payment, your plan and limits update here as soon as Stripe confirms it. This usually takes a few seconds.</p>
+            <p class="ts-callout-text">Your plan and limits update here once Stripe confirms payment.</p>
         </div>
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Dismiss notice" data-on:click="el.closest('#billing-checkout-banner')?.remove()">
             @UiIcons.Svg("X", 16)
@@ -17,7 +17,7 @@ else if (Checkout == BillingRoutes.CheckoutCanceled)
         <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
         <div class="ts-callout-body">
             <strong class="ts-callout-title">Checkout canceled</strong>
-            <p class="ts-callout-text">No charge was made and your current plan is unchanged. You can start checkout again from Plans.</p>
+            <p class="ts-callout-text">No charge was made and your current plan is unchanged.</p>
         </div>
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Dismiss notice" data-on:click="el.closest('#billing-checkout-banner')?.remove()">
             @UiIcons.Svg("X", 16)

@@ -4,15 +4,15 @@
 }
 @if (Model.Issues is { Items.Count: > 0 } page)
 {
-    <section class="ts-card ts-card-flush ts-db-table" aria-labelledby="personal-issues-title">
+    <section class="ts-db-table ts-dir-issues" aria-labelledby="personal-issues-title">
         <div class="ts-db-section-head">
             <h3 class="card-title" id="personal-issues-title">Personal database setup</h3>
             <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@PageUrl(Model.IssueCursor)" data-on:click="@DashboardNav.Page">Refresh</a>
         </div>
-        <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Personal database setup">
+        <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-db-directory" role="region" tabindex="0" aria-label="Personal database setup">
             <table class="table ts-table">
                 <thead>
-                    <tr><th>Person</th><th>Status</th><th>Reason</th><th>Attempts</th><th>Next attempt</th><th></th></tr>
+                    <tr><th scope="col">Person</th><th scope="col">Status</th><th scope="col">Reason</th><th scope="col">Attempts</th><th scope="col">Next attempt</th><th scope="col"><span class="sr-only">Actions</span></th></tr>
                 </thead>
                 <tbody>
                     @foreach (var issue in page.Items)
@@ -36,7 +36,9 @@
         </div>
         @if (page.NextCursor is { } next)
         {
-            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@PageUrl(next)" data-on:click="@DashboardNav.Page">Next setup issues</a>
+            <div class="ts-dir-issues-pager">
+                <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@PageUrl(next)" data-on:click="@DashboardNav.Page">Next setup issues</a>
+            </div>
         }
     </section>
 }

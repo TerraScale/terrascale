@@ -13,7 +13,7 @@
     @Field(DatabasesRoutes.TemplateField, "Schema", Filters.Template, Templates, "Any schema")
     <label class="ts-dir-advanced-field ts-dir-advanced-version">
         <span class="ts-label">Version</span>
-        <input class="ts-input input mono" type="number" min="1" step="1" inputmode="numeric" name="@DatabasesRoutes.VersionField" value="@Filters.VersionText" placeholder="Any" aria-describedby="databases-across-version-hint" />
+        <input class="ts-input input mono" type="number" min="1" step="1" inputmode="numeric" name="@DatabasesRoutes.VersionField" value="@Filters.VersionText" placeholder="Any" />
     </label>
     <label class="ts-dir-advanced-field">
         <span class="ts-label">Setup</span>
@@ -32,7 +32,6 @@
             <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.TenantsListUrl(acrossTenants: true)" data-on:click="@DashboardNav.Page">Clear</a>
         }
     </div>
-    <p class="ts-hint ts-dir-advanced-hint" id="databases-across-version-hint">Version applies with a schema. Search matches the start of each database name.</p>
 </form>
 <ErrorBanner Error="@Page.Error" Id="databases-across-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
 @if (Page.Rows.Count > 0)

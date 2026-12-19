@@ -1,7 +1,6 @@
 <SlideOverForm Id="@SlideOverId"
                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.TenantDatabaseFormId, Model.ProjectId, Tenant.Id)"
                Title="@($"New database for {Tenant.DisplayName}")"
-               Description="Each environment and service gets its own isolated database. Pin a schema version so every tenant starts from the same collections."
                TriggerLabel="New tenant database"
                TriggerIcon="Plus"
                TriggerClass="@TriggerClass"
@@ -29,7 +28,7 @@
             <input class="ts-input input mono" id="@($"{SlideOverId}-service")" name="service" value="@TenancyForms.DefaultService" required pattern="[a-z][a-z0-9_]{0,31}" autocomplete="off" spellcheck="false" />
         </FormField>
     </div>
-    <FormField Label="Schema version" For="@($"{SlideOverId}-template")" Hint="@(Templates.Count == 0 ? "No schema versions yet. Create one under Schema versions to start every tenant from the same collections." : "The new database is created from this exact version and stays pinned until you roll out another.")">
+    <FormField Label="Schema version" For="@($"{SlideOverId}-template")" Hint="@(Templates.Count == 0 ? "No schema versions yet." : "Pinned until you roll out another version.")">
         <select class="ts-select select" id="@($"{SlideOverId}-template")" name="template">
             <option value="">No schema version</option>
             @foreach (var template in Templates)

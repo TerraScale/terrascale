@@ -1,65 +1,65 @@
-<SecurityMethodCard Id="account-social"
-                    Title="OAuth sign-in providers"
-                    Description="Google and GitHub accounts that can sign in to this TerraScale account when their verified email matches yours."
-                    StatusLabel="@StatusLabel"
-                    StatusTone="@StatusTone"
-                    Icon="Link">
-    <ChildContent>
-        @if (Model.Social is not { } social)
-        {
-            <span class="muted">Connected accounts are unavailable right now. Reload the page to try again.</span>
-        }
-        else if (social.AvailableProviders.Count == 0 && social.Items.Count == 0)
-        {
-            <span class="muted" id="account-social-disabled">Google and GitHub sign-in are currently unavailable.</span>
-        }
-        else
-        {
-            <ul class="ts-account-list" id="account-social-list">
-                @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
-                {
-                    var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
-                    var label = ConnectedAccountsPanelModel.Label(provider);
-                    <li class="ts-health-row" data-provider="@provider">
-                        <div class="stack-xs">
-                            <div class="ts-row">
-                                <SocialProviderIcon Provider="@provider" Size="18" />
-                                <strong>@label</strong>
-                                @if (linked is not null)
-                                {
-                                    <StatusPill Label="Linked" Tone="@DashboardTones.Ok" />
-                                    @if (!social.AvailableProviders.Contains(provider, StringComparer.Ordinal))
-                                    {
-                                        <StatusPill Label="Sign-in unavailable" Tone="@DashboardTones.Warn" ShowDot="false" />
-                                    }
-                                }
-                                else
-                                {
-                                    <StatusPill Label="Not linked" Tone="@DashboardTones.Muted" ShowDot="false" />
-                                }
-                            </div>
+<div class="ts-settings-panel stack" id="account-social">
+    <div class="ts-flat-head">
+        <div class="ts-row">
+            <span class="muted" aria-hidden="true">@UiIcons.Svg("Link", 16)</span>
+            <span class="ts-flat-title">OAuth sign-in providers</span>
+            <StatusPill Label="@StatusLabel" Tone="@StatusTone" />
+        </div>
+    </div>
+    @if (Model.Social is not { } social)
+    {
+        <span class="muted">Connected accounts are unavailable right now. Reload the page to try again.</span>
+    }
+    else if (social.AvailableProviders.Count == 0 && social.Items.Count == 0)
+    {
+        <span class="muted" id="account-social-disabled">Google and GitHub sign-in are currently unavailable.</span>
+    }
+    else
+    {
+        <ul class="ts-account-list" id="account-social-list">
+            @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
+            {
+                var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
+                var label = ConnectedAccountsPanelModel.Label(provider);
+                <li class="ts-health-row" data-provider="@provider">
+                    <div class="stack-xs">
+                        <div class="ts-row">
+                            <SocialProviderIcon Provider="@provider" Size="18" />
+                            <strong>@label</strong>
                             @if (linked is not null)
                             {
-                                <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
+                                <StatusPill Label="Linked" Tone="@DashboardTones.Ok" />
+                                @if (!social.AvailableProviders.Contains(provider, StringComparer.Ordinal))
+                                {
+                                    <StatusPill Label="Sign-in unavailable" Tone="@DashboardTones.Warn" ShowDot="false" />
+                                }
+                            }
+                            else
+                            {
+                                <StatusPill Label="Not linked" Tone="@DashboardTones.Muted" ShowDot="false" />
                             }
                         </div>
                         @if (linked is not null)
                         {
-                            <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"This removes the current {label} connection. Signing in again with a matching verified email can reconnect it.", $"Unlink {label}?", "Unlink")">
-                                <input type="hidden" name="provider" value="@provider" />
-                                <SubmitButton Busy="@Model.UnlinkBusy(provider)" Variant="secondary" Size="sm">Unlink</SubmitButton>
-                            </form>
+                            <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
                         }
-                        else
-                        {
-                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.LinkUrl(provider)">Link @label</a>
-                        }
-                    </li>
-                }
-            </ul>
-        }
-    </ChildContent>
-</SecurityMethodCard>
+                    </div>
+                    @if (linked is not null)
+                    {
+                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"This removes the current {label} connection. Signing in again with a matching verified email can reconnect it.", $"Unlink {label}?", "Unlink")">
+                            <input type="hidden" name="provider" value="@provider" />
+                            <SubmitButton Busy="@Model.UnlinkBusy(provider)" Variant="secondary" Size="sm">Unlink</SubmitButton>
+                        </form>
+                    }
+                    else
+                    {
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.LinkUrl(provider)">Link @label</a>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</div>
 
 @code {
     [Parameter, EditorRequired]

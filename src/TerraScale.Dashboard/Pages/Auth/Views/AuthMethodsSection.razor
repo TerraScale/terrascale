@@ -6,34 +6,28 @@
 {
     <AdminRoleNotice Id="auth-methods-admin-only" What="Sign-in methods" />
 }
-<form class="ts-card ts-card-flush" id="@AuthTabModel.MethodsForm" method="post" action="@SaveUrl" data-indicator="@Model.Busy("methods")" data-on:submit__prevent="@ConsoleActions.Submit(SaveUrl)" aria-labelledby="auth-methods-heading">
-    <header class="ts-card-header">
-        <div class="stack-xs">
-            <h2 class="card-title" id="auth-methods-heading">@(Social ? "Providers" : "Methods")</h2>
-            <p class="card-sub">@(Social ? "Show a button for each provider on the hosted sign-in page." : "Choose which ways to sign in appear on the hosted sign-in page.")</p>
-        </div>
-    </header>
+<form class="ts-flat-section ts-flat-section-plain" id="@AuthTabModel.MethodsForm" method="post" action="@SaveUrl" data-indicator="@Model.Busy("methods")" data-on:submit__prevent="@ConsoleActions.Submit(SaveUrl)" aria-label="@(Social ? "Social connections" : "Sign-in methods")">
     @foreach (var method in Model.Methods.EnabledKeys().Where(key => !keys.Contains(key)))
     {
         <input type="hidden" name="methods" value="@method" />
     }
-    <ul class="auth-method-list" role="list">
+    <ul class="auth-method-list" role="list" style="border-bottom: 1px solid var(--ts-line)">
         @foreach (var key in keys)
         {
             var available = Model.IsAvailable(key);
             var locked = key == AuthMethods.PasswordKey;
             <li class="auth-method-row">
                 <span class="auth-method-icon" aria-hidden="true">@UiIcons.Svg(AuthMethods.Icon(key), 16)</span>
-                <div class="stack-xs auth-method-copy">
+                <div class="ts-stack-xs auth-method-copy">
                     <div class="ts-row">
                         <strong>@AuthMethods.Label(key)</strong>
                         @if (locked)
                         {
-                            <Badge Tone="@DashboardTones.Muted" Text="Always on" />
+                            <StatusPill Label="Always on" Tone="@DashboardTones.Ok" ShowDot="true" />
                         }
                         else if (!available)
                         {
-                            <Badge Tone="@DashboardTones.Muted" Text="@(Model.ConfiguresConsole ? "Not configured on this server" : "Not available for app accounts yet")" />
+                            <Badge Tone="@DashboardTones.Muted" Text="@(Model.ConfiguresConsole ? "Not configured" : "Unavailable for app accounts")" />
                         }
                     </div>
                     <span class="muted">@AuthMethods.Describe(key)</span>
@@ -58,9 +52,9 @@
     </ul>
     @if (editable)
     {
-        <footer class="ts-card-footer">
+        <div class="ts-row">
             <SubmitButton Busy="@Model.Busy("methods")" Icon="Check" BusyLabel="Saving…">Save sign-in methods</SubmitButton>
-        </footer>
+        </div>
     }
 </form>
 
@@ -73,11 +67,11 @@
         }
         else if (Social)
         {
-            <span>App accounts sign in with email and password today. To let people use an account they already have, register an <a href="@Model.Link(AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth app</a> and use Sign in with TerraScale.</span>
+            <span>Register an <a href="@Model.Link(AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth app</a> for Sign in with TerraScale.</span>
         }
         else
         {
-            <span>App accounts sign in with email and password. Email codes, sign-in links and passkeys are not available for app accounts yet.</span>
+            <span>App accounts use email and password. Email codes, sign-in links, and passkeys are not enabled for app accounts yet.</span>
         }
     </div>
 }

@@ -2,13 +2,13 @@
 
 @if (Items.Count == 0)
 {
-    <EmptyState Title="@EmptyTitle" Message="@EmptyMessage" Icon="@EmptyIcon" Flush="@Flush" Id="@Id">@EmptyActions</EmptyState>
+    <EmptyState Title="@EmptyTitle" Message="@EmptyMessage" Icon="@EmptyIcon" Flush="@Flush" Compact="@Compact" Id="@Id">@EmptyActions</EmptyState>
 }
 else
 {
     <div class="@WrapClass" id="@Id" role="region" tabindex="0" aria-label="@RegionLabel">
         <table class="@TableClass">
-            @if (Caption is { Length: > 0 })
+            @if (!string.IsNullOrWhiteSpace(Caption))
             {
                 <caption class="sr-only">@Caption</caption>
             }

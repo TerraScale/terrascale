@@ -141,13 +141,13 @@
     {
         <div class="ts-setup-enterprise" id="setup-plan-enterprise" data-plan-slug="@enterprise.Slug">
             <div class="ts-stack-xs">
-                <h2 class="card-title">@enterprise.Name</h2>
-                <p class="muted">Dedicated regions, SLA terms and custom limits arranged with our team. <span class="tabular-nums">@PriceFigure(enterprise.MonthlyPriceCents, enterprise.Currency) a month plus @DashboardFormat.UsageRates(enterprise).</span></p>
+                <h2 class="ts-flat-title">@enterprise.Name</h2>
+                <p class="muted">Dedicated regions, SLA terms and custom limits. <span class="tabular-nums">@PriceFigure(enterprise.MonthlyPriceCents, enterprise.Currency)/mo + @DashboardFormat.UsageRates(enterprise).</span></p>
             </div>
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support" id="setup-plan-enterprise-action">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
         </div>
     }
-    <p class="ts-hint">Your first project is a Personal Project on every plan. Change or cancel a subscription anytime in Billing. <a href="@DashboardUrls.FreeReads">How free reads work</a></p>
+    <p class="ts-hint">Change or cancel anytime in Billing. <a href="@DashboardUrls.FreeReads">How free reads work</a></p>
 </div>
 
 @code {

@@ -10,17 +10,23 @@
 }
 
 <ConsolePage data-tab="@ContainersTabModel.Tab"
-     data-project="@Model.ProjectId"
-     data-signals="@rootSignals">
+             data-project="@Model.ProjectId"
+             data-signals="@rootSignals">
     <PageHeader Eyebrow="Build"
                 Title="Containers"
                 Count="@ServicesCount"
                 Noun="@ServiceNoun"
-                Description="Request pinned container releases for operator-approved services, follow each rollout and review measured usage."
                 Id="containers-header">
+        <Badges>
+            @if (ServicesCount is { } servicesCount)
+            {
+                <CountBadge Count="@servicesCount" Noun="@ServiceNoun" Id="containers-header-count" />
+            }
+        </Badges>
         <Actions>
-            <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
-                @UiIcons.Svg("RefreshCw", 15) Refresh
+            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+                @UiIcons.Svg("RefreshCw", 14)
+                <span>Refresh</span>
             </button>
         </Actions>
     </PageHeader>
@@ -28,12 +34,14 @@
     @if (Model.Access == ContainersAccess.OwnerOnly)
     {
         <EmptyState Icon="ShieldCheck"
+                    Flush="true"
                     Title="Only the project owner can manage containers"
                     Message="Container releases and usage require the owner’s signed-in session. Ask the owner to make changes, or open a project you own." />
     }
     else if (Model.Access == ContainersAccess.Disabled)
     {
         <EmptyState Icon="Server"
+                    Flush="true"
                     Title="Container releases are turned off"
                     Message="An operator must enable container releases on this deployment before services can be approved." />
     }
@@ -74,241 +82,282 @@
             </div>
         </MetricSummaryBar>
 
-        <div class="stack-lg">
-            @if (Model.Services.Count == 0)
-            {
-                <EmptyState Icon="Server"
-                            Title="No approved container services"
-                            Message="An operator must approve each service with its image repository and region before you can request releases. Share this project ID with your operator.">
-                    <CopyPill Value="@Model.ProjectId" Label="project ID" />
-                </EmptyState>
-            }
-            @foreach (var service in Model.Services)
-            {
-                var (statusLabel, statusTone) = ContainersTabModel.ServiceStatus(service);
-                var toggle = ContainersTabModel.ToggleSignal(service.Service);
-                var panelId = ContainersTabModel.DeployPanelId(service.Service);
-                var formId = ContainersTabModel.DeployFormId(service.Service);
-                var imageInputId = formId + "-image";
-                var deployBusy = DashboardBusy.Signal(ContainersTabModel.Tab, Model.ProjectId, "deploy", service.Service);
-                var region = RegionCatalog.Resolve(service.Region);
+        @if (Model.Services.Count == 0)
+        {
+            <EmptyState Icon="Server"
+                        Flush="true"
+                        Title="No approved container services"
+                        Message="An operator must approve each service with its image repository and region before you can request releases. Share this project ID with your operator.">
+                <CopyPill Value="@Model.ProjectId" Label="project ID" />
+            </EmptyState>
+        }
+        else
+        {
+            <div>
+                @foreach (var service in Model.Services)
+                {
+                    var (statusLabel, statusTone) = ContainersTabModel.ServiceStatus(service);
+                    var toggle = ContainersTabModel.ToggleSignal(service.Service);
+                    var panelId = ContainersTabModel.DeployPanelId(service.Service);
+                    var formId = ContainersTabModel.DeployFormId(service.Service);
+                    var imageInputId = formId + "-image";
+                    var deployBusy = DashboardBusy.Signal(ContainersTabModel.Tab, Model.ProjectId, "deploy", service.Service);
+                    var region = RegionCatalog.Resolve(service.Region);
 
-                <ResourceCard Id="@($"container-{service.Service}")"
-                              Title="@service.Service"
-                              Icon="Server"
-                              StatusLabel="@statusLabel"
-                              StatusTone="@statusTone">
-                    <ActionsContent>
-                        @if (service.CanDeploy)
-                        {
-                            <button type="button"
-                                    class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
-                                    aria-controls="@panelId"
-                                    data-attr:aria-expanded="@($"${toggle} ? 'true' : 'false'")"
-                                    data-on:click="@($"${toggle} = !${toggle}")">
-                                @UiIcons.Svg("Upload", 14) Request release
-                            </button>
-                        }
-                    </ActionsContent>
-                    <ChildContent>
-                        <div class="ts-stack">
-                            <KeyValueMetaRow AriaLabel="@($"Release details for {service.Service}")">
-                                <div class="ts-kv-item">
-                                    <dt class="stat-label">Region</dt>
-                                    <dd style="margin: 0" class="ts-row">
-                                        <RegionFlag Meta="@region" />
-                                        <span>@region.Name</span>
-                                    </dd>
-                                </div>
-                                <div class="ts-kv-item">
-                                    <dt class="stat-label">Repository</dt>
-                                    <dd style="margin: 0"><CopyPill Value="@service.Repository" Label="repository" /></dd>
-                                </div>
-                                <div class="ts-kv-item">
-                                    <dt class="stat-label">Active</dt>
-                                    <dd style="margin: 0">
-                                        @if (service.Active is { } active)
-                                        {
-                                            <span class="mono">@ContainersTabModel.VersionLabel(active.Version)</span>
-                                            <span class="muted"> · </span>
-                                            <CopyPill Value="@active.Image" Display="@ContainersTabModel.ShortDigest(active.Image)" Label="active image" />
-                                        }
-                                        else
-                                        {
-                                            <span class="muted">None reported</span>
-                                        }
-                                    </dd>
-                                </div>
-                                <div class="ts-kv-item">
-                                    <dt class="stat-label">Requested</dt>
-                                    <dd style="margin: 0">
-                                        @if (service.Requested is { } requested)
-                                        {
-                                            <span class="mono">@ContainersTabModel.VersionLabel(requested.Version)</span>
-                                            <span class="muted"> · @DashboardFormat.Date(requested.RequestedAt)</span>
-                                        }
-                                        else
-                                        {
-                                            <span class="muted">Nothing requested</span>
-                                        }
-                                    </dd>
-                                </div>
-                            </KeyValueMetaRow>
-
-                            @if (service.ManagedInRegion is { } managedIn)
-                            {
-                                <div class="ts-callout ts-callout-info" role="status">
-                                    <div class="ts-row">
-                                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Globe", 18)</span>
-                                        <span class="ts-callout-message">This service is managed through the @RegionCatalog.Resolve(managedIn).Name region. Open the console there to see its history and request releases.</span>
-                                    </div>
-                                </div>
-                            }
-                            else if (service.DetailError is { } detailError)
-                            {
-                                <ErrorBanner Error="@detailError" RetryUrl="@Model.PageUrl" />
-                            }
-                            else if (service.InProgress && service.Requested is { } waiting)
-                            {
-                                <div class="ts-callout ts-callout-info" role="status">
-                                    <div class="ts-row">
-                                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 18)</span>
-                                        <span class="ts-callout-message">
-                                            @ContainersTabModel.VersionLabel(waiting.Version) is @(service.Rollout == ContainerRolloutStates.Applying ? "being applied" : "waiting for the operator").
-                                            @(service.Active is { } serving ? $"{ContainersTabModel.VersionLabel(serving.Version)} is the last reported active release." : "No active release has been reported.")
-                                            You can request another release after this rollout finishes.
-                                        </span>
-                                    </div>
-                                </div>
-                            }
-                            else if (service.Rollout == ContainerRolloutStates.Failed && service.Requested is { } failed)
-                            {
-                                <div class="ts-callout ts-callout-danger" role="status">
-                                    <div class="ts-row">
-                                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CircleAlert", 18)</span>
-                                        <span class="ts-callout-message">
-                                            @ContainersTabModel.VersionLabel(failed.Version) failed@(failed.Detail is { Length: > 0 } reason ? $": {reason}" : ".")
-                                            @(service.Active is { } serving ? $"{ContainersTabModel.VersionLabel(serving.Version)} is the last reported active release." : "No active release has been reported.")
-                                        </span>
-                                    </div>
-                                </div>
-                            }
-
-                            @if (service.Registry is { } registry && service.ManagedInRegion is null && service.DetailError is null)
-                            {
-                                <section class="ts-stack" aria-label="@($"Uploaded images for {service.Service}")" style="padding-top: 16px; border-top: 1px solid var(--ts-line)">
-                                    <div class="ts-stack-xs">
-                                        <strong class="card-title">Uploaded images</strong>
-                                        <span class="muted">Uploading leaves the running release unchanged. Copy an image digest to request a release.</span>
-                                    </div>
-                                    @if (registry.Tags.Count == 0)
-                                    {
-                                        <span class="muted">No images uploaded yet.</span>
-                                    }
-                                    else
-                                    {
-                                        <ul class="ts-stack-xs" role="list" style="list-style: none; margin: 0; padding: 0">
-                                            @foreach (var tag in registry.Tags.Take(ContainersTabModel.RegistryPreviewTags))
-                                            {
-                                                @TagRow((service, registry, tag))
-                                            }
-                                        </ul>
-                                        @if (registry.Tags.Count > ContainersTabModel.RegistryPreviewTags)
-                                        {
-                                            <details class="ts-stack-xs">
-                                                <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">@($"Show {DashboardFormat.Count(registry.Tags.Count - ContainersTabModel.RegistryPreviewTags)} more of {DashboardFormat.Count(registry.Tags.Count)} tags")</summary>
-                                                <ul class="ts-stack-xs" role="list" style="list-style: none; margin: 0; padding: 0">
-                                                    @foreach (var tag in registry.Tags.Skip(ContainersTabModel.RegistryPreviewTags))
-                                                    {
-                                                        @TagRow((service, registry, tag))
-                                                    }
-                                                </ul>
-                                            </details>
-                                        }
-                                    }
-                                    <span class="muted" style="overflow-wrap: anywhere">Push with <code class="mono">@ContainersTabModel.PushHint(service.Service)</code></span>
-                                    <UsageLine Icon="HardDrive"
-                                               Label="Registry storage"
-                                               Value="@DashboardFormat.Bytes(registry.StoredBytes)"
-                                               Limit="@(registry.LimitBytes is > 0 ? DashboardFormat.Bytes(registry.LimitBytes.Value) : null)"
-                                               Ratio="@registry.Ratio"
-                                               Meta="Shared layers counted once"
-                                               ExactTitle="@($"{registry.StoredBytes:N0} bytes")" />
-                                </section>
-                            }
-
+                    <section class="ts-flat-section" id="@($"container-{service.Service}")" aria-labelledby="@($"container-title-{service.Service}")">
+                        <header class="ts-flat-head">
+                            <div class="ts-row" style="gap: 10px">
+                                <span class="muted" aria-hidden="true">@UiIcons.Svg("Server", 16)</span>
+                                <h2 class="ts-flat-title mono" id="@($"container-title-{service.Service}")">@service.Service</h2>
+                                <StatusPill Label="@statusLabel" Tone="@statusTone" />
+                            </div>
                             @if (service.CanDeploy)
                             {
-                                <div id="@panelId"
-                                     class="ts-stack"
-                                     style="display: none; padding-top: 16px; border-top: 1px solid var(--ts-line)"
-                                     data-show="@($"${toggle}")">
-                                    <div class="ts-row-between">
-                                        <div class="ts-stack-xs">
-                                            <strong class="card-title">Request a release</strong>
-                                            <span class="muted">Records @ContainersTabModel.VersionLabel(service.Version + 1). The operator applies it to the running service.</span>
-                                        </div>
-                                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${toggle} = false")">
-                                            @UiIcons.Svg("X", 14) Close
-                                        </button>
-                                    </div>
-                                    <form id="@formId"
-                                          method="post"
-                                          action="@Model.DeployUrl"
-                                          class="ts-stack"
-                                          style="max-width: 44rem"
-                                          data-indicator="@deployBusy"
-                                          data-on:submit__prevent="@Model.ConfirmDeploy(service)">
-                                        <input type="hidden" name="service" value="@service.Service" />
-                                        <input type="hidden" name="repository" value="@service.Repository" />
-                                        <input type="hidden" name="expectedVersion" value="@service.Version.ToString(CultureInfo.InvariantCulture)" />
-                                        @if (service.Digests is { } digests)
-                                        {
-                                            <FormField Label="Approved image" For="@imageInputId" Required="true" Hint="Only digests approved for this service can be deployed.">
-                                                <select id="@imageInputId" name="image" class="ts-select select mono" required>
-                                                    <option value="">Choose an image digest</option>
-                                                    @foreach (var digest in digests)
-                                                    {
-                                                        var image = $"{service.Repository}@{digest}";
-                                                        if (image != service.Active?.Image)
-                                                        {
-                                                            <option value="@image">@digest</option>
-                                                        }
-                                                    }
-                                                </select>
-                                            </FormField>
-                                        }
-                                        else
-                                        {
-                                            <FormField Label="Image" For="@imageInputId" Required="true" Hint="@($"Pin the image by digest: {service.Repository}@sha256: followed by 64 lowercase hex characters. Tags are refused.")">
-                                                <input id="@imageInputId"
-                                                       class="ts-input input mono"
-                                                       name="image"
-                                                       required
-                                                       pattern="@ContainersTabModel.ImagePattern(service.Repository)"
-                                                       placeholder="@($"{service.Repository}@sha256:…")"
-                                                       autocomplete="off"
-                                                       spellcheck="false" />
-                                            </FormField>
-                                        }
-                                        <div class="ts-row">
-                                            <SubmitButton Busy="@deployBusy" Class="ts-btn ts-btn-primary btn btn-primary" BusyLabel="Requesting…">
-                                                @UiIcons.Svg("Upload", 15) Request release
-                                            </SubmitButton>
-                                        </div>
-                                    </form>
-                                </div>
+                                <button type="button"
+                                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                        aria-controls="@panelId"
+                                        data-attr:aria-expanded="@($"${toggle} ? 'true' : 'false'")"
+                                        data-on:click="@($"${toggle} = !${toggle}")">
+                                    @UiIcons.Svg("Upload", 14)
+                                    <span>Request release</span>
+                                </button>
                             }
+                        </header>
 
-                            @if (service.HistoryLoaded)
-                            {
-                                <div style="position: relative; overflow-x: auto; margin-inline: -20px; margin-bottom: -20px; border-top: 1px solid var(--ts-line)">
-                                    @if (service.Releases.Count == 0)
+                        <KeyValueMetaRow AriaLabel="@($"Release details for {service.Service}")">
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Region</dt>
+                                <dd class="ts-row" style="gap: 8px">
+                                    <RegionFlag Meta="@region" />
+                                    <span>@region.Name</span>
+                                </dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Repository</dt>
+                                <dd><CopyPill Value="@service.Repository" Label="repository" /></dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Active</dt>
+                                <dd>
+                                    @if (service.Active is { } active)
                                     {
-                                        <EmptyState Flush="true" Compact="true" Title="No releases requested" Message="Request a release with a pinned image digest to start this service." />
+                                        <span class="mono">@ContainersTabModel.VersionLabel(active.Version)</span>
+                                        <span class="muted"> · </span>
+                                        <CopyPill Value="@active.Image" Display="@ContainersTabModel.ShortDigest(active.Image)" Label="active image" />
                                     }
                                     else
                                     {
+                                        <span class="muted">None reported</span>
+                                    }
+                                </dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Requested</dt>
+                                <dd>
+                                    @if (service.Requested is { } requested)
+                                    {
+                                        <span class="mono">@ContainersTabModel.VersionLabel(requested.Version)</span>
+                                        <span class="muted"> · @DashboardFormat.Date(requested.RequestedAt)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">Nothing requested</span>
+                                    }
+                                </dd>
+                            </div>
+                        </KeyValueMetaRow>
+
+                        @if (service.ManagedInRegion is { } managedIn)
+                        {
+                            <div class="ts-callout ts-callout-info" role="status">
+                                <div class="ts-row">
+                                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Globe", 18)</span>
+                                    <span class="ts-callout-message">This service is managed through the @RegionCatalog.Resolve(managedIn).Name region. Open the console there to see its history and request releases.</span>
+                                </div>
+                            </div>
+                        }
+                        else if (service.DetailError is { } detailError)
+                        {
+                            <ErrorBanner Error="@detailError" RetryUrl="@Model.PageUrl" />
+                        }
+                        else if (service.InProgress && service.Requested is { } waiting)
+                        {
+                            <div class="ts-callout ts-callout-info" role="status">
+                                <div class="ts-row">
+                                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Clock", 18)</span>
+                                    <span class="ts-callout-message">
+                                        @ContainersTabModel.VersionLabel(waiting.Version) is @(service.Rollout == ContainerRolloutStates.Applying ? "being applied" : "waiting for the operator").
+                                        @(service.Active is { } serving ? $"{ContainersTabModel.VersionLabel(serving.Version)} is the last reported active release." : "No active release has been reported.")
+                                        You can request another release after this rollout finishes.
+                                    </span>
+                                </div>
+                            </div>
+                        }
+                        else if (service.Rollout == ContainerRolloutStates.Failed && service.Requested is { } failed)
+                        {
+                            <div class="ts-callout ts-callout-danger" role="status">
+                                <div class="ts-row">
+                                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CircleAlert", 18)</span>
+                                    <span class="ts-callout-message">
+                                        @ContainersTabModel.VersionLabel(failed.Version) failed@(failed.Detail is { Length: > 0 } reason ? $": {reason}" : ".")
+                                        @(service.Active is { } serving ? $"{ContainersTabModel.VersionLabel(serving.Version)} is the last reported active release." : "No active release has been reported.")
+                                    </span>
+                                </div>
+                            </div>
+                        }
+
+                        @if (service.Registry is { } registry && service.ManagedInRegion is null && service.DetailError is null)
+                        {
+                            <section class="ts-flat-section" aria-label="@($"Uploaded images for {service.Service}")">
+                                <header class="ts-flat-head">
+                                    <div class="ts-row" style="gap: 8px">
+                                        <h3 class="ts-flat-title">Uploaded images</h3>
+                                        <CountBadge Count="@CollectionCounts.Of(registry.Tags.Count)" Noun="@ImageTagNoun" />
+                                    </div>
+                                    <CopyPill Value="@ContainersTabModel.PushHint(service.Service)" Display="@ContainersTabModel.PushHint(service.Service)" Label="push command" />
+                                </header>
+                                @if (registry.Tags.Count == 0)
+                                {
+                                    <p class="muted" style="margin: 0">No images uploaded yet.</p>
+                                }
+                                else
+                                {
+                                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Uploaded images for {service.Service}")">
+                                        <table class="table ts-table ts-table-compact">
+                                            <caption class="sr-only">@($"Uploaded images for {service.Service}")</caption>
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col">Tag</th>
+                                                    <th scope="col">Digest</th>
+                                                    <th scope="col">Size</th>
+                                                    <th scope="col">Status</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var tag in registry.Tags.Take(ContainersTabModel.RegistryPreviewTags))
+                                                {
+                                                    @TagRow((service, registry, tag))
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    @if (registry.Tags.Count > ContainersTabModel.RegistryPreviewTags)
+                                    {
+                                        <details class="ts-stack-sm">
+                                            <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">@($"Show {DashboardFormat.Count(registry.Tags.Count - ContainersTabModel.RegistryPreviewTags)} more of {DashboardFormat.Count(registry.Tags.Count)} tags")</summary>
+                                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Additional images for {service.Service}")">
+                                                <table class="table ts-table ts-table-compact">
+                                                    <caption class="sr-only">@($"Additional images for {service.Service}")</caption>
+                                                    <thead>
+                                                        <tr>
+                                                            <th scope="col">Tag</th>
+                                                            <th scope="col">Digest</th>
+                                                            <th scope="col">Size</th>
+                                                            <th scope="col">Status</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        @foreach (var tag in registry.Tags.Skip(ContainersTabModel.RegistryPreviewTags))
+                                                        {
+                                                            @TagRow((service, registry, tag))
+                                                        }
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </details>
+                                    }
+                                }
+                                <UsageLine Icon="HardDrive"
+                                           Label="Registry storage"
+                                           Value="@DashboardFormat.Bytes(registry.StoredBytes)"
+                                           Limit="@(registry.LimitBytes is > 0 ? DashboardFormat.Bytes(registry.LimitBytes.Value) : null)"
+                                           Ratio="@registry.Ratio"
+                                           Meta="Shared layers counted once"
+                                           ExactTitle="@($"{registry.StoredBytes:N0} bytes")"
+                                           Flush="false" />
+                            </section>
+                        }
+
+                        @if (service.CanDeploy)
+                        {
+                            <section id="@panelId"
+                                     class="ts-flat-section"
+                                     style="display: none"
+                                     data-show="@($"${toggle}")">
+                                <header class="ts-flat-head">
+                                    <div class="ts-row" style="gap: 8px">
+                                        <h3 class="ts-flat-title">Request a release</h3>
+                                        <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@ContainersTabModel.VersionLabel(service.Version + 1)" />
+                                    </div>
+                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@($"${toggle} = false")">
+                                        @UiIcons.Svg("X", 14)
+                                        <span>Close</span>
+                                    </button>
+                                </header>
+                                <form id="@formId"
+                                      method="post"
+                                      action="@Model.DeployUrl"
+                                      class="ts-stack"
+                                      style="max-width: 44rem"
+                                      data-indicator="@deployBusy"
+                                      data-on:submit__prevent="@Model.ConfirmDeploy(service)">
+                                    <input type="hidden" name="service" value="@service.Service" />
+                                    <input type="hidden" name="repository" value="@service.Repository" />
+                                    <input type="hidden" name="expectedVersion" value="@service.Version.ToString(CultureInfo.InvariantCulture)" />
+                                    @if (service.Digests is { } digests)
+                                    {
+                                        <FormField Label="Approved image" For="@imageInputId" Required="true" Hint="Only digests approved for this service can be deployed.">
+                                            <select id="@imageInputId" name="image" class="ts-select select mono" required>
+                                                <option value="">Choose an image digest</option>
+                                                @foreach (var digest in digests)
+                                                {
+                                                    var image = $"{service.Repository}@{digest}";
+                                                    if (image != service.Active?.Image)
+                                                    {
+                                                        <option value="@image">@digest</option>
+                                                    }
+                                                }
+                                            </select>
+                                        </FormField>
+                                    }
+                                    else
+                                    {
+                                        <FormField Label="Image" For="@imageInputId" Required="true" Hint="@($"Pin the image by digest: {service.Repository}@sha256: followed by 64 lowercase hex characters. Tags are refused.")">
+                                            <input id="@imageInputId"
+                                                   class="ts-input input mono"
+                                                   name="image"
+                                                   required
+                                                   pattern="@ContainersTabModel.ImagePattern(service.Repository)"
+                                                   placeholder="@($"{service.Repository}@sha256:…")"
+                                                   autocomplete="off"
+                                                   spellcheck="false" />
+                                        </FormField>
+                                    }
+                                    <div class="ts-row">
+                                        <SubmitButton Busy="@deployBusy" Class="ts-btn ts-btn-primary btn btn-primary" BusyLabel="Requesting…">
+                                            @UiIcons.Svg("Upload", 15) Request release
+                                        </SubmitButton>
+                                    </div>
+                                </form>
+                            </section>
+                        }
+
+                        @if (service.HistoryLoaded)
+                        {
+                            <section class="ts-flat-section" aria-label="@($"Release history for {service.Service}")">
+                                <header class="ts-flat-head">
+                                    <div class="ts-row" style="gap: 8px">
+                                        <h3 class="ts-flat-title">Releases</h3>
+                                        <CountBadge Count="@CollectionCounts.Of(service.Releases.Count)" Noun="@ReleaseNoun" />
+                                    </div>
+                                </header>
+                                @if (service.Releases.Count == 0)
+                                {
+                                    <EmptyState Flush="true" Compact="true" Title="No releases requested" Message="Request a release with a pinned image digest to start this service." />
+                                }
+                                else
+                                {
+                                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Release history for {service.Service}")">
                                         <table class="table ts-table ts-table-compact">
                                             <caption class="sr-only">@($"Release history for {service.Service}")</caption>
                                             <thead>
@@ -358,35 +407,27 @@
                                                 }
                                             </tbody>
                                         </table>
-                                    }
-                                </div>
-                            }
-                        </div>
-                    </ChildContent>
-                </ResourceCard>
-            }
-        </div>
-
-        <section class="ts-stack" id="containers-usage" style="padding-top: 20px; border-top: 1px solid var(--ts-line)">
-            <div class="ts-row-between">
-                <div class="ts-stack-xs">
-                    <h3 class="card-title">Usage, last 24 hours</h3>
-                    <p class="muted">
-                        @if (Model.Usage is { } window)
-                        {
-                            @($"{DashboardFormat.Date(window.From)} to {DashboardFormat.Date(window.To)}, measured from operator usage exports.")
+                                    </div>
+                                }
+                            </section>
                         }
-                        else
-                        {
-                            @("Measured hourly from operator usage exports.")
-                        }
-                    </p>
-                </div>
+                    </section>
+                }
             </div>
+        }
+
+        <section class="ts-flat-section" id="containers-usage">
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title">Usage, last 24 hours</h2>
+                @if (Model.Usage is { } window)
+                {
+                    <span class="muted mono tabular-nums">@($"{DashboardFormat.Date(window.From)} – {DashboardFormat.Date(window.To)}")</span>
+                }
+            </header>
 
             @if (!Model.UsageCollected)
             {
-                <EmptyState Compact="true" Icon="Activity" Title="Usage isn’t collected here" Message="This deployment does not collect container usage, so no measurements or estimates are available." />
+                <EmptyState Flush="true" Compact="true" Icon="Activity" Title="Usage isn’t collected here" Message="This deployment does not collect container usage, so no measurements or estimates are available." />
             }
             else if (Model.UsageError is { } usageError)
             {
@@ -457,32 +498,34 @@
 
                 @if (usage.Estimate is { } cost)
                 {
-                    <div class="ts-stack-xs" style="padding-top: 16px; border-top: 1px solid var(--ts-line)">
-                        <strong class="card-title">Cost estimate</strong>
-                        <p class="muted">Estimates use the operator’s rates. They are never charged or added to an invoice.</p>
+                    <section class="ts-flat-section" aria-label="Cost estimate">
+                        <header class="ts-flat-head">
+                            <h3 class="ts-flat-title">Cost estimate</h3>
+                            <StatusPill Label="Not charged" Tone="@DashboardTones.Muted" ShowDot="false" />
+                        </header>
                         <KeyValueMetaRow AriaLabel="Container cost estimate">
                             <div class="ts-kv-item">
                                 <dt class="stat-label">Final hours</dt>
-                                <dd class="mono" style="margin: 0">@ContainersTabModel.Money(cost.FinalAmount, cost.Currency)</dd>
+                                <dd class="mono tabular-nums">@ContainersTabModel.Money(cost.FinalAmount, cost.Currency)</dd>
                             </div>
                             <div class="ts-kv-item">
                                 <dt class="stat-label">Provisional hours</dt>
-                                <dd class="mono" style="margin: 0">@ContainersTabModel.Money(cost.ProvisionalAmount, cost.Currency)</dd>
+                                <dd class="mono tabular-nums">@ContainersTabModel.Money(cost.ProvisionalAmount, cost.Currency)</dd>
                             </div>
                             <div class="ts-kv-item">
                                 <dt class="stat-label">Total</dt>
-                                <dd class="mono" style="margin: 0">@ContainersTabModel.Money(cost.TotalAmount, cost.Currency)@(cost.Complete ? null : " · incomplete")</dd>
+                                <dd class="mono tabular-nums">@ContainersTabModel.Money(cost.TotalAmount, cost.Currency)@(cost.Complete ? null : " · incomplete")</dd>
                             </div>
                             <div class="ts-kv-item">
                                 <dt class="stat-label">Rates</dt>
-                                <dd class="muted" style="margin: 0">@($"{cost.Rates.CpuCoreHour} per core-hour · {cost.Rates.MemoryGibHour} per GiB-hour · {cost.Rates.NetworkEgressGib} per GiB out · {cost.Rates.NetworkIngressGib} per GiB in ({cost.Currency})")</dd>
+                                <dd class="muted">@($"{cost.Rates.CpuCoreHour} per core-hour · {cost.Rates.MemoryGibHour} per GiB-hour · {cost.Rates.NetworkEgressGib} per GiB out · {cost.Rates.NetworkIngressGib} per GiB in ({cost.Currency})")</dd>
                             </div>
                         </KeyValueMetaRow>
-                    </div>
+                    </section>
                 }
                 else
                 {
-                    <p class="muted">No rates are configured, so costs are not estimated. Measurements alone never add a charge.</p>
+                    <p class="muted" style="margin: 0">No rates are configured, so costs are not estimated.</p>
                 }
             }
         </section>
@@ -497,15 +540,19 @@
     {
         var (label, tone) = ContainersTabModel.TagStatus(row.Service, row.Tag);
         var image = $"{row.Registry.Repository}@{row.Tag.Digest}";
-        return @<li class="ts-row" style="flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--ts-line)">
-            <span class="mono" style="min-width: 0; overflow-wrap: anywhere">@row.Tag.Tag</span>
-            <CopyPill Value="@image" Display="@ContainersTabModel.ShortDigest(image)" Label="@($"image {row.Tag.Tag}")" />
-            <span class="muted mono ts-nowrap" style="font-variant-numeric: tabular-nums">@DashboardFormat.Bytes(row.Tag.SizeBytes)</span>
-            <StatusPill Label="@label" Tone="@tone" ShowDot="@(tone != DashboardTones.Muted)" />
-        </li>;
+        return @<tr>
+            <td class="mono" style="overflow-wrap: anywhere">@row.Tag.Tag</td>
+            <td><CopyPill Value="@image" Display="@ContainersTabModel.ShortDigest(image)" Label="@($"image {row.Tag.Tag}")" /></td>
+            <td class="muted mono ts-nowrap tabular-nums">@DashboardFormat.Bytes(row.Tag.SizeBytes)</td>
+            <td class="ts-nowrap"><StatusPill Label="@label" Tone="@tone" ShowDot="@(tone != DashboardTones.Muted)" /></td>
+        </tr>;
     }
 
     private static readonly CountNoun ServiceNoun = new("approved service", "approved services");
+
+    private static readonly CountNoun ImageTagNoun = new("tag", "tags");
+
+    private static readonly CountNoun ReleaseNoun = new("release", "releases");
 
     private CollectionCount? ServicesCount => Model.Access == ContainersAccess.OwnerOnly || Model.Access == ContainersAccess.Disabled
         ? null

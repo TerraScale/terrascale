@@ -1,5 +1,5 @@
 <ConsolePage data-tab="metrics" data-range="@Model.Range" data-refine-scope>
-    <PageHeader Eyebrow="Observe" Title="Metrics" Description="@Subtitle" Id="metrics-header">
+    <PageHeader Title="Metrics" Id="metrics-header">
         <Actions>
             @if (Model.Choices.Items.Count > 0 || Model.Database is not null || Model.Choices.IsSearch || !Model.Choices.IsFirstPage)
             {
@@ -36,7 +36,7 @@
     {
         <EmptyState Id="analytics-unavailable"
                     Title="Metrics unavailable"
-                    Message="We could not load analytics for this window. Retry, or browse your collections from Databases."
+                    Message="Could not load analytics for this window."
                     Icon="LineChart">
             <a class="ts-btn ts-btn-primary btn btn-primary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
             <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.ExplorerUrl" data-on:click="@DashboardNav.Page">Open Explorer</a>
@@ -66,7 +66,6 @@
                 <span class="stat-sub ts-stat-sub tabular-nums">@($"In {DashboardFormat.Bytes(Model.BytesIn)} · Out {DashboardFormat.Bytes(Model.BytesOut)}")</span>
             </div>
         </MetricSummaryBar>
-        <p class="ts-hint" id="analytics-billing-note">Metrics count API requests. Billing counts database operations, so a bulk insert of 50 documents is 1 request here and 50 operations in Billing. <a href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">View database operations in Billing</a></p>
 
         <PanelTabs Group="metrics" Tabs="@Tabs" AriaLabel="Metrics views">
         <TabPanel Group="metrics" Key="traffic" Selected="true">
@@ -152,7 +151,6 @@
                           ZeroSeriesMessage="@ErrorsZeroMessage" />
             </div>
         </ts-chart-group>
-        <p class="ts-hint" id="analytics-chart-hint">Hover, tap, or focus any chart and use arrow keys to inspect every UTC interval simultaneously across all 4 charts.</p>
 
         </TabPanel>
 
@@ -160,26 +158,24 @@
         @if (Model.Analytics is not null && (Model.HasTraffic || Model.Endpoints.Count > 0))
         {
             <section class="ts-section-flat stack">
-                <SectionHeader Title="Endpoint groups" Description="@($"Request share and latency over the last {Model.Range} · {Model.Scope}")" Level="3">
-                    <Actions>
-                        <RangeSegmentedControl AriaLabel="Sort endpoint groups">
-                            @foreach (var item in AnalyticsRoutes.Rankings)
-                            {
-                                var active = string.Equals(item.Value, Model.Sort, StringComparison.Ordinal);
-                                <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
-                                   href="@Model.SortUrl(item.Value)"
-                                   aria-current="@(active ? "true" : null)"
-                                   data-on:click="@DashboardNav.Refine">@item.Label</a>
-                            }
-                        </RangeSegmentedControl>
-                    </Actions>
-                </SectionHeader>
+                <div class="ts-analytics-bar">
+                    <RangeSegmentedControl AriaLabel="Sort endpoint groups">
+                        @foreach (var item in AnalyticsRoutes.Rankings)
+                        {
+                            var active = string.Equals(item.Value, Model.Sort, StringComparison.Ordinal);
+                            <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                               href="@Model.SortUrl(item.Value)"
+                               aria-current="@(active ? "true" : null)"
+                               data-on:click="@DashboardNav.Refine">@item.Label</a>
+                        }
+                    </RangeSegmentedControl>
+                </div>
                 <DataTable TItem="AnalyticsEndpointStat"
                            Items="@Model.Endpoints"
                            Id="analytics-endpoints"
                            Caption="Endpoint groups"
-                           EmptyTitle="No endpoint groups yet"
-                           EmptyMessage="Per-endpoint breakdown appears once requests are routed to your collections or files.">
+                           EmptyTitle="No endpoint groups"
+                           EmptyMessage="No requests routed yet.">
                     <EmptyActions>
                         <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.ExplorerUrl" data-on:click="@DashboardNav.Page">Open Explorer</a>
                     </EmptyActions>
@@ -227,8 +223,8 @@
         else if (Model.HasTraffic)
         {
             <EmptyState Id="analytics-endpoints-unavailable"
-                        Title="Endpoint groups unavailable"
-                        Message="Summary totals loaded above, but the per-endpoint breakdown is unavailable for this window."
+                        Title="Endpoints unavailable"
+                        Message="Per-endpoint breakdown is unavailable for this window."
                         Icon="Table"
                         Compact="true">
                 <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
@@ -236,49 +232,40 @@
         }
         else
         {
-            <EmptyState Id="analytics-endpoints-empty" Title="No endpoint traffic yet" Message="@($"Endpoint groups appear once requests arrive in the last {Model.Range}.")" Icon="Table" Compact="true" />
+            <EmptyState Id="analytics-endpoints-empty" Title="No endpoint traffic" Message="@($"No requests in the last {Model.Range}.")" Icon="Table" Compact="true" />
         }
         </TabPanel>
 
         <TabPanel Group="metrics" Key="breakdown">
-        @if (Model.Analytics is not null)
-        {
-            <div class="grid-2">
-                <section class="ts-section-flat">
-                    <SectionHeader Title="Responses by status" Description="@($"2xx, 4xx, and 5xx split over the last {Model.Range}")" Level="3" />
+            <div class="ts-analytics-breakdown-grid">
+                <section class="ts-analytics-breakdown-col">
+                    <header class="ts-analytics-breakdown-head">
+                        <h3>Responses by status</h3>
+                        @if (Model.Requests > 0)
+                        {
+                            <span class="mono muted tabular-nums">@DashboardFormat.Count(Model.Requests)</span>
+                        }
+                    </header>
                     <BreakdownBarList Id="analytics-status-breakdown"
                                       Items="@Model.StatusBreakdown"
-                                      EmptyMessage="Status code breakdown appears once requests arrive." />
-                </section>
-                <section class="ts-section-flat" id="analytics-storage">
-                    <SectionHeader Title="Project storage" Description="@StorageDescription" Level="3" />
-                    <BreakdownBarList Id="analytics-storage-breakdown"
-                                      Items="@Model.StorageBreakdown"
-                                      EmptyMessage="Storage breakdown appears once data is written to a database or bucket." />
-                </section>
-            </div>
-        }
-        else
-        {
-            <div class="grid-2">
-                <section class="ts-section-flat">
-                    <SectionHeader Title="Responses by status" Description="@($"2xx, 4xx, and 5xx split over the last {Model.Range}")" Level="3" />
-                    <BreakdownBarList Id="analytics-status-breakdown"
-                                      Items="@Model.StatusBreakdown"
-                                      EmptyMessage="@(Model.HasTraffic ? "Status breakdown unavailable for this window. Retry to load it." : "Status code breakdown appears once requests arrive.")" />
-                    @if (Model.HasTraffic)
+                                      EmptyMessage="@(Model.Analytics is null && Model.HasTraffic ? "Status breakdown unavailable." : "No requests yet.")" />
+                    @if (Model.Analytics is null && Model.HasTraffic)
                     {
-                        <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
+                        <div>
+                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
+                        </div>
                     }
                 </section>
-                <section class="ts-section-flat" id="analytics-storage">
-                    <SectionHeader Title="Project storage" Description="@StorageDescription" Level="3" />
+                <section class="ts-analytics-breakdown-col" id="analytics-storage">
+                    <header class="ts-analytics-breakdown-head">
+                        <h3>Project storage</h3>
+                        <span class="mono muted tabular-nums">@DashboardFormat.Bytes(Model.Storage.TotalBytes)</span>
+                    </header>
                     <BreakdownBarList Id="analytics-storage-breakdown"
                                       Items="@Model.StorageBreakdown"
-                                      EmptyMessage="Storage breakdown appears once data is written to a database or bucket." />
+                                      EmptyMessage="No storage data yet." />
                 </section>
             </div>
-        }
         </TabPanel>
         </PanelTabs>
     }
@@ -294,11 +281,6 @@
         new("endpoints", "Endpoints", CollectionCounts.Known(Model.Endpoints.Count, Model.Analytics is not null), new CountNoun("endpoint group", "endpoint groups"), Icon: "Table"),
         new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.Errors > 0 && Model.ErrorRate >= 0.05 ? DashboardTones.Danger : null, ToneLabel: "High error rate"),
     ];
-
-    private string Subtitle => string.Join(
-        " · ",
-        new[] { Model.Scope, $"Last {Model.Range}", Model.Interval, "UTC", Model.LiveLabel }
-            .Where(static value => value.Length > 0));
 
     private string RequestVolumeSummary =>
         $"{DashboardFormat.Count(Model.Requests)} requests · {Model.Interval.ToLowerInvariant()}";
@@ -330,11 +312,6 @@
             : string.Empty;
 
     private string LatencyValueClass => Model.HasLatency ? string.Empty : "muted";
-
-    private string StorageDescription => (Model.Storage.TotalBytes > 0
-        ? $"{DashboardFormat.Bytes(Model.Storage.TotalBytes)} total across databases and object buckets"
-        : "Current usage across all databases and object buckets")
-        + (Model.Database is null ? string.Empty : " · Whole project, not filtered by database");
 
     private string StatusSplitSubtitle => Model.Analytics is { } a
         ? $"{DashboardFormat.Compact(a.Totals.Status2xx)} successful · {DashboardFormat.Compact(Model.Errors)} errors"

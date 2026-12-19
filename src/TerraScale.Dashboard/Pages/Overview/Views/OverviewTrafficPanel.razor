@@ -1,19 +1,16 @@
 @using TerraScale.Dashboard.Pages.Analytics.Models
-<section class="ts-section-flat ts-overview-traffic" id="@OverviewRoutes.TrafficId" aria-labelledby="overview-traffic-heading"
+<section class="ts-section-flat ts-overview-traffic" id="@OverviewRoutes.TrafficId" aria-label="Traffic"
          data-range="@Traffic.Range" data-health="@HealthKey" data-loaded-at="@Traffic.LoadedAtIso" data-refine-scope>
     <header class="ts-overview-traffic-head">
-        <div class="stack-xs ts-overview-traffic-title">
-            <div class="ts-overview-status-line">
-                <h3 class="card-title" id="overview-traffic-heading">Traffic</h3>
-                <span id="overview-status" role="status" data-tone="@Traffic.StatusTone">
-                    <StatusPill Label="@Traffic.StatusLabel" Tone="@Traffic.StatusTone" Title="@Traffic.StatusDetail" />
-                </span>
-            </div>
-            <p class="card-sub ts-overview-window" id="overview-window">
+        <div class="ts-overview-status-line">
+            <span id="overview-status" role="status" data-tone="@Traffic.StatusTone">
+                <StatusPill Label="@Traffic.StatusLabel" Tone="@Traffic.StatusTone" Title="@Traffic.StatusDetail" />
+            </span>
+            <span class="ts-overview-window mono" id="overview-window">
                 <span>@Traffic.Window</span>
                 <span aria-hidden="true">·</span>
                 <time datetime="@Traffic.LoadedAtIso" id="overview-freshness" title="@OverviewTraffic.Lag">@Traffic.Freshness</time>
-            </p>
+            </span>
         </div>
         <div class="ts-overview-traffic-actions">
             <RangeSegmentedControl AriaLabel="Traffic time range" Id="overview-range">
@@ -138,7 +135,6 @@
                           ZeroSeriesMessage="@(Traffic.HasTraffic ? "0 errors · 100% healthy" : $"0 errors in the {Traffic.RangeLabel}")" />
             </div>
         </ts-chart-group>
-        <p class="ts-hint" id="overview-chart-hint">Hover, tap, or focus any chart and use arrow keys to read each @Traffic.IntervalUnit across all 4 charts. Gaps in latency mark intervals with no requests. @OverviewTraffic.Lag</p>
     }
 
     @if (Traffic.Loaded)
@@ -151,7 +147,7 @@
                 </header>
                 @if (Traffic.TopEndpoints.Count == 0)
                 {
-                    <p class="muted" id="overview-endpoints-empty">@($"Endpoint groups appear once requests arrive in the {Traffic.RangeLabel}.")</p>
+                    <p class="muted" id="overview-endpoints-empty">@($"No endpoint traffic in the {Traffic.RangeLabel}.")</p>
                 }
                 else
                 {
@@ -178,7 +174,7 @@
                 </header>
                 @if (Traffic.Regions.Count == 0)
                 {
-                    <p class="muted" id="overview-regions-empty">Region coverage was not reported for this window.</p>
+                    <p class="muted" id="overview-regions-empty">No region coverage reported.</p>
                 }
                 else
                 {
@@ -200,7 +196,6 @@
                             </li>
                         }
                     </ul>
-                    <p class="ts-hint">Regions whose nodes answered the metrics query for this window. Reporting means the region's measurements are included, not that it served traffic or that every request succeeded.</p>
                 }
             </section>
         </div>

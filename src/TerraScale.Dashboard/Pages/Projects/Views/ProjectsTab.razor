@@ -7,15 +7,19 @@
     <PageHeader Id="projects-header"
                 Eyebrow="Workspace"
                 Title="Projects"
-                Count="@CollectionCounts.Known(Model.Projects.Count, Model.Error is null)"
-                Noun="@ProjectNoun"
-                Description="Isolate databases, storage buckets, API keys, and webhooks per project. Owned projects share your plan; shared projects use their owner’s plan.">
+                Count="@ProjectsCount"
+                Noun="@ProjectNoun">
+        <Badges>
+            @if (Model.Projects.Count > 0)
+            {
+                <CountBadge Count="@ProjectsCount" Noun="@ProjectNoun" Id="projects-header-count" />
+            }
+        </Badges>
         <Actions>
             @if (Model.Projects.Count > 0)
             {
                 <SlideOverForm Id="projects-create"
                                Title="Create project"
-                               Description="Projects isolate databases, files, API keys, and team access. Your first project is personal; paid plans add team projects."
                                TriggerLabel="New project"
                                TriggerIcon="Plus"
                                TriggerShortcut="N"
@@ -27,7 +31,7 @@
                     <FormField Label="Project name"
                                For="projects-create-name"
                                Required="true"
-                               Hint="Start with a lowercase letter and use a-z, 0-9, or underscores (up to 63 characters).">
+                               Hint="1–63 chars: start with a-z, then lowercase letters, digits, or underscores.">
                         <input class="ts-input input mono"
                                id="projects-create-name"
                                name="name"
@@ -46,47 +50,30 @@
 
     <ErrorBanner Error="@Model.Error" Id="projects-error" />
 
-    <MetricSummaryBar Id="projects-metrics" AriaLabel="Workspace summary">
-        <div class="ts-metric-item" id="projects-total">
-            <span class="stat-label">@UiIcons.Svg("FolderKanban", 14)<span>Active projects</span></span>
-            <strong class="stat-value tabular-nums">@(Model.Error is null ? DashboardFormat.Count(Model.Projects.Count) : "—")</strong>
-            <span class="stat-sub tabular-nums">
-                @if (Model.Error is not null)
-                {
-                    @:Projects unavailable
-                }
-                else if (Model.Projects.Count == 0)
-                {
-                    @:No projects yet
-                }
-                else
-                {
-                    @($"{DashboardFormat.Count(Model.OwnedCount)} owned · {DashboardFormat.Count(Model.SharedCount)} shared")
-                }
-            </span>
-        </div>
-        <div class="ts-metric-item" id="projects-databases-total">
-            <span class="stat-label">@UiIcons.Svg("Database", 14)<span>Total databases</span></span>
-            <strong class="stat-value tabular-nums">@Model.TotalDatabasesDisplay</strong>
-            <span class="stat-sub">@Model.DatabaseMetaDisplay</span>
-        </div>
-        <div class="ts-metric-item" id="projects-plan-status">
-            <span class="stat-label">@UiIcons.Svg("CreditCard", 14)<span>Plan status</span></span>
-            <div class="row">
-                <strong class="stat-value">@Model.PlanNameDisplay</strong>
-                <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
-            </div>
-            <span class="stat-sub">@Model.PlanDetailDisplay</span>
-        </div>
-    </MetricSummaryBar>
-
     @if (Model.Projects.Count == 0)
     {
         <FirstProjectCard />
+        <UsageLine Id="projects-metrics"
+                   Icon="FolderKanban"
+                   Label="Projects"
+                   Value="@ProjectsCountDisplay"
+                   Meta="@(Model.Error is not null ? "Projects unavailable" : "No projects yet")"
+                   ActionLabel="Manage billing"
+                   ActionHref="@DashboardTabs.PageUrl("billing", Model.ActiveProjectId)"
+                   ActionOnClick="@DashboardNav.Page"
+                   Flush="false">
+            <Extra>
+                <span class="ts-usage-line-sep" aria-hidden="true">·</span>
+                <span id="projects-plan-status" class="ts-row" style="gap: 6px">
+                    <span>@Model.PlanNameDisplay</span>
+                    <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
+                </span>
+            </Extra>
+        </UsageLine>
     }
     else if (Model.Projects.Count > 0)
     {
-        <section class="stack" id="projects-directory" aria-label="Projects directory">
+        <section class="ts-flat-section" id="projects-directory" aria-label="Projects directory">
             <ActionToolbar Id="projects-toolbar" AriaLabel="Project directory controls">
                 <LeftContent>
                     @if (Model.Filterable)
@@ -142,12 +129,6 @@
                                           BusyLabel="Seeding demo…">Seed starter demo</SubmitButton>
                         </form>
                     }
-                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
-                       href="@DashboardTabs.PageUrl("billing", Model.ActiveProjectId)"
-                       data-on:click="@DashboardNav.Page">
-                        @UiIcons.Svg("CreditCard", 14)
-                        <span>Manage billing</span>
-                    </a>
                 </RightContent>
             </ActionToolbar>
 
@@ -164,7 +145,7 @@
                         <ResourceCard Id="@($"project-card-{project.Id}")"
                                       Title="@project.Name"
                                       CreatedAt="@project.CreatedAt"
-                                      Subtitle="@($"{ProjectsModel.KindOf(project)} workspace · Created {DashboardFormat.Date(project.CreatedAt)}")"
+                                      Subtitle="@($"{ProjectsModel.KindOf(project)} · Created {DashboardFormat.Date(project.CreatedAt)}")"
                                       Href="@DashboardTabs.PageUrl("databases", project.Id)"
                                       OnClickExpression="@DashboardNav.Page"
                                       Icon="FolderKanban"
@@ -185,19 +166,19 @@
                                 <KeyValueMetaRow AriaLabel="@($"Metadata for {project.Name}")">
                                     <div class="ts-kv-item">
                                         <dt class="stat-label">Project ID</dt>
-                                        <dd style="margin: 0"><CopyPill Value="@project.Id" Label="@($"project ID for {project.Name}")" /></dd>
+                                        <dd><CopyPill Value="@project.Id" Label="@($"project ID for {project.Name}")" /></dd>
                                     </div>
                                     <div class="ts-kv-item">
                                         <dt class="stat-label">Databases</dt>
-                                        <dd class="tabular-nums" style="margin: 0">@Model.DatabaseSummaryOf(project)</dd>
+                                        <dd class="tabular-nums">@Model.DatabaseSummaryOf(project)</dd>
                                     </div>
                                     <div class="ts-kv-item">
                                         <dt class="stat-label">Regions</dt>
-                                        <dd class="mono" style="margin: 0">@Model.RegionSummaryOf(project)</dd>
+                                        <dd class="mono">@Model.RegionSummaryOf(project)</dd>
                                     </div>
                                     <div class="ts-kv-item">
                                         <dt class="stat-label">Role</dt>
-                                        <dd style="margin: 0" title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")">@ProjectsModel.RoleOf(project)</dd>
+                                        <dd title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")">@ProjectsModel.RoleOf(project)</dd>
                                     </div>
                                 </KeyValueMetaRow>
                             </ChildContent>
@@ -277,11 +258,31 @@
                     </EmptyState>
                 </div>
             }
+
+            <UsageLine Id="projects-metrics"
+                       Icon="FolderKanban"
+                       Label="Projects"
+                       Value="@ProjectsCountDisplay"
+                       Meta="@ProjectsUsageMeta"
+                       ActionLabel="Manage billing"
+                       ActionHref="@DashboardTabs.PageUrl("billing", Model.ActiveProjectId)"
+                       ActionOnClick="@DashboardNav.Page"
+                       Flush="false">
+                <Extra>
+                    <span class="ts-usage-line-sep" aria-hidden="true">·</span>
+                    <span id="projects-databases-total" class="tabular-nums">@DatabasesUsageSummary</span>
+                    <span class="ts-usage-line-sep" aria-hidden="true">·</span>
+                    <span id="projects-plan-status" class="ts-row" style="gap: 6px">
+                        <span>@Model.PlanNameDisplay</span>
+                        <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
+                    </span>
+                </Extra>
+            </UsageLine>
         </section>
 
         @if (Model.Active is { IsPlatform: false } connect)
         {
-            <section class="stack" id="projects-connect" aria-label="Developer setup">
+            <section class="ts-stack-lg stack-lg" id="projects-connect" aria-label="Developer setup">
                 <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
                     <div class="row">
                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
@@ -307,11 +308,11 @@
                     </div>
                 </QuickConnectPanel>
 
-                <section class="ts-section-flat stack" id="projects-mcp-connect">
-                    <SectionHeader Level="2"
-                                   Eyebrow="AI editors"
-                                   Title="MCP client configuration"
-                                   Description="@($"Connect AI coding agents directly to project {connect.Name}.")" />
+                <section class="ts-stack stack" id="projects-mcp-connect">
+                    <header class="ts-flat-head">
+                        <h2 class="ts-flat-title">MCP client configuration</h2>
+                        <span class="muted mono">@connect.Name</span>
+                    </header>
                     <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@connect.Id" />
                 </section>
             </section>
@@ -321,7 +322,7 @@
         {
             <SlideOverForm Id="@($"project-rename-{owned.Id}")"
                            Title="@($"Rename {owned.Name}")"
-                           Description="Updating the project name keeps its project ID, databases, API keys, and endpoints unchanged."
+                           Description="Keeps the project ID, databases, API keys, and endpoints unchanged."
                            Action="@Model.ActionUrl("rename")"
                            BusySignal="@Model.RenameBusy"
                            SubmitLabel="Save name"
@@ -330,7 +331,7 @@
                 <FormField Label="Project name"
                            For="@($"project-rename-name-{owned.Id}")"
                            Required="true"
-                           Hint="Start with a lowercase letter and use a-z, 0-9, or underscores.">
+                           Hint="1–63 chars: start with a-z, then lowercase letters, digits, or underscores.">
                     <input class="ts-input input mono"
                            id="@($"project-rename-name-{owned.Id}")"
                            name="name"
@@ -353,6 +354,41 @@
     public ProjectsModel Model { get; set; } = default!;
 
     private static readonly CountNoun ProjectNoun = new("project", "projects");
+
+    private CollectionCount ProjectsCount => CollectionCounts.Known(Model.Projects.Count, Model.Error is null);
+
+    private string ProjectsCountDisplay => Model.Error is null ? DashboardFormat.Count(Model.Projects.Count) : "—";
+
+    private string ProjectsUsageMeta =>
+        Model.Error is not null
+            ? "Projects unavailable"
+            : Model.SharedCount > 0
+                ? $"{DashboardFormat.Count(Model.OwnedCount)} owned · {DashboardFormat.Count(Model.SharedCount)} shared"
+                : $"{DashboardFormat.Count(Model.OwnedCount)} owned";
+
+    private string DatabasesUsageSummary
+    {
+        get
+        {
+            if (!Model.HasDatabaseMetrics)
+            {
+                return "Databases unavailable";
+            }
+
+            var dbLabel = Model.TotalDatabases == 1 && !Model.TotalDatabasesAtLeast
+                ? "1 database"
+                : $"{Model.TotalDatabasesDisplay} databases";
+            if (Model.TotalDatabases == 0 || Model.DistinctRegionCount == 0)
+            {
+                return dbLabel;
+            }
+
+            var regionLabel = Model.DistinctRegionCount == 1
+                ? "1 region"
+                : $"{DashboardFormat.Count(Model.DistinctRegionCount)} regions";
+            return $"{dbLabel} · {regionLabel}";
+        }
+    }
 
     private string ProjectsFilterCount =>
         $"${ProjectsFilter}.trim() ? {DashboardFilter.MatchCount(ProjectsFilter, "projects-grid")} + {DashboardJson.JsString($" of {DashboardFormat.Count(Model.Projects.Count)} projects")} : ''";

@@ -3,19 +3,54 @@
         <caption class="sr-only">@Caption</caption>
         <thead>
             <tr>
-                <th scope="col">@(Model.IsPlatform ? "Person or project" : "Tenant")</th>
+                <th scope="col">
+                    <span class="ts-db-th-label">
+                        @UiIcons.Svg(Model.IsPlatform ? "UserRound" : "Users", 13)
+                        <span>@(Model.IsPlatform ? "Person or project" : "Tenant")</span>
+                    </span>
+                </th>
                 @if (ShowType)
                 {
-                    <th scope="col">Type</th>
+                    <th scope="col">
+                        <span class="ts-db-th-label">
+                            @UiIcons.Svg("Layers", 13)
+                            <span>Type</span>
+                        </span>
+                    </th>
                 }
-                <th scope="col">@(Model.IsPlatform ? "Purpose" : "External ID")</th>
-                <th scope="col" class="ts-num">Databases</th>
-                <th scope="col">Setup</th>
+                <th scope="col">
+                    <span class="ts-db-th-label">
+                        @UiIcons.Svg("Hash", 13)
+                        <span>@(Model.IsPlatform ? "Purpose" : "External ID")</span>
+                    </span>
+                </th>
+                <th scope="col" class="ts-num">
+                    <span class="ts-db-th-label">
+                        @UiIcons.Svg("Database", 13)
+                        <span>Databases</span>
+                    </span>
+                </th>
+                <th scope="col">
+                    <span class="ts-db-th-label">
+                        @UiIcons.Svg("CheckCircle2", 13)
+                        <span>Setup</span>
+                    </span>
+                </th>
                 @if (!Model.IsPlatform)
                 {
-                    <th scope="col" class="ts-db-col-optional">Details</th>
+                    <th scope="col" class="ts-db-col-optional">
+                        <span class="ts-db-th-label">
+                            @UiIcons.Svg("FileText", 13)
+                            <span>Details</span>
+                        </span>
+                    </th>
                 }
-                <th scope="col" class="ts-db-col-wide">@(Model.IsPlatform ? "Provisioned" : "Created")</th>
+                <th scope="col" class="ts-db-col-wide">
+                    <span class="ts-db-th-label">
+                        @UiIcons.Svg("Clock", 13)
+                        <span>@(Model.IsPlatform ? "Provisioned" : "Created")</span>
+                    </span>
+                </th>
                 <th scope="col"><span class="sr-only">Open</span></th>
             </tr>
         </thead>
@@ -24,8 +59,8 @@
             {
                 <tr class="ts-db-row" data-tenant="@tenant.Id">
                     <td>
-                        <span class="ts-media">
-                            <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(TenancyState.TypeIcon(tenant.Type), 16)</span>
+                        <span class="ts-media ts-db-name-cell">
+                            <span class="ts-icon-tile ts-db-icon-well is-tenant" aria-hidden="true">@UiIcons.Svg(TenancyState.TypeIcon(tenant.Type), 16)</span>
                             <span class="ts-db-name">
                                 <span class="ts-row" style="gap: 6px">
                                     <a class="row-link ts-db-row-link" href="@Model.TenantUrl(tenant)" data-on:click="@DashboardNav.Page" title="@OpenTitle(tenant)"><strong>@tenant.DisplayName</strong></a>
@@ -66,7 +101,12 @@
                         <td class="muted ts-db-col-optional">@Attributes(tenant)</td>
                     }
                     <td class="mono muted ts-nowrap ts-db-col-wide"><time datetime="@tenant.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" data-locale-date>@tenant.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time></td>
-                    <td class="ts-db-row-actions"><span class="ts-db-row-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span></td>
+                    <td class="ts-db-row-actions">
+                        <span class="ts-db-row-open" aria-hidden="true">
+                            <span>Open</span>
+                            @UiIcons.Svg("ArrowRight", 14)
+                        </span>
+                    </td>
                 </tr>
             }
         </tbody>

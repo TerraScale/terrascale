@@ -1,9 +1,6 @@
-<section class="ts-card ts-card-flush" aria-labelledby="auth-sessions-heading">
-    <header class="ts-card-header">
-        <div class="stack-xs">
-            <h2 class="card-title" id="auth-sessions-heading">App account sessions</h2>
-            <p class="card-sub">How the hosted sign-in page keeps people signed in to your apps.</p>
-        </div>
+<section class="ts-flat-section" aria-labelledby="auth-sessions-heading">
+    <header class="ts-flat-head">
+        <h2 class="ts-flat-title" id="auth-sessions-heading">App sessions</h2>
     </header>
     <dl class="auth-facts">
         @foreach (var (label, value) in Sessions)
@@ -16,12 +13,9 @@
     </dl>
 </section>
 
-<section class="ts-card ts-card-flush" aria-labelledby="auth-passwords-heading">
-    <header class="ts-card-header">
-        <div class="stack-xs">
-            <h2 class="card-title" id="auth-passwords-heading">Passwords and sign-in protection</h2>
-            <p class="card-sub">Applied to every app account in this project.</p>
-        </div>
+<section class="ts-flat-section ts-flat-section-plain" aria-labelledby="auth-passwords-heading">
+    <header class="ts-flat-head">
+        <h2 class="ts-flat-title" id="auth-passwords-heading">Password rules</h2>
     </header>
     <dl class="auth-facts">
         @foreach (var (label, value) in Passwords)
@@ -34,8 +28,8 @@
     </dl>
 </section>
 
-<section class="ts-section-flat" aria-labelledby="auth-your-security">
-    <SettingsSectionRow Id="auth-your-security" Title="Your TerraScale account" Description="Two-factor authentication, passkeys, recovery codes and your own active sessions are managed in Account settings.">
+<section class="ts-flat-section ts-flat-section-plain" aria-labelledby="auth-your-security">
+    <SettingsSectionRow Id="auth-your-security" Title="Account security" Description="2FA, passkeys, recovery codes, and active sessions.">
         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("account", Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Account settings</a>
     </SettingsSectionRow>
 </section>

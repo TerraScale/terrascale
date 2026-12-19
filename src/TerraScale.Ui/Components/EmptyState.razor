@@ -1,10 +1,10 @@
 <div class="@CssClass" id="@Id">
-    @if (Icon is { Length: > 0 })
+    @if (Icon?.Trim() is { Length: > 0 } icon)
     {
-        <span class="empty-icon ts-empty-icon" aria-hidden="true">@UiIcons.Svg(ResolveIcon(Icon), 20)</span>
+        <span class="empty-icon ts-empty-icon" aria-hidden="true">@UiIcons.Svg(ResolveIcon(icon), 20)</span>
     }
     <h3 class="ts-empty-title">@Title</h3>
-    @if (Message is { Length: > 0 })
+    @if (!string.IsNullOrWhiteSpace(Message))
     {
         <p class="ts-empty-message">@Message</p>
     }

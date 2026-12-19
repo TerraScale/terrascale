@@ -1,13 +1,10 @@
-<section class="ts-section-flat" aria-labelledby="feature-detail-heading">
-    <header class="ts-card-header">
-        <div class="stack-xs">
-            <div class="row">
-                <h2 class="card-title mono" id="feature-detail-heading" tabindex="-1">@Gate.Key</h2>
-                <FeatureState Enabled="@Gate.Enabled" />
-            </div>
-            <p class="card-sub">@OverrideSummary</p>
+<section class="ts-flat-section" aria-labelledby="feature-detail-heading">
+    <header class="ts-flat-head">
+        <div class="ts-row">
+            <h2 class="ts-flat-title mono" id="feature-detail-heading" tabindex="-1">@Gate.Key</h2>
+            <FeatureState Enabled="@Gate.Enabled" />
         </div>
-        <div class="row">
+        <div class="ts-row">
             <CopyPill Value="@Gate.Key" Label="feature key" />
             @if (!Model.IsPlatform)
             {
@@ -19,10 +16,8 @@
             }
         </div>
     </header>
-    <div class="ts-card-body">
-        <SettingsSectionRow Id="feature-default-section"
-                            Title="Project default"
-                            Description="Applies to every tenant without an override. Existing tenant overrides keep their settings.">
+    <div>
+        <SettingsSectionRow Id="feature-default-section" Title="Project default">
             <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("default")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, DefaultEffect, $"{DefaultAction} {Gate.Key}?", DefaultAction, danger: Gate.Enabled)">
                 <input type="hidden" name="operation" value="default" />
                 <input type="hidden" name="key" value="@Gate.Key" />
@@ -30,7 +25,6 @@
                 <SwitchControl Name="defaultToggle"
                                Id="feature-default-switch"
                                Label="@(Gate.Enabled ? "Enabled by default" : "Disabled by default")"
-                               Description="@($"Toggle to {DefaultAction.ToLowerInvariant()} this feature by default.")"
                                Checked="@Gate.Enabled"
                                OnChangeExpression="el.checked = !el.checked; el.setAttribute('aria-checked', el.checked ? 'true' : 'false'); el.form.requestSubmit()" />
             </form>
@@ -39,23 +33,21 @@
         @if (!Model.IsPlatform || Gate.Key != FeatureGatesModel.SignupsKey)
         {
         <SettingsSectionRow Id="feature-override-section"
-                            Title="@(Model.IsPlatform ? "Add owner override" : "Add tenant override")"
-                            Description="@(Model.IsPlatform ? "Use the account owner’s user ID. An override takes priority over the platform default." : "Use the tenant ID your trusted backend supplies when checking this feature. An override takes priority over the project default.")">
-            <form class="stack" id="@FeatureGatesModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+                            Title="@(Model.IsPlatform ? "Add owner override" : "Add tenant override")">
+            <form class="ts-stack" id="@FeatureGatesModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
                 <input type="hidden" name="operation" value="override" />
                 <input type="hidden" name="key" value="@Gate.Key" />
-                <FormField Label="@(Model.IsPlatform ? "Owner ID" : "Tenant ID")" For="feature-tenant" Hint="Start with a letter or number. Use letters, numbers, dots, underscores, hyphens, or colons." Required="true">
+                <FormField Label="@(Model.IsPlatform ? "Owner ID" : "Tenant ID")" For="feature-tenant" Hint="Letters, numbers, dots, underscores, hyphens, or colons." Required="true">
                     <input id="feature-tenant" class="ts-input input mono" name="tenantId" placeholder="org:acme" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" />
                 </FormField>
                 <SwitchControl Name="enabled"
                                Id="feature-access"
-                               Label="Enable for this tenant"
-                               Description="@(Gate.Enabled ? "Starts off because the project default is enabled." : "Starts on because the project default is disabled.")"
+                               Label="@(Model.IsPlatform ? "Enable for this owner" : "Enable for this tenant")"
                                Checked="@(!Gate.Enabled)"
                                Value="true"
                                UncheckedValue="false"
                                OnChangeExpression="el.setAttribute('aria-checked', el.checked ? 'true' : 'false')" />
-                <div class="row">
+                <div class="ts-row">
                     <SubmitButton Busy="@Model.Busy("save")" Icon="Plus" BusyLabel="Saving…">Save override</SubmitButton>
                 </div>
             </form>
@@ -64,18 +56,18 @@
     </div>
 </section>
 
-<section class="ts-card ts-card-flush" aria-labelledby="feature-overrides-heading">
-    <header class="ts-card-header">
-        <div class="stack-xs">
-            <h3 class="card-title" id="feature-overrides-heading">Tenant overrides</h3>
-            <p class="card-sub">@OverrideSummary</p>
+<section class="ts-flat-section" aria-labelledby="feature-overrides-heading">
+    <header class="ts-flat-head">
+        <div class="ts-row">
+            <h3 class="ts-flat-title" id="feature-overrides-heading">@(Model.IsPlatform ? "Owner overrides" : "Tenant overrides")</h3>
+            <CountBadge Count="@CollectionCounts.Of(Gate.Overrides.Count)" Noun="@OverrideNoun" Id="feature-overrides-count" />
         </div>
         @if (Gate.Overrides.Count > 0)
         {
             <TableFilter Signal="@Model.Filter" TableId="feature-overrides" Placeholder="Filter by tenant ID…" Label="Filter overrides by tenant ID" Id="feature-overrides-filter" Total="@Gate.Overrides.Count" Noun="@OverrideNoun" />
         }
     </header>
-    <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="feature-overrides" Flush="true" Caption="Tenant overrides" EmptyTitle="No tenant overrides" EmptyMessage="@($"All tenants inherit the default. {Gate.Key} is {(Gate.Enabled ? "enabled" : "disabled")} for everyone.")" EmptyIcon="Sliders">
+    <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="feature-overrides" Flush="true" Caption="@(Model.IsPlatform ? "Owner overrides" : "Tenant overrides")" EmptyTitle="@(Model.IsPlatform ? "No owner overrides" : "No tenant overrides")" EmptyMessage="@(Model.IsPlatform ? "All owners inherit the platform default." : "All tenants inherit the project default.")" EmptyIcon="Sliders">
         <EmptyActions>
             <a class="ts-btn ts-btn-secondary ts-btn-sm" href="#feature-tenant">Add tenant override</a>
         </EmptyActions>
@@ -130,21 +122,6 @@
     private string DefaultAction => ActionFor(Gate.Enabled);
 
     private string DefaultEffect => $"{DefaultAction} this feature for all tenants without an override.";
-
-    private string OverrideSummary
-    {
-        get
-        {
-            if (Gate.Overrides.Count == 0)
-            {
-                return $"No tenant overrides · all tenants inherit the project default ({FeatureGatesModel.State(Gate.Enabled).ToLowerInvariant()}).";
-            }
-
-            var enabled = Gate.Overrides.Count(static item => item.Enabled);
-            var disabled = Gate.Overrides.Count - enabled;
-            return $"{DashboardFormat.Count(Gate.Overrides.Count)} {(Gate.Overrides.Count == 1 ? "override" : "overrides")} · {DashboardFormat.Count(enabled)} enabled, {DashboardFormat.Count(disabled)} disabled";
-        }
-    }
 
     private static string ActionFor(bool enabled) => enabled ? "Disable" : "Enable";
 }

@@ -1,18 +1,7 @@
-<section class="ts-stack ts-db-tenancy" id="databases-tenancy" aria-labelledby="databases-tenancy-title">
-    <div class="ts-row-between">
-        <div class="ts-stack-xs">
-            <h3 class="card-title" id="databases-tenancy-title">Tenant types</h3>
-            <p class="card-sub">@TypesSummary</p>
-        </div>
-        @if (Model.Tenancy.Types.Count < TenancyState.MaxTypes)
-        {
-            @TypeForm(null)
-        }
-    </div>
-
+<section class="ts-flat-section ts-db-tenancy" id="databases-tenancy" aria-labelledby="databases-tenancy-title">
     <div class="ts-settings-list">
         <SettingsSectionRow Title="Tenants for this project"
-                            Description="Each tenant keeps separate databases per environment and service. Turning tenants off keeps existing tenant databases."
+                            Description="Separate databases per tenant, environment, and service. Turning off keeps existing databases."
                             Id="databases-tenancy-optin">
             <form class="ts-db-optin" action="@Model.StateActionUrl("tenancy/settings")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("tenancy/settings"))">
                 <SwitchControl Name="enabled" Id="databases-tenancy-enabled" Label="Use tenants" Checked="@Model.Tenancy.Enabled" UncheckedValue="false" />
@@ -22,72 +11,84 @@
         </SettingsSectionRow>
     </div>
 
-    @if (Model.Tenancy.Types.Count > 0)
-    {
-        <ul class="ts-db-type-list" role="list">
-            @foreach (var type in Model.Tenancy.Types)
+    <div class="ts-stack">
+        <header class="ts-flat-head">
+            <div class="ts-row">
+                <h3 class="ts-flat-title" id="databases-tenancy-title">Tenant types</h3>
+                <CountBadge Count="@CollectionCounts.Of(Model.Tenancy.Types.Count)" Noun="@TypeNoun" />
+            </div>
+            @if (Model.Tenancy.Types.Count < TenancyState.MaxTypes)
             {
-                <li class="ts-db-type" id="@($"databases-tenant-type-{type.Key}")">
-                    <div class="ts-db-type-head">
-                        <span class="ts-db-type-name">
-                            <strong>@type.Label</strong>
-                            <code class="mono muted">@type.Key</code>
-                        </span>
-                        <span class="ts-row">
-                            @TypeForm(type)
-                            <form action="@Model.StateActionUrl("tenancy/types/delete")" method="post"
-                                  data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("tenancy/types/delete"), $"New {type.Label} tenants cannot be added after this. Existing tenants and their databases are kept.", $"Remove {type.Label}?", "Remove type")">
-                                <input type="hidden" name="key" value="@type.Key" />
-                                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" aria-label="@($"Remove {type.Label}")">@UiIcons.Svg("Trash", 14)</button>
-                            </form>
-                        </span>
-                    </div>
-                    <dl class="ts-db-type-meta">
-                        <div>
-                            <dt>Fields</dt>
-                            <dd>
-                                @if (type.Fields is { Count: > 0 } fields)
-                                {
-                                    @foreach (var field in fields)
-                                    {
-                                        <Badge Text="@(field.Required ? $"{field.Name}: {field.Type} *" : $"{field.Name}: {field.Type}")" Mono="true" Title="@(field.Required ? "Required" : "Optional")" />
-                                    }
-                                }
-                                else
-                                {
-                                    <span class="muted">None</span>
-                                }
-                            </dd>
-                        </div>
-                        <div>
-                            <dt>Default databases</dt>
-                            <dd>
-                                @if (type.Databases is { Count: > 0 } databases)
-                                {
-                                    @foreach (var spec in databases)
-                                    {
-                                        <Badge Text="@SpecLabel(spec)" Mono="true" Tone="@DashboardTones.Accent" Title="@TenancyForms.SpecText(spec)" />
-                                    }
-                                }
-                                else
-                                {
-                                    <span class="muted">None, add databases per tenant</span>
-                                }
-                            </dd>
-                        </div>
-                    </dl>
-                </li>
+                @TypeForm(null)
             }
-        </ul>
-    }
+        </header>
+
+        @if (Model.Tenancy.Types.Count > 0)
+        {
+            <ul class="ts-db-type-list" role="list">
+                @foreach (var type in Model.Tenancy.Types)
+                {
+                    <li class="ts-db-type" id="@($"databases-tenant-type-{type.Key}")">
+                        <div class="ts-db-type-head">
+                            <span class="ts-db-type-name">
+                                <strong>@type.Label</strong>
+                                <code class="mono muted">@type.Key</code>
+                            </span>
+                            <span class="ts-row">
+                                @TypeForm(type)
+                                <form action="@Model.StateActionUrl("tenancy/types/delete")" method="post"
+                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("tenancy/types/delete"), $"New {type.Label} tenants cannot be added after this. Existing tenants and their databases are kept.", $"Remove {type.Label}?", "Remove type")">
+                                    <input type="hidden" name="key" value="@type.Key" />
+                                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" aria-label="@($"Remove {type.Label}")">@UiIcons.Svg("Trash", 14)</button>
+                                </form>
+                            </span>
+                        </div>
+                        <dl class="ts-db-type-meta">
+                            <div>
+                                <dt>Fields</dt>
+                                <dd>
+                                    @if (type.Fields is { Count: > 0 } fields)
+                                    {
+                                        @foreach (var field in fields)
+                                        {
+                                            <Badge Text="@(field.Required ? $"{field.Name}: {field.Type} *" : $"{field.Name}: {field.Type}")" Mono="true" Title="@(field.Required ? "Required" : "Optional")" />
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">None</span>
+                                    }
+                                </dd>
+                            </div>
+                            <div>
+                                <dt>Default databases</dt>
+                                <dd>
+                                    @if (type.Databases is { Count: > 0 } databases)
+                                    {
+                                        @foreach (var spec in databases)
+                                        {
+                                            <Badge Text="@SpecLabel(spec)" Mono="true" Tone="@DashboardTones.Accent" Title="@TenancyForms.SpecText(spec)" />
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="muted">None, add databases per tenant</span>
+                                    }
+                                </dd>
+                            </div>
+                        </dl>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
 </section>
 
 @code {
+    private static readonly CountNoun TypeNoun = new("type", "types");
+
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
-
-    private string TypesSummary =>
-        $"{Model.Tenancy.Types.Count} of {TenancyState.MaxTypes} types. Each type sets its labels, up to {TenancyState.MaxFields} fields and up to {TenancyState.MaxDefaultDatabases} default databases.";
 
     private static string SpecLabel(TenantDatabaseSpec spec)
     {
@@ -103,7 +104,7 @@
         return @<SlideOverForm Id="@id"
                                FormId="@(type is null ? DatabasesRoutes.FormId(DatabasesRoutes.TenantTypeFormId, Model.ProjectId) : $"{id}-fields")"
                                Title="@(type is null ? "Add tenant type" : $"Edit {type.Label}")"
-                               Description="Types describe who owns tenant databases, such as a person, an organization or your own label."
+                               Description="Define a tenant type, its metadata fields, and default databases."
                                TriggerLabel="@(type is null ? "Add type" : "Edit")"
                                TriggerIcon="@(type is null ? "Plus" : "Pencil")"
                                TriggerClass="@(type is null ? "ts-btn ts-btn-secondary ts-btn-sm" : "ts-btn ts-btn-ghost ts-btn-sm")"

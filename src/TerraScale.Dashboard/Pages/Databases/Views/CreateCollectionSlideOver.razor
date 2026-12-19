@@ -11,7 +11,7 @@
         <FormField Label="Collection name" For="col-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits, or underscores.">
             <input class="ts-input input mono" id="col-create-name" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
         </FormField>
-        <FormField Label="Validation mode" For="col-create-mode" Hint="Schemaless accepts any JSON document. Choose hybrid to validate declared fields and allow extras, or schema-full to enforce fixed fields.">
+        <FormField Label="Validation mode" For="col-create-mode" Hint="Schemaless accepts any JSON; hybrid validates declared fields; schema-full enforces fixed fields.">
             <select class="ts-select select" id="col-create-mode" name="mode" data-bind="_createColMode">
                 @foreach (var mode in StorageText.Modes)
                 {
@@ -61,9 +61,7 @@
                                 Hint="Schema-full needs at least one field. Press Enter after a field name to add it. Add references later in Schema." />
             </div>
         </fieldset>
-        <div class="ts-callout ts-callout-info" data-show="$_createColMode === 'Schemaless'">
-            <span>Schemaless collections accept any JSON document structure and do not declare initial fields.</span>
-        </div>
+        <p class="ts-hint" data-show="$_createColMode === 'Schemaless'">Schemaless collections accept any JSON document and skip initial fields.</p>
     </div>
 </SlideOverForm>
 

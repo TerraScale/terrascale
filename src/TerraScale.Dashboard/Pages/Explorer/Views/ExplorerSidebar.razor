@@ -1,53 +1,51 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 
-<div class="ts-section-flat stack">
-    <div class="stack-sm">
-        <div class="row-between">
-            <span class="ts-label ts-page-title-row">
-                <span>Collections</span>
-                @if (CanOpenSchema)
-                {
-                    <CountBadge Count="@CollectionCounts.Of(Model.Collections.Count)" Noun="@CollectionNoun" Id="explorer-collections-count" />
-                }
-            </span>
+<div class="ts-flat-section ts-flat-section-plain">
+    <div class="ts-flat-head">
+        <span class="ts-flat-title ts-page-title-row">
+            <span>Collections</span>
             @if (CanOpenSchema)
             {
-                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Create collection" aria-label="Create collection" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
-                    @UiIcons.Svg("Plus", 14)
-                    <span>New</span>
-                </button>
+                <CountBadge Count="@CollectionCounts.Of(Model.Collections.Count)" Noun="@CollectionNoun" Id="explorer-collections-count" />
             }
-        </div>
-        @if (Model.Collections.Count > 0)
+        </span>
+        @if (CanOpenSchema)
         {
-            <nav class="ts-studio-tree" aria-label="Collections">
-                @foreach (var collection in Model.Collections)
-                {
-                    var isSelected = string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal);
-                    <a class="@(isSelected ? "ts-studio-node active" : "ts-studio-node")" href="@SelectUrl(collection.Name)" aria-current="@(isSelected ? "page" : null)" data-on:click="@SelectClick(collection.Name)">
-                        <span class="row truncate">@UiIcons.Svg("Table", 14)<span class="mono truncate">@collection.Name</span></span>
-                        <Badge Tone="@StorageText.ModeTone(collection.Mode)" Text="@ShortMode(collection.Mode)" />
-                    </a>
-                    @if (isSelected && collection.Fields.Count > 0)
-                    {
-                        <div class="ts-studio-fields">
-                            @foreach (var field in collection.Fields)
-                            {
-                                <button type="button" class="ts-studio-field" aria-label="@($"Filter by {field.Name} ({field.Type})")" title="@($"Filter by {field.Name}")" data-on:click="@FieldFilterClick(field.Name)">
-                                    <span class="mono truncate">@field.Name</span>
-                                    <span class="ts-studio-field-type">@field.Type</span>
-                                </button>
-                            }
-                        </div>
-                    }
-                }
-            </nav>
-        }
-        else if (Model.HasDatabase && !Model.Cold)
-        {
-            <span class="muted">No collections in this database</span>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Create collection" aria-label="Create collection" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
+                @UiIcons.Svg("Plus", 14)
+                <span>New</span>
+            </button>
         }
     </div>
+    @if (Model.Collections.Count > 0)
+    {
+        <nav class="ts-studio-tree" aria-label="Collections">
+            @foreach (var collection in Model.Collections)
+            {
+                var isSelected = string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal);
+                <a class="@(isSelected ? "ts-studio-node active" : "ts-studio-node")" href="@SelectUrl(collection.Name)" aria-current="@(isSelected ? "page" : null)" data-on:click="@SelectClick(collection.Name)">
+                    <span class="ts-media truncate">@UiIcons.Svg("Table", 14)<span class="mono truncate">@collection.Name</span></span>
+                    <Badge Tone="@StorageText.ModeTone(collection.Mode)" Text="@ShortMode(collection.Mode)" />
+                </a>
+                @if (isSelected && collection.Fields.Count > 0)
+                {
+                    <div class="ts-studio-fields">
+                        @foreach (var field in collection.Fields)
+                        {
+                            <button type="button" class="ts-studio-field" aria-label="@($"Filter by {field.Name} ({field.Type})")" title="@($"Filter by {field.Name}")" data-on:click="@FieldFilterClick(field.Name)">
+                                <span class="mono truncate">@field.Name</span>
+                                <span class="ts-studio-field-type">@field.Type</span>
+                            </button>
+                        }
+                    </div>
+                }
+            }
+        </nav>
+    }
+    else if (Model.HasDatabase && !Model.Cold)
+    {
+        <span class="muted">No collections yet</span>
+    }
 </div>
 
 @code {

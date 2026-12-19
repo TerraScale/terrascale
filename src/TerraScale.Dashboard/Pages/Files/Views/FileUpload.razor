@@ -1,9 +1,8 @@
 <SlideOverForm Id="@FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name)"
                FormId="@FilesRoutes.UploadFormId(Model.ProjectId, Detail.Name)"
                Title="Upload file"
-               Description="@($"Upload to {Detail.Name}/{Folder}")"
                Icon="UploadCloud"
-               Badge="@Detail.Name"
+               Badge="@DestinationBadge"
                ContextTitle="Upload details"
                TriggerLabel="Upload file"
                TriggerIcon="Upload"
@@ -89,7 +88,7 @@
         <div class="files-ctx-block">
             <span class="files-ctx-label">Upload limit</span>
             <span class="files-ctx-value mono tabular-nums">@MaxUploadSummary</span>
-            <span class="files-ctx-note">Existing keys prompt for confirmation before replacing.</span>
+            <span class="files-ctx-note">Confirms before replacing existing keys.</span>
         </div>
         @if (Model.Usage is { } usage)
         {
@@ -139,9 +138,13 @@
 
     private string KeyInputId => $"files-key-input-{Detail.Name}";
 
+    private string DestinationBadge => Detail.Prefix.Length > 0
+        ? $"{Detail.Name}/{Detail.Prefix.TrimEnd('/')}"
+        : Detail.Name;
+
     private string DropHint => Model.MaxUploadBytes > 0
-        ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)}. You’ll confirm before replacing a file."
-        : "You’ll confirm before replacing a file.";
+        ? $"Max {DashboardFormat.Bytes(Model.MaxUploadBytes)} per file"
+        : "Drop, browse, or paste a file";
 
     private string MaxUploadSummary => Model.MaxUploadBytes > 0
         ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per file"
@@ -156,8 +159,8 @@
         : "e.g. reports/2026/summary.pdf";
 
     private string UploadHint => Detail.Prefix.Length > 0
-        ? "Leave blank to keep the file name in this folder. Custom paths start at the bucket root."
-        : "Leave blank to use the file name, or enter a full object key with folders.";
+        ? "Defaults to file name in this folder; custom paths start at root."
+        : "Defaults to file name; include slashes for folders.";
 
     private static string QuotaTone(double ratio) =>
         ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;

@@ -8,19 +8,11 @@
     {
         <div class="ts-region-stage">
             <img class="ts-region-art" src="@StaticAssets[Hex ? "assets/world-map-hex.svg" : "assets/world-map.svg"]" alt="" width="1190" height="600" />
-            <svg class="ts-region-arcs" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" data-arc-gradient="@ArcGradientId" aria-hidden="true">
-                <defs>
-                    <linearGradient id="@ArcGradientId" x1="0%" y1="0%" x2="100%" y2="0%">
-                        <stop offset="0%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
-                        <stop offset="50%" stop-color="var(--ts-accent)" stop-opacity="0.96" />
-                        <stop offset="100%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
-                    </linearGradient>
-                </defs>
+            <svg class="ts-region-arcs" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
                 @foreach (var arc in Arcs)
                 {
                     <g class="ts-region-arc-group" data-arc-from="@arc.From" data-arc-to="@arc.To">
-                        <path class="ts-region-arc-glow" d="@arc.Path" vector-effect="non-scaling-stroke" />
-                        <path class="ts-region-arc" d="@arc.Path" stroke="@($"url(#{ArcGradientId})")" vector-effect="non-scaling-stroke" />
+                        <path class="ts-region-arc" d="@arc.Path" vector-effect="non-scaling-stroke" />
                     </g>
                 }
             </svg>
@@ -120,8 +112,6 @@
         bool HasCoords);
 
     private sealed record RegionArc(string From, string To, string Path);
-
-    private readonly string ArcGradientId = $"ts-arc-{Guid.NewGuid().ToString("N")[..8]}";
 
     [Parameter]
     public IReadOnlyList<RegionMapItem> Regions { get; set; } = [];

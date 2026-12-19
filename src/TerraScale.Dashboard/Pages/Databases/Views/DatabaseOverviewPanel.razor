@@ -1,50 +1,55 @@
 @using TerraScale.Dashboard.Pages.Analytics.Models
-@inject DashboardAssets StaticAssets
 
-<div class="ts-db-overview" id="database-overview" data-database="@Detail.Name" data-range="@Detail.Range" data-refine-scope>
-    <div class="ts-row-between">
-        <div class="ts-stack-xs">
-            <h3 class="card-title">Activity</h3>
-            <p class="card-sub">@($"Requests, latency and storage for {Detail.Name} over the last {Detail.Range}.")</p>
-        </div>
-        <RangeSegmentedControl AriaLabel="Time range" Id="database-range">
-            @foreach (var range in DatabasesRoutes.Ranges)
-            {
-                <a class="@(range == Detail.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
-                   aria-current="@(range == Detail.Range ? "page" : null)"
-                   data-range-option="@range"
-                   href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId)"
-                   data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId), refine: true)">@range</a>
-            }
-        </RangeSegmentedControl>
-    </div>
+<div id="database-overview" data-database="@Detail.Name" data-range="@Detail.Range" data-refine-scope>
+    <section class="ts-flat-section">
+        <header class="ts-flat-head">
+            <h3 class="ts-flat-title">Activity</h3>
+            <RangeSegmentedControl AriaLabel="Time range" Id="database-range">
+                @foreach (var range in DatabasesRoutes.Ranges)
+                {
+                    <a class="@(range == Detail.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(range == Detail.Range ? "page" : null)"
+                       data-range-option="@range"
+                       href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId)"
+                       data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId), refine: true)">@range</a>
+                }
+            </RangeSegmentedControl>
+        </header>
 
-    <ErrorBanner Error="@Detail.AnalyticsError" Id="database-analytics-error" />
+        <ErrorBanner Error="@Detail.AnalyticsError" Id="database-analytics-error" />
 
-    <div class="ts-db-kpis" id="database-metrics" role="list" aria-label="@($"Summary metrics for {Detail.Name}")">
-        <div role="listitem">
-            <StatCard Label="Requests" Value="@DashboardFormat.Count(Requests)" Icon="LineChart" Subtitle="@RequestsSubtitle" Tone="@DashboardTones.Accent" Id="database-kpi-operations" />
-        </div>
-        <div role="listitem">
-            <StatCard Label="Error rate" Value="@(Requests > 0 ? AnalyticsRoutes.ErrorRate(ErrorRate) : "—")" Icon="CircleAlert" Subtitle="@ErrorSubtitle" Tone="@(ErrorRate >= 0.05 ? DashboardTones.Danger : DashboardTones.Muted)" Id="database-kpi-errors" />
-        </div>
-        <div role="listitem">
-            <StatCard Label="p95 latency" Value="@(HasLatency ? AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95) : "—")" Icon="Activity" Subtitle="@(HasLatency ? $"p50 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P50)} · p99 {AnalyticsRoutes.Milliseconds(Totals.LatencyMs.P99)}" : "No timed requests yet")" Id="database-kpi-latency" />
-        </div>
-        <div role="listitem">
-            <StatCard Label="Storage" Value="@StorageValue" Icon="HardDrive" Subtitle="@StorageSubtitle" Id="database-kpi-storage" />
-        </div>
-    </div>
+        <MetricSummaryBar Id="database-metrics" AriaLabel="@($"Summary metrics for {Detail.Name}")">
+            <div class="ts-metric-item stat-accent" id="database-kpi-operations">
+                <span class="stat-label">@UiIcons.Svg("LineChart", 14)<span>Requests</span></span>
+                <strong class="stat-value tabular-nums">@DashboardFormat.Count(Requests)</strong>
+                <span class="stat-sub tabular-nums">@RequestsSubtitle</span>
+            </div>
+            <div class="@($"ts-metric-item {(ErrorRate >= 0.05 ? "stat-danger" : "stat-muted")}")" id="database-kpi-errors">
+                <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Error rate</span></span>
+                <strong class="stat-value tabular-nums">@(Requests > 0 ? AnalyticsRoutes.ErrorRate(ErrorRate) : "—")</strong>
+                <span class="stat-sub tabular-nums">@ErrorSubtitle</span>
+            </div>
+            <div class="ts-metric-item" id="database-kpi-latency">
+                <span class="stat-label">@UiIcons.Svg("Activity", 14)<span>p95 latency</span></span>
+                <strong class="stat-value tabular-nums">@(HasLatency ? AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95) : "—")</strong>
+                <span class="stat-sub tabular-nums">@(HasLatency ? $"p50 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P50)} · p99 {AnalyticsRoutes.Milliseconds(Totals.LatencyMs.P99)}" : "No timed requests yet")</span>
+            </div>
+            <div class="ts-metric-item" id="database-kpi-storage">
+                <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage</span></span>
+                <strong class="stat-value tabular-nums">@StorageValue</strong>
+                <span class="stat-sub tabular-nums">@StorageSubtitle</span>
+            </div>
+        </MetricSummaryBar>
 
-    <div class="ts-db-dash">
         @if (Charts is { } charts)
         {
-            <div class="ts-db-span-2">
+            <ts-chart-group class="@(HasLatency ? "ts-split" : "ts-stack")" id="database-charts">
                 <SvgChart Id="database-operations-chart"
                           Title="Requests"
+                          Icon="Activity"
                           Summary="@($"{DashboardFormat.Count(Requests)} in {Detail.Range}")"
                           Kind="@(new StackedBarChart())"
-                          Height="200"
+                          Height="196"
                           Labels="@charts.Labels"
                           Times="@charts.Times"
                           Series="@RequestSeries(charts)"
@@ -56,159 +61,160 @@
                         }
                     </HeaderMeta>
                 </SvgChart>
-            </div>
+                @if (HasLatency)
+                {
+                    <SvgChart Id="database-latency-chart"
+                              Title="Latency"
+                              Icon="Gauge"
+                              Summary="@($"p95 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95)}")"
+                              Kind="@(new LineChart())"
+                              FillArea="true"
+                              Height="196"
+                              Labels="@charts.Labels"
+                              Times="@charts.Times"
+                              Series="@charts.Latency"
+                              FormatValue="@AnalyticsRoutes.Milliseconds"
+                              ZeroSeriesMessage="No timed requests in this range" />
+                }
+            </ts-chart-group>
         }
         else
         {
-            <section class="ts-db-tile ts-db-span-2" id="database-operations-empty">
-                <EmptyState Title="No requests yet" Message="@($"Reads, writes and queries against {Detail.Name} appear here.")" Icon="Activity" Flush="true" Compact="true">
-                    @if (Detail.Collections.Count > 0)
-                    {
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections[0].Name)" data-on:click="@DashboardNav.Page">Browse documents</a>
-                    }
-                </EmptyState>
-            </section>
+            <EmptyState Id="database-operations-empty" Title="No requests yet" Message="@($"Reads, writes and queries against {Detail.Name} appear here.")" Icon="Activity" Flush="true" Compact="true">
+                @if (Detail.Collections.Count > 0)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections[0].Name)" data-on:click="@DashboardNav.Page">Browse documents</a>
+                }
+            </EmptyState>
         }
+    </section>
 
-        <section class="ts-db-tile" id="database-region-tile" aria-labelledby="database-region-title">
-            <header class="ts-db-tile-head">
-                <h4 class="ts-db-tile-title" id="database-region-title">Regions</h4>
-                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "regions", null, Model.SelectedTenantId)" data-on:click="@OpenTab("regions")">Details</a>
-            </header>
-            <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowCards="false" ShowPinLabels="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
-            <ul class="ts-db-region-list">
-                @foreach (var (code, index) in DisplayRegions.Select(static (code, index) => (code, index)))
-                {
-                    var meta = RegionCatalog.Resolve(code);
-                    var placed = ActiveRegions.Count > 0;
-                    <li>
-                        <RegionFlag Meta="@meta" />
-                        <span class="ts-db-region-name">@meta.Name</span>
-                        <span class="mono muted">@meta.Code.ToUpperInvariant()</span>
-                        <span class="ts-db-region-role">@(placed ? (index == 0 ? "Primary" : "Replica") : "Plan default")</span>
-                    </li>
-                }
-            </ul>
-        </section>
-
-        @if (Charts is { } latency && HasLatency)
-        {
-            <div class="ts-db-span-2">
-                <SvgChart Id="database-latency-chart"
-                          Title="Latency"
-                          Summary="@($"p95 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95)}")"
-                          Kind="@(new LineChart())"
-                          Height="180"
-                          Labels="@latency.Labels"
-                          Times="@latency.Times"
-                          Series="@latency.Latency"
-                          FormatValue="@AnalyticsRoutes.Milliseconds"
-                          ZeroSeriesMessage="No timed requests in this range" />
-            </div>
-        }
-
-        <section class="ts-db-tile" id="database-storage" aria-labelledby="database-storage-title">
-            <header class="ts-db-tile-head">
-                <h4 class="ts-db-tile-title" id="database-storage-title">Storage</h4>
-                @if (Detail.Storage is { } tier)
-                {
-                    <StatusPill Label="@StorageText.Tier(tier.Tier)" Tone="@StorageText.TierTone(tier.Tier)" />
-                }
-            </header>
-            <ErrorBanner Error="@Detail.StorageError" />
-            @if (Detail.Storage is { } storage)
-            {
-                @if (Detail.Cold)
-                {
-                    <p class="card-sub">ID lookups and small pages in ID order can leave this database cold. Larger queries and writes load it automatically.</p>
-                }
-                <BreakdownBarList Items="@StorageBreakdown(storage)" EmptyMessage="No data stored yet." />
-                <dl class="ts-db-tile-meta">
-                    <div><dt>Compression</dt><dd class="mono">@(storage.RawBytes > 0 ? StorageText.Ratio(storage.RawBytes, storage.CompressedBytes) : "—")</dd></div>
-                    <div><dt>Last sequence</dt><dd class="mono">@DashboardFormat.Count(storage.LastSeq)</dd></div>
-                    <div><dt>Backups</dt><dd>@Model.BackupScheduleText(Detail)</dd></div>
-                </dl>
-            }
-            <div class="ts-row">
-                @if (DatabasesModel.CanHydrate(Detail.Storage))
-                {
-                    <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@Model.Busy("hydrate", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
-                        <input type="hidden" name="db" value="@Detail.Name" />
-                        <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
-                        <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
-                    </form>
-                }
-                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
-                    <input type="hidden" name="db" value="@Detail.Name" />
-                    <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
-                    <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
-                </form>
-            </div>
-        </section>
-
-        <section class="ts-db-tile" id="database-top-operations" aria-labelledby="database-top-title">
-            <header class="ts-db-tile-head">
-                <h4 class="ts-db-tile-title" id="database-top-title">Requests by endpoint</h4>
-                <span class="muted mono">@Detail.Range</span>
-            </header>
-            <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="No requests in this range." />
-        </section>
-
-        <section class="ts-db-tile" id="database-collections-tile" aria-labelledby="database-collections-title">
-            <header class="ts-db-tile-head">
-                <h4 class="ts-db-tile-title" id="database-collections-title">Collections</h4>
-                <a class="ts-db-tile-link" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections.FirstOrDefault()?.Name)" data-on:click="@DashboardNav.Page">@($"All {Detail.Collections.Count}")</a>
-            </header>
-            @if (Detail.Cold)
-            {
-                <p class="muted">Collections stay hidden while the database is in cold storage.</p>
-            }
-            else if (Detail.Collections.Count == 0)
-            {
-                <EmptyState Title="No collections yet" Message="Schemaless collections accept any JSON document." Icon="Layers" Flush="true" Compact="true">
-                    @if (Detail.Browsable)
+    <section class="ts-flat-section">
+        <div class="ts-split">
+            <section class="ts-stack" id="database-region-tile" aria-labelledby="database-region-title">
+                <header class="ts-flat-head ts-overview-block-head">
+                    <h4 class="ts-flat-title" id="database-region-title">Regions</h4>
+                    <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "regions", null, Model.SelectedTenantId)" data-on:click="@OpenTab("regions")">Details</a>
+                </header>
+                <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowCards="false" ShowPinLabels="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
+                <ul class="ts-db-region-list">
+                    @foreach (var (code, index) in DisplayRegions.Select(static (code, index) => (code, index)))
                     {
-                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId">
-                            @UiIcons.Svg("Plus", 14)
-                            <span>New collection</span>
-                        </button>
-                    }
-                </EmptyState>
-            }
-            else
-            {
-                <ul class="ts-db-collection-list">
-                    @foreach (var collection in Detail.Collections.Take(6))
-                    {
+                        var meta = RegionCatalog.Resolve(code);
+                        var placed = ActiveRegions.Count > 0;
                         <li>
-                            <a class="ts-db-collection-link" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">
-                                @UiIcons.Svg("Table", 14)
-                                <span class="mono truncate">@collection.Name</span>
-                            </a>
-                            <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
+                            <RegionFlag Meta="@meta" />
+                            <span class="ts-db-region-name">@meta.Name</span>
+                            <span class="mono muted">@meta.Code.ToUpperInvariant()</span>
+                            <span class="ts-db-region-role">@(placed ? (index == 0 ? "Primary" : "Replica") : "Plan default")</span>
                         </li>
                     }
                 </ul>
-            }
-        </section>
+            </section>
 
-        <section class="ts-db-tile" id="database-backups-tile" aria-labelledby="database-backups-title">
-            <header class="ts-db-tile-head">
-                <h4 class="ts-db-tile-title" id="database-backups-title">Backups</h4>
-                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups", null, Model.SelectedTenantId)" data-on:click="@OpenTab("backups")">Manage</a>
-            </header>
-            <ErrorBanner Error="@Detail.BackupsError" />
-            <div class="ts-db-figure">
-                <strong class="stat-value tabular-nums">@CollectionCounts.Text(BackupCount)</strong>
-                <span class="muted">@(Detail.BackupsError is null ? Detail.Backups.Count == 1 ? "snapshot" : "snapshots" : "unavailable")</span>
-            </div>
-            <dl class="ts-db-tile-meta">
-                <div><dt>Latest</dt><dd class="mono">@(LatestBackup is { } latest ? DashboardFormat.Date(latest.CreatedAt) : "None yet")</dd></div>
-                <div><dt>Size</dt><dd class="mono">@(LatestBackup is { } sized ? DashboardFormat.Bytes(sized.CompressedBytes) : "—")</dd></div>
-                <div><dt>Schedule</dt><dd>@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Automatic" : "Manual")</dd></div>
-            </dl>
-        </section>
-    </div>
+            <section class="ts-stack" id="database-storage" aria-labelledby="database-storage-title">
+                <header class="ts-flat-head ts-overview-block-head">
+                    <h4 class="ts-flat-title" id="database-storage-title">Storage</h4>
+                    @if (Detail.Storage is { } tier)
+                    {
+                        <StatusPill Label="@StorageText.Tier(tier.Tier)" Tone="@StorageText.TierTone(tier.Tier)" />
+                    }
+                </header>
+                <ErrorBanner Error="@Detail.StorageError" />
+                @if (Detail.Storage is { } storage)
+                {
+                    <BreakdownBarList Items="@StorageBreakdown(storage)" EmptyMessage="No data stored yet." />
+                    <dl class="ts-db-tile-meta">
+                        <div><dt>Compression</dt><dd class="mono">@(storage.RawBytes > 0 ? StorageText.Ratio(storage.RawBytes, storage.CompressedBytes) : "—")</dd></div>
+                        <div><dt>Last sequence</dt><dd class="mono">@DashboardFormat.Count(storage.LastSeq)</dd></div>
+                        <div><dt>Backups</dt><dd>@Model.BackupScheduleText(Detail)</dd></div>
+                    </dl>
+                }
+                <div class="ts-row">
+                    @if (DatabasesModel.CanHydrate(Detail.Storage))
+                    {
+                        <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@Model.Busy("hydrate", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
+                            <input type="hidden" name="db" value="@Detail.Name" />
+                            <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                            <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
+                        </form>
+                    }
+                    <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                        <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                    </form>
+                </div>
+            </section>
+        </div>
+    </section>
+
+    <section class="ts-flat-section">
+        <div class="grid-3" style="gap: var(--ts-s-5)">
+            <section class="ts-stack" id="database-collections-tile" aria-labelledby="database-collections-title">
+                <header class="ts-flat-head ts-overview-block-head">
+                    <h4 class="ts-flat-title" id="database-collections-title">Collections</h4>
+                    <a class="ts-db-tile-link" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections.FirstOrDefault()?.Name)" data-on:click="@DashboardNav.Page">@($"All {Detail.Collections.Count}")</a>
+                </header>
+                @if (Detail.Cold)
+                {
+                    <p class="muted">Collections stay hidden while the database is in cold storage.</p>
+                }
+                else if (Detail.Collections.Count == 0)
+                {
+                    <EmptyState Title="No collections yet" Message="Schemaless collections accept any JSON document." Icon="Layers" Flush="true" Compact="true">
+                        @if (Detail.Browsable)
+                        {
+                            <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId">
+                                @UiIcons.Svg("Plus", 14)
+                                <span>New collection</span>
+                            </button>
+                        }
+                    </EmptyState>
+                }
+                else
+                {
+                    <ul class="ts-db-collection-list">
+                        @foreach (var collection in Detail.Collections.Take(6))
+                        {
+                            <li>
+                                <a class="ts-db-collection-link" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">
+                                    @UiIcons.Svg("Table", 14)
+                                    <span class="mono truncate">@collection.Name</span>
+                                </a>
+                                <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+
+            <section class="ts-stack" id="database-backups-tile" aria-labelledby="database-backups-title">
+                <header class="ts-flat-head ts-overview-block-head">
+                    <h4 class="ts-flat-title" id="database-backups-title">Backups</h4>
+                    <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups", null, Model.SelectedTenantId)" data-on:click="@OpenTab("backups")">Manage</a>
+                </header>
+                <ErrorBanner Error="@Detail.BackupsError" />
+                <div class="ts-db-figure">
+                    <strong class="stat-value tabular-nums">@CollectionCounts.Text(BackupCount)</strong>
+                    <span class="muted">@(Detail.BackupsError is null ? Detail.Backups.Count == 1 ? "snapshot" : "snapshots" : "unavailable")</span>
+                </div>
+                <dl class="ts-db-tile-meta">
+                    <div><dt>Latest</dt><dd class="mono">@(LatestBackup is { } latest ? DashboardFormat.Date(latest.CreatedAt) : "None yet")</dd></div>
+                    <div><dt>Size</dt><dd class="mono">@(LatestBackup is { } sized ? DashboardFormat.Bytes(sized.CompressedBytes) : "—")</dd></div>
+                    <div><dt>Schedule</dt><dd>@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Automatic" : "Manual")</dd></div>
+                </dl>
+            </section>
+
+            <section class="ts-stack" id="database-top-operations" aria-labelledby="database-top-title">
+                <header class="ts-flat-head ts-overview-block-head">
+                    <h4 class="ts-flat-title" id="database-top-title">Requests by endpoint</h4>
+                    <span class="muted mono">@Detail.Range</span>
+                </header>
+                <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="No requests in this range." />
+            </section>
+        </div>
+    </section>
 </div>
 
 @code {

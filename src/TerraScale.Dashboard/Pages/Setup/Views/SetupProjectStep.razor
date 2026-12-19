@@ -2,7 +2,7 @@
     @if (Model.ProjectsError is { } error)
     {
         <ErrorBanner Error="@error" Title="We couldn't check your projects" RetryUrl="@Model.UrlFor(SetupStep.Project)" RetryLabel="Try again" Id="setup-projects-error" />
-        <p class="ts-hint">Nothing was created. Retry once the console can reach your projects so setup never creates a second project.</p>
+        <p class="ts-hint">Nothing was created. Retry to continue.</p>
         <div class="ts-setup-actions">
             <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Plan)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
         </div>
@@ -23,7 +23,6 @@
                 <dd><CopyPill Value="@project.Id" Label="project ID" /></dd>
             </div>
         </dl>
-        <p class="ts-hint">@(project.IsPersonal ? "Your Personal Project stays owner-only on every plan. Paid plans add team projects for collaborators." : "Members of this project share its owner's plan limits.")</p>
         <div class="ts-setup-actions">
             <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Plan)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
             <a class="ts-btn ts-btn-primary btn btn-primary" href="@Model.UrlFor(SetupStep.Database)" data-on:click="@DashboardNav.Page" id="setup-continue">Continue @UiIcons.Svg("ArrowRight", 15)</a>
@@ -33,17 +32,17 @@
     {
         <form class="ts-setup-form" id="@SetupRoutes.FormId" method="post" action="@SetupModel.ProjectActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(SetupModel.ProjectActionUrl)">
             <input type="hidden" name="plan" value="@Model.ChosenPlan" />
-            <FormField Label="Project name" For="setup-project-name" Required="true" Hint="Start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters). You can rename it later.">
+            <FormField Label="Project name" For="setup-project-name" Required="true" Hint="Lowercase letters, numbers, or _ (up to 63 chars).">
                 <input class="ts-input input mono" id="setup-project-name" name="name" type="text" value="@SetupRoutes.DefaultProjectName" required
                        pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" autofocus
                        title="Start with a lowercase letter and use only a-z, 0-9 or _ (up to 63 characters)." />
             </FormField>
             <ul class="ts-setup-notes">
-                <li>@UiIcons.Svg("UserRound", 15)<span>Your first project is your <strong>Personal Project</strong>. It stays owner-only.</span></li>
-                <li>@UiIcons.Svg("Users", 15)<span>@(Model.SelectedIsPaid ? $"{Model.SelectedPlanName} adds team projects you can share with collaborators." : "Upgrade to a paid plan to add team projects with collaborators.")</span></li>
+                <li>@UiIcons.Svg("UserRound", 15)<span>Created as your owner-only <strong>Personal Project</strong>.</span></li>
+                <li>@UiIcons.Svg("Users", 15)<span>@(Model.SelectedIsPaid ? $"{Model.SelectedPlanName} includes team projects for collaborators." : "Upgrade anytime to add team projects.")</span></li>
                 @if (Model.SharedProjects > 0)
                 {
-                    <li>@UiIcons.Svg("FolderKanban", 15)<span class="tabular-nums">Projects shared with you (@Model.SharedProjects) stay available in the project switcher.</span></li>
+                    <li>@UiIcons.Svg("FolderKanban", 15)<span class="tabular-nums">Shared projects (@Model.SharedProjects) stay in the project switcher.</span></li>
                 }
             </ul>
             <div class="ts-setup-actions">

@@ -2,7 +2,7 @@
     @if (Model.DatabaseError is { } error)
     {
         <ErrorBanner Error="@error" Title="We couldn't check this project's databases" RetryUrl="@Model.UrlFor(SetupStep.Database)" RetryLabel="Try again" Id="setup-databases-error" />
-        <p class="ts-hint">Nothing was created. Retry so setup never creates a second database.</p>
+        <p class="ts-hint">Nothing was created. Retry to continue.</p>
         <div class="ts-setup-actions">
             <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
         </div>
@@ -23,7 +23,6 @@
                 <dd class="mono">@Model.Project?.Name</dd>
             </div>
         </dl>
-        <p class="ts-hint">Add more databases anytime from Databases.</p>
         <div class="ts-setup-actions">
             <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-back">@UiIcons.Svg("ArrowLeft", 15) Back</a>
             <a class="ts-btn ts-btn-primary btn btn-primary" href="@Model.UrlFor(SetupStep.Review)" data-on:click="@DashboardNav.Page" id="setup-continue">Continue @UiIcons.Svg("ArrowRight", 15)</a>
@@ -33,7 +32,7 @@
     {
         <form class="ts-setup-form" id="@SetupRoutes.FormId" method="post" action="@Model.DatabaseActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(Model.DatabaseActionUrl)">
             <input type="hidden" name="plan" value="@Model.ChosenPlan" />
-            <FormField Label="Database name" For="setup-database-name" Required="true" Hint="Start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters).">
+            <FormField Label="Database name" For="setup-database-name" Required="true" Hint="Lowercase letters, numbers, or _ (up to 63 chars).">
                 <input class="ts-input input mono" id="setup-database-name" name="name" type="text" value="@SetupRoutes.DefaultDatabaseName" required
                        pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" autofocus
                        title="Start with a lowercase letter and use only a-z, 0-9 or _ (up to 63 characters)." />

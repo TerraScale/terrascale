@@ -3,23 +3,27 @@
 <div class="stack" data-show="$_explorerView === 'schema'" id="explorer-schema-view" role="tabpanel" aria-labelledby="explorer-schema-tab" style="display: none">
     @if (Definition.Fields.Count == 0)
     {
-        <EmptyState Title="@(Definition.Mode == CollectionMode.Schemaless ? "Schemaless collection" : "No declared fields")"
-                    Message="@(Definition.Mode == CollectionMode.Schemaless ? "This collection accepts any JSON object. Choose Schema-full or Hybrid when creating a collection to enforce field types." : "Add fields in the database schema editor to enforce field types and constraints.")"
-                    Icon="Layers">
-            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">Open schema editor</a>
-        </EmptyState>
+        <section class="ts-flat-section">
+            <EmptyState Title="@(Definition.Mode == CollectionMode.Schemaless ? "Schemaless collection" : "No declared fields")"
+                        Message="@(Definition.Mode == CollectionMode.Schemaless ? "Accepts any JSON object. Use Schema-full or Hybrid to enforce field types." : "Add fields in the schema editor to enforce types and constraints.")"
+                        Compact="true"
+                        Flush="true"
+                        Icon="Layers">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">Open schema editor</a>
+            </EmptyState>
+        </section>
     }
     else
     {
-        <section class="ts-card ts-card-flush">
-            <div class="ts-card-header">
-                <div class="stack-xs">
-                    <h3 class="card-title">Declared fields (@Definition.Fields.Count)</h3>
-                    <p class="card-sub">@ExplorerSamples.Hint(Definition)</p>
+        <section class="ts-flat-section">
+            <header class="ts-flat-head">
+                <div class="ts-page-title-row">
+                    <h3 class="ts-flat-title">Declared fields</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Definition.Fields.Count)" Noun="@FieldNoun" />
                 </div>
                 <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">Edit schema</a>
-            </div>
-            <div>
+            </header>
+            <div class="ts-settings-list">
                 @foreach (var field in Definition.Fields)
                 {
                     var isIndexed = IndexedFields.Contains(field.Name);
@@ -45,12 +49,15 @@
     @{
         var schemaIndexes = Model.Advice?.EffectiveIndexes ?? ExplorerQueryAdvisor.BuildEffectiveIndexes(Definition, null);
     }
-    <section class="ts-card ts-card-flush">
-        <div class="ts-card-header">
-            <h3 class="card-title">Indexes (@schemaIndexes.Count)</h3>
+    <section class="ts-flat-section">
+        <header class="ts-flat-head">
+            <div class="ts-page-title-row">
+                <h3 class="ts-flat-title">Indexes</h3>
+                <CountBadge Count="@CollectionCounts.Of(schemaIndexes.Count)" Noun="@IndexNoun" />
+            </div>
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Manage indexes</a>
-        </div>
-        <div>
+        </header>
+        <div class="ts-settings-list">
             @foreach (var index in schemaIndexes)
             {
                 <div class="ts-schema-row">
@@ -66,11 +73,14 @@
 
     @if (Definition.Relations.Count > 0)
     {
-        <section class="ts-card ts-card-flush">
-            <div class="ts-card-header">
-                <h3 class="card-title">Relations (@Definition.Relations.Count)</h3>
-            </div>
-            <div>
+        <section class="ts-flat-section">
+            <header class="ts-flat-head">
+                <div class="ts-page-title-row">
+                    <h3 class="ts-flat-title">Relations</h3>
+                    <CountBadge Count="@CollectionCounts.Of(Definition.Relations.Count)" Noun="@RelationNoun" />
+                </div>
+            </header>
+            <div class="ts-settings-list">
                 @foreach (var relation in Definition.Relations)
                 {
                     <div class="ts-schema-row">
@@ -87,6 +97,10 @@
 </div>
 
 @code {
+    private static readonly CountNoun FieldNoun = new("field", "fields");
+    private static readonly CountNoun IndexNoun = new("index", "indexes");
+    private static readonly CountNoun RelationNoun = new("relation", "relations");
+
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
 

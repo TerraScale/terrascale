@@ -87,11 +87,11 @@
             </label>
         </FormField>
 
-        <div class="ts-stack-sm" style="display: none; padding-top: 10px; border-top: 1px solid var(--ts-line)" data-show="@($"${stateSig} !== 'idle'")">
+        <div class="ts-stack-sm" style="display: none; padding-top: 12px; border-top: 1px solid var(--ts-line)" data-show="@($"${stateSig} !== 'idle'")">
             <div class="ts-row-between">
                 <span class="mono" style="overflow-wrap: anywhere" data-text="@($"${nameSig}")"></span>
-                <div class="ts-row">
-                    <span class="mono muted" style="font-variant-numeric: tabular-nums" data-text="@($"${sizeSig}")"></span>
+                <div class="ts-row" style="gap: 8px">
+                    <span class="mono muted tabular-nums" data-text="@($"${sizeSig}")"></span>
                     <span class="ts-status-pill is-ok" style="display: none" data-show="@($"${stateSig} === 'valid'")">
                         <span class="ts-status-dot is-ok" aria-hidden="true"></span>Header OK
                     </span>

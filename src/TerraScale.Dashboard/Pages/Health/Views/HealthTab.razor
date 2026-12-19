@@ -1,8 +1,8 @@
 <ConsolePage data-tab="health">
-    <PageHeader Eyebrow="Service status" Title="@Model.HeroHeadline" Description="@Model.StatusSummary" Id="health-header">
+    <PageHeader Title="@Model.HeroHeadline" Id="health-header">
         <Badges>
             <StatusPill Label="@Model.StatusLabel" Tone="@Model.StatusTone" />
-            <span class="card-sub mono" id="health-refresh">Checked @DashboardFormat.Time(Model.CheckedAt)</span>
+            <span class="muted mono" id="health-refresh">Checked @DashboardFormat.Time(Model.CheckedAt)</span>
         </Badges>
         <Actions>
                 <a href="https://status.terrascale.tech/" class="ts-btn ts-btn-secondary ts-btn-sm">Public status</a>
@@ -26,7 +26,6 @@
             <div class="ts-metric-item">
                 <span class="stat-label">Healthy checks</span>
                 <span class="stat-value">@Model.ChecksRatio</span>
-                <span class="stat-sub">Services passing their checks</span>
             </div>
             <div class="ts-metric-item">
                 <span class="stat-label">Average latency</span>
@@ -60,12 +59,9 @@
     }
 
     <div class="ts-split">
-        <section class="ts-section-flat" aria-labelledby="health-checks-heading">
-            <header class="ts-card-header">
-                <div class="stack-xs">
-                    <h2 class="card-title" id="health-checks-heading">Service checks</h2>
-                    <p class="card-sub">Availability and response time for each service.</p>
-                </div>
+        <section class="ts-flat-section" aria-labelledby="health-checks-heading">
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title" id="health-checks-heading">Service checks</h2>
                 <StatusPill Label="@Model.ChecksRatio" Tone="@(Model.HealthyChecksCount == Model.TotalChecksCount ? DashboardTones.Ok : DashboardTones.Warn)" ShowDot="false" />
             </header>
             <div>
@@ -83,12 +79,9 @@
         </section>
 
         <div class="stack">
-            <section class="ts-section-flat" id="health-regions" aria-labelledby="health-regions-heading">
-                <header class="ts-card-header">
-                    <div class="stack-xs">
-                        <h2 class="card-title" id="health-regions-heading">Regional availability</h2>
-                        <p class="card-sub">@string.Create(CultureInfo.InvariantCulture, $"{Model.HealthyRegionsCount} of {Model.TotalRegionsCount} {(Model.TotalRegionsCount == 1 ? "region" : "regions")} reporting healthy.")</p>
-                    </div>
+            <section class="ts-flat-section" id="health-regions" aria-labelledby="health-regions-heading">
+                <header class="ts-flat-head">
+                    <h2 class="ts-flat-title" id="health-regions-heading">Regional availability</h2>
                     <StatusPill Label="@Model.RegionsRatio" Tone="@(Model.HealthyRegionsCount == Model.TotalRegionsCount ? DashboardTones.Ok : DashboardTones.Warn)" ShowDot="false" />
                 </header>
                 <div>
@@ -105,12 +98,9 @@
 
             @if (Model.Limits is { } limits)
             {
-                <section class="ts-section-flat" aria-labelledby="health-limits-heading">
-                    <header class="ts-card-header">
-                        <div class="stack-xs">
-                            <h3 class="card-title" id="health-limits-heading">Runtime limits</h3>
-                            <p class="card-sub">Maximum upload size, request size and sign-in rate.</p>
-                        </div>
+                <section class="ts-flat-section" aria-labelledby="health-limits-heading">
+                    <header class="ts-flat-head">
+                        <h3 class="ts-flat-title" id="health-limits-heading">Runtime limits</h3>
                     </header>
                     <KeyValueMetaRow AriaLabel="Runtime limits">
                         <div class="ts-kv-item">

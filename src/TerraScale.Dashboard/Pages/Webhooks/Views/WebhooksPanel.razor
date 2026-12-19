@@ -1,18 +1,30 @@
-<div class="stack-lg" id="webhooks-panel" data-database="@Model.Database">
+<div class="ts-stack" id="webhooks-panel" data-database="@Model.Database">
     @if (Model.Scoped)
     {
-        <SectionHeader Title="Webhooks" Count="@WebhooksCount" Noun="@WebhookNoun" Description="@Description" Id="webhooks-header">
-            <Actions>
-                @if (Model.Error is not { NeedsAdminRole: true })
-                {
+        <header class="ts-page-header ts-page-header-bar" id="webhooks-header">
+            @if (WebhooksCount is { } scopedCount)
+            {
+                <div class="ts-page-header-meta">
+                    <CountBadge Count="@scopedCount" Noun="@WebhookNoun" Id="webhooks-header-count" />
+                </div>
+            }
+            @if (Model.Error is not { NeedsAdminRole: true })
+            {
+                <div class="section-header-actions">
                     @CreateWebhookAction
-                }
-            </Actions>
-        </SectionHeader>
+                </div>
+            }
+        </header>
     }
     else
     {
-        <PageHeader Eyebrow="Data" Title="Project webhooks" Count="@WebhooksCount" Noun="@WebhookNoun" Description="@Description" Id="webhooks-header">
+        <PageHeader Eyebrow="Data" Title="Project webhooks" Count="@WebhooksCount" Noun="@WebhookNoun" Id="webhooks-header">
+            <Badges>
+                @if (WebhooksCount is { } projectCount)
+                {
+                    <CountBadge Count="@projectCount" Noun="@WebhookNoun" Id="webhooks-header-count" />
+                }
+            </Badges>
             <Actions>
                 @if (Model.Error is not { NeedsAdminRole: true })
                 {
@@ -27,7 +39,6 @@
     }
     else
     {
-
         <ErrorBanner Error="@Model.Error" />
 
         @if (Model.Scoped && Model.ProjectWideCount > 0)
@@ -40,7 +51,7 @@
 
         @if (Model.Webhooks.Count == 0)
         {
-            <section class="ts-section-flat ts-stack" id="webhooks-list">
+            <section class="ts-flat-section" id="webhooks-list">
                 <EmptyState Title="No webhooks yet" Message="@EmptyMessage" Icon="RadioTower" Flush="true">
                     <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@WebhooksRoutes.CreateSlideOverId" aria-haspopup="dialog" aria-controls="@WebhooksRoutes.CreateSlideOverId">
                         @UiIcons.Svg("Plus", 15)
@@ -66,36 +77,19 @@
         }
         else
         {
-            <MetricSummaryBar AriaLabel="Webhook summary">
-                <div class="ts-metric-item">
-                    <span class="muted">Enabled</span>
-                    <strong class="text-ok">@DashboardFormat.Count(Model.EnabledCount)</strong>
-                </div>
-                <div class="ts-metric-item">
-                    <span class="muted">Disabled</span>
-                    <strong class="muted">@DashboardFormat.Count(Model.DisabledCount)</strong>
-                </div>
-                <div class="ts-metric-item">
-                    <span class="muted">Last update</span>
-                    <span>@Model.LiveLabel</span>
-                </div>
-            </MetricSummaryBar>
-
             <MasterDetailLayout SidebarWidth="320px" HasSelection="@(Model.SelectedWebhook is not null)" AriaLabel="Webhook endpoints" Id="webhooks-master-detail">
                 <MasterContent>
-                    <section class="ts-section-flat" id="webhooks-list">
-                        <header class="ts-card-header">
-                            <div>
-                                <h2 class="card-title">Endpoints</h2>
-                                @if (Model.Webhooks.Count > 3)
-                                {
-                                    <p class="card-sub tabular-nums" id="webhooks-list-count" role="status" data-text="@EndpointsFilterCount"></p>
-                                }
-                            </div>
+                    <section class="ts-flat-section" id="webhooks-list">
+                        <header class="ts-flat-head">
+                            <h2 class="ts-flat-title">Endpoints</h2>
+                            @if (Model.Webhooks.Count > 3)
+                            {
+                                <span class="muted tabular-nums" id="webhooks-list-count" role="status" data-text="@EndpointsFilterCount"></span>
+                            }
                         </header>
                         @if (Model.Webhooks.Count > 3)
                         {
-                            <div class="ts-card-body" style="padding-block: 12px; border-bottom: 1px solid var(--ts-line)">
+                            <div style="padding-bottom: 12px; border-bottom: 1px solid var(--ts-line)">
                                 <label class="table-filter-field ts-table-filter-field" style="max-width: none">
                                     <span class="sr-only">Filter endpoints</span>
                                     <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
@@ -119,7 +113,7 @@
                                 var selected = Model.IsSelected(webhook);
                                 var failureCount = Model.KnownFailureCount(webhook);
                                 <a class="ts-settings-row"
-                                   style="@(selected ? "align-items: flex-start; color: inherit; background: var(--ts-selected); box-shadow: inset 2px 0 0 var(--ts-accent)" : "align-items: flex-start; color: inherit")"
+                                   style="@(selected ? "align-items: flex-start; padding: 12px 10px; color: inherit; background: var(--ts-selected); box-shadow: inset 2px 0 0 var(--ts-accent)" : "align-items: flex-start; padding: 12px 10px; color: inherit")"
                                    href="@Model.DeliveriesUrl(webhook.Id)"
                                    data-webhook-id="@webhook.Id"
                                    aria-current="@(selected ? "true" : null)"
@@ -154,6 +148,12 @@
                                 </a>
                             }
                         </nav>
+                        <UsageLine Id="webhooks-summary"
+                                   Icon="RadioTower"
+                                   Label="Endpoints"
+                                   Value="@($"{DashboardFormat.Count(Model.EnabledCount)} enabled")"
+                                   Meta="@WebhooksSummaryMeta"
+                                   Flush="false" />
                     </section>
                 </MasterContent>
                 <DetailContent>
@@ -162,20 +162,20 @@
                         var currentHost = WebhooksRoutes.HostLabel(current.Url);
                         var visibleEvents = current.Events.Take(6).ToArray();
                         var remainingEvents = current.Events.Skip(6).ToArray();
-                        <div class="ts-stack stack-lg">
-                            <section class="ts-section-flat stack" id="webhook-detail" data-webhook-id="@current.Id">
-                                <header class="ts-card-header">
+                        <div style="min-width: 0">
+                            <section class="ts-flat-section" id="webhook-detail" data-webhook-id="@current.Id">
+                                <header class="ts-flat-head">
                                     <div class="ts-stack-xs">
                                         <div class="ts-row" style="gap: 10px">
-                                            <h2 class="card-title mono">@currentHost</h2>
+                                            <h2 class="ts-flat-title mono">@currentHost</h2>
                                             <StatusPill Label="@(current.Enabled ? "Enabled" : "Disabled")" Tone="@(current.Enabled ? DashboardTones.Ok : DashboardTones.Muted)" />
                                         </div>
                                         @if (current.Description is { Length: > 0 } desc)
                                         {
-                                            <p class="card-sub">@desc</p>
+                                            <p class="muted" style="margin: 0">@desc</p>
                                         }
                                     </div>
-                                    <div class="ts-row">
+                                    <div class="ts-row" style="gap: 8px">
                                         <form id="webhook-test" method="post" action="@Model.TestUrl" data-indicator="@Model.Busy("test", current.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.TestUrl)">
                                             <input type="hidden" name="target" value="@current.Id" />
                                             <SubmitButton Variant="secondary" Size="sm" Icon="Send" Busy="@Model.Busy("test", current.Id)" BusyLabel="Sending…" AriaLabel="@($"Send test ping to {currentHost}")">Send test ping</SubmitButton>
@@ -230,13 +230,13 @@
                                 <KeyValueMetaRow AriaLabel="Endpoint configuration">
                                     <div class="ts-kv-item" style="flex: 1 1 280px">
                                         <dt class="muted">Endpoint URL</dt>
-                                        <dd style="margin: 0">
+                                        <dd>
                                             <CopyPill Value="@current.Url" Display="@current.Url" Label="endpoint URL" />
                                         </dd>
                                     </div>
                                     <div class="ts-kv-item">
                                         <dt class="muted">Signing secret prefix</dt>
-                                        <dd style="margin: 0">
+                                        <dd>
                                             <div class="ts-row" style="gap: 8px">
                                                 @if (current.SecretPrefix is { Length: > 0 } prefix)
                                                 {
@@ -255,13 +255,13 @@
                                     </div>
                                     <div class="ts-kv-item">
                                         <dt class="muted">Webhook ID</dt>
-                                        <dd style="margin: 0">
+                                        <dd>
                                             <CopyPill Value="@current.Id" Display="@WebhooksRoutes.ShortId(current.Id)" Label="webhook ID" />
                                         </dd>
                                     </div>
                                     <div class="ts-kv-item">
                                         <dt class="muted">Created</dt>
-                                        <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Date(current.CreatedAt)</dd>
+                                        <dd class="tabular-nums">@DashboardFormat.Date(current.CreatedAt)</dd>
                                     </div>
                                 </KeyValueMetaRow>
 
@@ -353,13 +353,15 @@
 
     private static readonly CountNoun WebhookNoun = new("webhook", "webhooks");
 
-
     private CollectionCount? WebhooksCount => Model.Error switch
     {
         null => CollectionCounts.Of(Model.Webhooks.Count),
         { NeedsAdminRole: true } => null,
         _ => CollectionCounts.Known(Model.Webhooks.Count, Model.Webhooks.Count > 0),
     };
+
+    private string WebhooksSummaryMeta =>
+        $"{DashboardFormat.Count(Model.DisabledCount)} disabled · {Model.LiveLabel}";
 
     private string EndpointsFilterCount =>
         $"${WebhooksFilter}.trim() ? {DashboardFilter.MatchCount(WebhooksFilter, "webhooks-list-nav")} + {DashboardJson.JsString($" of {DashboardFormat.Count(Model.Webhooks.Count)} endpoints")} : ''";
@@ -375,10 +377,6 @@
 
     [Parameter, EditorRequired]
     public WebhooksTabModel Model { get; set; } = default!;
-
-    private string Description => Model.Database is not null
-        ? $"Send a signed HTTP request to your server whenever documents, collections or backups in {Model.DatabaseLabel} change. Every delivery is retried and logged."
-        : "Webhooks that receive events from every database, plus file and billing events. Database webhooks live in each database's Webhooks tab.";
 
     private string EmptyMessage => Model.Database is not null
         ? $"Point a webhook at your server to react to changes in {Model.DatabaseLabel} without polling."

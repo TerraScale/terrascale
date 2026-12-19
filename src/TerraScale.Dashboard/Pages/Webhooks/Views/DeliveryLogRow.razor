@@ -44,7 +44,7 @@
             }
         </div>
     </td>
-    <td>
+    <td class="ts-nowrap">
         @if (WebhookEnabled && WebhookDeliveriesModel.CanRedeliver(Delivery))
         {
             <div class="ts-row-actions">
@@ -73,23 +73,23 @@
             <KeyValueMetaRow AriaLabel="Delivery metadata">
                 <div class="ts-kv-item">
                     <dt class="muted">Delivery ID</dt>
-                    <dd style="margin: 0"><CopyPill Value="@Delivery.Id" Display="@Delivery.Id" Label="delivery ID" /></dd>
+                    <dd><CopyPill Value="@Delivery.Id" Display="@Delivery.Id" Label="delivery ID" /></dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="muted">Event ID</dt>
-                    <dd style="margin: 0"><CopyPill Value="@Delivery.EventId" Display="@Delivery.EventId" Label="event ID" /></dd>
+                    <dd><CopyPill Value="@Delivery.EventId" Display="@Delivery.EventId" Label="event ID" /></dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="muted">Created</dt>
-                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Date(Delivery.CreatedAt)</dd>
+                    <dd class="tabular-nums">@DashboardFormat.Date(Delivery.CreatedAt)</dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="muted">Delivered</dt>
-                    <dd class="tabular-nums" style="margin: 0">@(Delivery.DeliveredAt is { } deliveredAt ? DashboardFormat.Date(deliveredAt) : "—")</dd>
+                    <dd class="tabular-nums">@(Delivery.DeliveredAt is { } deliveredAt ? DashboardFormat.Date(deliveredAt) : "—")</dd>
                 </div>
                 <div class="ts-kv-item">
                     <dt class="muted">Next attempt</dt>
-                    <dd class="tabular-nums" style="margin: 0">@NextAttempt</dd>
+                    <dd class="tabular-nums">@NextAttempt</dd>
                 </div>
             </KeyValueMetaRow>
             <div class="ts-split">

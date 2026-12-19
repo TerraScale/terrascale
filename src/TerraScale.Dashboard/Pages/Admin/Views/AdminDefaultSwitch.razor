@@ -5,7 +5,6 @@
     <SwitchControl Name="defaultToggle"
                    Id="@AdminTabModel.ControlId(Compact ? "admin-default-row" : "admin-default", Gate.Key)"
                    Label="@Label"
-                   Description="@(Compact ? null : Description)"
                    Checked="@Gate.DefaultEnabled"
                    OnChangeExpression="el.checked = !el.checked; el.setAttribute('aria-checked', el.checked ? 'true' : 'false'); el.form.requestSubmit()" />
 </form>
@@ -23,10 +22,6 @@
     private string Action => Gate.DefaultEnabled ? "Turn off" : "Turn on";
 
     private string Label => Compact ? AdminTabModel.State(Gate.DefaultEnabled) : Gate.DefaultEnabled ? "On by default" : "Off by default";
-
-    private string Description => Gate.Definition.AllowsOverrides
-        ? "Owner overrides below keep their own setting."
-        : "Applies to everyone at once.";
 
     private string Confirm => ConsoleActions.ConfirmSubmit(
         Model.ChangeUrl,

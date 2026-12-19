@@ -57,7 +57,7 @@
         </KeyValueMetaRow>
     </header>
 
-    <section class="ts-card ts-card-flush ts-db-table" aria-label="@($"Databases for {Group.Tenant.DisplayName}")">
+    <section class="ts-db-table" aria-label="@($"Databases for {Group.Tenant.DisplayName}")">
         <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenant-dbs" Placeholder="Search databases…" SearchLabel="Search this tenant's databases by name" Count="@Group.Page.Rows.Count" More="@(Group.Page.NextCursor is not null)" />
         <ErrorBanner Error="@Group.Page.Error" Id="databases-tenant-error" />
         @if (Group.Page.Rows.Count > 0)
@@ -82,7 +82,7 @@
                        ActionLabel="View storage usage"
                        ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
                        ActionOnClick="@DashboardNav.Page"
-                       Flush="true" />
+                       Flush="false" />
         }
     </section>
 </section>

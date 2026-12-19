@@ -14,7 +14,7 @@
 else if (Model.Database is { } missing)
 {
     <ConsolePage data-tab="webhooks" data-project="@Model.ProjectId">
-        <PageHeader Eyebrow="Data" Title="Webhooks" Description="Signed event deliveries to your endpoints when data changes." Id="webhooks-header" />
+        <PageHeader Eyebrow="Data" Title="Webhooks" Id="webhooks-header" />
         <ErrorBanner Error="@Model.DatabaseError" RetryUrl="@Model.ScopedPageUrl" Id="webhooks-database-error" />
         <EmptyState Title="Database webhooks unavailable" Message="@($"Webhooks for {missing} cannot be shown until the database is found. Open the database again from Databases.")" Icon="Database">
             <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DatabasesRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Databases</a>

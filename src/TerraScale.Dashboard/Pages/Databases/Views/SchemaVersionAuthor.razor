@@ -92,7 +92,7 @@
             </details>
         </aside>
 
-        <div class="ts-sv-author-main ts-stack">
+        <div class="ts-sv-author-main ts-stack-lg">
             <div class="ts-row-between ts-sv-modebar">
                 <div class="ts-sv-toggle" role="group" aria-label="Editor mode">
                     <button type="button" class="ts-subtab" data-class:is-active="!$_svJson" data-attr:aria-pressed="!$_svJson ? 'true' : 'false'" data-on:click="$_svJson = false">
@@ -121,7 +121,7 @@
                 <p class="ts-sv-notice" role="status">@UiIcons.Svg("Info", 14) <span>@notice</span></p>
             }
 
-            <div class="ts-sv-pane" data-show="!$_svJson" style="@(Draft.JsonMode ? "display: none" : null)">
+            <div class="ts-sv-pane ts-stack" data-show="!$_svJson" style="@(Draft.JsonMode ? "display: none" : null)">
                 @if (Draft.ActiveCollection is not { } activeCollection)
                 {
                     <EmptyState Title="No collections" Message="Add a collection or start from a preset." Icon="Layers" Compact="true" Flush="true" />
@@ -132,20 +132,20 @@
                 }
                 else
                 {
-                    <div class="ts-row-between">
-                        <h3 class="card-title">Collection <span class="mono">@activeCollection.Name</span></h3>
+                    <header class="ts-flat-head">
+                        <h3 class="ts-flat-title mono">@activeCollection.Name</h3>
                         <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.RemoveCollection">
                             @UiIcons.Svg("Trash2", 14)
                             <span>Remove from draft</span>
                         </button>
-                    </div>
+                    </header>
                     <SchemaVersionCollectionEditor Collection="@activeCollection" Collections="@template.Collections" Prefix="@prefix" />
                 }
             </div>
 
             <div class="ts-sv-pane ts-stack-sm" data-show="$_svJson" style="@(Draft.JsonMode ? null : "display: none")">
                 <JsonCodeEditor Name="@SchemaDraftForm.JsonText" Id="@($"{prefix}-json")" Label="Schema file" Value="@json" Rows="18"
-                                Hint="Same format the CLI reads and writes, with name, version and collections. Paste terrascale.schema.json or load the file, then apply."
+                                Hint="Paste or load terrascale.schema.json, then apply."
                                 Error="@Draft.JsonError" />
                 <div class="ts-row">
                     <label class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm ts-sv-file">
@@ -160,8 +160,8 @@
                 </div>
             </div>
 
-            <section class="ts-sv-checks" aria-labelledby="@($"{prefix}-checks")" aria-live="polite">
-                <h3 class="ts-label" id="@($"{prefix}-checks")">Checks</h3>
+            <section class="ts-sv-checks ts-flat-section" aria-labelledby="@($"{prefix}-checks")" aria-live="polite">
+                <h3 class="ts-flat-title ts-label" id="@($"{prefix}-checks")">Checks</h3>
                 @if (Draft.Ready)
                 {
                     <p class="ts-sv-check is-ok">@UiIcons.Svg("CircleCheck", 14) <span>Ready to publish as @template.Name v@(template.Version).</span></p>
@@ -179,19 +179,19 @@
                         }
                     </ul>
                 }
-                <p class="ts-hint">Checks reflect the last update. Use Check and preview after typing.</p>
+                <p class="ts-hint">Run Check and preview to re-validate edits.</p>
             </section>
 
-            <section class="ts-stack-sm" aria-labelledby="@($"{prefix}-preview")">
-                <div class="ts-row-between">
-                    <h3 class="ts-label" id="@($"{prefix}-preview")">Preview</h3>
+            <section class="ts-flat-section" aria-labelledby="@($"{prefix}-preview")">
+                <header class="ts-flat-head">
+                    <h3 class="ts-flat-title" id="@($"{prefix}-preview")">Preview</h3>
                     <span class="muted tabular-nums">@SchemaVersionText.Summary(template.Collections)</span>
-                </div>
+                </header>
                 <SchemaVersionPreview Collections="@template.Collections" IdPrefix="@($"{prefix}-preview-map")" AriaLabel="Draft preview" />
             </section>
 
             <div class="ts-sv-publish">
-                <p class="ts-hint">Publishing stores this exact schema as @template.Name v@(template.Version). Published versions never change; rollouts only add collections, fields, indexes and relations.</p>
+                <p class="ts-hint">Published versions are immutable; rollouts are additive only.</p>
                 <SubmitButton Busy="@busy" Class="ts-btn ts-btn-primary btn btn-primary" Name="@SchemaDraftForm.Op" Value="@SchemaDraftForm.Publish" BusyLabel="Working…" Icon="Rocket">Publish v@(template.Version)</SubmitButton>
             </div>
         </div>

@@ -4,11 +4,11 @@
     var failed = Rollout.Failed;
     var title = Rollout.Preview ? "Preview" : "Apply";
 }
-<section class="ts-sv-step ts-stack-sm" id="schema-versions-results" aria-labelledby="schema-versions-results-title" aria-busy="@(Rollout.Running ? "true" : "false")">
-    <div class="ts-row-between">
-        <h4 class="ts-label" id="schema-versions-results-title"><span class="ts-sv-step-no" aria-hidden="true">3</span> @title · <span class="mono">@Rollout.Template v@(Rollout.Version)</span></h4>
+<section class="ts-sv-step ts-flat-section" id="schema-versions-results" aria-labelledby="schema-versions-results-title" aria-busy="@(Rollout.Running ? "true" : "false")">
+    <header class="ts-flat-head">
+        <h4 class="ts-flat-title" id="schema-versions-results-title"><span class="ts-sv-step-no" aria-hidden="true">3</span> @title · <span class="mono">@Rollout.Template v@(Rollout.Version)</span></h4>
         <span class="muted mono tabular-nums">@DashboardFormat.Time(Rollout.StartedAt)@(Rollout.FinishedAt is { } finished ? $" – {DashboardFormat.Time(finished)}" : string.Empty)</span>
-    </div>
+    </header>
 
     <div class="ts-sv-progress" role="status" aria-live="polite">
         <progress max="@SchemaVersionText.Count(Math.Max(Rollout.Total, 1))" value="@SchemaVersionText.Count(Rollout.Done)" aria-label="@($"{title} progress")"></progress>
@@ -103,7 +103,7 @@
             </label>
             <div class="ts-row">
                 <SubmitButton Busy="@Model.Busy("apply")" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Rocket" BusyLabel="Applying…">Apply to @SchemaVersionText.Count(eligible.Count) databases</SubmitButton>
-                <span class="ts-hint">Runs in batches of @SchemaVersionsRoutes.RolloutChunk. Databases never written apply on their first write.</span>
+                <span class="ts-hint">Runs in batches of @SchemaVersionsRoutes.RolloutChunk.</span>
             </div>
         </form>
     }

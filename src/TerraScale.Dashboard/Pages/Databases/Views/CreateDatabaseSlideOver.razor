@@ -3,7 +3,6 @@
 <SlideOverForm Id="@DatabasesRoutes.CreateSlideOverId"
                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.CreateFormId, Model.ProjectId)"
                Title="Create database"
-               Description="Create an isolated database with collections, indexes and multi-region placement."
                Icon="Database"
                Badge="Isolated file · WAL"
                ContextTitle="Topology"
@@ -17,7 +16,7 @@
                SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("create"))">
     <ChildContent>
         <input type="hidden" name="db" value="@Model.Detail?.Name" />
-        <FormField Label="Database name" For="db-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits or underscores (up to 63 characters).">
+        <FormField Label="Database name" For="db-create-name" Required="true" Hint="Lowercase letters, digits or underscores (max 63).">
             <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
         </FormField>
         @if (Model.Regions.Count > 1)
@@ -28,7 +27,6 @@
                         @UiIcons.Svg("Globe", 14)
                         <span>Placement regions</span>
                     </span>
-                    <span class="ts-db-regions-legend-hint muted">Click map beacons or tiles</span>
                 </legend>
                 <RegionMap Regions="@RegionItems" Hex="true" Picker="true" ShowPinLabels="true" PickerTarget="databases-create-regions" Bleed="false" Compact="false" ShowCards="false" AriaLabel="Select database regions" />
                 <div class="ts-db-hex-grid">
@@ -59,10 +57,6 @@
                 </div>
             </fieldset>
         }
-        @if (Model.Tenancy.Enabled)
-        {
-            <p class="ts-hint">Databases that belong to a customer or workspace go under <a href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>, where each environment and service gets its own database.</p>
-        }
     </ChildContent>
     <ContextPanel>
         <div class="ts-db-topology" data-db-topology-summary data-signals="@TopologySignals">
@@ -91,7 +85,6 @@
                         <span class="ts-db-topo-auto-icon" aria-hidden="true">@UiIcons.Svg("Hexagon", 14)</span>
                         <span class="ts-db-topo-auto-copy">
                             <strong>Plan default</strong>
-                            <span>Leave unselected to match your plan</span>
                         </span>
                     </div>
                     <ul class="ts-db-topo-regions" role="list">

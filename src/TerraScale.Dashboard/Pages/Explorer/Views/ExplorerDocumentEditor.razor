@@ -1,17 +1,17 @@
-<div class="stack-sm" id="@EditorId" data-ignore-morph data-live-unsaved="@Unsaved">
+<div class="stack" id="@EditorId" data-ignore-morph data-live-unsaved="@Unsaved">
     <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Editor.Document.UpdatedAt)" />
     <input type="hidden" name="@ExplorerVersion.OriginalFieldName" value="@Original" />
     @if (Editor.Conflict is { } conflict)
     {
         <div class="ts-callout ts-callout-warn stack-sm" role="alert" data-conflict>
             <div class="stack-xs">
-                <strong>Changed by someone else while you edited</strong>
-                <span>The editor now holds the latest version with your edits applied on top. Review the merged document and write mode before saving again.</span>
+                <strong>Document changed while you edited</strong>
+                <span>Your edits are merged onto the latest version. Review before saving.</span>
                 <span>Their changes: <span class="mono">@Paths(conflict.Theirs)</span></span>
                 <span>Your changes: <span class="mono">@Paths(conflict.Yours)</span></span>
                 @if (conflict.Both.Count > 0)
                 {
-                    <span>Changed by both (your value kept): <span class="mono">@Paths(conflict.Both)</span></span>
+                    <span>Changed by both (yours kept): <span class="mono">@Paths(conflict.Both)</span></span>
                 }
             </div>
             <div>
@@ -27,7 +27,7 @@
                     Label="@($"Document {Editor.Document.Id} JSON")"
                     Value="@(Editor.EditorJson ?? Original)"
                     Rows="10"
-                    Hint="Tab indents at the start of a line. Shift+Tab leaves the editor."
+                    Hint="Tab indents · Shift+Tab exits."
                     Required="true" />
     <div class="row">
         <SubmitButton Busy="@UpdateBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Save changes</SubmitButton>

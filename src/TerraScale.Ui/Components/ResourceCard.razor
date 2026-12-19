@@ -3,34 +3,15 @@
     <a class="ts-card ts-resource-card ts-card-link" href="@href" id="@Id" data-on:click="@OnClickExpression">
         <div class="ts-resource-card-head">
             <div class="ts-resource-card-heading">
-                @if (Icon is { Length: > 0 })
-                {
-                    <span class="ts-resource-card-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
-                }
+                @CardIcon
                 <div class="ts-resource-card-titles">
                     <h3 class="ts-resource-card-title">@Title @if (CreatedAt is { } created) { <NewBadge CreatedAt="@created" /> }</h3>
-                    @if (Subtitle is { Length: > 0 })
-                    {
-                        <p class="ts-resource-card-sub">@Subtitle</p>
-                    }
+                    @CardSubtitle
                 </div>
             </div>
-            @if (StatusLabel is { Length: > 0 })
-            {
-                <span class="@($"ts-status-pill is-{SafeTone}")">
-                    <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
-                    @StatusLabel
-                </span>
-            }
+            @StatusBadge
         </div>
-        @if (ChildContent is not null)
-        {
-            <div class="ts-resource-card-body">@ChildContent</div>
-        }
-        @if (MetaContent is not null)
-        {
-            <div class="ts-resource-card-meta">@MetaContent</div>
-        }
+        @BodyAndMeta
     </a>
 }
 else
@@ -38,10 +19,7 @@ else
     <article class="@ArticleClass" id="@Id">
         <div class="ts-resource-card-head">
             <div class="ts-resource-card-heading">
-                @if (Icon is { Length: > 0 })
-                {
-                    <span class="ts-resource-card-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
-                }
+                @CardIcon
                 <div class="ts-resource-card-titles">
                     <h3 class="ts-resource-card-title">
                         @if (Href is { Length: > 0 } linkHref)
@@ -57,34 +35,21 @@ else
                             <NewBadge CreatedAt="@created" />
                         }
                     </h3>
-                    @if (Subtitle is { Length: > 0 })
-                    {
-                        <p class="ts-resource-card-sub">@Subtitle</p>
-                    }
+                    @CardSubtitle
                 </div>
             </div>
-            <div class="ts-resource-card-right">
-                @if (StatusLabel is { Length: > 0 })
-                {
-                    <span class="@($"ts-status-pill is-{SafeTone}")">
-                        <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
-                        @StatusLabel
-                    </span>
-                }
-                @if (ActionsContent is not null)
-                {
-                    <div class="ts-resource-card-actions">@ActionsContent</div>
-                }
-            </div>
+            @if (HasStatus || ActionsContent is not null)
+            {
+                <div class="ts-resource-card-right">
+                    @StatusBadge
+                    @if (ActionsContent is not null)
+                    {
+                        <div class="ts-resource-card-actions">@ActionsContent</div>
+                    }
+                </div>
+            }
         </div>
-        @if (ChildContent is not null)
-        {
-            <div class="ts-resource-card-body">@ChildContent</div>
-        }
-        @if (MetaContent is not null)
-        {
-            <div class="ts-resource-card-meta">@MetaContent</div>
-        }
+        @BodyAndMeta
     </article>
 }
 
@@ -124,6 +89,43 @@ else
 
     [Parameter]
     public DateTimeOffset? CreatedAt { get; set; }
+
+    private bool HasStatus => !string.IsNullOrWhiteSpace(StatusLabel);
+
+    private RenderFragment CardIcon => @<text>
+        @if (Icon?.Trim() is { Length: > 0 } icon)
+        {
+            <span class="ts-resource-card-icon" aria-hidden="true">@UiIcons.Svg(icon, 18)</span>
+        }
+    </text>;
+
+    private RenderFragment CardSubtitle => @<text>
+        @if (!string.IsNullOrWhiteSpace(Subtitle))
+        {
+            <p class="ts-resource-card-sub">@Subtitle</p>
+        }
+    </text>;
+
+    private RenderFragment StatusBadge => @<text>
+        @if (HasStatus)
+        {
+            <span class="@($"ts-status-pill is-{SafeTone}")">
+                <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
+                @StatusLabel
+            </span>
+        }
+    </text>;
+
+    private RenderFragment BodyAndMeta => @<text>
+        @if (ChildContent is not null)
+        {
+            <div class="ts-resource-card-body">@ChildContent</div>
+        }
+        @if (MetaContent is not null)
+        {
+            <div class="ts-resource-card-meta">@MetaContent</div>
+        }
+    </text>;
 
     private string ArticleClass =>
         Href is { Length: > 0 } ? "ts-card ts-resource-card ts-card-link" : "ts-card ts-resource-card";

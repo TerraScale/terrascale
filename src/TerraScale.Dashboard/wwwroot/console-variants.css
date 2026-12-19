@@ -309,11 +309,11 @@
   .ts-sv .ts-sv-job-seg.is-warn { background: var(--ts-warn); }
   .ts-sv .ts-sv-job-seg.is-danger { background: var(--ts-danger); }
   .ts-sv .ts-sv-job-bar-run {
-    position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--ts-accent-soft), transparent);
-    background-size: 50% 100%; background-repeat: no-repeat; animation: ts-sv-job-run 1.6s linear 8;
+    position: absolute; inset: 0; background: var(--ts-accent-soft);
+    animation: ts-sv-job-run 1.6s ease-in-out 8;
   }
   .ts-sv .ts-sv-job .ts-sv-actions form { display: contents; }
-  @keyframes ts-sv-job-run { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+  @keyframes ts-sv-job-run { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.85; } }
 
   @media (max-width: 1023px) {
     .ts-sv .ts-sv-author-grid { grid-template-columns: minmax(0, 1fr); }

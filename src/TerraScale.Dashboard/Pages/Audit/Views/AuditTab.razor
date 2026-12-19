@@ -1,5 +1,5 @@
 <ConsolePage data-tab="audit" data-project="@Model.ProjectId" data-signals__ifmissing="@DefaultSignals" data-signals="@ExplicitCategorySignals">
-    <PageHeader Id="audit-header" Eyebrow="Access" Title="Audit log" Count="@AuditCount" Noun="@AuditNoun" Description="@HeaderDescription">
+    <PageHeader Id="audit-header" Eyebrow="Access" Title="Audit log" Count="@AuditCount" Noun="@AuditNoun">
         <Actions>
             <StatusPill Label="Live" Detail="@Model.LiveLabel" Tone="@DashboardTones.Ok" ShowDot="true" Class="ts-audit-live-pill" />
             @if (Model.Error is not { NeedsAdminRole: true } && Model.Entries.Count > 0)
@@ -103,6 +103,7 @@
         @if (Model.Entries.Count == 0)
         {
             <EmptyState Id="audit-empty"
+                        Flush="true"
                         Title="@(Model.LinkExpired ? "This page link is no longer valid" : "No audit entries")"
                         Message="@(Model.LinkExpired ? "The entries this page started from are no longer available. Open the newest entries instead." : Model.ActionFilter.Length > 0 ? $"No events recorded for {Model.ActionFilter} yet." : "Changes to members, API keys, OAuth clients, databases, buckets, backups, and webhooks appear here.")"
                         Icon="ScrollText">
@@ -381,10 +382,6 @@
     private string? ExplicitCategorySignals => Model.CategoryFilter != AuditRoutes.CategoryAll
         ? DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [CategorySignal] = Model.CategoryFilter })
         : null;
-
-    private string HeaderDescription => Model.ProjectName.Length > 0
-        ? $"Chronological security timeline for {Model.ProjectName}, newest first, {AuditRoutes.AuditPageSize} per page."
-        : $"Chronological security timeline for this project, newest first, {AuditRoutes.AuditPageSize} per page.";
 
     private CollectionCount AuditCount => Model.Error is null && !Model.LinkExpired && Model.IsFirstPage
         ? CollectionCounts.Page(Model.Entries.Count, Model.NextCursor is { Length: > 0 })

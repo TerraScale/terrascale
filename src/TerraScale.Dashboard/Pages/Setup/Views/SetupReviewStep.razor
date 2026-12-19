@@ -1,12 +1,12 @@
 @if (Model.Database is { } database && Model.Project is { } project)
 {
     <div class="ts-setup-body" id="setup-review">
-        <article class="ts-card ts-setup-resource" id="setup-resource" aria-labelledby="setup-resource-name">
+        <article class="ts-flat-section ts-setup-resource" id="setup-resource" aria-labelledby="setup-resource-name">
             <div class="ts-setup-resource-head">
                 <span class="ts-setup-resource-icon" aria-hidden="true">@UiIcons.Svg("Database", 20)</span>
                 <div class="ts-stack-xs ts-setup-resource-copy">
                     <span class="ts-label">Database</span>
-                    <h2 class="card-title mono truncate" id="setup-resource-name">@database.Name</h2>
+                    <h2 class="ts-flat-title mono truncate" id="setup-resource-name">@database.Name</h2>
                     <span class="muted truncate">in <span class="mono">@project.Name</span> · created @DashboardFormat.Time(database.CreatedAt)</span>
                 </div>
                 <StatusPill Label="Ready" Tone="@DashboardTones.Ok" ShowDot="true" />
@@ -21,8 +21,10 @@
             </div>
         </article>
 
-        <section class="ts-stack-sm" aria-labelledby="setup-summary-title">
-            <h2 class="ts-setup-subtitle" id="setup-summary-title">What you set up</h2>
+        <section class="ts-flat-section" aria-labelledby="setup-summary-title">
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title" id="setup-summary-title">What you set up</h2>
+            </header>
             <dl class="ts-setup-facts" id="setup-summary">
                 <div>
                     <dt>Plan</dt>
@@ -43,25 +45,27 @@
             </dl>
         </section>
 
-        <section class="ts-stack-sm" aria-labelledby="setup-next-title">
-            <h2 class="ts-setup-subtitle" id="setup-next-title">Next steps</h2>
+        <section class="ts-flat-section" aria-labelledby="setup-next-title">
+            <header class="ts-flat-head">
+                <h2 class="ts-flat-title" id="setup-next-title">Next steps</h2>
+            </header>
             <ul class="ts-setup-next">
                 <li>
                     <a href="@Model.KeysUrl" data-on:click="@DashboardNav.Page" id="setup-next-key">
                         <span class="ts-setup-next-icon" aria-hidden="true">@UiIcons.Svg("KeyRound", 16)</span>
-                        <span class="ts-stack-xs"><strong>Create an API key</strong><span class="muted">Scoped keys let your app and scripts call this project.</span></span>
+                        <span class="ts-stack-xs"><strong>Create an API key</strong><span class="muted">Scoped keys for apps and scripts.</span></span>
                     </a>
                 </li>
                 <li>
                     <a href="@Model.ConnectUrl" data-on:click="@DashboardNav.Page" id="setup-next-connect">
                         <span class="ts-setup-next-icon" aria-hidden="true">@UiIcons.Svg("Code", 16)</span>
-                        <span class="ts-stack-xs"><strong>Connect an SDK</strong><span class="muted">Install a client and copy a snippet prefilled for this project.</span></span>
+                        <span class="ts-stack-xs"><strong>Connect an SDK</strong><span class="muted">Install a client with prefilled snippets.</span></span>
                     </a>
                 </li>
                 <li>
                     <a href="@Model.DocumentsUrl" data-on:click="@DashboardNav.Page" id="setup-next-documents">
                         <span class="ts-setup-next-icon" aria-hidden="true">@UiIcons.Svg("Search", 16)</span>
-                        <span class="ts-stack-xs"><strong>Add documents</strong><span class="muted">Create a collection and insert your first document.</span></span>
+                        <span class="ts-stack-xs"><strong>Add documents</strong><span class="muted">Create a collection and insert data.</span></span>
                     </a>
                 </li>
             </ul>

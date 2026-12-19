@@ -1,6 +1,6 @@
 <ConsolePage data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
      data-signals__ifmissing="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
-    <PageHeader Id="overview-header" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
+    <PageHeader Id="overview-header" Title="@Model.Project.Name">
         <Badges>
             <Badge Tone="@(Model.Project.IsPlatform ? DashboardTones.Info : DashboardTones.Muted)" Text="@Model.KindLabel" />
         </Badges>
@@ -59,11 +59,8 @@
         <OverviewTrafficPanel Traffic="@Model.Traffic" />
 
         <section class="ts-section-flat" id="overview-resources" aria-labelledby="overview-resources-heading">
-            <header class="ts-card-header">
-                <div class="stack-xs">
-                    <h3 class="card-title" id="overview-resources-heading">Resources</h3>
-                    <p class="card-sub">Everything this project holds. Open one to manage it.</p>
-                </div>
+            <header class="ts-overview-section-head">
+                <h3 class="ts-overview-block-title" id="overview-resources-heading">Resources</h3>
             </header>
             <div class="grid-3 ts-overview-resources">
                 @foreach (var resource in Model.Resources)
@@ -80,11 +77,8 @@
         </section>
 
         <section class="ts-section-flat" id="overview-activity" aria-labelledby="overview-activity-heading">
-            <header class="ts-card-header">
-                <div class="stack-xs">
-                    <h3 class="card-title" id="overview-activity-heading">Recent activity</h3>
-                    <p class="card-sub">The latest changes to members, keys, databases, buckets and webhooks.</p>
-                </div>
+            <header class="ts-overview-section-head">
+                <h3 class="ts-overview-block-title" id="overview-activity-heading">Recent activity</h3>
                 @if (Model.CanViewActivity)
                 {
                     <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.TeamAuditUrl" data-on:click="@DashboardNav.Page">Full audit log @UiIcons.Svg("ArrowRight", 13)</a>
@@ -92,7 +86,7 @@
             </header>
             @if (!Model.CanViewActivity)
             {
-                <p class="muted" id="overview-activity-restricted">Project owners and admins can see recent changes here and in Team &amp; Audit.</p>
+                <p class="muted" id="overview-activity-restricted">Owners and admins only.</p>
             }
             else if (Model.ActivityError is { } activityError)
             {
@@ -100,7 +94,7 @@
             }
             else if (Model.Activity.Count == 0)
             {
-                <p class="muted" id="overview-activity-empty">No changes yet. Creating a database, key or bucket adds an entry here.</p>
+                <p class="muted" id="overview-activity-empty">No recent activity.</p>
             }
             else
             {

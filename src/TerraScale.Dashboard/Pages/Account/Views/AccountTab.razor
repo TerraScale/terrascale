@@ -1,5 +1,5 @@
 <ConsolePage data-tab="account" id="account-tab">
-    <PageHeader Eyebrow="Account" Title="Account" Description="Profile, sign-in security, active sessions, data export and account deletion." Id="account-header" />
+    <PageHeader Title="Account" Id="account-header" />
     <ErrorBanner Error="@Tab.Error" Id="account-error" />
     <EmailVerificationBanner Model="@Tab.Verification" />
 
@@ -8,7 +8,7 @@
             <span class="ts-profile-avatar" data-tone="@RegionCatalog.ToneFor(Tab.User.Id)" aria-hidden="true">@Tab.User.Initials</span>
             <div class="stack-xs">
                 <div class="ts-row">
-                    <h2 class="card-title">@Tab.User.DisplayName</h2>
+                    <h2 class="ts-flat-title">@Tab.User.DisplayName</h2>
                     <StatusPill Label="@(Tab.User.Info.EmailVerified ? "Email verified" : "Unverified email")" Tone="@(Tab.User.Info.EmailVerified ? DashboardTones.Ok : DashboardTones.Warn)" />
                     <StatusPill Label="@MfaBadge" Tone="@(Tab.Mfa.Status is { Enabled: true } ? DashboardTones.Ok : DashboardTones.Muted)" ShowDot="@(Tab.Mfa.Status is not null)" />
                 </div>
@@ -24,7 +24,7 @@
     <PanelTabs Group="account" Tabs="@Tabs" AriaLabel="Account sections">
     <TabPanel Group="account" Key="profile" Selected="true">
     <div class="ts-profile-settings">
-        <SettingsSectionRow Id="account-profile" Title="Profile details" Description="Your display name appears in the console header, team member lists, and OAuth consent screens.">
+        <SettingsSectionRow Id="account-profile" Title="Profile details">
             <div class="ts-settings-panel stack">
                 <form action="@Tab.ProfileUrl" method="post" class="stack-sm" data-indicator="@Tab.Busy("profile")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.ProfileUrl)">
                     <FormField Label="Display name" For="account-display-name" Required="true">
@@ -40,7 +40,7 @@
             </div>
         </SettingsSectionRow>
 
-        <SettingsSectionRow Id="account-email-change" Title="Change sign-in email" Description="Sends a 6-digit confirmation code to your new address (valid 10 minutes) and notifies your current email. Confirming signs out all other sessions.">
+        <SettingsSectionRow Id="account-email-change" Title="Change sign-in email">
             <div class="ts-settings-panel stack">
                 <div class="ts-row-between">
                     <div class="stack-xs">
@@ -72,7 +72,7 @@
                         <span>Already have a 6-digit confirmation code?</span>
                     </summary>
                     <form action="@Tab.EmailChangeConfirmUrl" method="post" class="stack-sm" id="@AccountRoutes.EmailChangeConfirmFormId" data-indicator="@Tab.Busy("email-confirm")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.EmailChangeConfirmUrl)">
-                        <FormField Label="6-digit confirmation code" For="account-email-confirm-code" Required="true" Hint="Enter the code emailed to your new address.">
+                        <FormField Label="6-digit confirmation code" For="account-email-confirm-code" Required="true">
                             <OtpCodeInput Name="code" Id="account-email-confirm-code" Placeholder="000 000" Autofocus="@Tab.EmailChangePending" />
                         </FormField>
                         <div>
@@ -112,66 +112,66 @@
         </MetricSummaryBar>
     </div>
     <div class="ts-profile-settings">
-        <SettingsSectionRow Id="account-security" Title="Password" Description="@PasswordDescription">
-            <SecurityMethodCard Id="account-password"
-                                Title="Account password"
-                                Description="@(Tab.HasPassword is false ? "No password set on this account yet." : Tab.HasPassword is null ? "Password status is unavailable right now." : "Primary password used when signing in with email.")"
-                                StatusLabel="@(Tab.HasPassword is false ? "Not set" : Tab.HasPassword is null ? "Unavailable" : "Configured")"
-                                StatusTone="@(Tab.HasPassword is true ? DashboardTones.Ok : DashboardTones.Muted)"
-                                Icon="Lock">
-                <ChildContent>
-                    @if (Tab.HasPassword is null)
-                    {
-                        <span class="muted">Password status is unavailable right now. Reload the page to try again.</span>
-                    }
-                    else if (Tab.Passwordless)
-                    {
-                        <form action="@DashboardUrls.ForgotPassword" method="post" class="stack-sm" data-signals="{_busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-                            <input type="hidden" name="email" value="@Tab.User.Email" />
-                            <span class="muted">Request a link at <code class="mono">@Tab.User.Email</code> to set your first password.</span>
-                            <div>
-                                <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Email me a link</button>
-                            </div>
-                        </form>
-                    }
-                    else
-                    {
-                        <form action="@Tab.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Tab.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.PasswordUrl)">
-                            <FormField Label="Current password" For="account-password-current" Required="true">
-                                <input class="ts-input input" id="account-password-current" type="password" name="current" autocomplete="current-password" required />
+        <SettingsSectionRow Id="account-security" Title="Password">
+            <div class="ts-settings-panel stack" id="account-password">
+                <div class="ts-flat-head">
+                    <div class="ts-row">
+                        <span class="muted" aria-hidden="true">@UiIcons.Svg("Lock", 16)</span>
+                        <span class="ts-flat-title">Account password</span>
+                        <StatusPill Label="@(Tab.HasPassword is false ? "Not set" : Tab.HasPassword is null ? "Unavailable" : "Configured")" Tone="@(Tab.HasPassword is true ? DashboardTones.Ok : DashboardTones.Muted)" />
+                    </div>
+                </div>
+                @if (Tab.HasPassword is null)
+                {
+                    <span class="muted">Password status is unavailable right now. Reload the page to try again.</span>
+                }
+                else if (Tab.Passwordless)
+                {
+                    <form action="@DashboardUrls.ForgotPassword" method="post" class="stack-sm" data-signals="{_busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                        <input type="hidden" name="email" value="@Tab.User.Email" />
+                        <span class="muted">Request a link at <code class="mono">@Tab.User.Email</code> to set your first password.</span>
+                        <div>
+                            <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Email me a link</button>
+                        </div>
+                    </form>
+                }
+                else
+                {
+                    <form action="@Tab.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Tab.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.PasswordUrl)">
+                        <FormField Label="Current password" For="account-password-current" Required="true">
+                            <input class="ts-input input" id="account-password-current" type="password" name="current" autocomplete="current-password" required />
+                        </FormField>
+                        <div class="form-grid-2">
+                            <FormField Label="New password" For="account-password-new" Required="true">
+                                <input class="ts-input input" id="account-password-new" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
                             </FormField>
-                            <div class="form-grid-2">
-                                <FormField Label="New password" For="account-password-new" Required="true">
-                                    <input class="ts-input input" id="account-password-new" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
-                                </FormField>
-                                <FormField Label="Confirm new password" For="account-password-confirm" Required="true">
-                                    <input class="ts-input input" id="account-password-confirm" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
-                                </FormField>
-                            </div>
-                            <span class="ts-hint">@PasswordPolicy.Hint</span>
-                            <div class="ts-row">
-                                <SubmitButton Busy="@Tab.Busy("password")" Variant="primary" Size="sm">Change password</SubmitButton>
-                                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardUrls.ForgotPassword">Forgot your password?</a>
-                            </div>
-                        </form>
-                    }
-                </ChildContent>
-            </SecurityMethodCard>
+                            <FormField Label="Confirm new password" For="account-password-confirm" Required="true">
+                                <input class="ts-input input" id="account-password-confirm" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                            </FormField>
+                        </div>
+                        <span class="ts-hint">@PasswordPolicy.Hint</span>
+                        <div class="ts-row">
+                            <SubmitButton Busy="@Tab.Busy("password")" Variant="primary" Size="sm">Change password</SubmitButton>
+                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardUrls.ForgotPassword">Forgot your password?</a>
+                        </div>
+                    </form>
+                }
+            </div>
         </SettingsSectionRow>
 
     </div>
     <div class="ts-profile-settings ts-security-methods">
-        <SettingsSectionRow Id="account-mfa-section" Title="Two-factor authentication" Description="Protect your account with an authenticator app (TOTP) and single-use recovery codes.">
+        <SettingsSectionRow Id="account-mfa-section" Title="Two-factor authentication">
             <MfaPanel Model="@Tab.Mfa" PasswordRequired="@Tab.PasswordRequired" />
         </SettingsSectionRow>
 
-        <SettingsSectionRow Id="account-passkeys-section" Title="Passkeys" Description="Sign in faster with hardware security keys or device biometrics.">
+        <SettingsSectionRow Id="account-passkeys-section" Title="Passkeys">
             <PasskeysPanel Model="@Tab.Passkeys" />
         </SettingsSectionRow>
 
     </div>
     <div class="ts-profile-settings">
-        <SettingsSectionRow Id="account-social-section" Title="Connected accounts" Description="Link Google or GitHub to sign in when the verified email matches your account.">
+        <SettingsSectionRow Id="account-social-section" Title="Connected accounts">
             <ConnectedAccountsPanel Model="@Tab.Social" />
         </SettingsSectionRow>
 
@@ -180,7 +180,7 @@
 
     <TabPanel Group="account" Key="sessions">
     <div class="ts-profile-settings">
-        <SettingsSectionRow Id="account-sessions" Title="Active sessions" Description="Every browser or SDK client signed in to your account, newest first. Signing out sessions does not revoke project API keys.">
+        <SettingsSectionRow Id="account-sessions" Title="Active sessions">
             <div class="ts-settings-panel stack-sm">
                 <div class="ts-toolbar">
                     <span class="ts-label">@SessionSummary</span>
@@ -199,7 +199,7 @@
                 }
                 else
                 {
-                    <DataTable TItem="AccountSession" Items="@Tab.Sessions" Id="account-sessions-table" Caption="Active sessions" Flush="false" Compact="true" EmptyTitle="Only this device is signed in" EmptyMessage="Additional browser and CLI sessions appear here once you sign in elsewhere.">
+                    <DataTable TItem="AccountSession" Items="@Tab.Sessions" Id="account-sessions-table" Caption="Active sessions" Flush="true" Compact="true" EmptyTitle="Only this device is signed in" EmptyMessage="">
                         <Header>
                             <th>Status</th>
                             <th>Signed in</th>
@@ -243,7 +243,7 @@
 
     <TabPanel Group="account" Key="data">
     <div class="ts-profile-settings">
-        <SettingsSectionRow Id="account-export" Title="Export your data" Description="Download a portable JSON archive of your account, sessions, owned projects, keys, databases, buckets, webhooks, and usage. Secrets and password hashes are excluded.">
+        <SettingsSectionRow Id="account-export" Title="Export your data">
             <div class="ts-settings-panel stack">
                 @if (Tab.ExportStepUp.AskPassword || Tab.ExportStepUp.AskCode || Tab.ExportStepUp.SignInRequired)
                 {
@@ -272,7 +272,7 @@
             </div>
         </SettingsSectionRow>
 
-        <SettingsSectionRow Id="account-delete" Tone="@DashboardTones.Danger" Title="Delete account" Description="Permanent removal of your account and all owned infrastructure across regions.">
+        <SettingsSectionRow Id="account-delete" Tone="@DashboardTones.Danger" Title="Delete account">
             <div class="ts-settings-panel stack danger-zone" data-signals__ifmissing="@($"{{{AccountRoutes.DeleteConfirmSignal}: ''}}")">
                 <ul class="danger-list muted">
                     <li>Every project you own and all databases, collections, and documents are permanently erased across regions.</li>
@@ -322,13 +322,6 @@
         : Tab.Sessions.Count == 1
             ? "1 active session"
             : $"{DashboardFormat.Count(Tab.Sessions.Count)} active sessions";
-
-    private string PasswordDescription => Tab.HasPassword switch
-    {
-        false => "You haven't set a password yet. Setting one by email signs you out of all sessions, including this browser.",
-        null => "Password status is unavailable right now.",
-        true => "Changing your password signs out every other session while keeping this browser active.",
-    };
 
     private string MfaBadge => Tab.Mfa.Status is null ? "2FA status unavailable" : Tab.Mfa.Status.Enabled ? "2FA enabled" : "2FA off";
 

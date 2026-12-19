@@ -11,9 +11,9 @@
     }
     else
     {
-        <section class="ts-card ts-card-flush ts-sv-list" aria-labelledby="schema-versions-list-title">
+        <section class="ts-flat-section ts-sv-list" aria-labelledby="schema-versions-list-title">
             <h3 class="sr-only" id="schema-versions-list-title">Published versions</h3>
-            <DataTable TItem="SchemaVersionRow" Items="@Model.Versions" Id="schema-versions-table" Flush="true" Caption="Published schema versions">
+            <DataTable TItem="SchemaVersionRow" Items="@Model.Versions" Id="schema-versions-table" Caption="Published schema versions">
                 <Header>
                     <th scope="col">Template</th>
                     <th scope="col" class="ts-num">Version</th>
@@ -52,14 +52,12 @@
         @if (Model.Selected is { } selected)
         {
             var json = SchemaDraftRules.ToJson(selected);
-            <section class="ts-stack ts-sv-detail" id="schema-versions-detail" aria-labelledby="schema-versions-detail-title">
-                <div class="ts-row-between ts-sv-detail-head">
-                    <div class="ts-stack-xs">
-                        <div class="ts-row">
-                            <h3 class="card-title mono" id="schema-versions-detail-title">@selected.Name v@(selected.Version)</h3>
-                            <StatusPill Label="Published · immutable" Tone="@DashboardTones.Ok" />
-                        </div>
-                        <p class="card-sub">@SchemaVersionText.Summary(selected.Collections) · @SchemaVersionText.Published(selected.CreatedAt)</p>
+            <section class="ts-flat-section ts-sv-detail" id="schema-versions-detail" aria-labelledby="schema-versions-detail-title">
+                <header class="ts-flat-head ts-sv-detail-head">
+                    <div class="ts-row">
+                        <h3 class="ts-flat-title mono" id="schema-versions-detail-title">@selected.Name v@(selected.Version)</h3>
+                        <StatusPill Label="Published · immutable" Tone="@DashboardTones.Ok" />
+                        <span class="muted">@SchemaVersionText.Summary(selected.Collections) · @SchemaVersionText.Published(selected.CreatedAt)</span>
                     </div>
                     <div class="ts-row ts-sv-actions">
                         <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.VersionUrl(selected, SchemaVersionsRoutes.RolloutSection)" data-on:click="@DashboardNav.Page">
@@ -75,14 +73,13 @@
                             <span>Export JSON</span>
                         </a>
                     </div>
-                </div>
+                </header>
 
                 <SchemaVersionPreview Collections="@selected.Collections" IdPrefix="schema-versions-detail-preview" AriaLabel="@($"Collections in {selected.Name} v{selected.Version}")" />
 
                 <details class="ts-sv-disclosure">
                     <summary>Schema file and CLI</summary>
                     <div class="ts-stack-sm">
-                        <p class="ts-hint">The same JSON the CLI reads and writes. Keep it in version control as @SchemaDraftRules.FileName.</p>
                         <CodeSnippet Code="@json" Title="@SchemaDraftRules.FileName" Language="json" Id="schema-versions-detail-json" />
                         <CodeSnippet Code="@CliCommands" Title="CLI" Language="bash" Id="schema-versions-detail-cli" />
                     </div>

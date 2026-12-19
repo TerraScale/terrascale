@@ -1,7 +1,6 @@
-<section class="ts-section-flat" id="admin-lookup" aria-labelledby="admin-lookup-heading">
-    <SettingsSectionRow Id="admin-lookup-heading"
-                        Title="Check an owner"
-                        Description="Enter a user ID to see which gates apply to that account and why.">
+<section class="ts-flat-section" id="admin-lookup" aria-labelledby="admin-lookup-heading">
+    <header class="ts-flat-head">
+        <h2 class="ts-flat-title" id="admin-lookup-heading">Check an owner</h2>
         <form class="ts-row" method="get" action="@DashboardTabs.PageUrl(AdminTabModel.Tab, null)" data-on:submit__prevent="@AdminTabModel.LookupNavigate">
             @if (Model.SelectedKey.Length > 0)
             {
@@ -15,28 +14,26 @@
                 <a href="@AdminTabModel.Page(Model.SelectedKey)" data-on:click="@AdminTabModel.Navigate(Model.SelectedKey)" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Clear</a>
             }
         </form>
-    </SettingsSectionRow>
+    </header>
     @if (Model.LookupOwner.Length > 0)
     {
-        <div class="ts-card ts-card-flush">
-            <DataTable TItem="AdminDecision" Items="@Decisions" Id="admin-lookup-table" Flush="true" Caption="@($"Effective gates for {Model.LookupOwner}")" EmptyTitle="No gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">
-                <Header>
-                    <th>Gate</th>
-                    <th>Result</th>
-                    <th>Decided by</th>
-                </Header>
-                <Row Context="decision">
-                    <tr data-gate="@decision.Gate.Key">
-                        <td data-label="Gate"><a href="@AdminTabModel.Page(decision.Gate.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(decision.Gate.Key, Model.LookupOwner)">@decision.Gate.Definition.Label</a></td>
-                        <td data-label="Result"><StatusPill Label="@AdminTabModel.State(decision.Enabled)" Tone="@(decision.Enabled ? DashboardTones.Ok : DashboardTones.Muted)" /></td>
-                        <td data-label="Decided by"><Badge Tone="@decision.Tone" Text="@decision.Source" /></td>
-                    </tr>
-                </Row>
-            </DataTable>
-        </div>
+        <DataTable TItem="AdminDecision" Items="@Decisions" Id="admin-lookup-table" Flush="true" Caption="@($"Effective gates for {Model.LookupOwner}")" EmptyTitle="No gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">
+            <Header>
+                <th>Gate</th>
+                <th>Result</th>
+                <th>Decided by</th>
+            </Header>
+            <Row Context="decision">
+                <tr data-gate="@decision.Gate.Key">
+                    <td data-label="Gate"><a href="@AdminTabModel.Page(decision.Gate.Key, Model.LookupOwner)" data-on:click="@AdminTabModel.Navigate(decision.Gate.Key, Model.LookupOwner)">@decision.Gate.Definition.Label</a></td>
+                    <td data-label="Result"><StatusPill Label="@AdminTabModel.State(decision.Enabled)" Tone="@(decision.Enabled ? DashboardTones.Ok : DashboardTones.Muted)" /></td>
+                    <td data-label="Decided by"><Badge Tone="@decision.Tone" Text="@decision.Source" /></td>
+                </tr>
+            </Row>
+        </DataTable>
         @if (string.Equals(Model.LookupOwner, Model.OwnerId, StringComparison.Ordinal))
         {
-            <p class="muted" id="admin-lookup-self">This is you. As the verified platform owner you always keep Apps, Containers and Registry.</p>
+            <p class="muted" id="admin-lookup-self">Platform owner · Apps, Containers and Registry stay on.</p>
         }
     }
 </section>

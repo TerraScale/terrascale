@@ -5,7 +5,7 @@
     var fieldNames = fields.Select(static field => field.Name).Where(static name => name.Length > 0).ToArray();
     var targets = Collections.Select(static collection => collection.Name).Where(static name => name.Length > 0).ToArray();
 }
-<div class="ts-sv-editor ts-stack" id="@($"{Prefix}-editor")">
+<div class="ts-sv-editor ts-stack-lg" id="@($"{Prefix}-editor")">
     <input type="hidden" name="@SchemaDraftForm.Visual" value="1" />
     <input type="hidden" name="@SchemaDraftForm.FieldCount" value="@SchemaVersionText.Count(fields.Count)" />
     <input type="hidden" name="@SchemaDraftForm.IndexCount" value="@SchemaVersionText.Count(indexes.Count)" />
@@ -26,8 +26,8 @@
     </div>
 
     <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-fields-title")">
-        <div class="ts-row-between">
-            <h4 class="ts-label" id="@($"{Prefix}-fields-title")">Fields <span class="muted tabular-nums">@SchemaVersionText.Count(fields.Count)</span></h4>
+        <div class="ts-flat-head">
+            <h4 class="ts-flat-title" id="@($"{Prefix}-fields-title")">Fields <span class="muted tabular-nums">@SchemaVersionText.Count(fields.Count)</span></h4>
             <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddField" disabled="@(fields.Count >= SchemaDraftRules.MaxVisualFields)">
                 @UiIcons.Svg("Plus", 14)
                 <span>Add field</span>
@@ -35,7 +35,7 @@
         </div>
         @if (fields.Count == 0)
         {
-            <p class="ts-hint">No typed fields. Add one to validate values, or keep the collection schemaless.</p>
+            <p class="ts-hint">No typed fields declared.</p>
         }
         <ol class="ts-sv-rows" aria-label="@($"Fields of {Collection.Name}")">
             <li class="ts-sv-row-system">
@@ -118,8 +118,8 @@
     </fieldset>
 
     <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-indexes-title")">
-        <div class="ts-row-between">
-            <h4 class="ts-label" id="@($"{Prefix}-indexes-title")">Indexes <span class="muted tabular-nums">@SchemaVersionText.Count(indexes.Count)</span></h4>
+        <div class="ts-flat-head">
+            <h4 class="ts-flat-title" id="@($"{Prefix}-indexes-title")">Indexes <span class="muted tabular-nums">@SchemaVersionText.Count(indexes.Count)</span></h4>
             <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddIndex" disabled="@(indexes.Count >= SchemaDraftRules.MaxVisualIndexes)">
                 @UiIcons.Svg("Plus", 14)
                 <span>Add index</span>
@@ -151,14 +151,13 @@
     </fieldset>
 
     <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-relations-title")">
-        <div class="ts-row-between">
-            <h4 class="ts-label" id="@($"{Prefix}-relations-title")">Relations <span class="muted tabular-nums">@SchemaVersionText.Count(relations.Count)</span></h4>
+        <div class="ts-flat-head">
+            <h4 class="ts-flat-title" id="@($"{Prefix}-relations-title")">Relations <span class="muted tabular-nums">@SchemaVersionText.Count(relations.Count)</span></h4>
             <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddRelation" disabled="@(relations.Count >= SchemaDraftRules.MaxVisualRelations)">
                 @UiIcons.Svg("Plus", 14)
                 <span>Add relation</span>
             </button>
         </div>
-        <p class="ts-hint">Relations join collections in this template, so every version stays self-contained.</p>
         @for (var i = 0; i < relations.Count; i++)
         {
             var relation = relations[i];

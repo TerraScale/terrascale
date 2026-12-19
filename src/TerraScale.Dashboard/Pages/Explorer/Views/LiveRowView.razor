@@ -1,9 +1,9 @@
-<div class="stack-sm" id="@ExplorerRoutes.RowViewId(Document.Id)" data-live-view data-row-flash="@Flash">
-    <div class="row-between">
+<div class="stack" id="@ExplorerRoutes.RowViewId(Document.Id)" data-live-view data-row-flash="@Flash">
+    <div class="ts-flat-head">
         <KeyValueMetaRow AriaLabel="Document identity and timestamps">
             <div class="ts-kv-item">
                 <dt class="ts-label">ID</dt>
-                <dd><span class="ts-row" style="gap: 6px"><code class="mono">@Document.Id</code><NewBadge CreatedAt="@Document.CreatedAt" /></span></dd>
+                <dd><span class="ts-row" style="gap: 6px"><code class="mono ts-break">@Document.Id</code><NewBadge CreatedAt="@Document.CreatedAt" /></span></dd>
             </div>
             <div class="ts-kv-item">
                 <dt class="ts-label">Created</dt>
@@ -31,7 +31,7 @@
     </div>
     @if (!Body.Complete)
     {
-        <span class="ts-hint field-hint" data-preview-truncated>Preview shows the first @DashboardFormat.Count(ExplorerSamples.MaxPreviewChars) characters. Open Edit JSON below for the full document.</span>
+        <span class="ts-hint field-hint" data-preview-truncated>Showing first @DashboardFormat.Count(ExplorerSamples.MaxPreviewChars) chars · open Edit JSON for the full document.</span>
     }
     @foreach (var (name, json, count) in ExplorerSamples.Included(Document, State.Include))
     {

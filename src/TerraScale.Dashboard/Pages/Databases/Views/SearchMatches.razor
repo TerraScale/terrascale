@@ -1,7 +1,7 @@
 <section class="ts-dir-matches" id="databases-matches" aria-label="@($"Matches in {Model.TenantsLabel.ToLowerInvariant()}")">
     @if (Matches.Tenants is { } tenants)
     {
-        <section class="ts-card ts-card-flush ts-dir-match-group" aria-labelledby="databases-match-tenants">
+        <section class="ts-dir-match-group" aria-labelledby="databases-match-tenants">
             <div class="ts-dir-match-head">
                 <h3 class="ts-dir-match-title" id="databases-match-tenants">
                     @UiIcons.Svg(Model.IsPlatform ? "UserRound" : "Users", 14)
@@ -45,7 +45,7 @@
     }
     @if (Matches.Databases is { } databases)
     {
-        <section class="ts-card ts-card-flush ts-dir-match-group" aria-labelledby="databases-match-dbs">
+        <section class="ts-dir-match-group" aria-labelledby="databases-match-dbs">
             <div class="ts-dir-match-head">
                 <h3 class="ts-dir-match-title" id="databases-match-dbs">
                     @UiIcons.Svg("Database", 14)

@@ -1,17 +1,11 @@
 <svg class="@SvgClass" viewBox="@($"0 0 {Width} {Height}")" preserveAspectRatio="none" role="img" aria-label="@Label">
-    <defs>
-        <linearGradient id="@GradientId" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="var(--spark-color)" stop-opacity="0.34" />
-            <stop offset="100%" stop-color="var(--spark-color)" stop-opacity="0.02" />
-        </linearGradient>
-    </defs>
     <line class="ts-db-spark-baseline" x1="1" x2="@(Width - 1)" y1="@F(BaselineY)" y2="@F(BaselineY)" vector-effect="non-scaling-stroke" />
     <path class="ts-db-spark-ticks" d="@TicksPath" vector-effect="non-scaling-stroke" />
     @if (Line.Length > 0)
     {
-        <path class="ts-db-spark-area" d="@Area" fill="@($"url(#{GradientId})")" />
-        <path class="ts-db-spark-line" d="@Line" vector-effect="non-scaling-stroke" />
-        <circle class="ts-db-spark-dot" cx="@LastX" cy="@LastY" r="@(Compact ? "2.1" : "2.8")" />
+        <path class="ts-db-spark-area" d="@Area" fill="currentColor" fill-opacity="0.12" />
+        <path class="ts-db-spark-line" d="@Line" stroke="currentColor" vector-effect="non-scaling-stroke" />
+        <circle class="ts-db-spark-dot" cx="@LastX" cy="@LastY" r="@(Compact ? "2.1" : "2.8")" fill="currentColor" />
     }
     else
     {
@@ -20,8 +14,6 @@
 </svg>
 
 @code {
-    private readonly string GradientId = $"ts-spark-{Guid.NewGuid().ToString("N")[..8]}";
-
     [Parameter, EditorRequired]
     public IReadOnlyList<double> Values { get; set; } = [];
 

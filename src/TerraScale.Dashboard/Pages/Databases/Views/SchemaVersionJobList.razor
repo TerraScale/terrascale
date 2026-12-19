@@ -2,9 +2,9 @@
     var jobs = Model.Jobs;
     var jobsUrl = Model.ActionUrl(SchemaVersionsRoutes.JobsAction);
 }
-<section class="ts-sv-step ts-stack-sm" id="@ElementId" aria-labelledby="schema-versions-history-title" aria-busy="@(jobs?.Watching == true ? "true" : "false")">
-    <div class="ts-row-between">
-        <h4 class="ts-label" id="schema-versions-history-title">
+<section class="ts-sv-step ts-flat-section" id="@ElementId" aria-labelledby="schema-versions-history-title" aria-busy="@(jobs?.Watching == true ? "true" : "false")">
+    <header class="ts-flat-head">
+        <h4 class="ts-flat-title" id="schema-versions-history-title">
             @if (Step is { Length: > 0 } step)
             {
                 <span class="ts-sv-step-no" aria-hidden="true">@step</span>
@@ -12,7 +12,7 @@
             Job history
         </h4>
         <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.Url(Model.State)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("RefreshCw", 14) <span>Refresh</span></a>
-    </div>
+    </header>
     <ErrorBanner Error="@jobs?.Error" Id="schema-versions-jobs-error" />
     @if (jobs is null)
     {
@@ -20,7 +20,7 @@
     }
     else if (jobs.Items.Count == 0 && jobs.Error is null)
     {
-        <EmptyState Title="No rollout jobs yet" Message="Start a preview job to see how a version lands on every matching tenant database." Icon="Activity" Compact="true" Flush="true" />
+        <EmptyState Title="No rollout jobs yet" Message="Start a preview job above to test a rollout." Icon="Activity" Compact="true" Flush="true" />
     }
     else
     {
@@ -88,7 +88,7 @@
                             </label>
                             <div class="ts-row">
                                 <SubmitButton Busy="@Model.Busy("job-apply", job.Id)" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Rocket" BusyLabel="Starting…">Apply in the background</SubmitButton>
-                                <span class="ts-hint">The selection is matched again when the job runs.</span>
+                                <span class="ts-hint">Selection is re-evaluated when the job runs.</span>
                             </div>
                         </form>
                     }
@@ -109,7 +109,7 @@
             @Hidden(null)
             <input type="hidden" name="@SchemaDraftForm.Op" value="@SchemaVersionJobsActions.WatchOp" />
         </form>
-        <p class="ts-hint" role="status"><span class="ts-spinner" aria-hidden="true"></span> Updating every few seconds while a job runs.</p>
+        <p class="ts-hint" role="status"><span class="ts-spinner" aria-hidden="true"></span> Live updates while running.</p>
     }
 </section>
 

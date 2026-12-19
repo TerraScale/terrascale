@@ -1,11 +1,11 @@
-<div class="stack-sm" id="@State.InsertBodyId(ProjectId)" data-ignore-morph>
+<div class="stack" id="@State.InsertBodyId(ProjectId)" data-ignore-morph>
     <JsonCodeEditor Name="json"
                     Id="@InputId"
                     Label="@($"JSON body · {StorageText.ModeLabel(Definition.Mode)}")"
                     Value="@SampleJson"
                     Rows="12"
                     Required="true"
-                    Hint="@($"{ExplorerSamples.Hint(Definition)} Omit id to generate one. Tab indents at the start of a line. Shift+Tab leaves the editor.")" />
+                    Hint="Omit id to auto-generate · Tab indents · Shift+Tab exits." />
     <div class="row">
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@FillSample">
             @UiIcons.Svg("Refresh", 13)

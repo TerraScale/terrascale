@@ -1,53 +1,53 @@
-<section class="ts-card card ts-stack" id="database-regions" data-database="@Detail.Name">
-    <div class="ts-row-between">
-        <div>
-            <h3 class="card-title">Multi-region placement</h3>
-            <p class="card-sub">Placed regions serve low-latency reads and participate in replication. Hosted backups and cold storage anchor in São Paulo (<code class="mono">gru</code>).</p>
-        </div>
-        <div class="ts-row">
-            <StatusPill Label="@($"{ActiveRegions.Count} active")" Tone="@(ActiveRegions.Count > 0 ? DashboardTones.Ok : DashboardTones.Muted)" />
-            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="databases-create-slideover">
-                @UiIcons.Svg("Plus", 14)
-                <span>New multi-region database</span>
-            </button>
-        </div>
-    </div>
+<div id="database-regions" data-database="@Detail.Name">
+    <section class="ts-flat-section">
+        <ActionToolbar AriaLabel="Region placement actions" Class="ts-flat-head">
+            <LeftContent>
+                <StatusPill Label="@($"{ActiveRegions.Count} active")" Tone="@(ActiveRegions.Count > 0 ? DashboardTones.Ok : DashboardTones.Muted)" />
+            </LeftContent>
+            <RightContent>
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="databases-create-slideover">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>New multi-region database</span>
+                </button>
+            </RightContent>
+        </ActionToolbar>
 
-    <RegionMap Regions="@RegionItems" Bleed="false" Compact="false" ShowCards="false" ShowPinLabels="true" AriaLabel="@($"Region topology for {Detail.Name}")" />
+        <RegionMap Regions="@RegionItems" Bleed="true" Compact="false" ShowCards="false" ShowPinLabels="true" AriaLabel="@($"Region topology for {Detail.Name}")" />
 
-    <div class="ts-region-callouts" role="list" aria-label="Configured regions">
-        @foreach (var entry in RegionCards)
-        {
-            <div role="listitem">
-                <RegionSelectorCard Name="@($"db-region-display-{Detail.Name}")"
-                                    Code="@entry.Meta.Code"
-                                    DisplayName="@entry.Meta.Name"
-                                    Subtitle="@entry.Subtitle"
-                                    Badge="@entry.RoleBadge"
-                                    Checked="@entry.Active"
-                                    Disabled="true"
-                                    Id="@($"db-region-card-{Detail.Name}-{entry.Meta.Code}")" />
+        <div class="ts-region-callouts" role="list" aria-label="Configured regions">
+            @foreach (var entry in RegionCards)
+            {
+                <div role="listitem">
+                    <RegionSelectorCard Name="@($"db-region-display-{Detail.Name}")"
+                                        Code="@entry.Meta.Code"
+                                        DisplayName="@entry.Meta.Name"
+                                        Subtitle="@entry.Subtitle"
+                                        Badge="@entry.RoleBadge"
+                                        Checked="@entry.Active"
+                                        Disabled="true"
+                                        Id="@($"db-region-card-{Detail.Name}-{entry.Meta.Code}")" />
+                </div>
+            }
+        </div>
+    </section>
+
+    <section class="ts-flat-section">
+        <KeyValueMetaRow AriaLabel="Replication and storage details">
+            <div class="ts-kv-item">
+                <dt class="stat-label">Primary region</dt>
+                <dd class="mono">@PrimaryLabel</dd>
             </div>
-        }
-    </div>
-
-    <hr class="ts-divider" />
-
-    <KeyValueMetaRow AriaLabel="Replication and storage details">
-        <div class="ts-kv-item">
-            <dt class="stat-label">Primary region</dt>
-            <dd class="mono">@PrimaryLabel</dd>
-        </div>
-        <div class="ts-kv-item">
-            <dt class="stat-label">Read replicas</dt>
-            <dd class="mono">@DashboardFormat.Count(Math.Max(0, ActiveRegions.Count - 1))</dd>
-        </div>
-        <div class="ts-kv-item">
-            <dt class="stat-label">Hosted backups &amp; cold storage</dt>
-            <dd>São Paulo (<code class="mono">gru</code>) · <a href="/docs/operations#hosted-storage">Storage details</a></dd>
-        </div>
-    </KeyValueMetaRow>
-</section>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Read replicas</dt>
+                <dd class="mono">@DashboardFormat.Count(Math.Max(0, ActiveRegions.Count - 1))</dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Hosted backups &amp; cold storage</dt>
+                <dd>São Paulo (<code class="mono">gru</code>) · <a href="/docs/operations#hosted-storage">Storage details</a></dd>
+            </div>
+        </KeyValueMetaRow>
+    </section>
+</div>
 
 @code {
     private sealed record RegionTopologyEntry(RegionMeta Meta, bool Active, string RoleBadge, string Subtitle);

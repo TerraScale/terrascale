@@ -1,14 +1,14 @@
-<section class="ts-card ts-security-card" id="@Id">
+<section class="ts-security-card" id="@Id">
     <header class="ts-security-card-head">
         <div class="ts-security-card-leading">
-            @if (Icon is { Length: > 0 })
+            @if (Icon?.Trim() is { Length: > 0 } icon)
             {
-                <span class="ts-security-card-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
+                <span class="ts-security-card-icon" aria-hidden="true">@UiIcons.Svg(icon, 18)</span>
             }
             <div class="ts-security-card-copy">
                 <div class="ts-security-card-title-row">
                     <h3 class="ts-security-card-title">@Title</h3>
-                    @if (StatusLabel is { Length: > 0 })
+                    @if (!string.IsNullOrWhiteSpace(StatusLabel))
                     {
                         <span class="@($"ts-status-pill is-{SafeTone}")">
                             <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
@@ -16,7 +16,7 @@
                         </span>
                     }
                 </div>
-                @if (Description is { Length: > 0 })
+                @if (!string.IsNullOrWhiteSpace(Description))
                 {
                     <p class="ts-security-card-desc">@Description</p>
                 }

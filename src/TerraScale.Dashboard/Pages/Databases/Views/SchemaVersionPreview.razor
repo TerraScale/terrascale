@@ -10,7 +10,7 @@
         var relations = collection.Relations ?? [];
         <article class="ts-sv-entity" role="listitem" id="@($"{IdPrefix}-{collection.Name}")" aria-label="@($"Collection {collection.Name}")">
             <header class="ts-sv-entity-head">
-                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Table", 14)</span>
+                <span class="muted" aria-hidden="true">@UiIcons.Svg("Table", 14)</span>
                 <strong class="mono">@collection.Name</strong>
                 <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
             </header>

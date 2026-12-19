@@ -4,36 +4,28 @@
 }
 else
 {
-    <section class="ts-card ts-card-flush" id="auth-audit" aria-labelledby="auth-audit-heading">
-        <header class="ts-card-header">
-            <div class="ts-stack-xs">
-                @if (Compact)
-                {
-                    <h2 class="card-title" id="auth-audit-heading">Recent auth changes</h2>
-                }
-                else
-                {
-                    <div class="ts-page-title-row">
-                        <h2 class="card-title" id="auth-audit-heading">Auth changes</h2>
-                        <CountBadge Count="@AuditCount" Noun="@ChangeNoun" Id="auth-audit-count" />
-                    </div>
-                }
-                <p class="card-sub">Login page, OAuth app and feature gate changes, newest first.</p>
-            </div>
+    <section class="ts-flat-section" id="auth-audit" aria-labelledby="@(Compact ? "auth-audit-heading" : null)" aria-label="@(Compact ? null : "Audit log")">
+        <header class="ts-flat-head">
+            @if (Compact)
+            {
+                <h2 class="ts-flat-title" id="auth-audit-heading">Recent changes</h2>
+            }
+            else
+            {
+                <CountBadge Count="@AuditCount" Noun="@ChangeNoun" Id="auth-audit-count" />
+            }
             <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@(Compact ? Model.Link(AuthSections.Audit) : DashboardTabs.PageUrl(DashboardTabs.Team, Model.ProjectId))" data-on:click="@DashboardNav.Page">
-                <span>@(Compact ? "View all" : "Full project audit log")</span>
+                <span>@(Compact ? "View all" : "Full audit log")</span>
                 @UiIcons.Svg("ChevronRight", 13)
             </a>
         </header>
         @if (Model.AuditError is { } error)
         {
-            <div class="ts-card-body">
-                <ErrorBanner Error="@error" />
-            </div>
+            <ErrorBanner Error="@error" />
         }
         @if (Model.AuditError is null || Entries.Count > 0)
         {
-        <DataTable TItem="AuditLogEntry" Items="@Entries" Id="auth-audit-table" Flush="true" Caption="Auth audit log" EmptyTitle="No auth changes yet" EmptyMessage="Saving the login page, changing sign-in methods, registering OAuth apps and setting feature gates appear here." EmptyIcon="Activity">
+        <DataTable TItem="AuditLogEntry" Items="@Entries" Id="auth-audit-table" Flush="true" Caption="Auth audit log" EmptyTitle="No auth changes" EmptyMessage="Auth configuration changes appear here." EmptyIcon="Activity">
             <Header>
                 <th>Time</th>
                 <th>Action</th>

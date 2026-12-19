@@ -89,7 +89,6 @@
         {
             <SlideOverForm Id="@FilesRoutes.CreateBucketSlideOverId"
                            Title="Create bucket"
-                           Description="Create an isolated storage bucket in this project."
                            Icon="FolderOpen"
                            Badge="@BucketQuotaShort"
                            ContextTitle="Naming & quota"
@@ -102,7 +101,7 @@
                            SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
                 <ChildContent>
                     <FormField Label="Bucket name" For="files-create-bucket-name" Required="true"
-                               Hint="Start with a lowercase letter. Use lowercase letters, numbers or underscores, up to 63 characters.">
+                               Hint="1–63 chars: lowercase letters, digits, or underscores.">
                         <input class="ts-input mono" id="files-create-bucket-name" name="name" placeholder="avatars" required
                                pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" />
                     </FormField>
@@ -166,8 +165,7 @@
                        ExactTitle="@($"{usage.StorageBytes:N0} bytes")"
                        ActionLabel="View storage usage"
                        ActionHref="@DashboardTabs.PageUrl("billing", Model.ProjectId)"
-                       ActionOnClick="@DashboardNav.Page"
-                       Flush="@(Model.Buckets.Count > 0)" />
+                       ActionOnClick="@DashboardNav.Page" />
         }
     </text>;
 }
