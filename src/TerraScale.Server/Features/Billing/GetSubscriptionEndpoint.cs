@@ -70,7 +70,12 @@ public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billi
                 info.CancelAtPeriodEnd,
                 info.Limits,
                 blockedReason is not null,
-                blockedReason),
+                blockedReason)
+            {
+                Provider = info.Provider,
+                SupportsPortal = info.SupportsPortal,
+                SupportsMeteredUsage = info.SupportsMeteredUsage,
+            },
             ServerJson.Options);
     }
 }

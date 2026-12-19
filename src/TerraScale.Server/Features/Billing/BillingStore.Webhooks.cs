@@ -213,8 +213,9 @@ public sealed partial class BillingStore
         EventRow row,
         CancellationToken cancellationToken)
     {
-        var before = Derive(userId, sources, row.EventId);
-        var after = Derive(userId, sources, null);
+        var now = timeProvider.GetUtcNow();
+        var before = Derive(userId, sources, row.EventId, now);
+        var after = Derive(userId, sources, null, now);
         return (View(userId, sources, before), View(userId, sources, after)) switch
         {
             (AccountView previous, AccountView next) => await ProjectViewAsync(userId, account, row, previous, next, DuplicateNotices(userId, before, after), cancellationToken),

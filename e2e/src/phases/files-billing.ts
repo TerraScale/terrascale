@@ -367,4 +367,183 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     await postStripe(http, subscriptionEvent("customer.subscription.updated", leaver.id, leaverCustomer, leaving, "active", 1, serverLimits.stripeProPriceId, leaverAt), "leaver stale subscription.updated after");
     equal(await plan(leaver.token, "leaver cancelled"), ["free", "active"], "an out-of-order older event never reopens a cancelled subscription");
   });
+
+  await step("billing: multi-provider checkout and webhooks (InfinitePay Pix, Mercado Pago, Polar)", async () => {
+    const providerList = arr(expectJson(await http.get("/billing/providers"), 200, "list providers")["items"], "providers.items");
+    const providerIds = providerList.map((item) => str(obj(item, "provider")["id"], "provider.id"));
+    equal(providerIds, ["polar", "infinitepay", "mercadopago"], "configured payment providers");
+    const ipInfo = obj(providerList.find((item) => obj(item, "provider")["id"] === "infinitepay"), "infinitepay provider");
+    equal([ipInfo["currency"], ipInfo["supportsPix"], ipInfo["supportsPortal"]], ["brl", true, false], "InfinitePay Pix capabilities");
+
+    const verifyUser = async (prefix: string) => {
+      const seenMail = new Set<string>();
+      const u = await registerFresh(http, prefix);
+      const token = linkToken(await waitForMail(ctx.mailDir, u.email, "Verify", seenMail), "/verify-email");
+      expectJson(await http.post("/auth/verify-email", { token }, { token: u.token }), 200, `verify ${prefix}`);
+      return u;
+    };
+
+    const pixUser = await verifyUser("pix");
+    const billingTab = await http.get("/app/_/tabs/billing", { headers: { cookie: `ts_session=${pixUser.token}` } });
+    expectStatus(billingTab, 200, "GET /app/_/tabs/billing");
+    ok(billingTab.text.includes('id="billing-provider-hobby"') && billingTab.text.includes("InfinitePay") && billingTab.text.includes("Mercado Pago") && billingTab.text.includes("Polar"), "Billing tab renders multi-provider selector");
+    ok(!billingTab.text.includes('value="stripe"'), "unconfigured Stripe never appears as a Billing checkout option");
+    const setupTab = await http.get("/app/_/tabs/setup", { headers: { cookie: `ts_session=${pixUser.token}` } });
+    expectStatus(setupTab, 200, "GET /app/_/tabs/setup");
+    ok(setupTab.text.includes('id="setup-provider-hobby"') && setupTab.text.includes("InfinitePay") && setupTab.text.includes("Mercado Pago") && setupTab.text.includes("Polar"), "Setup tab renders multi-provider selector");
+    ok(!setupTab.text.includes('value="stripe"'), "unconfigured Stripe never appears as a Setup checkout option");
+
+    equal(expectJson(await http.post("/billing/checkout", {
+      planSlug: "hobby",
+      provider: "stripe",
+      successUrl: `${http.baseUrl}/app/billing?checkout=success`,
+      cancelUrl: `${http.baseUrl}/app/billing?checkout=canceled`,
+    }, { token: pixUser.token }), 503, "unconfigured Stripe checkout rejected")["code"], "billing_not_configured", "unconfigured provider returns 503");
+    equal(expectJson(await http.post("/billing/checkout", {
+      planSlug: "hobby",
+      provider: "unknown_gateway",
+      successUrl: `${http.baseUrl}/app/billing?checkout=success`,
+      cancelUrl: `${http.baseUrl}/app/billing?checkout=canceled`,
+    }, { token: pixUser.token }), 400, "unknown provider rejected")["code"], "validation_error", "unknown provider returns 400");
+
+    const ipCheckout = expectJson(await http.post("/billing/checkout", {
+      planSlug: "hobby",
+      provider: "infinitepay",
+      successUrl: `${http.baseUrl}/app/billing?checkout=success`,
+      cancelUrl: `${http.baseUrl}/app/billing?checkout=canceled`,
+    }, { token: pixUser.token }), 200, "InfinitePay Pix checkout");
+    equal(ipCheckout["provider"], "infinitepay", "InfinitePay checkout provider");
+    ok(str(ipCheckout["url"], "ipCheckout.url").includes("/mock-ip/"), "InfinitePay checkout URL");
+    const ipLink = ctx.paymentProviders.lastInfinitePayLink();
+    ok(ipLink !== undefined && ipLink.amount === 1800, "InfinitePay link recorded with BRL amount");
+
+    expectJson(await http.send("POST", "/billing/webhook/infinitepay", {
+      body: JSON.stringify({ order_nsu: "unknown_order", transaction_nsu: "tx_forged", invoice_slug: "fake", amount: 1800, paid_amount: 1800, capture_method: "pix" }),
+      contentType: "application/json",
+    }), 400, "forged InfinitePay order_nsu rejected");
+
+    const ipWebhookBody = JSON.stringify({
+      order_nsu: ipLink!.orderNsu,
+      transaction_nsu: `tx_${randomUUID().replaceAll("-", "")}`,
+      invoice_slug: ipLink!.slug,
+      amount: ipLink!.amount,
+      paid_amount: ipLink!.amount,
+      capture_method: "pix",
+    });
+    equal(expectJson(await http.send("POST", "/billing/webhook/infinitepay", { body: ipWebhookBody, contentType: "application/json" }), 200, "unpaid InfinitePay check ignored")["eventType"], "ignored", "unpaid InfinitePay ignored");
+    equal(expectJson(await http.get("/billing/subscription", { token: pixUser.token }), 200, "stays free before payment_check paid")["planSlug"], "free", "stays free until payment_check confirms paid");
+
+    ctx.paymentProviders.markInfinitePayPaid(ipLink!.orderNsu);
+    const ipDeliveries = await Promise.all([
+      http.send("POST", "/billing/webhook/infinitepay", { body: ipWebhookBody, contentType: "application/json" }),
+      http.send("POST", "/billing/webhook/infinitepay", { body: ipWebhookBody, contentType: "application/json" }),
+    ]);
+    equal(ipDeliveries.map((r) => expectJson(r, 200, "InfinitePay paid webhook")["duplicate"]).sort(), [false, true], "InfinitePay webhook idempotent");
+    const pixSub = expectJson(await http.get("/billing/subscription", { token: pixUser.token }), 200, "InfinitePay Hobby subscription");
+    equal([pixSub["planSlug"], pixSub["provider"], pixSub["status"], pixSub["supportsPortal"], pixSub["supportsMeteredUsage"], pixSub["cancelAtPeriodEnd"]],
+      ["hobby", "infinitepay", "active", false, false, true], "InfinitePay 30-day Pix pass active");
+    equal(expectJson(await http.post("/billing/portal", { returnUrl: `${http.baseUrl}/app/billing` }, { token: pixUser.token }), 409, "prepaid Pix has no portal")["code"], "portal_not_supported", "portal_not_supported");
+    equal(expectJson(await http.post("/billing/checkout", {
+      planSlug: "pro",
+      provider: "polar",
+      successUrl: `${http.baseUrl}/app/billing?checkout=success`,
+      cancelUrl: `${http.baseUrl}/app/billing?checkout=canceled`,
+    }, { token: pixUser.token }), 409, "active Pix pass blocks duplicate checkout")["code"], "subscription_exists", "active prepaid pass blocks concurrent checkout");
+    const pixBillingTab = await http.get("/app/_/tabs/billing", { headers: { cookie: `ts_session=${pixUser.token}` } });
+    expectStatus(pixBillingTab, 200, "GET /app/_/tabs/billing after InfinitePay Pix");
+    ok(pixBillingTab.text.includes("InfinitePay (Pix)") && pixBillingTab.text.includes("30-day pass") && !pixBillingTab.text.includes("Manage billing in Stripe"), "Billing UI reflects active InfinitePay Pix 30-day pass without Stripe portal");
+
+    const mpUser = await verifyUser("mp");
+    const mpCheckout = expectJson(await http.post("/billing/checkout", {
+      planSlug: "pro",
+      provider: "mercadopago",
+      successUrl: `${http.baseUrl}/app/billing?checkout=success`,
+      cancelUrl: `${http.baseUrl}/app/billing?checkout=canceled`,
+    }, { token: mpUser.token }), 200, "Mercado Pago checkout");
+    equal(mpCheckout["provider"], "mercadopago", "Mercado Pago provider");
+    const mpPref = ctx.paymentProviders.lastMercadoPagoPreference();
+    ok(mpPref !== undefined && mpPref.amount === 174, "Mercado Pago preference recorded");
+    const mpPaymentId = String(Math.floor(100_000_000 + Math.random() * 899_999_999));
+    ctx.paymentProviders.registerMercadoPagoPayment(mpPaymentId, mpPref!.externalReference, mpPref!.amount, "BRL", "approved");
+    const mpBody = JSON.stringify({ type: "payment", action: "payment.created", data: { id: mpPaymentId } });
+    expectJson(await http.send("POST", `/billing/webhook/mercadopago?data.id=${mpPaymentId}&type=payment`, {
+      body: mpBody,
+      contentType: "application/json",
+      headers: { "x-signature": `ts=${Math.floor(Date.now() / 1000)},v1=${"0".repeat(64)}`, "x-request-id": "req-bad" },
+    }), 400, "forged Mercado Pago signature rejected");
+    const mpTs = String(Math.floor(Date.now() / 1000));
+    const mpReqId = `req-${randomUUID().slice(0, 8)}`;
+    const mpSig = createHmac("sha256", serverLimits.mercadoPagoWebhookSecret).update(`id:${mpPaymentId};request-id:${mpReqId};ts:${mpTs};`).digest("hex");
+    expectJson(await http.send("POST", `/billing/webhook/mercadopago?data.id=${mpPaymentId}&type=payment`, {
+      body: mpBody,
+      contentType: "application/json",
+      headers: { "x-signature": `ts=${mpTs},v1=${mpSig}`, "x-request-id": mpReqId },
+    }), 200, "Mercado Pago valid webhook");
+    const mpSub = expectJson(await http.get("/billing/subscription", { token: mpUser.token }), 200, "Mercado Pago Pro subscription");
+    equal([mpSub["planSlug"], mpSub["provider"], mpSub["status"], mpSub["supportsPortal"]], ["pro", "mercadopago", "active", false], "Mercado Pago Pro pass active");
+
+    const polarUser = await verifyUser("polar");
+    const polarCheckout = expectJson(await http.post("/billing/checkout", {
+      planSlug: "pro",
+      provider: "polar",
+      successUrl: `${http.baseUrl}/app/billing?checkout=success`,
+      cancelUrl: `${http.baseUrl}/app/billing?checkout=canceled`,
+    }, { token: polarUser.token }), 200, "Polar checkout");
+    equal(polarCheckout["provider"], "polar", "Polar provider");
+    const polarSubId = `sub_polar_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const polarCustId = `cust_polar_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const signPolar = (webhookId: string, ts: string, body: string): string => {
+      const key = Buffer.from(serverLimits.polarWebhookSecret.slice(10), "base64");
+      return `v1,${createHmac("sha256", key).update(`${webhookId}.${ts}.${body}`).digest("base64")}`;
+    };
+    const polarActiveBody = JSON.stringify({
+      type: "subscription.active",
+      timestamp: new Date().toISOString(),
+      data: {
+        id: polarSubId,
+        status: "active",
+        product_id: serverLimits.polarProProductId,
+        customer_id: polarCustId,
+        current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        cancel_at_period_end: false,
+        created_at: new Date().toISOString(),
+        customer: { id: polarCustId, external_id: polarUser.id },
+      },
+    });
+    const polarTs = String(Math.floor(Date.now() / 1000));
+    expectJson(await http.send("POST", "/billing/webhook/polar", {
+      body: polarActiveBody,
+      contentType: "application/json",
+      headers: { "webhook-id": "msg_bad", "webhook-timestamp": polarTs, "webhook-signature": `v1,${Buffer.alloc(32).toString("base64")}` },
+    }), 400, "forged Polar webhook rejected");
+    const polarMsgId = `msg_${randomUUID().replaceAll("-", "")}`;
+    expectJson(await http.send("POST", "/billing/webhook/polar", {
+      body: polarActiveBody,
+      contentType: "application/json",
+      headers: { "webhook-id": polarMsgId, "webhook-timestamp": polarTs, "webhook-signature": signPolar(polarMsgId, polarTs, polarActiveBody) },
+    }), 200, "Polar subscription.active webhook");
+    const polarSub = expectJson(await http.get("/billing/subscription", { token: polarUser.token }), 200, "Polar Pro subscription");
+    equal([polarSub["planSlug"], polarSub["provider"], polarSub["status"], polarSub["supportsPortal"], polarSub["supportsMeteredUsage"]],
+      ["pro", "polar", "active", true, false], "Polar Pro active with portal");
+    const polarPortal = expectJson(await http.post("/billing/portal", { returnUrl: `${http.baseUrl}/app/billing` }, { token: polarUser.token }), 200, "Polar customer portal");
+    ok(str(polarPortal["url"], "polarPortal.url").includes("/mock-polar/portal/"), "Polar portal URL returned");
+    const polarRevokeBody = JSON.stringify({
+      type: "subscription.revoked",
+      timestamp: new Date(Date.now() + 5_000).toISOString(),
+      data: {
+        id: polarSubId,
+        status: "revoked",
+        product_id: serverLimits.polarProProductId,
+        customer_id: polarCustId,
+        customer: { id: polarCustId, external_id: polarUser.id },
+      },
+    });
+    const revokeMsgId = `msg_${randomUUID().replaceAll("-", "")}`;
+    expectJson(await http.send("POST", "/billing/webhook/polar", {
+      body: polarRevokeBody,
+      contentType: "application/json",
+      headers: { "webhook-id": revokeMsgId, "webhook-timestamp": polarTs, "webhook-signature": signPolar(revokeMsgId, polarTs, polarRevokeBody) },
+    }), 200, "Polar subscription.revoked webhook");
+    equal(expectJson(await http.get("/billing/subscription", { token: polarUser.token }), 200, "Polar revoked returns to Free")["planSlug"], "free", "Polar revocation returns to Free");
+  });
 }

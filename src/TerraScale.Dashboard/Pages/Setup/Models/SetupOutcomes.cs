@@ -2,7 +2,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Setup.Models;
 
-public sealed record SetupCheckoutInput(string PlanSlug, string? RequestHost);
+public sealed record SetupCheckoutInput(string PlanSlug, string? RequestHost, string? Provider = null);
 
 public sealed record SetupProjectInput(string Name, string? Plan);
 

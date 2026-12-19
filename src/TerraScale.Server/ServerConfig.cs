@@ -127,10 +127,9 @@ public sealed record ServerConfig(
     public const string UnixH2SocketVariable = "TS_UNIX_H2_SOCKET";
 
     public bool IsProduction { get; init; }
-
     public bool PublicUrlExplicit { get; init; }
-
     public bool IsLocalDev { get; init; }
+    public PaymentProvidersConfig PaymentProviders { get; init; } = PaymentProvidersConfig.Empty;
 
     public bool AutomaticUsageBilling { get; init; }
     public bool PreviewUsageBilling { get; init; }
@@ -243,6 +242,7 @@ public sealed record ServerConfig(
                 ? ValidateStripeApiBase(apiBase.Trim().TrimEnd('/'))
                 : StripeConfig.DefaultApiBase,
         };
+        var paymentProviders = PaymentProvidersConfig.FromEnvironment(ReadSecret);
 
         var cloudflareZoneId = ReadCloudflareZoneId();
         var cloudflarePurgeToken = ReadSecret(["TS_CF_PURGE_TOKEN"], ["TS_CF_PURGE_TOKEN_FILE"], allowEmpty: true) is { Length: > 0 } cfPurgeToken
@@ -260,6 +260,7 @@ public sealed record ServerConfig(
 
         return new ServerConfig(dataDir, port, region, node, publicUrl, masterKey, regions, oidc, google, gitHub, stripe)
         {
+            PaymentProviders = paymentProviders,
             IsProduction = isProduction,
             PublicUrlExplicit = explicitPublicUrl is not null,
             AutomaticUsageBilling = stripe.IsConfigured && Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING") is null or "stripe",
@@ -716,6 +717,8 @@ public static class ProductionConfigValidator
             problems.Add($"TS_STRIPE_API_BASE must be unset or exactly {StripeConfig.DefaultApiBase} in production; another Stripe API base is only for local development with {ServerConfig.LocalDevVariable}=true.");
         }
 
+        config.PaymentProviders.AppendProductionProblems(problems);
+
         if (WebhookConfig.ReadAllowLoopback())
         {
             problems.Add($"{WebhookConfig.AllowLoopbackVariable} is not allowed in production; webhooks must not reach loopback addresses outside local development.");
@@ -737,6 +740,8 @@ public static class ProductionConfigValidator
         {
             warnings.Add($"Stripe billing is disabled because it is partially configured; set {string.Join(", ", config.Stripe.MissingPieces())}.");
         }
+
+        config.PaymentProviders.AppendOptionalWarnings(warnings);
 
         if (config.Google.IsPartial)
         {

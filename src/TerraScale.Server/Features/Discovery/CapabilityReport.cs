@@ -1,5 +1,6 @@
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
@@ -20,7 +21,7 @@ public static class CapabilityReport
             Realtime(services),
             Webhooks(services),
             Analytics(services),
-            new BillingCapability(config.Stripe.IsConfigured, "stripe"),
+            Billing(config),
             new OAuthCapability(true, config.Oidc.Issuer, SocialProviders(config)),
             Limits(services),
             Live(services),
@@ -71,6 +72,35 @@ public static class CapabilityReport
                 (int)config.FlushInterval.TotalSeconds,
                 (int)config.MinuteRetention.TotalHours,
                 (int)config.HourRetention.TotalDays);
+    }
+
+    private static BillingCapability Billing(ServerConfig config)
+    {
+        var providers = new List<string>(4);
+        if (config.Stripe.IsConfigured)
+        {
+            providers.Add(PaymentProviderIds.Stripe);
+        }
+
+        if (config.PaymentProviders.Polar.IsConfigured)
+        {
+            providers.Add(PaymentProviderIds.Polar);
+        }
+
+        if (config.PaymentProviders.InfinitePay.IsConfigured)
+        {
+            providers.Add(PaymentProviderIds.InfinitePay);
+        }
+
+        if (config.PaymentProviders.MercadoPago.IsConfigured)
+        {
+            providers.Add(PaymentProviderIds.MercadoPago);
+        }
+
+        return new BillingCapability(providers.Count > 0, providers.Count > 0 ? providers[0] : PaymentProviderIds.Stripe)
+        {
+            Providers = providers,
+        };
     }
 
     private static List<string> SocialProviders(ServerConfig config)

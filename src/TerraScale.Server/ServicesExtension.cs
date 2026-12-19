@@ -325,6 +325,7 @@ public static class ServicesExtension
             services.TryAddSingleton<StorageMeter>();
             services.AddServerInitializer<BillingStore>();
             services.AddSingleton<StripeAdapter>();
+            services.AddSingleton<TerraScale.Server.Features.Billing.Providers.PlatformPaymentProviders>();
             services.AddSingleton<StripeCustomerSync>();
             services.AddSingleton<CheckoutGate>();
             services.AddSingleton<DeletedAccountBilling>();
@@ -516,7 +517,7 @@ public static class ServicesExtension
                 PlatformIdentity.ProjectId,
                 config.Google.IsConfigured,
                 config.GitHub.IsConfigured,
-                config.Stripe.IsConfigured,
+                config.PaymentProviders.AnyConfigured(config.Stripe),
                 security.MaxObjectBytes) with
             {
                 HostingEnabled = hostingEnabled,

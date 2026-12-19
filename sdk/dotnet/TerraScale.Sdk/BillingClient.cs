@@ -9,6 +9,9 @@ public sealed class BillingClient
     public Task<ListBillingPlansOutcome> ListPlansAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<BillingPlan>, ListBillingPlansOutcome>("billing/plans", SdkWireJsonContext.Default.ItemsResponseBillingPlan, static body => body.Items, cancellationToken);
 
+    public Task<ListPaymentProvidersOutcome> ListProvidersAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<ItemsResponse<PaymentProviderInfo>, ListPaymentProvidersOutcome>("billing/providers", SdkWireJsonContext.Default.ItemsResponsePaymentProviderInfo, static body => body.Items, cancellationToken);
+
     public Task<GetSubscriptionOutcome> GetSubscriptionAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<BillingSubscription, GetSubscriptionOutcome>("billing/subscription", SdkWireJsonContext.Default.BillingSubscription, static body => body, cancellationToken);
 
@@ -29,11 +32,19 @@ public sealed class BillingClient
         string planSlug,
         Uri successUrl,
         Uri cancelUrl,
+        CancellationToken cancellationToken = default) =>
+        CreateCheckoutAsync(planSlug, successUrl, cancelUrl, null, cancellationToken);
+
+    public Task<CreateCheckoutOutcome> CreateCheckoutAsync(
+        string planSlug,
+        Uri successUrl,
+        Uri cancelUrl,
+        string? provider,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(successUrl);
         ArgumentNullException.ThrowIfNull(cancelUrl);
-        return CreateCheckoutAsync(new CheckoutRequest(planSlug, successUrl.AbsoluteUri, cancelUrl.AbsoluteUri), cancellationToken);
+        return CreateCheckoutAsync(new CheckoutRequest(planSlug, successUrl.AbsoluteUri, cancelUrl.AbsoluteUri, provider), cancellationToken);
     }
 
     public Task<CreateBillingPortalOutcome> CreatePortalSessionAsync(

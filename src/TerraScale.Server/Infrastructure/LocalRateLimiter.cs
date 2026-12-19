@@ -214,7 +214,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
                 return new BillingRateLimit();
             }
 
-            if (PathIs(path, "/billing/webhook"))
+            if (PathIs(path, "/billing/webhook") || path.StartsWith("/billing/webhook/", StringComparison.OrdinalIgnoreCase))
             {
                 return new StripeWebhookRateLimit();
             }

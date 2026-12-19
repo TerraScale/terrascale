@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CloudflarePurgeCapture } from "./cf-purge.ts";
+import { PaymentProvidersMock } from "./payment-providers.ts";
 import { reservePorts, type PortReservation } from "./ports.ts";
 
 export { reservePorts };
@@ -34,6 +35,14 @@ export const serverLimits = {
   stripeHobbyPriceId: "price_terrascale_e2e_hobby",
   stripeEnterprisePriceId: "price_terrascale_e2e_enterprise",
   stripeProPriceId: "price_terrascale_e2e_pro",
+  infinitePayHandle: "terrascale_e2e",
+  infinitePayApiKey: "inchk_terrascale_e2e_key",
+  mercadoPagoAccessToken: "TEST-terrascale-e2e-mp-token",
+  mercadoPagoWebhookSecret: "mp_e2e_webhook_secret_0123456789abcdef",
+  polarAccessToken: "polar_oat_terrascale_e2e",
+  polarWebhookSecret: "polar_whs_dGVycmFzY2FsZV9lMmVfcG9sYXJfc2VjcmV0XzAxMjM0NTY=",
+  polarHobbyProductId: "prod_polar_e2e_hobby",
+  polarProProductId: "prod_polar_e2e_pro",
 } as const;
 
 export const serverFeatures = {
@@ -203,6 +212,7 @@ export class ServerProcess {
   readonly s3Dir: string;
   readonly mailDir: string;
   readonly purgeCapture: CloudflarePurgeCapture;
+  readonly paymentProviders: PaymentProvidersMock;
   readonly binary: string;
   readonly logs = new LogBuffer(400);
   readonly #reservation: PortReservation;
@@ -220,6 +230,7 @@ export class ServerProcess {
     s3Dir: string,
     mailDir: string,
     purgeCapture: CloudflarePurgeCapture,
+    paymentProviders: PaymentProvidersMock,
     dotnetRoot: string | undefined,
   ) {
     this.binary = binary;
@@ -230,6 +241,7 @@ export class ServerProcess {
     this.s3Dir = s3Dir;
     this.mailDir = mailDir;
     this.purgeCapture = purgeCapture;
+    this.paymentProviders = paymentProviders;
     this.baseUrl = `http://127.0.0.1:${port}`;
   }
 
@@ -241,17 +253,18 @@ export class ServerProcess {
       throw new Error("port reservation returned no port");
     }
     const purgeCapture = await CloudflarePurgeCapture.start();
+    const paymentProviders = await PaymentProvidersMock.start();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
     fs.writeFileSync(path.join(dataDir, "app-routes.json"), "[]");
     fs.writeFileSync(containerAllowlistFile(dataDir), JSON.stringify({ services: [] }));
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
     const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
-    return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, resolveDotnetRoot());
+    return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, paymentProviders, resolveDotnetRoot());
   }
 
-  start(): void {
+  start(extraEnv?: Record<string, string>): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_", "TS_CONTAINER_REGISTRY_"];
+    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_", "TS_CONTAINER_REGISTRY_", "TS_INFINITEPAY_", "TS_MERCADOPAGO_", "TS_POLAR_", "TS_BILLING_PRICE_"];
     for (const key of Object.keys(env)) {
       if (scrubbedPrefixes.some((prefix) => key.startsWith(prefix))) {
         delete env[key];
@@ -280,6 +293,19 @@ export class ServerProcess {
       TS_STRIPE_PRICE_HOBBY: serverLimits.stripeHobbyPriceId,
       TS_STRIPE_PRICE_ENTERPRISE: serverLimits.stripeEnterprisePriceId,
       TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+      TS_INFINITEPAY_HANDLE: serverLimits.infinitePayHandle,
+      TS_INFINITEPAY_API_KEY: serverLimits.infinitePayApiKey,
+      TS_INFINITEPAY_API_BASE: this.paymentProviders.baseUrl,
+      TS_MERCADOPAGO_ACCESS_TOKEN: serverLimits.mercadoPagoAccessToken,
+      TS_MERCADOPAGO_WEBHOOK_SECRET: serverLimits.mercadoPagoWebhookSecret,
+      TS_MERCADOPAGO_SANDBOX: "true",
+      TS_MERCADOPAGO_API_BASE: this.paymentProviders.baseUrl,
+      TS_POLAR_ACCESS_TOKEN: serverLimits.polarAccessToken,
+      TS_POLAR_WEBHOOK_SECRET: serverLimits.polarWebhookSecret,
+      TS_POLAR_PRODUCT_HOBBY: serverLimits.polarHobbyProductId,
+      TS_POLAR_PRODUCT_PRO: serverLimits.polarProProductId,
+      TS_POLAR_SANDBOX: "true",
+      TS_POLAR_API_BASE: this.paymentProviders.baseUrl,
       TS_S3_LOCAL_DIR: this.s3Dir,
       TS_TIERED_ENABLED: serverFeatures.tieredEnabled,
       TS_METRICS_FLUSH_INTERVAL_SECONDS: String(serverFeatures.metricsFlushIntervalSeconds),
@@ -295,6 +321,9 @@ export class ServerProcess {
       TS_READ_CDN_SWR_SECONDS: String(serverFeatures.readCdnSwrSeconds),
       DOTNET_NOLOGO: "1",
     });
+    if (extraEnv !== undefined) {
+      Object.assign(env, extraEnv);
+    }
     if (this.dotnetRoot !== undefined) {
       env["DOTNET_ROOT"] = this.dotnetRoot;
     }
@@ -339,6 +368,21 @@ export class ServerProcess {
     throw new Error(`server not ready after ${timeoutMs}ms (${lastError})`);
   }
 
+  async restart(extraEnv?: Record<string, string>): Promise<void> {
+    const child = this.#child;
+    if (child !== undefined && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      if (!(await waitForExit(child, 5_000))) {
+        child.kill("SIGKILL");
+        await waitForExit(child, 5_000);
+      }
+    }
+    this.#child = undefined;
+    this.#exitReason = undefined;
+    this.start(extraEnv);
+    await this.waitUntilReady(20_000);
+  }
+
   async stop(): Promise<void> {
     if (this.#stopped) {
       return;
@@ -358,6 +402,7 @@ export class ServerProcess {
         await this.#reservation.release();
       }
       await this.purgeCapture.close();
+      await this.paymentProviders.close();
       fs.rmSync(this.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.s3Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       fs.rmSync(this.mailDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

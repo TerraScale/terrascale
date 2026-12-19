@@ -1,9 +1,15 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingStore, StripeAdapter stripe, ServerConfig config)
+public sealed class CreatePortalEndpoint(
+    RequestAuth auth,
+    BillingStore billingStore,
+    StripeAdapter stripe,
+    PlatformPaymentProviders providers,
+    ServerConfig config)
     : Endpoint<CreatePortalRequest, IResult>
 {
     public override void Configure()
@@ -12,7 +18,7 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Create billing portal session");
-        Description("Returns a Stripe customer portal URL for managing the subscription. Requires a user session.");
+        Description("Returns a Stripe or Polar customer portal URL for managing the subscription. Requires a user session.");
         Produces<PortalSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -41,21 +47,30 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"returnUrl {BillingUrls.RedirectRule}");
         }
+
         var billing = await billingStore.GetAccountBillingAsync(userId, provision: true, cancellationToken);
         return billing switch
         {
             AccountBilling { SharedCustomer: true } => CheckoutGate.SharedCustomerError(),
-            AccountBilling { Subscription.StripeCustomerId: { Length: > 0 } customerId } => await CreateSessionAsync(customerId, request.ReturnUrl, cancellationToken),
+            AccountBilling { Subscription: { Provider: PaymentProviderIds.Polar } sub } =>
+                await CreatePolarSessionAsync(sub.StripeCustomerId, userId, cancellationToken),
+            AccountBilling { Subscription.SupportsPortal: false } =>
+                RequestAuth.ErrorResult(
+                    StatusCodes.Status409Conflict,
+                    "portal_not_supported",
+                    "Prepaid Pix and Mercado Pago passes do not auto-renew and have no external billing portal."),
+            AccountBilling { Subscription.StripeCustomerId: { Length: > 0 } customerId } when PaymentProviderIds.IsStripeCustomer(customerId) =>
+                await CreateStripeSessionAsync(customerId, request.ReturnUrl, cancellationToken),
             AccountBilling => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "no_billing_customer",
-                "No Stripe customer is linked to this account. Start a checkout first."),
+                "No billing portal customer is linked to this account. Start a checkout first."),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private async ValueTask<IResult> CreateSessionAsync(string customerId, string returnUrl, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateStripeSessionAsync(string customerId, string returnUrl, CancellationToken cancellationToken)
     {
         var session = await stripe.CreatePortalSessionAsync(customerId, returnUrl, cancellationToken);
         return session switch
@@ -63,6 +78,17 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
             PortalSessionResponse created => Results.Json(created, ServerJson.Options),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
+        };
+    }
+
+    private async ValueTask<IResult> CreatePolarSessionAsync(string? customerId, string userId, CancellationToken cancellationToken)
+    {
+        var session = await providers.CreatePolarPortalAsync(customerId, userId, cancellationToken);
+        return session switch
+        {
+            PortalSessionResponse created => Results.Json(created, ServerJson.Options),
+            ProviderNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
+            ProviderApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", f.Message),
         };
     }
 }

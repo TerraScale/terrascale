@@ -287,7 +287,7 @@
 <CodeSnippet Title="Revoke an OAuth token" Language="Shell" Code="@RevokeSnippet" Id="auth-and-billing-code-08" />
 
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
-<p>Billing runs on Stripe and is attached to your TerraScale account. Card details are handled by Stripe and never touch TerraScale servers. Stripe Checkout requests a billing address and offers tax ID collection where supported; you can review invoices anytime in the billing portal.</p>
+<p>Billing is attached to your TerraScale account and supports multiple hosted payment providers: <strong>Stripe</strong> (card subscriptions, metered usage and billing portal), <strong>Polar</strong> (global Merchant of Record subscriptions and customer portal), <strong>InfinitePay</strong> (Pix 30-day prepaid BRL passes with server-side <code>payment_check</code> confirmation), and <strong>Mercado Pago</strong> (Pix and card 30-day prepaid BRL passes). Payment details are handled by the provider and never touch TerraScale servers.</p>
 
 <DocsHeadingAnchor Level="3" Id="plans" Text="Plans" />
 <p>Your first project is a Personal Project and stays owner-only when you upgrade. Paid plans add separate team projects with no collaborator limit. Storage and monthly database operations are shared across projects you own. Monthly counters reset at midnight UTC on the first day of the month.</p>
@@ -343,14 +343,15 @@
 <DocsHeadingAnchor Level="3" Id="billing-routes" Text="Billing routes" />
 <ApiParameterTable Caption="Billing and usage routes" Headers="@MethodRouteBodyResponseHeaders">
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/plans</code></td><td></td><td><code>{ "items": PlanInfo[] }</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/subscription</code></td><td></td><td><code>SubscriptionInfo</code> with <code>planSlug</code>, <code>status</code>, <code>currentPeriodEnd</code>, <code>cancelAtPeriodEnd</code> and <code>limits</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/providers</code></td><td></td><td><code>{ "items": PaymentProviderInfo[] }</code> listing configured providers, currencies, Pix support and plan availability</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/subscription</code></td><td></td><td><code>SubscriptionInfo</code> with <code>planSlug</code>, <code>provider</code>, <code>status</code>, <code>currentPeriodEnd</code>, <code>cancelAtPeriodEnd</code>, <code>supportsPortal</code> and <code>limits</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/request-budget</code></td><td>Pro quote and spending cap in cents</td><td><a href="#request-alerts">Request budget</a></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/storage-budget</code></td><td><code>{ "planSlug": "pro", "rateCentsPerGiBMonth": 100, "extraGiB": 10 }</code></td><td><a href="#extra-storage">Storage budget</a></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/checkout</code></td><td><code>{ "planSlug": "hobby", "successUrl": "...", "cancelUrl": "..." }</code></td><td><code>{ "sessionId": "...", "url": "https://checkout.stripe.com/..." }</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/portal</code></td><td><code>{ "returnUrl": "..." }</code></td><td><code>{ "url": "https://billing.stripe.com/..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/checkout</code></td><td><code>{ "planSlug": "hobby", "provider": "infinitepay", "successUrl": "...", "cancelUrl": "..." }</code></td><td><code>{ "sessionId": "...", "url": "...", "provider": "infinitepay" }</code> (omitting <code>provider</code> defaults to <code>stripe</code>)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/portal</code></td><td><code>{ "returnUrl": "..." }</code></td><td><code>{ "url": "..." }</code> (Stripe and Polar subscriptions)</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/usage</code></td><td></td><td><code>AccountUsage</code> across every project the user owns</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/usage</code></td><td></td><td><code>ProjectUsage</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/webhook</code></td><td>Stripe event</td><td>Stripe webhook receiver</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/webhook</code></td><td>Stripe event</td><td>Stripe webhook receiver (<code>/billing/webhook/infinitepay</code>, <code>/billing/webhook/mercadopago</code> and <code>/billing/webhook/polar</code> handle their respective providers)</td></tr>
 </ApiParameterTable>
 <ul>
     <li><strong>Checkout</strong> opens a Stripe Checkout session and activates the plan as soon as Stripe confirms payment. Checkout requires a verified email (<code>403 email_unverified</code>). Plan activation, failed payments, scheduled cancellations and ended subscriptions each send an email linking to <code>/app/billing</code>.</li>

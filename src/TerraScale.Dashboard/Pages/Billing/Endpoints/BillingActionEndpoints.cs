@@ -52,10 +52,11 @@ public sealed class BillingCheckoutActionEndpoint(DashboardTabScopes scopes, Bil
     protected override async ValueTask<BillingCommandOutcome> ExecuteAsync(DashboardTabScope scope, CancellationToken cancellationToken)
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        var provider = form["provider"] is { Length: > 0 } requested ? requested : null;
         return await ViewModel.CreateCheckoutAsync(
             scope.Client,
             scope.ProjectId,
-            new CreateCheckoutInput(form["planSlug"], BillingRequest.RequestHost(HttpContext)),
+            new CreateCheckoutInput(form["planSlug"], BillingRequest.RequestHost(HttpContext), provider),
             cancellationToken);
     }
 }

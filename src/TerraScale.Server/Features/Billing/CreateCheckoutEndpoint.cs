@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -10,6 +11,7 @@ public sealed class CreateCheckoutEndpoint(
     CheckoutGate gate,
     BillingStore billingStore,
     StripeAdapter stripe,
+    PlatformPaymentProviders providers,
     ServerConfig config)
     : Endpoint<CreateCheckoutRequest, IResult>
 {
@@ -19,7 +21,7 @@ public sealed class CreateCheckoutEndpoint(
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Create checkout session");
-        Description("Starts Stripe Checkout for a plan and returns its URL. Requires a signed-in account with a verified email address.");
+        Description("Starts hosted checkout for a plan using Stripe, Polar, InfinitePay (Pix), or Mercado Pago and returns its URL. Requires a signed-in account with a verified email address.");
         Produces<CheckoutSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -64,29 +66,45 @@ public sealed class CreateCheckoutEndpoint(
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "planSlug is required.");
         }
+
+        if (PaymentProviderIds.Normalize(request.Provider) is not { } provider)
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "validation_error",
+                "provider must be stripe, polar, infinitepay, or mercadopago.");
+        }
+
         if (!BillingUrls.IsAllowedRedirect(request.SuccessUrl, config))
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"successUrl {BillingUrls.RedirectRule}");
         }
+
         if (!BillingUrls.IsAllowedRedirect(request.CancelUrl, config))
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"cancelUrl {BillingUrls.RedirectRule}");
         }
-        return await LoadPlanAsync(user, request, cancellationToken);
+
+        return await LoadPlanAsync(user, request, provider, cancellationToken);
     }
 
-    private async ValueTask<IResult> LoadPlanAsync(AuthenticatedUser user, CreateCheckoutRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> LoadPlanAsync(
+        AuthenticatedUser user,
+        CreateCheckoutRequest request,
+        string provider,
+        CancellationToken cancellationToken)
     {
         var plan = await billingStore.GetPlanBySlugAsync(request.PlanSlug.Trim(), cancellationToken);
         return plan switch
         {
-            PlanInfo { Slug: "scale" or "enterprise" } => RequestAuth.ErrorResult(
+            PlanInfo { Slug: "free" or "scale" or "enterprise" } => RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest, "plan_not_purchasable", "This plan is unavailable through self-service checkout."),
-            PlanInfo info when info.Slug == "hobby" || info.StripePriceId is { Length: > 0 } => await LoadSubscriptionAsync(user, request, info, cancellationToken),
-            PlanInfo info => RequestAuth.ErrorResult(
-                StatusCodes.Status400BadRequest,
-                "plan_not_purchasable",
-                $"Plan '{info.Slug}' has no Stripe price configured."),
+            PlanInfo info when provider == PaymentProviderIds.Stripe && info.Slug != "hobby" && info.StripePriceId is not { Length: > 0 } =>
+                RequestAuth.ErrorResult(
+                    StatusCodes.Status400BadRequest,
+                    "plan_not_purchasable",
+                    $"Plan '{info.Slug}' has no Stripe price configured."),
+            PlanInfo info => await LoadSubscriptionAsync(user, request, provider, info, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "plan_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -95,6 +113,7 @@ public sealed class CreateCheckoutEndpoint(
     private async ValueTask<IResult> LoadSubscriptionAsync(
         AuthenticatedUser user,
         CreateCheckoutRequest request,
+        string provider,
         PlanInfo plan,
         CancellationToken cancellationToken)
     {
@@ -104,9 +123,35 @@ public sealed class CreateCheckoutEndpoint(
         {
             AccountBilling { SharedCustomer: true } => CheckoutGate.SharedCustomerError(),
             AccountBilling account when CheckoutGate.SubscriptionBlocks(account) => ExistingSubscription(),
-            AccountBilling account => await EnsureCustomerAsync(user, request, plan, account.Subscription, cancellationToken),
+            AccountBilling account when provider == PaymentProviderIds.Stripe =>
+                await EnsureCustomerAsync(user, request, plan, account.Subscription, cancellationToken),
+            AccountBilling => await CreateAlternativeCheckoutAsync(user, request, provider, plan, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
+
+    private async ValueTask<IResult> CreateAlternativeCheckoutAsync(
+        AuthenticatedUser user,
+        CreateCheckoutRequest request,
+        string provider,
+        PlanInfo plan,
+        CancellationToken cancellationToken)
+    {
+        var outcome = provider switch
+        {
+            PaymentProviderIds.InfinitePay => await providers.CreateInfinitePayCheckoutAsync(user, plan, request, cancellationToken),
+            PaymentProviderIds.MercadoPago => await providers.CreateMercadoPagoCheckoutAsync(user, plan, request, cancellationToken),
+            PaymentProviderIds.Polar => await providers.CreatePolarCheckoutAsync(user, plan, request, cancellationToken),
+            _ => new ProviderNotConfigured("Unsupported payment provider."),
+        };
+        return outcome switch
+        {
+            CheckoutSessionResponse session => Results.Json(session, ServerJson.Options),
+            ProviderNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
+            ProviderPlanUnavailable unavailable => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "plan_not_purchasable", unavailable.Message),
+            ProviderApiFailure failure => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", failure.Message),
+            BillingStorageError storage => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", storage.Message),
         };
     }
 
@@ -117,8 +162,11 @@ public sealed class CreateCheckoutEndpoint(
         SubscriptionInfo subscription,
         CancellationToken cancellationToken)
     {
+        var existingStripeCustomer = PaymentProviderIds.IsStripeCustomer(subscription.StripeCustomerId)
+            ? subscription.StripeCustomerId
+            : null;
         var name = user.Name.Trim() is { Length: > 0 } trimmed ? trimmed : user.Email;
-        var customer = await stripe.EnsureCustomerAsync(user.Email, name, user.UserId, subscription.StripeCustomerId, cancellationToken);
+        var customer = await stripe.EnsureCustomerAsync(user.Email, name, user.UserId, existingStripeCustomer, cancellationToken);
         return customer switch
         {
             StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, ready, cancellationToken),
@@ -174,14 +222,14 @@ public sealed class CreateCheckoutEndpoint(
         RequestAuth.ErrorResult(
             StatusCodes.Status409Conflict,
             CheckoutGate.SubscriptionExists,
-            "This account already has a Stripe subscription that is active, in trial, unpaid, paused or waiting for its first payment. Use the billing portal to pay or change plans.");
+            "This account already has an active or pending subscription. Manage or wait for it in Billing before starting another checkout.");
 
     private async ValueTask<IResult> RecordSessionAsync(string userId, string customerId, CheckoutSessionOpened opened, CancellationToken cancellationToken)
     {
         var recorded = await billingStore.RecordCheckoutOpenedAsync(userId, customerId, opened.SessionId, opened.ExpiresAt, cancellationToken);
         return recorded switch
         {
-            CheckoutRecorded => Results.Json(new CheckoutSessionResponse(opened.SessionId, opened.Url), ServerJson.Options),
+            CheckoutRecorded => Results.Json(new CheckoutSessionResponse(opened.SessionId, opened.Url, PaymentProviderIds.Stripe), ServerJson.Options),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

@@ -8,6 +8,7 @@ public static class RequestIdentity
 {
     public const string Header = "X-Request-ID";
     public const string ProofHeader = "X-TerraScale-Request-Proof";
+    public const string OriginalHeaderItemKey = "TerraScale.OriginalRequestId";
     private static readonly AsyncLocal<string?> Current = new();
     private static bool hasPropagation;
 
@@ -47,8 +48,9 @@ public static class RequestIdentity
                 }
 
                 requestHeaders.Remove(ProofHeader);
-                if (requestHeaders.ContainsKey(Header))
+                if (requestHeaders.TryGetValue(Header, out var incomingHeader))
                 {
+                    context.Items[OriginalHeaderItemKey] = incomingHeader.ToString();
                     requestHeaders[Header] = id;
                 }
 

@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -21,7 +22,7 @@ public sealed partial class BillingStore
     public string ReconcileNodeId => engine.NodeId;
 
     private static ReconcileCadence? CadenceOf(SubscriptionState state, DateTimeOffset now) =>
-        IsTerminalStatus(state.Status) ? null
+        !PaymentProviderIds.IsStripeSubscription(state.SubscriptionId) || IsTerminalStatus(state.Status) ? null
         : state.TieAt is { } tie ? new AskAtOnce(tie)
         : !state.StripeKnown || state.Status is not (ActiveStatus or TrialingStatus) || state.PeriodEnd is not { } periodEnd ? new AskHourly()
         : state.LastHeard <= periodEnd.ToUnixTimeSeconds() && periodEnd + ReconcileMargin < now ? new AskHourly()

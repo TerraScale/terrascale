@@ -88,9 +88,26 @@
                             <a class="@ButtonClass(true)" id="@($"setup-plan-{plan.Slug}-action")" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, plan.Slug)" data-on:click="@DashboardNav.Page">@option.ActionLabel @UiIcons.Svg("ArrowRight", 15)</a>
                             break;
                         case SetupPlanAction.Checkout:
-                            <form method="post" action="@CheckoutUrl" data-indicator="@Busy(plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(CheckoutUrl)">
+                            var planProviders = Model.ProvidersFor(plan.Slug);
+                            <form method="post" action="@CheckoutUrl" class="ts-stack-xs" data-indicator="@Busy(plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(CheckoutUrl)">
                                 <input type="hidden" name="planSlug" value="@plan.Slug" />
-                                <SubmitButton Id="@($"setup-plan-{plan.Slug}-action")" Busy="@Busy(plan.Slug)" Variant="secondary" Block="true" BusyLabel="Opening Stripe…" Icon="CreditCard">@(Model.AwaitingPayment && option.Selected ? "Reopen checkout" : option.ActionLabel)</SubmitButton>
+                                @if (planProviders.Count > 1)
+                                {
+                                    <label class="ts-field field">
+                                        <span class="ts-label field-label">Payment method</span>
+                                        <select class="ts-input input" name="provider" id="@($"setup-provider-{plan.Slug}")">
+                                            @foreach (var provider in planProviders)
+                                            {
+                                                <option value="@provider.Id">@BillingTabModel.ProviderOptionLabel(provider, plan.Slug)</option>
+                                            }
+                                        </select>
+                                    </label>
+                                }
+                                else if (planProviders.Count == 1)
+                                {
+                                    <input type="hidden" name="provider" value="@planProviders[0].Id" />
+                                }
+                                <SubmitButton Id="@($"setup-plan-{plan.Slug}-action")" Busy="@Busy(plan.Slug)" Variant="secondary" Block="true" BusyLabel="Opening checkout…" Icon="CreditCard">@(Model.AwaitingPayment && option.Selected ? "Reopen checkout" : option.ActionLabel)</SubmitButton>
                             </form>
                             break;
                         case SetupPlanAction.Billing:

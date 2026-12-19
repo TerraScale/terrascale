@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Billing.Models;
@@ -47,6 +48,51 @@ public sealed record BillingTabModel(
     bool EmailVerified,
     string LiveLabel)
 {
+    public IReadOnlyList<PaymentProviderInfo> Providers { get; init; } = [];
+
+    public string ActiveProvider => Subscription?.Provider is { Length: > 0 } provider ? provider : "stripe";
+
+    public string ProviderName => ProviderDisplayName(ActiveProvider);
+
+    public bool IsPrepaidPass => ActiveProvider is "infinitepay" or "mercadopago";
+
+    public bool SupportsPortal => Subscription?.SupportsPortal ?? !IsPrepaidPass;
+
+    public bool AnyProviderEnabled => StripeEnabled || Providers.Count > 0;
+
+    public IReadOnlyList<PaymentProviderInfo> ProvidersFor(string planSlug) =>
+        [.. Providers.Where(provider => provider.PlanSlugs.Contains(planSlug, StringComparer.Ordinal))];
+
+    public static string ProviderDisplayName(string? provider) =>
+        provider switch
+        {
+            "polar" => "Polar",
+            "infinitepay" => "InfinitePay (Pix)",
+            "mercadopago" => "Mercado Pago",
+            _ => "Stripe",
+        };
+
+    public static string ProviderOptionLabel(PaymentProviderInfo provider, string planSlug)
+    {
+        if (provider.PlanPricesCents is { } prices && prices.TryGetValue(planSlug, out var cents))
+        {
+            var amount = (cents / 100m).ToString("F2", CultureInfo.InvariantCulture).Replace('.', ',');
+            return provider.Id switch
+            {
+                "infinitepay" => $"Pix · InfinitePay (R$ {amount} / 30d)",
+                "mercadopago" => $"Pix & Card · Mercado Pago (R$ {amount} / 30d)",
+                _ => $"{provider.Name} ({provider.Currency.ToUpperInvariant()} {amount})",
+            };
+        }
+
+        return provider.Id switch
+        {
+            "stripe" => "Card · Stripe (monthly)",
+            "polar" => "Global MoR · Polar (monthly)",
+            _ => provider.Name,
+        };
+    }
+
     public string SubscribedSlug => Subscription?.PlanSlug ?? Account?.PlanSlug ?? BillingRoutes.FreeSlug;
 
     public string EffectiveSlug =>
@@ -65,9 +111,9 @@ public sealed record BillingTabModel(
 
     public bool Trialing => Status == "trialing";
 
-    public string PortalAction => PaymentPending ? "Finish payment in Stripe"
-        : Paused ? "Manage subscription in Stripe"
-        : "Update payment method in Stripe";
+    public string PortalAction => PaymentPending ? $"Finish payment in {ProviderName}"
+        : Paused ? $"Manage subscription in {ProviderName}"
+        : $"Update payment method in {ProviderName}";
 
     public IReadOnlyList<BillingPlan> SelfServePlans =>
         [.. Plans.Where(static plan => !string.Equals(plan.Slug, "enterprise", StringComparison.Ordinal))];
@@ -105,7 +151,7 @@ public sealed record BillingTabModel(
     private bool SharedCustomer => Subscription?.CheckoutBlockedReason == BillingFailures.SharedCustomerCode;
 
     public BillingPortalState PortalState =>
-        !StripeEnabled ? new PortalUnavailable()
+        !AnyProviderEnabled || !SupportsPortal ? new PortalUnavailable()
         : SubscriptionError is not null ? new PortalUnknown()
         : SharedCustomer ? new PortalSharedCustomer()
         : !HasStripeCustomer ? new PortalNoCustomer()
@@ -113,20 +159,22 @@ public sealed record BillingTabModel(
 
     public string? PortalBlocked => PortalState switch
     {
+        PortalUnavailable when IsPrepaidPass => "Prepaid Pix and Mercado Pago passes do not auto-renew and have no external billing portal.",
         PortalUnavailable => BillingRoutes.StripeMissing,
         PortalUnknown => "Your subscription details couldn’t be loaded. Retry to manage billing.",
-        PortalSharedCustomer => "Contact support to resolve the shared Stripe customer before managing billing.",
-        PortalNoCustomer => "Invoices and payment methods appear after your first checkout.",
+        PortalSharedCustomer => "Contact support to resolve the shared billing customer before managing billing.",
+        PortalNoCustomer => "Invoices and payment methods appear after your first subscription checkout.",
         PortalAvailable => null,
     };
 
     public string BillingAccountText => PortalState switch
     {
+        PortalUnavailable when IsPrepaidPass => $"Prepaid via {ProviderName}",
         PortalUnavailable => "Unavailable",
         PortalUnknown => "Couldn’t load",
         PortalSharedCustomer => "Needs support",
         PortalNoCustomer => "Created at first checkout",
-        PortalAvailable => "Linked to Stripe",
+        PortalAvailable => $"Linked to {ProviderName}",
     };
 
     public bool SharedProject => Project is { Owned: false };
@@ -177,9 +225,20 @@ public sealed record BillingTabModel(
 
         if (HasLiveSubscription)
         {
+            if (!SupportsPortal)
+            {
+                return new BillingPlanCard(
+                    plan,
+                    badge,
+                    tone,
+                    BillingPlanAction.None,
+                    "Active prepaid pass",
+                    "Your prepaid pass runs until the end of its 30-day period and will not auto-renew.");
+            }
+
             var portal = subscribed ? PortalAction
-                : plan.MonthlyPriceCents == 0 ? "Cancel subscription in Stripe"
-                : "Change plan in Stripe";
+                : plan.MonthlyPriceCents == 0 ? $"Cancel subscription in {ProviderName}"
+                : $"Change plan in {ProviderName}";
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Portal, portal, PortalBlocked);
         }
 
@@ -188,13 +247,15 @@ public sealed record BillingTabModel(
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.None, "Included", null);
         }
 
-        var verifyEmail = StripeEnabled && (!EmailVerified || Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
+        var providers = ProvidersFor(plan.Slug);
+        var hasProviderForPlan = providers.Count > 0;
+        var verifyEmail = AnyProviderEnabled && (!EmailVerified || Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
         var hint = SubscriptionError is not null ? "Your subscription details could not be loaded. Refresh before changing plans."
             : verifyEmail ? "Verify your email address before upgrading so receipts and payment alerts reach you."
-            : !StripeEnabled || SharedCustomer ? PortalBlocked
-            : Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists ? "Manage your existing subscription in the Stripe billing portal."
+            : !AnyProviderEnabled || SharedCustomer ? PortalBlocked
+            : Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists ? $"Manage your existing plan in {ProviderName} before starting a new checkout."
             : Subscription?.CheckoutBlocked == true ? "Billing checkout is currently unavailable for this account."
-            : plan.Slug == "scale" || plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? "Checkout is currently unavailable for this plan."
+            : plan.Slug == "scale" || !hasProviderForPlan ? "Checkout is currently unavailable for this plan."
             : null;
         return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, $"Upgrade to {plan.Name}", hint, verifyEmail && SubscriptionError is null ? AccountUrl : null);
     }

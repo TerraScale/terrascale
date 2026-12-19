@@ -1,10 +1,11 @@
-using TerraScale.Server.Features.Analytics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Analytics;
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -55,6 +56,7 @@ public sealed partial class BillingStore
                     return failure;
                 }
                 if (account is AccountBilling { Effective.Slug: "enterprise", Subscription.StripeSubscriptionId: { } subscription } billing
+                    && PaymentProviderIds.IsStripeSubscription(subscription)
                     && EligibleUsage(billing))
                 {
                     return await CommitEnterpriseAsync(projectId, period, subscription, delta.Requests,

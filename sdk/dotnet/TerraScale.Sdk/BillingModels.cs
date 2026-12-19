@@ -34,6 +34,17 @@ public sealed record BillingPlan(
     public long? MaxAuthorizedStorageBytes { get; init; }
 }
 
+public sealed record PaymentProviderInfo(
+    string Id,
+    string Name,
+    string Kind,
+    string Currency,
+    bool SupportsRecurring,
+    bool SupportsPortal,
+    bool SupportsPix,
+    IReadOnlyList<string> PlanSlugs,
+    IReadOnlyDictionary<string, long>? PlanPricesCents = null);
+
 public sealed record BillingSubscription(
     string Id,
     string UserId,
@@ -49,11 +60,17 @@ public sealed record BillingSubscription(
     public bool? CheckoutBlocked { get; init; }
 
     public string? CheckoutBlockedReason { get; init; }
+
+    public string? Provider { get; init; }
+
+    public bool? SupportsPortal { get; init; }
+
+    public bool? SupportsMeteredUsage { get; init; }
 }
 
-public sealed record CheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl);
+public sealed record CheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl, string? Provider = null);
 
-public sealed record CheckoutSession(string SessionId, string Url);
+public sealed record CheckoutSession(string SessionId, string Url, string? Provider = null);
 
 public sealed record BillingPortalRequest(string ReturnUrl);
 

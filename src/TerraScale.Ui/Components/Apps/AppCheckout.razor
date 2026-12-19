@@ -1,10 +1,13 @@
 @using System.Globalization
 @{
     var pt = Language == "pt-BR";
-    var local = Mode == "local";
+    var options = Options.Count > 0
+        ? Options
+        : [new AppCheckoutOption("default", Mode == "local" ? "local" : "stripe", Mode, Mode == "local" ? (pt ? "Simular pagamento" : "Simulate payment") : "Stripe", Mode is "local" or "stripe_test")];
     var major = (Amount / 100m).ToString("F2", CultureInfo.InvariantCulture);
     var amount = Currency.ToUpperInvariant() + " " + (pt ? major.Replace('.', ',') : major);
-    var action = local ? pt ? "Simular pagamento" : "Simulate payment" : pt ? "Continuar no Stripe" : "Continue to Stripe";
+    var anyTest = options.Any(static option => option.IsTest);
+    var titleAction = options.Count == 1 ? ActionLabel(options[0], pt) : (pt ? "Escolher forma de pagamento" : "Choose payment method");
 }
 <!DOCTYPE html>
 <html lang="@Language">
@@ -12,7 +15,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <title>@action · @AppName</title>
+    <title>@titleAction · @AppName</title>
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="stylesheet" href="/apps.css" />
 </head>
@@ -25,17 +28,25 @@
             <p>@Title</p>
         </div>
         <div class="ts-card ts-tone-default">
-            @if (local || Mode == "stripe_test")
+            @if (anyTest)
             {
                 <p class="ts-notice ts-tone-warning">@(pt ? "Ambiente de teste. Nenhum valor será cobrado." : "Test checkout. You won’t be charged.")</p>
             }
             <dl class="ts-metric"><dt>Total</dt><dd>@amount</dd></dl>
-            <form class="ts-form" method="post" action="@($"{Mount}/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
-                <input type="hidden" name="amount" value="@Amount" />
-                <input type="hidden" name="currency" value="@Currency" />
-                <input type="hidden" name="mode" value="@Mode" />
-                <button class="ts-button ts-tone-primary" type="submit">@action</button>
-            </form>
+            @if (options.Count > 1)
+            {
+                <p class="ts-hint">@(pt ? "Escolha como prefere pagar:" : "Choose how you want to pay:")</p>
+            }
+            @foreach (var (option, index) in options.Select(static (item, idx) => (item, idx)))
+            {
+                <form class="ts-form" method="post" action="@($"{Mount}/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
+                    <input type="hidden" name="merchant" value="@option.Id" />
+                    <input type="hidden" name="amount" value="@Amount" />
+                    <input type="hidden" name="currency" value="@Currency" />
+                    <input type="hidden" name="mode" value="@option.Mode" />
+                    <button class="@(index == 0 ? "ts-button ts-tone-primary" : "ts-button ts-tone-default")" type="submit" data-provider="@option.Provider" data-merchant="@option.Id">@ActionLabel(option, pt)</button>
+                </form>
+            }
             <a class="ts-link ts-tone-default" href="@(Mount + PageUrl)">@(pt ? "Voltar ao pedido" : "Back to order")</a>
         </div>
     </main>
@@ -54,4 +65,15 @@
     [Parameter] public string Mode { get; set; } = "";
     [Parameter] public int Amount { get; set; }
     [Parameter] public string? Accent { get; set; }
+    [Parameter] public IReadOnlyList<AppCheckoutOption> Options { get; set; } = [];
+
+    private static string ActionLabel(AppCheckoutOption option, bool pt) =>
+        option.Provider switch
+        {
+            "local" => pt ? "Simular pagamento" : "Simulate payment",
+            "infinitepay" => pt ? $"Pagar com Pix ({option.Label})" : $"Pay with Pix ({option.Label})",
+            "mercadopago" => pt ? $"Pagar com {option.Label}" : $"Pay with {option.Label}",
+            "polar" => pt ? $"Continuar no {option.Label}" : $"Continue to {option.Label}",
+            _ => pt ? $"Continuar no {option.Label}" : $"Continue to {option.Label}",
+        };
 }

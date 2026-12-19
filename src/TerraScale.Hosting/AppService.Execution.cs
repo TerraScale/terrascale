@@ -76,7 +76,7 @@ public sealed partial class AppService
             Documents = null,
             Results = null,
             Uploads = null,
-            PaymentMode = merchants.For(key)?.Mode ?? "",
+            PaymentMode = merchants.Primary(key)?.Mode ?? "",
         };
         return await states.ReadAsync(key, ct) switch
         {

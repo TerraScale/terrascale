@@ -13,10 +13,12 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         ArgumentNullException.ThrowIfNull(scope);
         var billing = scope.Client.Billing;
         var plansTask = billing.ListPlansAsync(cancellationToken);
+        var providersTask = billing.ListProvidersAsync(cancellationToken);
         var subscriptionTask = billing.GetSubscriptionAsync(cancellationToken);
         var accountTask = billing.GetAccountUsageAsync(cancellationToken);
-        await Task.WhenAll(plansTask, subscriptionTask, accountTask);
+        await Task.WhenAll(plansTask, providersTask, subscriptionTask, accountTask);
         var (plans, plansError) = PlansOf(await plansTask);
+        var providers = ProvidersOf(await providersTask);
         var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
         var (account, accountError) = AccountOf(await accountTask);
         var (project, projectError) = await ProjectOfAsync(billing, scope.ProjectId, account, accountError, cancellationToken);
@@ -30,9 +32,12 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
             accountError,
             project,
             projectError,
-            options.StripeEnabled,
+            options.StripeEnabled || providers.Count > 0,
             scope.User.Info.EmailVerified,
-            ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
+            ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+        {
+            Providers = providers,
+        };
     }
 
     public async ValueTask<BillingCommandOutcome> CreateCheckoutAsync(
@@ -52,10 +57,11 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
             input.PlanSlug,
             BillingRoutes.BillingPageUri(options.PublicUri, input.RequestHost, projectId, BillingRoutes.CheckoutSuccess),
             BillingRoutes.BillingPageUri(options.PublicUri, input.RequestHost, projectId, BillingRoutes.CheckoutCanceled),
+            input.Provider,
             cancellationToken);
         return outcome switch
         {
-            CheckoutSession session => RedirectOrBlock(session.Url, "Stripe checkout"),
+            CheckoutSession session => RedirectOrBlock(session.Url, BillingTabModel.ProviderDisplayName(session.Provider ?? input.Provider)),
             ApiFailure failure => BillingFailures.Checkout(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -72,7 +78,7 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
             cancellationToken);
         return outcome switch
         {
-            BillingPortalSession portal => RedirectOrBlock(portal.Url, "Stripe billing portal"),
+            BillingPortalSession portal => RedirectOrBlock(portal.Url, "Billing portal"),
             ApiFailure failure => BillingFailures.Portal(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -86,6 +92,12 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
     {
         IReadOnlyList<BillingPlan> items => ([.. items.OrderBy(static plan => plan.MonthlyPriceCents)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
+    };
+
+    private static IReadOnlyList<PaymentProviderInfo> ProvidersOf(ListPaymentProvidersOutcome outcome) => outcome switch
+    {
+        IReadOnlyList<PaymentProviderInfo> items => items,
+        ApiFailure => [],
     };
 
     private static (BillingSubscription? Subscription, DashboardError? Error) SubscriptionOf(GetSubscriptionOutcome outcome) => outcome switch

@@ -1,3 +1,4 @@
+import { createHmac, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
@@ -7,10 +8,11 @@ import { text } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
-import { expectJson, expectStatus } from "../http.ts";
+import { expectJson, expectStatus, HttpClient } from "../http.ts";
+import { linkToken, waitForMail } from "../mail.ts";
 import { allowPlatformFeature, expectFeatureDisabled, restorePlatformFeature } from "../platform-gates.ts";
 import type { Step } from "../runner.ts";
-import { cliDll } from "../server.ts";
+import { cliDll, PLATFORM_OWNER_EMAIL, resolveServerBinary, serverLimits, ServerProcess } from "../server.ts";
 import { directoryOf } from "./tenant-lifecycle.ts";
 
 const run = promisify(execFile);
@@ -41,7 +43,19 @@ async function buildStarter(): Promise<Buffer> {
     await run("dotnet", [cliDll, "new", cwd]);
     const source = path.join(cwd, "App.cs");
     const original = await readFile(source, "utf8");
-    await writeFile(source, original.replace('if (request.Path != "/")', `if (request.Path == "/api/mine")
+    await writeFile(source, original.replace('if (request.Path != "/")', `if (request.Path == "/shop")
+        {
+            if (request.Payment is { } paid)
+            {
+                request.Set("paid", paid.Reference + ":" + paid.Mode + ":" + paid.Amount + ":" + paid.Currency);
+                return Response.AcceptPayment();
+            }
+            var reference = request.Field("ref", "ord_pix");
+            var currency = request.Field("currency", "brl");
+            return UI.Page("Shop", UI.Checkout("Pay", reference, 2500, currency)).WithBrand("Shop", "blue", "pt-BR");
+        }
+        if (request.Path == "/api/paid") return Response.Text(request.Get("paid"));
+        if (request.Path == "/api/mine")
         {
             if (request.Method == "POST") return Response.Text("saved").Insert("notes", "shared", """{"title":"Private"}""");
             if (request.Documents is null) return Response.Find("notes", "shared");
@@ -298,5 +312,140 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       await restorePlatformFeature(http, owner.token, userId, "apps").catch(() => undefined);
     }
     expectFeatureDisabled(await deploy(component), "deploy starter after the default is restored");
+  });
+
+  await step("hosted app payments: multi-provider /_pay picker, currency filtering, provider switching, InfinitePay Pix /payment_check and Mercado Pago HMAC webhook", async () => {
+    const result = await starter;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+    const component = result.value;
+    const payServer = await ServerProcess.create(resolveServerBinary());
+    try {
+      payServer.start();
+      await payServer.waitUntilReady(20_000);
+      const payHttp = new HttpClient(payServer.baseUrl);
+      const ownerMailSeen = new Set<string>();
+      expectStatus(await payHttp.post("/auth/login/magic", { email: PLATFORM_OWNER_EMAIL }), 202, "owner magic link on pay server");
+      const ownerMail = await waitForMail(payServer.mailDir, PLATFORM_OWNER_EMAIL, "Sign in to TerraScale", ownerMailSeen);
+      const ownerAuth = expectJson(await payHttp.post("/auth/login/magic/verify", { token: linkToken(ownerMail, "/login/magic") }), 200, "owner sign in on pay server");
+      const ownerToken = str(ownerAuth["token"], "pay owner token");
+      const proj = expectJson(await payHttp.post("/projects", { name: "shop_proj" }, { token: ownerToken }), 201, "create shop project");
+      const projId = str(proj["id"], "shop project id");
+
+      const ipKeyFile = path.join(payServer.dataDir, "ip-key.txt");
+      const mpKeyFile = path.join(payServer.dataDir, "mp-key.txt");
+      const mpHookFile = path.join(payServer.dataDir, "mp-hook.txt");
+      const polarKeyFile = path.join(payServer.dataDir, "polar-key.txt");
+      const polarHookFile = path.join(payServer.dataDir, "polar-hook.txt");
+      const paymentsFile = path.join(payServer.dataDir, "app-payments.json");
+      await writeFile(ipKeyFile, serverLimits.infinitePayApiKey);
+      await writeFile(mpKeyFile, serverLimits.mercadoPagoAccessToken);
+      await writeFile(mpHookFile, serverLimits.mercadoPagoWebhookSecret);
+      await writeFile(polarKeyFile, serverLimits.polarAccessToken);
+      await writeFile(polarHookFile, serverLimits.polarWebhookSecret);
+      await writeFile(paymentsFile, JSON.stringify([
+        { projectId: projId, app: name, merchant: "pix", provider: "infinitepay", label: "InfinitePay", handle: serverLimits.infinitePayHandle, keyFile: ipKeyFile, apiBase: payServer.paymentProviders.baseUrl },
+        { projectId: projId, app: name, merchant: "mp", provider: "mercadopago", label: "Mercado Pago", keyFile: mpKeyFile, webhookFile: mpHookFile, sandbox: true, apiBase: payServer.paymentProviders.baseUrl },
+        { projectId: projId, app: name, merchant: "polar", provider: "polar", label: "Polar", keyFile: polarKeyFile, webhookFile: polarHookFile, productId: serverLimits.polarHobbyProductId, sandbox: true, apiBase: payServer.paymentProviders.baseUrl },
+      ]));
+
+      await payServer.restart({ TS_APP_PAYMENTS_FILE: paymentsFile });
+      const deployed = expectJson(await payHttp.post(`/projects/${projId}/apps/${name}/deploy`, { component: component.toString("base64") }, { token: ownerToken }), 200, "deploy shop app");
+      const version = str(deployed["version"], "shop version");
+      const origin = new URL(str(deployed["url"], "shop url"));
+      const appReq = (method: "GET" | "POST", route: string, body?: string, extraHeaders?: Record<string, string>) =>
+        new Promise<{ status: number; headers: IncomingMessage["headers"]; body: string }>((resolve, reject) => {
+          const headers: Record<string, string> = { Host: origin.host, ...extraHeaders };
+          const req = request({ hostname: "127.0.0.1", port: Number(origin.port), path: route, method, headers }, async (res) => {
+            try {
+              resolve({ status: res.statusCode ?? 0, headers: res.headers, body: await text(res) });
+            } catch (err) {
+              reject(err);
+            }
+          });
+          req.on("error", reject);
+          if (body !== undefined) {
+            req.write(body);
+          }
+          req.end();
+        });
+
+      const regBody = new URLSearchParams({ email: `buyer-${randomUUID().slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
+      const register = await appReq(
+        "POST",
+        "/_auth/register",
+        regBody,
+        { Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(Buffer.byteLength(regBody)) },
+      );
+      ok(register.status === 302 || register.status === 303, `register hosted app buyer: ${register.status} ${register.body.slice(0, 200)}`);
+      const buyerCookie = (register.headers["set-cookie"] ?? []).map((c) => c.split(";")[0]).join("; ");
+
+      const brlReview = await appReq("GET", `/_pay?page=${encodeURIComponent("/shop?ref=ord_pix&currency=brl")}&ref=ord_pix&version=${version}`, undefined, { Cookie: buyerCookie });
+      equal(brlReview.status, 200, "BRL /_pay renders multi-provider picker");
+      ok(brlReview.body.includes('data-provider="infinitepay"') && brlReview.body.includes('data-provider="mercadopago"') && brlReview.body.includes('data-provider="polar"'), "BRL checkout lists all three configured providers");
+      ok(!brlReview.body.includes('data-provider="stripe"'), "unconfigured Stripe never appears on hosted app /_pay");
+      const brlCsp = str(brlReview.headers["content-security-policy"], "BRL /_pay CSP");
+      ok(brlCsp.includes("checkout.infinitepay.io") && brlCsp.includes("mercadopago.com.br") && brlCsp.includes("polar.sh") && !brlCsp.includes("checkout.stripe.com"), "CSP form-action includes only configured providers");
+
+      const usdReview = await appReq("GET", `/_pay?page=${encodeURIComponent("/shop?ref=ord_usd&currency=usd")}&ref=ord_usd&version=${version}`, undefined, { Cookie: buyerCookie });
+      equal(usdReview.status, 200, "USD /_pay filters out BRL-only InfinitePay");
+      ok(!usdReview.body.includes('data-provider="infinitepay"') && usdReview.body.includes('data-provider="mercadopago"') && usdReview.body.includes('data-provider="polar"'), "USD checkout hides BRL-only InfinitePay");
+
+      const startPix = await appReq(
+        "POST",
+        `/_pay?page=${encodeURIComponent("/shop?ref=ord_pix&currency=brl")}&ref=ord_pix&version=${version}`,
+        new URLSearchParams({ merchant: "pix", amount: "2500", currency: "brl", mode: "infinitepay_test" }).toString(),
+        { Origin: origin.origin, Cookie: buyerCookie, "Content-Type": "application/x-www-form-urlencoded" },
+      );
+      equal(startPix.status, 303, "POST /_pay with InfinitePay Pix redirects");
+      ok(str(startPix.headers["location"], "InfinitePay redirect").includes("/mock-ip/"), "InfinitePay hosted app link URL");
+      const appIpLink = payServer.paymentProviders.lastInfinitePayLink();
+      ok(appIpLink !== undefined && appIpLink.amount === 2500, "InfinitePay hosted app link recorded");
+
+      const ipHookPayload = JSON.stringify({
+        order_nsu: appIpLink!.orderNsu,
+        transaction_nsu: `apptx_${randomUUID().replaceAll("-", "")}`,
+        invoice_slug: appIpLink!.slug,
+        amount: 2500,
+        paid_amount: 2500,
+        capture_method: "pix",
+      });
+      equal((await appReq("POST", "/_pay/webhook/pix", ipHookPayload, { "Content-Type": "application/json" })).status, 204, "unpaid InfinitePay check ignored cleanly");
+      equal((await appReq("GET", "/api/paid")).body, "", "order stays unfulfilled before /payment_check confirms paid");
+
+      payServer.paymentProviders.markInfinitePayPaid(appIpLink!.orderNsu);
+      equal((await appReq("POST", "/_pay/webhook/pix", ipHookPayload, { "Content-Type": "application/json" })).status, 204, "paid InfinitePay webhook fulfills order");
+      equal((await appReq("GET", "/api/paid")).body, "ord_pix:infinitepay_test:2500:brl", "guest received and accepted InfinitePay Pix receipt");
+      equal((await appReq("POST", "/_pay/webhook/pix", ipHookPayload, { "Content-Type": "application/json" })).status, 204, "duplicate InfinitePay webhook is idempotent");
+
+      const startPolarFirst = await appReq(
+        "POST",
+        `/_pay?page=${encodeURIComponent("/shop?ref=ord_switch&currency=brl")}&ref=ord_switch&version=${version}`,
+        new URLSearchParams({ merchant: "polar", amount: "2500", currency: "brl", mode: "polar_test" }).toString(),
+        { Origin: origin.origin, Cookie: buyerCookie, "Content-Type": "application/x-www-form-urlencoded" },
+      );
+      equal(startPolarFirst.status, 303, "start unconfirmed order with Polar");
+      const switchToMp = await appReq(
+        "POST",
+        `/_pay?page=${encodeURIComponent("/shop?ref=ord_switch&currency=brl")}&ref=ord_switch&version=${version}`,
+        new URLSearchParams({ merchant: "mp", amount: "2500", currency: "brl", mode: "mercadopago_test" }).toString(),
+        { Origin: origin.origin, Cookie: buyerCookie, "Content-Type": "application/x-www-form-urlencoded" },
+      );
+      equal(switchToMp.status, 303, "switch unconfirmed order to Mercado Pago");
+      ok(str(switchToMp.headers["location"], "Mercado Pago redirect").includes("/mock-mp/sandbox/"), "Mercado Pago sandbox preference URL");
+      const appMpPref = payServer.paymentProviders.lastMercadoPagoPreference();
+      ok(appMpPref !== undefined && appMpPref.amount === 25, "Mercado Pago hosted app preference recorded");
+      const appMpPaymentId = String(Math.floor(100_000_000 + Math.random() * 899_999_999));
+      payServer.paymentProviders.registerMercadoPagoPayment(appMpPaymentId, appMpPref!.externalReference, 25, "BRL", "approved");
+      const mpTs = String(Math.floor(Date.now() / 1000));
+      const mpReqId = `app-mp-${randomUUID().slice(0, 8)}`;
+      const mpSig = createHmac("sha256", serverLimits.mercadoPagoWebhookSecret).update(`id:${appMpPaymentId};request-id:${mpReqId};ts:${mpTs};`).digest("hex");
+      const mpPayload = JSON.stringify({ type: "payment", action: "payment.created", data: { id: appMpPaymentId } });
+      equal((await appReq("POST", `/_pay/webhook/mp?data.id=${appMpPaymentId}&type=payment`, mpPayload, { "Content-Type": "application/json", "x-signature": `ts=${mpTs},v1=${mpSig}`, "x-request-id": mpReqId })).status, 204, "Mercado Pago hosted app webhook fulfills switched order");
+      equal((await appReq("GET", "/api/paid")).body, "ord_switch:mercadopago_test:2500:brl", "guest received and accepted Mercado Pago receipt after provider switch");
+    } finally {
+      await payServer.stop();
+    }
   });
 }

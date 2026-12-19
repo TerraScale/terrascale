@@ -2,6 +2,7 @@ using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -70,6 +71,7 @@ public sealed partial class BillingStore
     private int StorageRate(PlanInfo plan, SubscriptionInfo subscription) =>
         (config.AutomaticUsageBilling || config.PreviewUsageBilling) && plan is { Slug: "pro", PerExtraGiBMonthCents: { } rate }
             && subscription is { PlanSlug: "pro", Status: ActiveStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0 }
+            && PaymentProviderIds.IsStripeSubscription(subscription.StripeSubscriptionId)
             && MaxExtraGiB(plan) > 0
             ? rate
             : 0;

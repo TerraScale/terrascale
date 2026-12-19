@@ -234,7 +234,7 @@
 
     <TabPanel Group="billing" Key="plans">
     <section class="ts-stack stack" id="billing-plans">
-        <SectionHeader Level="2" Eyebrow="Pricing" Title="Available plans" Description="@(Model.HasLiveSubscription ? "Manage plan changes or cancellations in the Stripe billing portal." : "Upgrade through Stripe Checkout. Change or cancel anytime in the Stripe billing portal.")">
+        <SectionHeader Level="2" Eyebrow="Pricing" Title="Available plans" Description="@PlansDescription">
             <Actions>
                 <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/auth-and-billing#billing")" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
             </Actions>
@@ -292,8 +292,25 @@
                             <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@DashboardUrls.Support">@card.Label</a>
                             break;
                         case BillingPlanAction.Checkout:
-                            <form method="post" action="@Model.CheckoutUrl" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
+                            var planProviders = Model.ProvidersFor(plan.Slug);
+                            <form method="post" action="@Model.CheckoutUrl" class="ts-stack-xs" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
                                 <input type="hidden" name="planSlug" value="@plan.Slug" />
+                                @if (planProviders.Count > 1)
+                                {
+                                    <label class="ts-field field">
+                                        <span class="ts-label field-label">Payment method</span>
+                                        <select class="ts-input input" name="provider" id="@($"billing-provider-{plan.Slug}")">
+                                            @foreach (var provider in planProviders)
+                                            {
+                                                <option value="@provider.Id">@BillingTabModel.ProviderOptionLabel(provider, plan.Slug)</option>
+                                            }
+                                        </select>
+                                    </label>
+                                }
+                                else if (planProviders.Count == 1)
+                                {
+                                    <input type="hidden" name="provider" value="@planProviders[0].Id" />
+                                }
                                 <SubmitButton Busy="@BusyFor("checkout", plan.Slug)" Variant="@(isRecommended ? "primary" : "secondary")" Block="true" Disabled="@(card.Hint is not null)">@card.Label</SubmitButton>
                             </form>
                             break;
@@ -386,12 +403,21 @@
         : Model.Paused ? $"{Model.SubscribedName} subscription paused"
         : $"{Model.SubscribedName} payment failed";
 
+    private string PlansDescription =>
+        Model.HasLiveSubscription
+            ? Model.SupportsPortal
+                ? $"Manage plan changes or cancellations in the {Model.ProviderName} billing portal."
+                : $"Active 30-day prepaid pass via {Model.ProviderName}. No automatic renewal."
+            : Model.Providers.Count > 1
+                ? $"Choose your preferred payment method ({string.Join(", ", Model.Providers.Select(static p => p.Name))}) at checkout."
+                : $"Upgrade through {Model.ProviderName} checkout. Change or cancel subscriptions anytime in Billing.";
+
     private string SuspendedMessage => Model.Status == "past_due"
         ? PastDueBanner.RetryMessage(Model.SubscribedName)
         : Model.Paused ? $"Owned projects use {Model.EffectiveName} limits while your subscription is paused."
         : Model.PaymentPending
-        ? $"Owned projects use {Model.EffectiveName} limits until Stripe confirms your first payment."
-        : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in Stripe.";
+        ? $"Owned projects use {Model.EffectiveName} limits until {Model.ProviderName} confirms your first payment."
+        : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in {Model.ProviderName}.";
 
     private static string PriceFigure(long cents, string currency)
     {

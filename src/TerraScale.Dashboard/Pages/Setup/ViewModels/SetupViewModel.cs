@@ -13,13 +13,15 @@ public sealed partial class SetupViewModel(DashboardOptions options)
         ArgumentNullException.ThrowIfNull(view);
         var client = scope.Client;
         var plansTask = client.Billing.ListPlansAsync(cancellationToken);
+        var providersTask = client.Billing.ListProvidersAsync(cancellationToken);
         var subscriptionTask = client.Billing.GetSubscriptionAsync(cancellationToken);
         var usageTask = client.Billing.GetAccountUsageAsync(cancellationToken);
         var discoveryTask = client.Discovery.GetDiscoveryAsync(cancellationToken);
         var projectsTask = scope.InitialShell is null ? PagedListing.ProjectsAsync(client, cancellationToken) : null;
-        await Task.WhenAll(new Task?[] { plansTask, subscriptionTask, usageTask, discoveryTask, projectsTask }.OfType<Task>());
+        await Task.WhenAll(new Task?[] { plansTask, providersTask, subscriptionTask, usageTask, discoveryTask, projectsTask }.OfType<Task>());
 
         var (plans, plansError) = PlansOf(await plansTask);
+        var providers = ProvidersOf(await providersTask);
         var (subscription, subscriptionError) = SubscriptionOf(await subscriptionTask);
         var (usage, usageError) = UsageOf(await usageTask);
         var (projects, projectsError, platformOwner) = projectsTask is null
@@ -53,9 +55,12 @@ public sealed partial class SetupViewModel(DashboardOptions options)
             databaseError,
             [],
             null,
-            options.StripeEnabled,
+            options.StripeEnabled || providers.Count > 0,
             scope.User.Info.EmailVerified,
-            platformOwner);
+            platformOwner)
+        {
+            Providers = providers,
+        };
         var (regions, regionsError) = RegionsOf(await discoveryTask, database, model.MaxRegions);
         model = model with { Regions = regions, RegionsError = regionsError };
         return model with { Step = StepFor(model, SetupRoutes.StepOf(view[SetupRoutes.StepQuery])) };
@@ -142,6 +147,12 @@ public sealed partial class SetupViewModel(DashboardOptions options)
     {
         IReadOnlyList<BillingPlan> items => ([.. items.OrderBy(static plan => plan.Slug == SetupRoutes.EnterpriseSlug).ThenBy(static plan => plan.MonthlyPriceCents)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure) with { Title = "Plans unavailable" }),
+    };
+
+    private static IReadOnlyList<PaymentProviderInfo> ProvidersOf(ListPaymentProvidersOutcome outcome) => outcome switch
+    {
+        IReadOnlyList<PaymentProviderInfo> items => items,
+        ApiFailure => [],
     };
 
     private static (BillingSubscription? Subscription, DashboardError? Error) SubscriptionOf(GetSubscriptionOutcome outcome) => outcome switch

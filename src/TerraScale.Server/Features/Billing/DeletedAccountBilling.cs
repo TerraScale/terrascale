@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -51,7 +52,7 @@ public sealed partial class DeletedAccountBilling(
 
     private async ValueTask<DeletedSettleOutcome> SettleDeletedAsync(SubscriptionOfMissingAccount notice, string eventId, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
-        if (notice.Status is "canceled" or "incomplete_expired")
+        if (notice.Status is "canceled" or "incomplete_expired" || !PaymentProviderIds.IsStripeSubscription(notice.SubscriptionId))
         {
             return new DeletedAccountSettled();
         }

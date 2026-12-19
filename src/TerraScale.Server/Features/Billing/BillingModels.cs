@@ -1,4 +1,5 @@
 using System.Text.Json;
+using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -49,6 +50,19 @@ public sealed record PlanInfo(
 
 public sealed record PlanListResponse(IReadOnlyList<PlanInfo> Items);
 
+public sealed record PaymentProviderInfo(
+    string Id,
+    string Name,
+    string Kind,
+    string Currency,
+    bool SupportsRecurring,
+    bool SupportsPortal,
+    bool SupportsPix,
+    IReadOnlyList<string> PlanSlugs,
+    IReadOnlyDictionary<string, long>? PlanPricesCents = null);
+
+public sealed record PaymentProviderListResponse(IReadOnlyList<PaymentProviderInfo> Items);
+
 public sealed record SubscriptionInfo(
     string Id,
     string UserId,
@@ -62,6 +76,16 @@ public sealed record SubscriptionInfo(
     PlanLimits Limits)
 {
     public IReadOnlyList<long> StorageBreaks { get; init; } = [];
+
+    public string Provider => StripeSubscriptionId is { Length: > 0 } sub
+        ? PaymentProviderIds.ProviderOfSubscription(sub)
+        : StripeCustomerId is { Length: > 0 } cust
+            ? PaymentProviderIds.ProviderOfCustomer(cust)
+            : PaymentProviderIds.Stripe;
+
+    public bool SupportsPortal => PaymentProviderIds.SupportsPortal(Provider);
+
+    public bool SupportsMeteredUsage => PaymentProviderIds.SupportsMeteredUsage(Provider);
 }
 
 public sealed record SubscriptionResponse(
@@ -76,11 +100,18 @@ public sealed record SubscriptionResponse(
     bool CancelAtPeriodEnd,
     PlanLimits Limits,
     bool CheckoutBlocked,
-    string? CheckoutBlockedReason);
+    string? CheckoutBlockedReason)
+{
+    public string Provider { get; init; } = PaymentProviderIds.Stripe;
 
-public sealed record CreateCheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl);
+    public bool SupportsPortal { get; init; } = true;
 
-public sealed record CheckoutSessionResponse(string SessionId, string Url);
+    public bool SupportsMeteredUsage { get; init; } = true;
+}
+
+public sealed record CreateCheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl, string? Provider = null);
+
+public sealed record CheckoutSessionResponse(string SessionId, string Url, string? Provider = null);
 
 public sealed record CreatePortalRequest(string ReturnUrl);
 

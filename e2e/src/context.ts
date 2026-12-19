@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { equal, field, obj, str } from "./assert.ts";
 import type { CloudflarePurgeCapture } from "./cf-purge.ts";
+import type { PaymentProvidersMock } from "./payment-providers.ts";
 import { expectJson, expectStatus, type HttpClient } from "./http.ts";
 import { linkToken, waitForMail } from "./mail.ts";
 import { PLATFORM_OWNER_EMAIL } from "./server.ts";
@@ -34,6 +35,7 @@ export class Context {
   readonly s3Dir: string;
   readonly mailDir: string;
   readonly purgeCapture: CloudflarePurgeCapture;
+  readonly paymentProviders: PaymentProvidersMock;
   readonly account: Account;
   readonly databaseName = "appdb";
   session: Session | undefined;
@@ -43,12 +45,20 @@ export class Context {
   apiKey: ApiKey | undefined;
   databaseReady = false;
 
-  constructor(http: HttpClient, dataDir: string, mailDir: string, purgeCapture: CloudflarePurgeCapture, s3Dir: string) {
+  constructor(
+    http: HttpClient,
+    dataDir: string,
+    mailDir: string,
+    purgeCapture: CloudflarePurgeCapture,
+    s3Dir: string,
+    paymentProviders: PaymentProvidersMock,
+  ) {
     this.http = http;
     this.dataDir = dataDir;
     this.s3Dir = s3Dir;
     this.mailDir = mailDir;
     this.purgeCapture = purgeCapture;
+    this.paymentProviders = paymentProviders;
     const suffix = randomUUID().slice(0, 8);
     this.account = {
       email: `journey-${suffix}@example.com`,

@@ -11,7 +11,7 @@
         @if (!Model.Suspended && !Model.IsPastDue && Model.CanOpenPortal)
         {
             <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                <SubmitButton Busy="@PortalBusy" Variant="secondary" Size="sm" Id="billing-portal">Manage billing in Stripe</SubmitButton>
+                <SubmitButton Busy="@PortalBusy" Variant="secondary" Size="sm" Id="billing-portal">Manage billing in @Model.ProviderName</SubmitButton>
             </form>
         }
     </header>
@@ -74,15 +74,15 @@
 </section>
 
 <section class="ts-stack stack" id="billing-manage">
-    <SectionHeader Level="2" Title="Manage billing" Description="Stripe hosts your invoices, receipts, payment method and subscription. Changes there show up here once Stripe confirms them." />
+    <SectionHeader Level="2" Title="Manage billing" Description="@ManageDescription" />
     <div class="ts-settings-list">
-        <SettingsSectionRow Id="billing-manage-invoices" Title="Invoices and payment method" Description="Download invoices and receipts, update your card or billing email, and pay an open invoice.">
+        <SettingsSectionRow Id="billing-manage-invoices" Title="Invoices and payment method" Description="@InvoicesDescription">
             <BillingPortalControl Model="@Model" Key="invoices" Label="View invoices and payment" Id="billing-portal-invoices" />
         </SettingsSectionRow>
         <SettingsSectionRow Id="billing-manage-plan" Title="Plan" Description="@PlanRowText">
-            @if (Model.HasLiveSubscription)
+            @if (Model.HasLiveSubscription && Model.SupportsPortal)
             {
-                <BillingPortalControl Model="@Model" Key="plan" Label="Change or cancel in Stripe" Id="billing-portal-plan" />
+                <BillingPortalControl Model="@Model" Key="plan" Label="@($"Change or cancel in {Model.ProviderName}")" Id="billing-portal-plan" />
             }
             else
             {
@@ -101,17 +101,31 @@
 @if (Model.UpgradePlan is { } next)
 {
     var card = Model.Card(next);
+    var upgradeProviders = Model.ProvidersFor(next.Slug);
     <section class="ts-stack stack" id="billing-upgrade">
         <SectionHeader Level="2" Eyebrow="Next plan" Title="@($"Upgrade to {next.Name}")" Description="@UpgradeText(next)" />
         <div class="ts-settings-list">
-            <SettingsSectionRow Id="@($"billing-upgrade-{next.Slug}")" Title="@($"{next.Name} · {DashboardFormat.MonthlyPrice(next.MonthlyPriceCents, next.Currency)}")" Description="@(card.Hint ?? "Stripe Checkout opens in this tab. Nothing is charged until you confirm payment there.")">
+            <SettingsSectionRow Id="@($"billing-upgrade-{next.Slug}")" Title="@($"{next.Name} · {DashboardFormat.MonthlyPrice(next.MonthlyPriceCents, next.Currency)}")" Description="@(card.Hint ?? "Hosted checkout opens in this tab. Nothing is charged until you confirm payment there.")">
                 <div class="ts-billing-control">
                     @if (card.HintUrl is { } hintUrl)
                     {
                         <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@hintUrl">Open account settings</a>
                     }
-                    <form method="post" action="@Model.CheckoutUrl" data-indicator="@UpgradeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
+                    <form method="post" action="@Model.CheckoutUrl" class="ts-row" data-indicator="@UpgradeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
                         <input type="hidden" name="planSlug" value="@next.Slug" />
+                        @if (upgradeProviders.Count > 1)
+                        {
+                            <select class="ts-input input" name="provider" aria-label="Payment method" id="billing-upgrade-provider">
+                                @foreach (var provider in upgradeProviders)
+                                {
+                                    <option value="@provider.Id">@BillingTabModel.ProviderOptionLabel(provider, next.Slug)</option>
+                                }
+                            </select>
+                        }
+                        else if (upgradeProviders.Count == 1)
+                        {
+                            <input type="hidden" name="provider" value="@upgradeProviders[0].Id" />
+                        }
                         <SubmitButton Busy="@UpgradeBusy" Variant="primary" Size="sm" Disabled="@(card.Hint is not null)" Id="billing-upgrade-checkout">@card.Label</SubmitButton>
                     </form>
                 </div>
@@ -142,12 +156,23 @@
         ? DashboardTones.Danger
         : Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status) : DashboardTones.Muted;
 
+    private string ManageDescription =>
+        Model.IsPrepaidPass
+            ? $"Your active 30-day pass was paid via {Model.ProviderName}. Prepaid passes never auto-renew."
+            : $"{Model.ProviderName} hosts your invoices, receipts, payment method and subscription. Changes there show up here once confirmed.";
+
+    private string InvoicesDescription =>
+        Model.IsPrepaidPass
+            ? "Receipts are sent directly by your payment provider when Pix or card payment settles."
+            : "Download invoices and receipts, update your card or billing email, and pay an open invoice.";
+
     private string StatusDetail =>
         Model.SubscriptionError is not null ? "Unknown"
         : Model.Subscription is not { } subscription || !Model.HasLiveSubscription ? "No renewal on Free"
         : Model.PaymentPending ? "Waiting for first payment"
         : Model.Paused ? "Subscription paused"
         : subscription.CurrentPeriodEnd is not { } end ? "No renewal scheduled"
+        : Model.IsPrepaidPass ? $"Expires {DashboardFormat.Date(end)} (30-day pass)"
         : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
         : Model.Suspended || Model.IsPastDue ? $"Payment due · period ends {DashboardFormat.Date(end)}"
         : $"Renews {DashboardFormat.Date(end)}";
@@ -181,9 +206,11 @@
                             : $"Your {Model.SubscribedName} subscription price. No metered usage is authorized this month, so nothing else is added. Stripe issues invoices at renewal.";
 
     private string PlanRowText =>
-        Model.HasLiveSubscription
+        Model.HasLiveSubscription && Model.IsPrepaidPass
+            ? $"Active 30-day prepaid pass via {Model.ProviderName}. No automatic renewal."
+        : Model.HasLiveSubscription
             ? "Upgrades are invoiced now. Downgrades and cancellations apply at period end."
-            : $"You're on {Model.SubscribedName}. Compare plans and limits, then upgrade through Stripe Checkout.";
+            : $"You're on {Model.SubscribedName}. Compare plans and limits, then upgrade using your preferred payment provider.";
 
     private string Price(string slug) =>
         Model.PlanOf(slug) is { } plan ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency) : "Unavailable";

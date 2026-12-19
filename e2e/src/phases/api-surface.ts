@@ -117,14 +117,27 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     }
   });
 
-  await step("discovery keeps billing disabled without publishing configuration warnings", async () => {
+  await step("discovery reports configured payment providers without publishing secrets or warnings", async () => {
     const discovery = expectJson(await http.get("/discovery"), 200, "GET /discovery");
     const capabilities = obj(discovery["capabilities"], "discovery.capabilities");
     equal(obj(capabilities["realtime"], "capabilities.realtime")["eventIdFormat"], "v0", "capabilities.realtime.eventIdFormat");
-    equal(obj(capabilities["billing"], "capabilities.billing")["enabled"], false, "partially configured Stripe must stay disabled");
+    const billing = obj(capabilities["billing"], "capabilities.billing");
+    equal(billing["enabled"], true, "billing enabled when payment providers are configured");
+    const billingProviders = arr(billing["providers"], "capabilities.billing.providers").map((p, i) => str(p, `providers[${i}]`));
+    equal(billingProviders, ["polar", "infinitepay", "mercadopago"], "partially configured Stripe must stay disabled while configured providers appear");
     const warnings = arr(discovery["warnings"], "discovery.warnings").map((w, i) => str(w, `warnings[${i}]`));
     equal(warnings, [], "discovery omits configuration diagnostics");
-    ok(!JSON.stringify(discovery).includes(serverLimits.stripeWebhookSecret), "discovery omits private settings");
+    const raw = JSON.stringify(discovery);
+    for (const secret of [
+      serverLimits.stripeWebhookSecret,
+      serverLimits.infinitePayApiKey,
+      serverLimits.mercadoPagoAccessToken,
+      serverLimits.mercadoPagoWebhookSecret,
+      serverLimits.polarAccessToken,
+      serverLimits.polarWebhookSecret,
+    ]) {
+      ok(!raw.includes(secret), "discovery omits private payment settings");
+    }
   });
 
   await step("Scalar API reference (/api/docs) and assets", async () => {

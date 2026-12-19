@@ -259,7 +259,7 @@ public sealed partial class BillingStore
 
     private void WatchRows(string subscriptionId, IReadOnlyList<EventRow> rows)
     {
-        var state = FromRows(subscriptionId, rows, NoPlans);
+        var state = FromRows(subscriptionId, rows, NoPlans, timeProvider.GetUtcNow());
         if (rows.Count > 0 && !IsTerminalStatus(state.Status))
         {
             _reconcileWatch[subscriptionId] = new ReconcileWatch(

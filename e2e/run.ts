@@ -76,7 +76,7 @@ async function main(): Promise<number> {
   const started = Date.now();
   try {
     server.start();
-    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir);
+    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir, server.paymentProviders);
     const runner = new Runner(server);
     if (selected.includes("replication")) {
       replicationCheck = runner.phase("replication", (step) => phases.replication(ctx, step));

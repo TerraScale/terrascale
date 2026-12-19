@@ -68,7 +68,13 @@ internal static class AppHostRegistration
                         && match.Key == key && match.Prefix == request.PathBase)
                 && await gate.CheckAsync(key.ProjectId, ct) == AppServing.Allowed;
         });
-        services.AddSingleton(sp => AppMerchantPayments.Configure(origins, local, sp.GetService<AppRoutes>()));
+        services.AddSingleton(sp => AppMerchantPayments.Configure(
+            origins,
+            local,
+            config.IsLocalDev,
+            sp.GetService<AppRoutes>(),
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
         services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);
         services.AddSingleton<ResolveAppDatabase>(static provider =>

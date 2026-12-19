@@ -58,8 +58,11 @@ public sealed class SetupCheckoutEndpoint(DashboardTabScopes scopes, SetupViewMo
 {
     protected override string ActionPath => "checkout";
 
-    protected override ValueTask<SetupCommandOutcome> RunAsync(DashboardTabScope scope, DashboardForm form, CancellationToken cancellationToken) =>
-        viewModel.StartCheckoutAsync(scope.Client, new SetupCheckoutInput(form["planSlug"], BillingRequest.RequestHost(HttpContext)), cancellationToken);
+    protected override ValueTask<SetupCommandOutcome> RunAsync(DashboardTabScope scope, DashboardForm form, CancellationToken cancellationToken)
+    {
+        var provider = form["provider"] is { Length: > 0 } requested ? requested : null;
+        return viewModel.StartCheckoutAsync(scope.Client, new SetupCheckoutInput(form["planSlug"], BillingRequest.RequestHost(HttpContext), provider), cancellationToken);
+    }
 }
 
 public sealed class SetupProjectEndpoint(DashboardTabScopes scopes) : SetupActionEndpoint(scopes)

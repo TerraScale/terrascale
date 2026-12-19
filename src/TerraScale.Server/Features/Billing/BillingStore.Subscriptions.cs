@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -97,7 +98,7 @@ public sealed partial class BillingStore
         var sources = await ReadAccountSourcesAsync(userId, account, cancellationToken);
         return sources switch
         {
-            AccountSources found => View(userId, found, Derive(userId, found, null)) switch
+            AccountSources found => View(userId, found, Derive(userId, found, null, timeProvider.GetUtcNow())) switch
             {
                 AccountView ready when account is { } doc && ProjectionDiffers(doc, ready) => await ReprojectAsync(userId, ready.Billing, cancellationToken),
                 AccountView ready when found.Cacheable => _cache.RememberAccount(ready.Billing, epoch),
@@ -129,7 +130,7 @@ public sealed partial class BillingStore
         var sources = await ReadAccountSourcesAsync(userId, account, cancellationToken);
         var view = sources switch
         {
-            AccountSources found => View(userId, found, Derive(userId, found, null)),
+            AccountSources found => View(userId, found, Derive(userId, found, null, timeProvider.GetUtcNow())),
             BillingStorageError s => s,
         };
         return view switch
@@ -167,7 +168,7 @@ public sealed partial class BillingStore
 
     private static AccountBilling Describe(string userId, AccountSources sources, Derived derived, SubscriptionInfo shown, PlanInfo effective) =>
         new(
-            shown with { StripeCustomerId = CustomerOf(sources, derived.All), UserId = userId },
+            shown with { StripeCustomerId = shown.StripeCustomerId ?? CustomerOf(sources, derived.All), UserId = userId },
             effective,
             derived.All.Any(static state => (state.Plan is not null || state.Status is not null) && BlocksCheckout(MapStripeStatus(state.Status))),
             [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(sources.Account)))]);
@@ -358,7 +359,7 @@ public sealed partial class BillingStore
     private ValueTask<DocumentsOutcome> ReadEventDocumentsAsync(FilterNode filter, CancellationToken cancellationToken) =>
         ListAllDocsAsync(BillingEventsCol, filter, RowFields, cancellationToken);
 
-    private static Derived Derive(string userId, AccountSources sources, string? excludedEventId)
+    private static Derived Derive(string userId, AccountSources sources, string? excludedEventId, DateTimeOffset now)
     {
         var customer = AccountCustomer(sources.Account);
         var plans = PlansById(sources.Plans);
@@ -366,7 +367,7 @@ public sealed partial class BillingStore
             .Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId)
             .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
             .Where(group => Belongs(group, userId, customer, sources))
-            .Select(group => FromRows(group.Key, group, plans))
+            .Select(group => FromRows(group.Key, group, plans, now))
             .OrderBy(static state => state.Created)
             .ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal)
             .ToArray();
@@ -386,7 +387,7 @@ public sealed partial class BillingStore
         rows.Any(row => row.UserId == userId)
         || (customer is not null && !sources.SharedCustomer(customer) && rows.All(static row => row.UserId is null) && rows.Any(row => row.CustomerId == customer));
 
-    private static SubscriptionState FromRows(string subscriptionId, IEnumerable<EventRow> rows, Dictionary<string, PlanInfo> plans)
+    private static SubscriptionState FromRows(string subscriptionId, IEnumerable<EventRow> rows, Dictionary<string, PlanInfo> plans, DateTimeOffset now)
     {
         var final = rows.Any(static row => IsTerminalStatus(row.Status));
         var latest = Latest(rows.Where(static row => IsStatusRow(row.EventType)));
@@ -397,6 +398,9 @@ public sealed partial class BillingStore
         var periodEnd = rows
             .Where(row => period is null || row == period || row.Created > period.Created)
             .Max(static row => row.PeriodEnd);
+        var prepaidExpired = PaymentProviderIds.IsPrepaidProvider(PaymentProviderIds.ProviderOfSubscription(subscriptionId))
+            && periodEnd is { } expires && now >= expires;
+        final = final || prepaidExpired;
         var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
         var created = heard.Min(static row => row.SubscriptionCreated ?? (long?)row.Created);
         var checkoutCanActivate = latest is null or { EventType: BridgedEvent, Status: IncompleteStatus, PlanId: null };

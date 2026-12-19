@@ -13,16 +13,19 @@ public static class BillingFailures
         ArgumentNullException.ThrowIfNull(error);
         return error.Code switch
         {
+            "portal_not_supported" => new BillingUnavailable(
+                "No billing portal for prepaid passes",
+                "Prepaid Pix and Mercado Pago passes do not auto-renew and have no external billing portal."),
             ApiErrorCodes.NoBillingCustomer => new BillingUnavailable(
-                "No Stripe billing account yet",
-                "Invoices, receipts and payment methods appear in Stripe after your first checkout. Choose a plan under Plans to start one."),
+                "No billing account yet",
+                "Invoices, receipts and payment methods appear after your first subscription checkout. Choose a plan under Plans to start one."),
             ApiErrorCodes.BillingNotConfigured => new BillingUnavailable(
                 "Billing is unavailable",
-                $"The Stripe billing portal can’t be opened right now. {Unchanged} Try again later or contact support."),
+                $"The billing portal can’t be opened right now. {Unchanged} Try again later or contact support."),
             SharedCustomerCode => new BillingApiFailed(error with
             {
                 Title = "Contact support to manage billing",
-                Message = "Your Stripe customer is linked to more than one TerraScale account. Support must resolve the link before the billing portal can open.",
+                Message = "Your billing customer is linked to more than one TerraScale account. Support must resolve the link before the billing portal can open.",
             }),
             ApiErrorCodes.StorageError or ApiErrorCodes.StorageUnavailable => new BillingApiFailed(error with
             {
@@ -31,7 +34,7 @@ public static class BillingFailures
             }),
             _ when error.StatusCode >= 500 => new BillingApiFailed(error with
             {
-                Title = "Stripe didn’t respond",
+                Title = "Payment provider didn’t respond",
                 Message = $"The billing portal couldn’t be opened. {Unchanged} Try again in a moment, or contact support if it keeps failing.",
             }),
             _ => new BillingApiFailed(error),
@@ -45,20 +48,20 @@ public static class BillingFailures
         {
             ApiErrorCodes.BillingNotConfigured => new BillingUnavailable(
                 "Checkout is unavailable",
-                $"Stripe checkout can’t be opened right now. {Unchanged} Try again later or contact support."),
+                $"Checkout can’t be opened right now. {Unchanged} Try again later or contact support."),
             ApiErrorCodes.PlanNotPurchasable => new BillingUnavailable(
                 "Plan unavailable",
-                "This plan can’t be bought through self-service checkout. Contact sales or choose another plan."),
+                "This plan can’t be bought through self-service checkout with the selected provider. Choose another provider or contact sales."),
             ApiErrorCodes.SubscriptionExists => new BillingUnavailable(
-                "You already have a subscription",
-                "Use Manage billing in Stripe to pay an open invoice, change plans or cancel."),
+                "You already have an active plan",
+                "Manage your existing subscription in Billing before starting a new checkout."),
             ApiErrorCodes.EmailUnverified => new BillingValidationFailed(
                 "Verify your email first",
                 "Verify your email address in Account before upgrading so receipts and payment alerts reach you."),
             SharedCustomerCode => new BillingApiFailed(error with
             {
                 Title = "Contact support to upgrade",
-                Message = "Your Stripe customer is linked to more than one TerraScale account. Support must resolve the link before checkout can open.",
+                Message = "Your billing customer is linked to more than one TerraScale account. Support must resolve the link before checkout can open.",
             }),
             ApiErrorCodes.StorageError or ApiErrorCodes.StorageUnavailable => new BillingApiFailed(error with
             {
@@ -67,7 +70,7 @@ public static class BillingFailures
             }),
             _ when error.StatusCode >= 500 => new BillingApiFailed(error with
             {
-                Title = "Stripe didn’t respond",
+                Title = "Payment provider didn’t respond",
                 Message = $"Checkout couldn’t be opened and nothing was charged. {Unchanged} Try again in a moment, or contact support if it keeps failing.",
             }),
             _ => new BillingApiFailed(error),

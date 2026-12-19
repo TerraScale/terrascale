@@ -1,6 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -49,6 +50,7 @@ public sealed partial class BillingStore
     private int BudgetRate(PlanInfo plan, SubscriptionInfo subscription, bool settlement = false) =>
         (config.AutomaticUsageBilling || config.PreviewUsageBilling) && plan is { Slug: "pro", PerMillionRequestsCents: { } rate }
             && subscription is { PlanSlug: "pro", StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0 }
+            && PaymentProviderIds.IsStripeSubscription(subscription.StripeSubscriptionId)
             && (subscription.Status == ActiveStatus || (settlement && subscription.Status == PastDueStatus))
             ? rate
             : 0;

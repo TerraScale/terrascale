@@ -76,7 +76,7 @@ public sealed partial class BillingStore
         var now = timeProvider.GetUtcNow();
         return sources switch
         {
-            AccountSources found => Owner(userId, found, Derive(userId, found, null), now),
+            AccountSources found => Owner(userId, found, Derive(userId, found, null, now), now),
             BillingStorageError s => s,
         };
     }
@@ -145,7 +145,8 @@ public sealed partial class BillingStore
         IReadOnlyList<StripeSubscriptionAnswer> answers,
         CancellationToken cancellationToken)
     {
-        var held = HeldSubscriptions(userId, sources);
+        var now = timeProvider.GetUtcNow();
+        var held = HeldSubscriptions(userId, sources, now);
         var unlabelled = answers
             .Where(answer => answer.UserId is null && !IsTerminalStatus(answer.Status) && !held.Contains(answer.SubscriptionId))
             .ToArray();
@@ -163,8 +164,8 @@ public sealed partial class BillingStore
         };
     }
 
-    private static HashSet<string> HeldSubscriptions(string userId, AccountSources sources) =>
-        Derive(userId, sources, null).All
+    private static HashSet<string> HeldSubscriptions(string userId, AccountSources sources, DateTimeOffset now) =>
+        Derive(userId, sources, null, now).All
             .Select(static state => state.SubscriptionId)
             .Append(sources.Account is { } account && DocumentState(account) is { } legacy ? legacy.SubscriptionId : null)
             .OfType<string>()
@@ -194,7 +195,7 @@ public sealed partial class BillingStore
     {
         var skipped = unattributed.Select(static answer => answer.SubscriptionId).ToHashSet(StringComparer.Ordinal);
         var attributed = answers.Where(answer => !skipped.Contains(answer.SubscriptionId)).ToArray();
-        var inserted = await InsertAnswersAsync(AnswerRows(userId, sources, attributed), 0, 0, cancellationToken);
+        var inserted = await InsertAnswersAsync(AnswerRows(userId, sources, attributed, timeProvider.GetUtcNow()), 0, 0, cancellationToken);
         return inserted switch
         {
             ReconcileRecorded done => done with { Unattributed = [.. unattributed.Select(static answer => new UnattributedSubscription(answer.SubscriptionId, answer.CustomerId))] },
@@ -226,7 +227,7 @@ public sealed partial class BillingStore
         };
     }
 
-    private static List<EventRow> AnswerRows(string userId, AccountSources sources, IReadOnlyList<StripeSubscriptionAnswer> answers)
+    private static List<EventRow> AnswerRows(string userId, AccountSources sources, IReadOnlyList<StripeSubscriptionAnswer> answers, DateTimeOffset now)
     {
         var current = sources;
         var rows = new List<EventRow>();
@@ -237,7 +238,7 @@ public sealed partial class BillingStore
                 continue;
             }
 
-            var before = Derive(userId, current, null).All.FirstOrDefault(state => state.SubscriptionId == answer.SubscriptionId);
+            var before = Derive(userId, current, null, now).All.FirstOrDefault(state => state.SubscriptionId == answer.SubscriptionId);
             if (before is null && (IsTerminalStatus(answer.Status) || current.Rows.Any(row => row.SubscriptionId == answer.SubscriptionId)))
             {
                 continue;
@@ -245,7 +246,7 @@ public sealed partial class BillingStore
 
             var row = AnswerRow(userId, answer, before?.LatestStatusEventId, current.Plans);
             var next = current with { Rows = [.. current.Rows, row] };
-            var after = Derive(userId, next, null).All.FirstOrDefault(state => state.SubscriptionId == answer.SubscriptionId);
+            var after = Derive(userId, next, null, now).All.FirstOrDefault(state => state.SubscriptionId == answer.SubscriptionId);
             if (before is { StripeKnown: true, TieAt: null } known && after is { } changed && SameState(known, changed))
             {
                 continue;

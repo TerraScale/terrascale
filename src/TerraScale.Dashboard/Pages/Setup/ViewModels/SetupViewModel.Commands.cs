@@ -35,12 +35,12 @@ public sealed partial class SetupViewModel
         var returnBase = BillingRoutes.ReturnBase(options.PublicUri, input.RequestHost);
         var success = new Uri(returnBase, SetupRoutes.PageUrl(SetupStep.Plan, plan: input.PlanSlug, checkout: SetupRoutes.CheckoutSuccess));
         var cancel = new Uri(returnBase, SetupRoutes.PageUrl(SetupStep.Plan, plan: input.PlanSlug, checkout: SetupRoutes.CheckoutCanceled));
-        return await client.Billing.CreateCheckoutAsync(input.PlanSlug, success, cancel, cancellationToken) switch
+        return await client.Billing.CreateCheckoutAsync(input.PlanSlug, success, cancel, input.Provider, cancellationToken) switch
         {
             CheckoutSession { Url: { Length: > 0 } url } when BillingRoutes.IsSafeRedirect(url) => new SetupRedirected(url),
-            CheckoutSession => new SetupInvalid("Redirect blocked", "Stripe checkout returned an unsafe redirect URL."),
+            CheckoutSession => new SetupInvalid("Redirect blocked", "Checkout returned an unsafe redirect URL."),
             ApiFailure failure when failure is Conflict { Code: ApiErrorCodes.SubscriptionExists } =>
-                new SetupInvalid("You already have a subscription", "Stripe already has a subscription for your account. If you just paid, this page updates once Stripe confirms it. Otherwise manage it in Billing."),
+                new SetupInvalid("You already have a subscription", "This account already has an active or pending plan. If you just paid, this page updates once confirmed. Otherwise manage it in Billing."),
             ApiFailure failure => CheckoutFailure(failure),
         };
     }

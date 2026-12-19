@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -24,7 +25,7 @@ public sealed partial class StripeCustomerSync(
             var subscription = await billingStore.GetSubscriptionAsync(userId, timeout.Token);
             var reason = subscription switch
             {
-                SubscriptionInfo { StripeCustomerId: { Length: > 0 } id } => await SyncSoleCustomerAsync(userId, id, includeName, timeout.Token),
+                SubscriptionInfo { StripeCustomerId: { Length: > 0 } id } when PaymentProviderIds.IsStripeCustomer(id) => await SyncSoleCustomerAsync(userId, id, includeName, timeout.Token),
                 SubscriptionInfo => null,
                 BillingNotFound => null,
                 BillingStorageError => "Subscription lookup failed.",

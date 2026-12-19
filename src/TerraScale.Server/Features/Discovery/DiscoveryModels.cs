@@ -49,7 +49,10 @@ public sealed record WebhooksCapability(bool Enabled, int MaxPerProject, int Max
 
 public sealed record AnalyticsCapability(bool Enabled, int FlushIntervalSeconds, int MinuteRetentionHours, int HourRetentionDays);
 
-public sealed record BillingCapability(bool Enabled, string Provider);
+public sealed record BillingCapability(bool Enabled, string Provider)
+{
+    public IReadOnlyList<string>? Providers { get; init; }
+}
 
 public sealed record OAuthCapability(bool Enabled, string Issuer, IReadOnlyList<string> SocialProviders);
 

@@ -50,6 +50,12 @@ public sealed record SetupModel(
     bool EmailVerified,
     bool PlatformOwner)
 {
+    public IReadOnlyList<PaymentProviderInfo> Providers { get; init; } = [];
+
+    public IReadOnlyList<PaymentProviderInfo> ProvidersFor(string planSlug) =>
+        [.. Providers.Where(provider => provider.PlanSlugs.Contains(planSlug, StringComparer.Ordinal))];
+
+    public bool AnyProviderEnabled => StripeEnabled || Providers.Count > 0;
     public string? ProjectId => Project?.Id;
 
     public string EffectivePlanSlug => Usage?.EffectivePlanSlug
@@ -196,10 +202,11 @@ public sealed record SetupModel(
                 : new(plan, SetupPlanAction.Billing, "Change plan in Billing", null, DashboardTones.Muted, "Plan changes for an existing subscription happen in the Stripe billing portal.", selected);
         }
 
-        var unavailable = !StripeEnabled ? BillingRoutes.StripeMissing
+        var hasProviderForPlan = ProvidersFor(plan.Slug).Count > 0;
+        var unavailable = !AnyProviderEnabled ? BillingRoutes.StripeMissing
             : SubscriptionError is not null ? "Your subscription could not be checked. Retry before starting checkout."
-            : Subscription?.CheckoutBlockedReason == "billing_customer_shared" ? "Contact support to resolve a shared Stripe customer before checkout."
-            : plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? "Checkout is currently unavailable for this plan."
+            : Subscription?.CheckoutBlockedReason == "billing_customer_shared" ? "Contact support to resolve a shared billing customer before checkout."
+            : !hasProviderForPlan ? "Checkout is currently unavailable for this plan."
             : null;
         if (unavailable is not null)
         {

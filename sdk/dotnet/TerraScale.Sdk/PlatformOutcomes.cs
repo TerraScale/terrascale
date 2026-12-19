@@ -115,6 +115,11 @@ public readonly union ListBillingPlansOutcome(IReadOnlyList<BillingPlan>, ApiFai
     static ListBillingPlansOutcome ISdkOutcome<ListBillingPlansOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union ListPaymentProvidersOutcome(IReadOnlyList<PaymentProviderInfo>, ApiFailure) : ISdkOutcome<ListPaymentProvidersOutcome>
+{
+    static ListPaymentProvidersOutcome ISdkOutcome<ListPaymentProvidersOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union GetSubscriptionOutcome(BillingSubscription, ApiFailure) : ISdkOutcome<GetSubscriptionOutcome>
 {
     static GetSubscriptionOutcome ISdkOutcome<GetSubscriptionOutcome>.FromFailure(ApiFailure failure) => failure;
