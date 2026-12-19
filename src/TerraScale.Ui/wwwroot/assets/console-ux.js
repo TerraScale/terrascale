@@ -407,8 +407,7 @@
     if (!header) return;
     const sync = () => {
       apply(document.body.classList.contains('sidebar-collapsed'));
-      const shortcut = document.querySelector('[data-cmdk-open] kbd');
-      if (shortcut && !/Mac|iPhone|iPad/.test(navigator.platform)) shortcut.textContent = 'Ctrl K';
+      syncKeycaps();
     };
     sync();
     new MutationObserver(sync).observe(header, { subtree: true, attributes: true, attributeFilter: ['data-tab', 'data-project'] });
@@ -879,19 +878,216 @@
     customElements.define('ts-chart-group', ChartGroup);
   }
 
+  const isMacPlatform = /Mac|iPhone|iPad/.test(navigator.platform);
+
+  function syncKeycaps() {
+    document.querySelectorAll('[data-kbd-mod]').forEach(el => {
+      const suffix = el.dataset.kbdMod || '';
+      const label = isMacPlatform ? '⌘' + suffix : 'Ctrl ' + suffix;
+      if (el.textContent !== label) el.textContent = label;
+    });
+  }
+
+  function isEditableTarget(target) {
+    if (!target || !target.closest) return false;
+    return !!target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]');
+  }
+
+  function isVisibleControl(el) {
+    return !!el && !el.disabled && !el.closest('[hidden], [inert]') && el.getClientRects().length > 0;
+  }
+
+  function initKeyboardShortcuts() {
+    const goTargets = {
+      o: 'overview',
+      p: 'projects',
+      d: 'databases',
+      e: 'explorer',
+      f: 'files',
+      h: 'apps',
+      w: 'webhooks',
+      a: 'auth',
+      k: 'keys',
+      t: 'team',
+      m: 'metrics',
+      b: 'billing'
+    };
+    let chordTimer = 0;
+
+    function clearChord() {
+      if (chordTimer) {
+        clearTimeout(chordTimer);
+        chordTimer = 0;
+      }
+      const hud = document.getElementById('ts-chord-hud');
+      if (hud) hud.hidden = true;
+    }
+
+    function armChord() {
+      clearChord();
+      const hud = document.getElementById('ts-chord-hud');
+      if (hud) hud.hidden = false;
+      chordTimer = window.setTimeout(clearChord, 1600);
+    }
+
+    function openShortcutsDialog() {
+      const dialog = document.getElementById('ts-shortcuts-dialog');
+      if (!dialog) return;
+      if (dialog.open) {
+        dialog.close();
+        return;
+      }
+      if (modalOpen()) return;
+      dialog.showModal();
+    }
+
+    document.addEventListener('click', e => {
+      if (e.target.closest('[data-shortcuts-open]')) {
+        openShortcutsDialog();
+        return;
+      }
+      const dialog = e.target.closest('dialog#ts-shortcuts-dialog');
+      if (dialog && (e.target === dialog || e.target.closest('[data-shortcuts-close]'))) {
+        dialog.close();
+      }
+    });
+
+    window.addEventListener('keydown', e => {
+      if (e.isComposing || e.defaultPrevented) return;
+
+      const openSlideOver = document.querySelector('dialog.ts-slideover[open]');
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter') {
+        const form = openSlideOver
+          ? openSlideOver.querySelector('form.ts-slideover-form')
+          : e.target?.closest?.('form:has([data-kbd-mod="↵"])');
+        if (form && form.getAttribute('aria-busy') !== 'true') {
+          e.preventDefault();
+          form.requestSubmit();
+          return;
+        }
+      }
+
+      const shortcutsDialog = document.getElementById('ts-shortcuts-dialog');
+      if (shortcutsDialog?.open) {
+        if (e.key === 'Escape' || e.key === '?') {
+          e.preventDefault();
+          shortcutsDialog.close();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape' && chordTimer) {
+        e.preventDefault();
+        clearChord();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target) || modalOpen()) {
+        if (chordTimer) clearChord();
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+
+      if (chordTimer) {
+        clearChord();
+        const tabKey = goTargets[key];
+        if (!tabKey) return;
+        e.preventDefault();
+        const navLink = document.querySelector(`aside.sidebar a.nav-item[data-tab="${tabKey}"]`)
+          || document.getElementById(`ts-cmdk-item-tab-${tabKey}`);
+        if (navLink) navLink.click();
+        return;
+      }
+
+      if (e.key === '?' || (e.shiftKey && key === '/')) {
+        e.preventDefault();
+        openShortcutsDialog();
+        return;
+      }
+
+      if (e.shiftKey) return;
+
+      if (key === 'g') {
+        if (!document.getElementById('ts-chord-hud')) return;
+        e.preventDefault();
+        armChord();
+        return;
+      }
+
+      if (e.key === '[') {
+        const toggle = document.querySelector('[data-sidebar-toggle]');
+        if (isVisibleControl(toggle)) {
+          e.preventDefault();
+          toggle.click();
+        }
+        return;
+      }
+
+      if (e.key === '/') {
+        const scope = document.getElementById('ts-tab') || document;
+        const input = [...scope.querySelectorAll('input[data-shortcut-focus="/"], input.ts-table-filter-input, input.files-search')]
+          .find(isVisibleControl);
+        if (input) {
+          e.preventDefault();
+          input.focus();
+          input.select?.();
+        }
+        return;
+      }
+
+      if (key === 'c') {
+        const details = document.getElementById('ts-quick-create');
+        if (details) {
+          e.preventDefault();
+          details.open = !details.open;
+          if (details.open) {
+            requestAnimationFrame(() => details.querySelector('a.ts-menu-item')?.focus({ preventScroll: true }));
+          } else {
+            details.querySelector('summary')?.focus({ preventScroll: true });
+          }
+        }
+        return;
+      }
+
+      if (key === 'p') {
+        const picker = document.querySelector('#ts-project-picker details.ts-popover');
+        if (picker) {
+          e.preventDefault();
+          picker.open = !picker.open;
+        }
+        return;
+      }
+
+      if (key === 'n' || key === 'u' || key === 'i' || key === 'r') {
+        const upper = key.toUpperCase();
+        const scope = document.getElementById('ts-tab') || document.getElementById('ts-main') || document;
+        const trigger = [...scope.querySelectorAll(`[data-shortcut="${upper}"], [data-shortcut="${key}"]`)]
+          .find(isVisibleControl);
+        if (trigger) {
+          e.preventDefault();
+          trigger.click();
+        }
+      }
+    });
+  }
+
   function boot() {
     initThemeFallback();
     initCommandPalette();
     initSlideOvers();
     initSidebarCollapse();
+    initKeyboardShortcuts();
     initOtpInputs();
     initJsonFormatters();
     initConfirmInputs();
     initMenusAndTabs();
     initCopyButtons();
     initDropzones();
+    syncKeycaps();
     var observer = new MutationObserver(function () {
       syncSection();
+      syncKeycaps();
       document.querySelectorAll('[data-confirm-input]').forEach(function (input) {
         if (!input.dataset.confirmWired) {
           input.dataset.confirmWired = '1';

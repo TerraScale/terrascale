@@ -20,6 +20,7 @@ else
                                Description="@($"Capture a point-in-time snapshot of '{Detail.Name}'. Hosted snapshots are stored in São Paulo (gru).")"
                                TriggerLabel="Create backup"
                                TriggerIcon="Archive"
+                               TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                Action="@Model.ActionUrl("backups/create")"
                                SubmitLabel="Create backup"
@@ -65,7 +66,10 @@ else
                                 {
                                     <strong>@label</strong>
                                 }
-                                <CopyPill Value="@backup.Id" Display="@StorageText.ShortId(backup.Id)" Label="backup id" />
+                                <span class="ts-row" style="gap: 6px">
+                                    <CopyPill Value="@backup.Id" Display="@StorageText.ShortId(backup.Id)" Label="backup id" />
+                                    <NewBadge CreatedAt="@backup.CreatedAt" />
+                                </span>
                                 <time class="muted" datetime="@backup.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(backup.CreatedAt)</time>
                             </div>
                         </td>

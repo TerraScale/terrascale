@@ -46,6 +46,7 @@
                            data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))">
                             @UiIcons.Svg(selected ? "FolderOpen" : "Folder", 17)
                             <span class="truncate">@bucket.Name</span>
+                            <NewBadge CreatedAt="@bucket.CreatedAt" />
                             @if (selected)
                             {
                                 @UiIcons.Svg("ChevronRight", 15)
@@ -82,6 +83,7 @@
                            Title="Create bucket"
                            TriggerLabel="@(Model.Buckets.Count == 0 ? "Create bucket" : "New bucket")"
                            TriggerIcon="Plus"
+                           TriggerShortcut="N"
                            TriggerClass="@(Model.Buckets.Count == 0 ? "ts-btn ts-btn-primary" : "ts-btn ts-btn-secondary ts-btn-sm files-create-trigger")"
                            Action="@Model.ActionUrl("buckets/create")"
                            SubmitLabel="Create bucket"

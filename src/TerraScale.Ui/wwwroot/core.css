@@ -451,7 +451,9 @@
     .live-region-progress::after,
     .live-row:has(> [data-row-flash]),
     .btn.is-loading::before,
-    .ts-btn.is-loading::before {
+    .ts-btn.is-loading::before,
+    .ts-spinner,
+    .ts-skeleton-bar::after {
       animation: none;
     }
   }

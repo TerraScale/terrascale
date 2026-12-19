@@ -105,6 +105,7 @@
     --ts-r-frame: 12px;
     --ts-r-pill: 999px;
     --ts-r-btn: var(--ts-r-md);
+    --ts-spinner-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg stroke='%23000' stroke-width='1.55' stroke-linecap='round'%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' opacity='1'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(330 8 8)' opacity='.9'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(300 8 8)' opacity='.8'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(270 8 8)' opacity='.7'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(240 8 8)' opacity='.6'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(210 8 8)' opacity='.5'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(180 8 8)' opacity='.42'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(150 8 8)' opacity='.34'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(120 8 8)' opacity='.27'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(90 8 8)' opacity='.21'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(60 8 8)' opacity='.15'/%3E%3Cline x1='8' y1='1.4' x2='8' y2='4.1' transform='rotate(30 8 8)' opacity='.1'/%3E%3C/g%3E%3C/svg%3E");
     --ts-m-in: 150ms;
     --ts-m-out: 120ms;
     --ts-m-press: 90ms;

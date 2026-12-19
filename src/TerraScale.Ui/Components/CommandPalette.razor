@@ -34,6 +34,10 @@
                                         <span class="ts-cmdk-item-desc">@item.Description</span>
                                     }
                                 </span>
+                                @if (item.IsNew)
+                                {
+                                    <NewBadge Feature="true" />
+                                }
                                 @if (item.Shortcut is { Length: > 0 })
                                 {
                                     <kbd class="ts-kbd">@item.Shortcut</kbd>
@@ -55,6 +59,10 @@
                                         <span class="ts-cmdk-item-desc">@item.Description</span>
                                     }
                                 </span>
+                                @if (item.IsNew)
+                                {
+                                    <NewBadge Feature="true" />
+                                }
                                 @if (item.Shortcut is { Length: > 0 })
                                 {
                                     <kbd class="ts-kbd">@item.Shortcut</kbd>

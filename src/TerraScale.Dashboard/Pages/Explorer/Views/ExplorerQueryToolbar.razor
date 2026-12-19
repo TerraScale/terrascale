@@ -22,8 +22,10 @@
                        name="q"
                        maxlength="@ExplorerState.MaxSearchLength"
                        value="@Model.State.Search"
-                       placeholder="Search documents…"
-                       aria-label="Full-text search" />
+                       placeholder="Search documents… (/)"
+                       aria-label="Full-text search"
+                       aria-keyshortcuts="/"
+                       data-shortcut-focus="/" />
                 <input class="ts-input input input-sm mono"
                        name="sort"
                        value="@Model.State.Sort"
@@ -47,7 +49,7 @@
                     @UiIcons.Svg("Filter", 13)
                     <span>@(ActiveFilterCount > 0 ? $"Filters ({ActiveFilterCount})" : "Filters")</span>
                 </button>
-                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Play", 13) Run</SubmitButton>
+                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Shortcut="⌘↵">@UiIcons.Svg("Play", 13) Run</SubmitButton>
                 @if (HasNonDefaultQuery)
                 {
                     <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@ResetUrl" data-on:click="@ResetClick">Clear filters</a>

@@ -15,6 +15,10 @@
                 @UiIcons.Svg(Icon, 16)
             }
             @ChildContent
+            @if (Shortcut is { Length: > 0 })
+            {
+                <kbd class="ts-btn-kbd" data-kbd-mod="@ModSuffix" aria-hidden="true">@Shortcut</kbd>
+            }
         </span>
         <span class="ts-btn-busy" data-show="@($"${Busy}")" style="display: none">
             <span>@BusyLabel</span>
@@ -27,6 +31,10 @@
             @UiIcons.Svg(Icon, 16)
         }
         @ChildContent
+        @if (Shortcut is { Length: > 0 })
+        {
+            <kbd class="ts-btn-kbd" data-kbd-mod="@ModSuffix" aria-hidden="true">@Shortcut</kbd>
+        }
     }
 </button>
 
@@ -59,6 +67,12 @@
 
     [Parameter]
     public string? Icon { get; set; }
+
+    [Parameter]
+    public string? Shortcut { get; set; }
+
+    private string? ModSuffix =>
+        Shortcut is { Length: > 1 } s && s.StartsWith('⌘') ? s[1..] : null;
 
     [Parameter]
     public string Type { get; set; } = "submit";

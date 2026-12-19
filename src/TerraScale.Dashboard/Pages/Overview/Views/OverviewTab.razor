@@ -129,7 +129,7 @@
         else
         {
             <div id="@OverviewRoutes.ConnectBodyId" data-connect-state="idle">
-                <p class="muted" id="overview-connect-loading">Loading connection instructions…</p>
+                <p class="ts-inline-loading" id="overview-connect-loading" role="status"><span class="ts-spinner" aria-hidden="true"></span><span>Loading connection instructions…</span></p>
             </div>
             <div id="overview-connect-error" hidden>
                 <ErrorBanner Title="Connection details unavailable" Message="Could not load connection details. Try again." Id="overview-connect-fetch-error">

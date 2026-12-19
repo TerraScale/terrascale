@@ -60,7 +60,7 @@
     opacity: 0.4; transition: opacity 180ms var(--ts-ease) 100ms;
   }
   :root[data-v-loading="c"] .ts-route-progress { display: none; }
-  :root[data-v-loading="c"] .ts-route-spinner.is-loading { display: inline-block; animation: ts-route-spin 700ms linear infinite; }
+  :root[data-v-loading="c"] .ts-route-spinner.is-loading { display: inline-block; animation: ts-route-spin 960ms steps(12, end) infinite; }
   :root[data-v-loading="c"] .live-region-loading > .live-region-body {
     opacity: 0.55; transition: opacity 180ms var(--ts-ease) 100ms;
   }
@@ -172,7 +172,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    :root[data-v-loading="c"] .ts-route-spinner.is-loading { animation: none; border-color: var(--ts-accent); }
+    :root[data-v-loading="c"] .ts-route-spinner.is-loading { animation: none; background: var(--ts-accent); }
   }
 }
 

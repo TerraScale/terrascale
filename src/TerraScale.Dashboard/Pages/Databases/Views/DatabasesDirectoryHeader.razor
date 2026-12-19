@@ -3,9 +3,10 @@
         <Actions>
             @if (Model.View == DatabasesViews.Standard)
             {
-                <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
+                <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" data-shortcut="N" aria-keyshortcuts="n" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
                     @UiIcons.Svg("Plus", 15)
                     <span>New database</span>
+                    <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
                 </button>
             }
         </Actions>
@@ -70,6 +71,10 @@
                    data-on:click="@DashboardNav.InTab(Model.DirectoryFragmentUrl(tab.View, scope))">
             @UiIcons.Svg(tab.Icon, 14)
             <span>@tab.Label</span>
+            @if (tab.View == DatabasesViews.Schemas)
+            {
+                <NewBadge Feature="true" />
+            }
             @if (tab.View == DatabasesViews.Tenants && Model.Tenancy.Readable && !Model.Tenancy.Enabled)
             {
                 <span class="ts-tab-state">Off</span>

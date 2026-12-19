@@ -21,10 +21,13 @@
         </LeftContent>
         <RightContent>
             <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+               data-shortcut="N"
+               aria-keyshortcuts="n"
                href="@Model.Url(Model.State with { Section = SchemaVersionsRoutes.AuthorSection, Base = string.Empty, Name = string.Empty, Version = null })"
                data-on:click="@DashboardNav.Page">
                 @UiIcons.Svg("Plus", 14)
                 <span>New version</span>
+                <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
             </a>
         </RightContent>
     </ActionToolbar>

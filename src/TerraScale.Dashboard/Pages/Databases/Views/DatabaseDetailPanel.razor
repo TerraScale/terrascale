@@ -44,9 +44,10 @@
         }
         @if (Detail.Browsable)
         {
-            <button type="button" class="@(Detail.Collections.Count == 0 ? "ts-btn ts-btn-primary ts-btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm")" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
+            <button type="button" class="@(Detail.Collections.Count == 0 ? "ts-btn ts-btn-primary ts-btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm")" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" data-shortcut="N" aria-keyshortcuts="n" aria-haspopup="dialog">
                 @UiIcons.Svg("Plus", 14)
                 <span>@(Detail.Collections.Count == 0 ? "Create first collection" : "New collection")</span>
+                <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
             </button>
         }
         @if (Detail.Collections.Count > 0)

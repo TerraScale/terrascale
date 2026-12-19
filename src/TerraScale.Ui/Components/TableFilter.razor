@@ -3,8 +3,10 @@
         <div class="table-filter-field ts-table-filter-field">
             <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
             <input class="ts-input input ts-table-filter-input" type="search" placeholder="@Placeholder" autocomplete="off" spellcheck="false"
-                   aria-label="@Label" aria-controls="@TableId" data-signals__ifmissing="@InitialSignals" data-bind="@Signal"
+                   aria-label="@Label" aria-controls="@TableId" aria-keyshortcuts="/" data-shortcut-focus="/"
+                   data-signals__ifmissing="@InitialSignals" data-bind="@Signal"
                    data-on:keydown="@ClearOnEscape" data-ignore-morph />
+            <kbd class="ts-input-kbd" aria-hidden="true">/</kbd>
             <button type="button" class="ts-table-filter-clear" style="display: none" aria-label="Clear filter"
                     data-show="@($"${Signal}.trim().length > 0")" data-on:click="@ClearExpression">
                 @UiIcons.Svg("X", 14)

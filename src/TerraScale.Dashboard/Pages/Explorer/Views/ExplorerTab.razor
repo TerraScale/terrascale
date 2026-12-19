@@ -97,6 +97,7 @@
                                        Description="@($"Insert a JSON document into {Model.State.Database}.{definition.Name}.")"
                                        TriggerLabel="New document"
                                        TriggerIcon="Plus"
+                                       TriggerShortcut="N"
                                        TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                        Action="@Model.ActionUrl("insert")"
                                        Method="post"

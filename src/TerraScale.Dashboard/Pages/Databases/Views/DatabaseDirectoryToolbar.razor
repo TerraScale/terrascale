@@ -21,7 +21,8 @@
         <div class="table-filter-field ts-table-filter-field">
             <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
             <input class="ts-input input ts-table-filter-input" type="search" name="@DatabasesRoutes.SearchField" value="@Model.Query.Search" maxlength="@DatabasesQuery.MaxSearchLength"
-                   placeholder="@Placeholder" autocomplete="off" spellcheck="false" aria-label="@SearchLabel" aria-controls="@Id" enterkeyhint="search" />
+                   placeholder="@Placeholder" autocomplete="off" spellcheck="false" aria-label="@SearchLabel" aria-controls="@Id" aria-keyshortcuts="/" data-shortcut-focus="/" enterkeyhint="search" />
+            <kbd class="ts-input-kbd" aria-hidden="true">/</kbd>
         </div>
         <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Search</button>
     </form>

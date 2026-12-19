@@ -9,7 +9,7 @@
     {
         var active = ActiveProject;
         <details class="ts-popover ts-picker">
-            <summary class="ts-picker-trigger" aria-label="@(active is null ? "Choose a project" : $"Switch project, current project {active.Name}")" title="Switch project">
+            <summary class="ts-picker-trigger" data-shortcut="P" aria-keyshortcuts="p" aria-label="@(active is null ? "Choose a project" : $"Switch project, current project {active.Name}")" title="Switch project (P)">
                 @if (active is not null)
                 {
                     <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(active.Id)" aria-hidden="true">@RegionCatalog.InitialOf(active.Name)</span>
@@ -22,6 +22,7 @@
                     <span class="ts-picker-eyebrow">Project</span>
                     <span class="ts-picker-name truncate">@(active?.Name ?? "Choose a project")</span>
                 </span>
+                <kbd class="ts-picker-kbd" aria-hidden="true">P</kbd>
                 <span class="ts-picker-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
             </summary>
             <div class="ts-popover-menu ts-picker-menu">

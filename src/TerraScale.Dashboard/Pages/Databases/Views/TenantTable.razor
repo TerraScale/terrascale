@@ -27,7 +27,10 @@
                         <span class="ts-media">
                             <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(TenancyState.TypeIcon(tenant.Type), 16)</span>
                             <span class="ts-db-name">
-                                <a class="row-link ts-db-row-link" href="@Model.TenantUrl(tenant)" data-on:click="@DashboardNav.Page" title="@OpenTitle(tenant)"><strong>@tenant.DisplayName</strong></a>
+                                <span class="ts-row" style="gap: 6px">
+                                    <a class="row-link ts-db-row-link" href="@Model.TenantUrl(tenant)" data-on:click="@DashboardNav.Page" title="@OpenTitle(tenant)"><strong>@tenant.DisplayName</strong></a>
+                                    <NewBadge CreatedAt="@tenant.CreatedAt" />
+                                </span>
                                 <span class="ts-db-name-meta mono muted" title="@tenant.Id">@StorageText.ShortId(tenant.Id)</span>
                             </span>
                         </span>

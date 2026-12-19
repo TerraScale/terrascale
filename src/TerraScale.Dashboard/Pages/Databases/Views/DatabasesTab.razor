@@ -59,9 +59,10 @@
             @if (page.Rows.Count == 0 && page.Error is null && Pristine)
             {
                 <EmptyState Title="@(Model.IsPlatform ? "No shared databases" : "No databases yet")" Message="@(Model.IsPlatform ? "Shared console databases appear once the platform finishes its first start." : "Create a database or seed the starter demo from Projects.")" Icon="Database" Id="databases-empty">
-                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId">
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" data-shortcut="N" aria-keyshortcuts="n">
                         @UiIcons.Svg("Plus", 14)
                         <span>New database</span>
+                        <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
                     </button>
                     <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
                     @if (Model.Tenancy.Enabled)

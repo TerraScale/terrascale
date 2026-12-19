@@ -10,7 +10,8 @@ public sealed record CommandPaletteItem(
     string? Icon = null,
     string? Keywords = null,
     string? OnClick = null,
-    string? HrefExpression = null);
+    string? HrefExpression = null,
+    bool IsNew = false);
 
 public sealed record ScopePillOption(
     string Value,

@@ -10,7 +10,7 @@ else
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-mobile-nav-btn sidebar-toggle" aria-controls="ts-sidebar" aria-expanded="false" aria-label="Toggle navigation menu" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
                     @UiIcons.Svg("Menu", 18)
                 </button>
-                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-collapse-btn" data-sidebar-toggle aria-controls="ts-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-collapse-btn" data-sidebar-toggle aria-controls="ts-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar ([)" aria-keyshortcuts="[">
                     <span class="ts-collapse-icon-open" aria-hidden="true">@UiIcons.Svg("PanelLeftClose", 16)</span>
                     <span class="ts-collapse-icon-closed" aria-hidden="true">@UiIcons.Svg("PanelLeft", 16)</span>
                 </button>
@@ -25,12 +25,13 @@ else
                 <button id="ts-search-toggle" type="button" class="ts-search-trigger" data-cmdk-open aria-label="Open command palette" aria-haspopup="dialog" aria-controls="ts-cmdk" title="Search pages and actions (Ctrl+K or ⌘K)" aria-keyshortcuts="Meta+K Control+K">
                     @UiIcons.Svg("Search", 14)
                     <span class="ts-search-trigger-label">Search…</span>
-                    <kbd class="ts-kbd">⌘K</kbd>
+                    <kbd class="ts-kbd" data-kbd-mod="K">⌘K</kbd>
                 </button>
-                <details class="ts-quick-create">
-                    <summary class="ts-quick-create-btn" aria-label="Quick create" title="Quick create">
+                <details class="ts-quick-create" id="ts-quick-create">
+                    <summary class="ts-quick-create-btn" data-shortcut="C" aria-keyshortcuts="c" aria-label="Quick create (C)" title="Quick create (C)">
                         <span class="ts-quick-create-plus" aria-hidden="true">@UiIcons.Svg("Plus", 14)</span>
                         <span class="ts-quick-create-label">New</span>
+                        <kbd class="ts-btn-kbd" aria-hidden="true">C</kbd>
                         <span class="ts-quick-create-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 13)</span>
                     </summary>
                     <div class="ts-quick-create-menu">
@@ -47,6 +48,7 @@ else
                     </div>
                 </details>
                 <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
+                <button type="button" class="ts-shortcuts-btn" data-shortcuts-open aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" aria-haspopup="dialog" aria-controls="ts-shortcuts-dialog" aria-keyshortcuts="?">?</button>
                 <ThemeToggle Variant="icon" Compact="true" />
                 @if (User is { } user)
                 {
@@ -56,6 +58,75 @@ else
         </header>
         @Body
         <CommandPalette Items="@CommandItems" />
+        <dialog id="ts-shortcuts-dialog" class="ts-shortcuts-dialog" aria-labelledby="ts-shortcuts-title">
+            <header class="ts-shortcuts-head">
+                <h2 class="ts-shortcuts-title" id="ts-shortcuts-title">Keyboard shortcuts</h2>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-shortcuts-close aria-label="Close keyboard shortcuts"><kbd class="ts-kbd">Esc</kbd></button>
+            </header>
+            <div class="ts-shortcuts-body">
+                <section class="ts-shortcuts-group">
+                    <div class="ts-shortcuts-group-title">Global</div>
+                    <ul class="ts-shortcuts-list">
+                        <li><span>Command palette</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd" data-kbd-mod="K">⌘K</kbd></span></li>
+                        <li><span>Quick create menu</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">C</kbd></span></li>
+                        <li><span>Switch project</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">P</kbd></span></li>
+                        <li><span>Toggle sidebar</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">[</kbd></span></li>
+                        <li><span>Keyboard shortcuts</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">?</kbd></span></li>
+                    </ul>
+                </section>
+                <section class="ts-shortcuts-group">
+                    <div class="ts-shortcuts-group-title">Page actions</div>
+                    <ul class="ts-shortcuts-list">
+                        <li><span>New item on current page</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">N</kbd></span></li>
+                        <li><span>Focus filter or search</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">/</kbd></span></li>
+                        <li><span>Upload file (Files)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">U</kbd></span></li>
+                        <li><span>Invite teammate (Team)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">I</kbd></span></li>
+                        <li><span>Refresh view (Apps)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">R</kbd></span></li>
+                        <li><span>Submit drawer or run query</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd" data-kbd-mod="↵">⌘↵</kbd></span></li>
+                        <li><span>Close drawer or dialog</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">Esc</kbd></span></li>
+                    </ul>
+                </section>
+                <section class="ts-shortcuts-group">
+                    <div class="ts-shortcuts-group-title">Go to workspace</div>
+                    <ul class="ts-shortcuts-list">
+                        <li><span>Overview</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">O</kbd></span></li>
+                        <li><span>Projects</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">P</kbd></span></li>
+                        <li><span>Databases</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">D</kbd></span></li>
+                        <li><span>Documents / Explorer</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">E</kbd></span></li>
+                        <li><span>Files</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">F</kbd></span></li>
+                        <li><span>Webhooks</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">W</kbd></span></li>
+                    </ul>
+                </section>
+                <section class="ts-shortcuts-group">
+                    <div class="ts-shortcuts-group-title">Go to platform</div>
+                    <ul class="ts-shortcuts-list">
+                        <li><span>Apps</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">H</kbd></span></li>
+                        <li><span>Auth</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">A</kbd></span></li>
+                        <li><span>API keys</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">K</kbd></span></li>
+                        <li><span>Team &amp; Audit</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">T</kbd></span></li>
+                        <li><span>Metrics</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">M</kbd></span></li>
+                        <li><span>Billing &amp; Usage</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">B</kbd></span></li>
+                    </ul>
+                </section>
+            </div>
+            <footer class="ts-shortcuts-foot">
+                <span>Single-key shortcuts pause while typing in inputs.</span>
+                <span>Press <kbd class="ts-kbd">?</kbd> anytime</span>
+            </footer>
+        </dialog>
+        <div id="ts-chord-hud" class="ts-chord-hud" role="status" aria-live="polite" hidden>
+            <kbd class="ts-kbd">G</kbd>
+            <span class="ts-chord-hud-keys">
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">O</kbd> Overview</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">D</kbd> Databases</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">E</kbd> Docs</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">F</kbd> Files</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">A</kbd> Auth</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">K</kbd> Keys</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">M</kbd> Metrics</span>
+                <span class="ts-chord-hud-item"><kbd class="ts-kbd">B</kbd> Billing</span>
+            </span>
+        </div>
     </main>
 }
 
@@ -104,7 +175,27 @@ else
                         </div>
                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
                     </div>
-                    <div class="tab-loading" aria-busy="true"></div>
+                    <div class="tab-loading" aria-busy="true" role="status" aria-label="Loading view">
+                        <div class="ts-skeleton-head">
+                            <div class="ts-skeleton-stack">
+                                <span class="ts-skeleton-bar" style="width: 72px"></span>
+                                <span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 220px"></span>
+                                <span class="ts-skeleton-bar" style="width: 340px; max-width: 100%"></span>
+                            </div>
+                            <span class="ts-skeleton-bar ts-skeleton-bar-btn"></span>
+                        </div>
+                        <div class="ts-skeleton-metrics">
+                            <div class="ts-skeleton-metric"><span class="ts-skeleton-bar" style="width: 84px"></span><span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 64px"></span></div>
+                            <div class="ts-skeleton-metric"><span class="ts-skeleton-bar" style="width: 96px"></span><span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 88px"></span></div>
+                            <div class="ts-skeleton-metric"><span class="ts-skeleton-bar" style="width: 78px"></span><span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 112px"></span></div>
+                        </div>
+                        <div class="ts-skeleton-table">
+                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 140px"></span><span class="ts-skeleton-bar" style="width: 90px"></span></div>
+                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 190px"></span><span class="ts-skeleton-bar" style="width: 110px"></span></div>
+                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 165px"></span><span class="ts-skeleton-bar" style="width: 84px"></span></div>
+                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 210px"></span><span class="ts-skeleton-bar" style="width: 96px"></span></div>
+                        </div>
+                    </div>
                 }
             </LiveRegion>
         </div>
@@ -238,9 +329,11 @@ else
                     Group: item.Section,
                     Description: item.Description,
                     Icon: item.Icon,
+                    Shortcut: GoShortcut(item.Key),
                     Keywords: $"{item.Section} {item.Key}",
                     OnClick: DashboardNav.Page,
-                    HrefExpression: NavigationHref(item.Key)));
+                    HrefExpression: NavigationHref(item.Key),
+                    IsNew: item.IsNew));
             }
 
             foreach (var section in DashboardAuthSections.All.Where(static section => section.Key != DashboardAuthSections.Overview))
@@ -252,7 +345,8 @@ else
                     Group: DashboardTabs.AccessSection,
                     Icon: section.Icon,
                     Keywords: $"auth {section.Group} {section.Key}",
-                    OnClick: DashboardNav.Page));
+                    OnClick: DashboardNav.Page,
+                    IsNew: section.IsNew));
             }
 
             foreach (var project in Projects.Where(project => project.Id != ActiveProjectId))
@@ -282,6 +376,24 @@ else
                     OnClick: DashboardNav.Page));
             }
 
+            items.Add(new CommandPaletteItem(
+                Id: "shortcuts-help",
+                Label: "Keyboard shortcuts",
+                Group: "Workspace",
+                Description: "View all navigation, create, and dialog hotkeys",
+                Icon: "Command",
+                Shortcut: "?",
+                Keywords: "keyboard shortcuts hotkeys keys help",
+                OnClick: "document.getElementById('ts-shortcuts-dialog')?.showModal()",
+                IsNew: true));
+            items.Add(new CommandPaletteItem(
+                Id: "sidebar-toggle",
+                Label: "Toggle sidebar",
+                Group: "Workspace",
+                Icon: "PanelLeft",
+                Shortcut: "[",
+                Keywords: "collapse expand rail navigation sidebar",
+                OnClick: "document.querySelector('[data-sidebar-toggle]')?.click()"));
             items.Add(new CommandPaletteItem(
                 Id: "theme-toggle",
                 Label: "Toggle light and dark theme",
@@ -354,6 +466,25 @@ else
             return items;
         }
     }
+
+    internal static string? GoKey(string tabKey) => tabKey switch
+    {
+        "overview" => "O",
+        "projects" => "P",
+        "databases" => "D",
+        "explorer" => "E",
+        "files" => "F",
+        "apps" => "H",
+        "webhooks" => "W",
+        "auth" => "A",
+        "keys" => "K",
+        "team" => "T",
+        "metrics" => "M",
+        "billing" => "B",
+        _ => null,
+    };
+
+    private static string? GoShortcut(string tabKey) => GoKey(tabKey) is { } key ? $"G {key}" : null;
 
     private bool NeedsProject => (Tab.ProjectScoped || Tab.Key == DashboardTabs.DefaultKey) && ActiveProject is null;
 

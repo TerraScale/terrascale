@@ -79,7 +79,10 @@
             <span class="ts-media ts-db-name-cell">
                 <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(row.Binding is null ? "Database" : "Users", 16)</span>
                 <span class="ts-db-name">
-                    <a class="row-link ts-db-row-link" href="@Model.OpenUrl(row)" data-on:click="@DashboardNav.Page"><strong class="mono">@row.Label</strong></a>
+                    <span class="ts-row" style="gap: 6px">
+                        <a class="row-link ts-db-row-link" href="@Model.OpenUrl(row)" data-on:click="@DashboardNav.Page"><strong class="mono">@row.Label</strong></a>
+                        <NewBadge CreatedAt="@row.Info.CreatedAt" />
+                    </span>
                     @if (row.Binding is { } binding)
                     {
                         <span class="ts-db-name-meta mono muted" title="@row.Name">

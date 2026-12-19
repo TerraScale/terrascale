@@ -128,7 +128,10 @@
                                    data-on:click="@DashboardNav.InTab(Model.DeliveriesFragmentUrl(webhook.Id))">
                                     <div class="ts-stack-xs" style="min-width: 0; flex: 1 1 auto">
                                         <div class="ts-row-between" style="gap: 8px">
-                                            <span class="mono truncate" style="color: var(--ts-ink); font-weight: var(--ts-w-medium)" title="@webhook.Url">@host</span>
+                                            <span class="ts-row" style="gap: 6px; min-width: 0">
+                                                <span class="mono truncate" style="color: var(--ts-ink); font-weight: var(--ts-w-medium)" title="@webhook.Url">@host</span>
+                                                <NewBadge CreatedAt="@webhook.CreatedAt" />
+                                            </span>
                                             <StatusPill Label="@(webhook.Enabled ? "Enabled" : "Disabled")" Tone="@(webhook.Enabled ? DashboardTones.Ok : DashboardTones.Muted)" />
                                         </div>
                                         <span class="mono muted truncate" title="@path">@path</span>
@@ -306,6 +309,7 @@
                        Description="TerraScale signs every delivery with HMAC-SHA256 using a whsec_ secret shown once."
                        TriggerLabel="Create webhook"
                        TriggerIcon="Plus"
+                       TriggerShortcut="N"
                        TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                        Action="@Model.CreateUrl"
                        SubmitLabel="Create webhook"

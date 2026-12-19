@@ -18,7 +18,7 @@
     text-decoration: none;
     cursor: pointer;
     user-select: none;
-    transition: background-color var(--ts-m-in) var(--ts-ease), border-color var(--ts-m-in) var(--ts-ease), color var(--ts-m-in) var(--ts-ease), transform var(--ts-m-out) var(--ts-ease);
+    transition: background-color var(--ts-m-in) var(--ts-ease), border-color var(--ts-m-in) var(--ts-ease), color var(--ts-m-in) var(--ts-ease), box-shadow var(--ts-m-in) var(--ts-ease), transform var(--ts-m-out) var(--ts-ease);
   }
 
   .ts-btn:hover,
@@ -52,16 +52,18 @@
 
   .ts-btn-primary,
   .btn-primary {
-    border-color: var(--ts-accent-fill);
-    background: var(--ts-accent-fill);
+    border-color: #1c4bd0;
+    background: linear-gradient(180deg, #3068f6 0%, #1f53de 100%);
     color: var(--ts-accent-ink);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 2px rgb(0 0 0 / 0.34);
   }
 
   .ts-btn-primary:hover:not(:disabled),
   .btn-primary:hover:not(:disabled) {
-    border-color: var(--ts-accent-fill-hover);
-    background: var(--ts-accent-fill-hover);
+    border-color: #295ee8;
+    background: linear-gradient(180deg, #4076ff 0%, #245ae6 100%);
     color: var(--ts-accent-ink);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.34), 0 4px 12px -3px rgb(48 104 246 / 0.55);
   }
 
   .ts-btn-secondary,
@@ -147,6 +149,60 @@
     transition-duration: var(--ts-m-press);
   }
 
+  .ts-btn-kbd {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 19px;
+    height: 19px;
+    padding: 0 5px;
+    margin-left: 2px;
+    border: 1px solid var(--ts-line-strong);
+    border-radius: var(--ts-r-sm);
+    background: var(--ts-bg-alt);
+    color: var(--ts-muted);
+    font-family: var(--ts-font-mono);
+    font-size: 0.75rem;
+    font-weight: var(--ts-w-medium);
+    line-height: 1;
+    letter-spacing: 0.01em;
+    box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.25);
+    transition: border-color var(--ts-m-in) var(--ts-ease), background-color var(--ts-m-in) var(--ts-ease), color var(--ts-m-in) var(--ts-ease);
+  }
+
+  .ts-btn-sm .ts-btn-kbd,
+  .btn-sm .ts-btn-kbd {
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    font-size: 0.6875rem;
+  }
+
+  .ts-btn-primary .ts-btn-kbd,
+  .btn-primary .ts-btn-kbd {
+    border-color: rgb(255 255 255 / 0.22);
+    background: rgb(6 14 38 / 0.32);
+    color: rgb(255 255 255 / 0.90);
+    box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.30);
+  }
+
+  .ts-btn-danger .ts-btn-kbd,
+  .btn-danger .ts-btn-kbd {
+    border-color: color-mix(in oklab, var(--ts-danger) 38%, transparent);
+    background: color-mix(in oklab, var(--ts-danger) 12%, var(--ts-bg));
+    color: var(--ts-danger);
+  }
+
+  .ts-btn:has(> .ts-btn-kbd) {
+    padding-right: 10px;
+  }
+
+  .ts-btn-sm:has(> .ts-btn-kbd),
+  .btn-sm:has(> .ts-btn-kbd) {
+    padding-right: 8px;
+  }
+
   .ts-btn.is-loading,
   .btn.is-loading {
     cursor: progress;
@@ -154,25 +210,88 @@
 
   .ts-btn.is-loading:disabled,
   .btn.is-loading:disabled {
-    opacity: 0.75;
+    opacity: 0.82;
+  }
+
+  .ts-btn.is-loading .ts-btn-kbd,
+  .btn.is-loading .ts-btn-kbd,
+  .ts-btn.is-loading > svg:first-child,
+  .btn.is-loading > svg:first-child {
+    display: none;
   }
 
   .ts-btn.is-loading::before,
-  .btn.is-loading::before {
+  .btn.is-loading::before,
+  .ts-spinner {
+    display: inline-block;
     flex: none;
-    width: 12px;
-    height: 12px;
-    border: 2px solid currentColor;
-    border-right-color: transparent;
-    border-radius: var(--ts-r-pill);
+    width: 15px;
+    height: 15px;
+    border: 0;
+    border-radius: 0;
+    background: currentColor;
+    -webkit-mask: var(--ts-spinner-mask) center / contain no-repeat;
+    mask: var(--ts-spinner-mask) center / contain no-repeat;
     content: "";
-    animation: ts-spin 700ms linear infinite;
+    animation: ts-spin 960ms steps(12, end) infinite;
+  }
+
+  .ts-spinner {
+    color: var(--ts-accent);
+    vertical-align: -2px;
   }
 
   .ts-btn-sm.is-loading::before,
   .btn-sm.is-loading::before {
-    width: 10px;
-    height: 10px;
+    width: 13px;
+    height: 13px;
+  }
+
+  .ts-badge-new {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid rgb(74 125 255 / 0.44);
+    border-radius: var(--ts-r-pill);
+    background: linear-gradient(180deg, rgb(74 125 255 / 0.24) 0%, rgb(33 88 232 / 0.14) 100%);
+    color: #93b7ff;
+    font-family: var(--ts-font-sans);
+    font-size: 0.6875rem;
+    font-weight: var(--ts-w-emphasis);
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    vertical-align: middle;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  }
+
+  .ts-badge-new-feature {
+    border-color: rgb(56 189 248 / 0.44);
+    background: linear-gradient(180deg, rgb(56 189 248 / 0.20) 0%, rgb(74 125 255 / 0.16) 100%);
+    color: #7dd3fc;
+  }
+
+  :root[data-theme="light"] .ts-badge-new {
+    border-color: rgb(33 88 232 / 0.28);
+    background: rgb(33 88 232 / 0.10);
+    color: #1c4ed8;
+    box-shadow: none;
+  }
+
+  :root[data-theme="light"] .ts-badge-new-feature {
+    border-color: rgb(2 132 199 / 0.30);
+    background: rgb(2 132 199 / 0.10);
+    color: #0369a1;
+  }
+
+  @media (hover: none), (pointer: coarse), (max-width: 720px) {
+    .ts-btn-kbd,
+    .ts-input-kbd {
+      display: none !important;
+    }
   }
 
   .ts-card,
@@ -4111,6 +4230,7 @@
     height: 2px;
     overflow: hidden;
     border-radius: var(--ts-r-pill);
+    background: rgb(74 125 255 / 0.12);
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--ts-m-in) var(--ts-ease);
@@ -4119,11 +4239,11 @@
   .live-region-progress::after {
     position: absolute;
     inset: 0;
-    width: 40%;
+    width: 44%;
     border-radius: inherit;
-    background: var(--ts-accent);
+    background: linear-gradient(90deg, transparent 0%, var(--ts-accent) 45%, var(--ts-cat-sky) 85%, transparent 100%);
     content: "";
-    animation: ts-progress 1.1s ease-in-out infinite;
+    animation: ts-progress 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
 
   .live-region-loading > .live-region-progress {
@@ -4131,9 +4251,9 @@
   }
 
   .live-region-loading > .live-region-body {
-    opacity: 0.55;
+    opacity: 0.72;
     pointer-events: none;
-    transition-delay: 120ms;
+    transition-delay: 140ms;
   }
 
   .live-region-refining > .live-region-body {

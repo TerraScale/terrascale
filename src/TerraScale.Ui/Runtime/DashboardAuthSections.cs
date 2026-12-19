@@ -1,6 +1,6 @@
 namespace TerraScale.Ui.Runtime;
 
-public sealed record DashboardSubTab(string Key, string Label, string Icon, string Group);
+public sealed record DashboardSubTab(string Key, string Label, string Icon, string Group, bool IsNew = false);
 
 public static class DashboardAuthSections
 {
@@ -23,7 +23,7 @@ public static class DashboardAuthSections
         new(LoginPage, "Login page", "Sliders", "Authentication"),
         new(OAuth, "OAuth apps", "Shield", "Access"),
         new(Sessions, "Sessions & security", "Lock", "Access"),
-        new(Features, "Feature gates", "Zap", "Controls"),
+        new(Features, "Feature gates", "Zap", "Controls", IsNew: true),
         new(Audit, "Audit log", "FileText", "Controls"),
     ];
 

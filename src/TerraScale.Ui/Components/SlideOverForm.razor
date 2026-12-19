@@ -1,11 +1,18 @@
 @if (TriggerLabel is { Length: > 0 })
 {
-    <button type="button" class="@TriggerClass" data-slideover-open="@Id" aria-haspopup="dialog" aria-controls="@Id">
+    <button type="button" class="@TriggerClass" data-slideover-open="@Id"
+            data-shortcut="@TriggerShortcut"
+            aria-keyshortcuts="@(TriggerShortcut is { Length: > 0 } ? TriggerShortcut.ToLowerInvariant() : null)"
+            aria-haspopup="dialog" aria-controls="@Id">
         @if (TriggerIcon is { Length: > 0 })
         {
             @UiIcons.Svg(TriggerIcon, 16)
         }
         <span>@TriggerLabel</span>
+        @if (TriggerShortcut is { Length: > 0 })
+        {
+            <kbd class="ts-btn-kbd" aria-hidden="true">@TriggerShortcut</kbd>
+        }
     </button>
 }
 
@@ -29,12 +36,16 @@
             </div>
             <div class="ts-drawer-error" role="alert" data-drawer-error hidden></div>
             <footer class="ts-slideover-footer">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>@CancelLabel</button>
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>
+                    <span>@CancelLabel</span>
+                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                </button>
                 <button type="submit" class="@SubmitButtonClass"
                         data-busy-label="@(BusyLabel is { Length: > 0 } ? BusyLabel : null)"
                         data-attr:disabled="@(BusySignal is { Length: > 0 } ? $"${BusySignal}" : null)"
                         data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} ? 'true' : 'false'" : null)">
                     <span data-submit-label>@SubmitLabel</span>
+                    <kbd class="ts-btn-kbd" data-kbd-mod="↵" aria-hidden="true">⌘↵</kbd>
                 </button>
             </footer>
         </form>
@@ -59,6 +70,9 @@
 
     [Parameter]
     public string TriggerClass { get; set; } = "ts-btn ts-btn-primary btn btn-primary";
+
+    [Parameter]
+    public string? TriggerShortcut { get; set; }
 
     [Parameter]
     public string? FormId { get; set; }

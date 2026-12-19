@@ -18,6 +18,7 @@
                                Description="Projects isolate databases, files, API keys, and team access. Your first project is personal; paid plans add team projects."
                                TriggerLabel="New project"
                                TriggerIcon="Plus"
+                               TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.ActionUrl("create")"
                                BusySignal="@Model.CreateBusy"
@@ -162,6 +163,7 @@
                          data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
                         <ResourceCard Id="@($"project-card-{project.Id}")"
                                       Title="@project.Name"
+                                      CreatedAt="@project.CreatedAt"
                                       Subtitle="@($"{ProjectsModel.KindOf(project)} workspace · Created {DashboardFormat.Date(project.CreatedAt)}")"
                                       Href="@DashboardTabs.PageUrl("databases", project.Id)"
                                       OnClickExpression="@DashboardNav.Page"

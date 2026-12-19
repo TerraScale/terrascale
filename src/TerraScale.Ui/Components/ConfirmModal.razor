@@ -30,7 +30,10 @@
                 </div>
             }
             <div class="confirm-actions ts-modal-footer">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" autofocus data-modal-close>@CancelLabel</button>
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" autofocus data-modal-close>
+                    <span>@CancelLabel</span>
+                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                </button>
                 <button type="submit" class="@StandaloneAcceptClass" disabled="@(ConfirmText is { Length: > 0 })" data-confirm-submit>@(ConfirmLabel ?? "Confirm")</button>
             </div>
         </form>
@@ -56,7 +59,10 @@ else
                 }
             </div>
             <div class="confirm-actions ts-modal-footer">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="@DashboardConfirm.CancelId" data-on:click="@DashboardConfirm.Dismiss">@CancelLabel</button>
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="@DashboardConfirm.CancelId" data-on:click="@DashboardConfirm.Dismiss">
+                    <span>@CancelLabel</span>
+                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                </button>
                 <button type="button" class="ts-btn btn btn-danger" id="ts-confirm-accept" disabled="@(ConfirmText is { Length: > 0 })" data-confirm-submit data-class:btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:ts-btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-class:ts-btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-text="@($"${DashboardConfirm.LabelSignal}")" data-on:click="@DashboardConfirm.Accept">@(ConfirmLabel ?? "Confirm")</button>
             </div>
         </div>

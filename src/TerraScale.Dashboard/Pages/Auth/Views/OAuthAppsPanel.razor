@@ -17,6 +17,7 @@ else
                                    Description="Register a client for Sign in with TerraScale."
                                    TriggerLabel="Register OAuth app"
                                    TriggerIcon="Plus"
+                                   TriggerShortcut="N"
                                    TriggerClass="ts-btn ts-btn-secondary btn btn-secondary"
                                    Action="@CreateUrl"
                                    SubmitLabel="Create OAuth application"
@@ -78,6 +79,7 @@ else
                             <div class="ts-stack-xs">
                                 <div class="ts-row">
                                     <strong class="ts-break">@client.Name</strong>
+                                    <NewBadge CreatedAt="@client.CreatedAt" />
                                     <Badge Tone="@(client.IsPublic ? DashboardTones.Info : DashboardTones.Accent)" Text="@(client.IsPublic ? "Public" : "Confidential")" />
                                 </div>
                                 <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>

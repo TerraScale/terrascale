@@ -43,6 +43,7 @@
                                Description="Generate a scoped server key. The secret is shown once after creation."
                                TriggerLabel="Create API key"
                                TriggerIcon="Plus"
+                               TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.CreateApiKeyUrl"
                                SubmitLabel="Create API key"
@@ -148,7 +149,12 @@
                         var keyLabel = $"{key.Name} ({key.Prefix})";
                     }
                     <tr id="@($"api-key-{Model.ProjectId}-{key.Id}")" class="@(isExpired ? "keys-row is-expired" : "keys-row")" data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
-                        <td class="keys-name"><strong title="@key.Name">@key.Name</strong></td>
+                        <td class="keys-name">
+                            <span class="ts-row" style="gap: 6px">
+                                <strong title="@key.Name">@key.Name</strong>
+                                <NewBadge CreatedAt="@key.CreatedAt" Now="@now" />
+                            </span>
+                        </td>
                         <td><CopyPill Value="@key.Prefix" Display="@key.Prefix" Label="@($"key prefix for {key.Name}")" /></td>
                         <td>
                             <Badge Tone="@(HasAdmin(key) ? DashboardTones.Warn : DashboardTones.Muted)" Text="@tier" Title="@($"Scopes: {ScopesShort(key)}")" Class="keys-access" />
