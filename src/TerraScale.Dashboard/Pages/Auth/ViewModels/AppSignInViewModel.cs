@@ -28,7 +28,9 @@ internal static class AppSignInViewModel
         var loaded = await Task.WhenAll(apps.Items
             .OrderBy(static app => app.Name, StringComparer.Ordinal)
             .Select(app => AppAsync(sdk, projectId, app, cancellationToken)));
-        return new AppSignInModel(projectId, loaded, null);
+        return loaded.FirstOrDefault(static app => app.Error is { NeedsAdminRole: true }) is { Error: { } denied }
+            ? new AppSignInModel(projectId, [], denied)
+            : new AppSignInModel(projectId, loaded, null);
     }
 
     internal static async ValueTask<ConsoleCommandOutcome> CreateAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken)
