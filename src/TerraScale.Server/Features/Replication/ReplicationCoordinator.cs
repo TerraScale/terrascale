@@ -45,6 +45,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly ReplicatedBlobSync _blobSync;
     private readonly TimeProvider _timeProvider;
     private readonly OpLogCompactionReport _opLogReport;
+    private readonly ReplicationLatencyTracker _latency;
     private readonly ILogger<ReplicationCoordinator> _logger;
     private readonly Dictionary<string, long> _lastPushedSeq = new(StringComparer.Ordinal);
     private readonly AsyncLocal<CommitBookmarkSlot?> _currentSlot = new();
@@ -75,10 +76,12 @@ public sealed partial class ReplicationCoordinator : IDisposable
         PeerHttpClient client,
         ReplicatedBlobSync blobSync,
         OpLogCompactionReport opLogReport,
+        ReplicationLatencyTracker latency,
         TimeProvider timeProvider,
         ILogger<ReplicationCoordinator> logger)
     {
         _engine = engine;
+        _latency = latency;
         _opLogReport = opLogReport;
         _config = config;
         _discovery = discovery;
@@ -179,26 +182,30 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     public async Task AntiEntropyLoopAsync(CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
         SeedActiveFromRecentFiles();
         await DetectFreshPlatformAsync(cancellationToken);
-        var tick = 0L;
-        do
+        var healEvery = _config.AntiEntropyInterval * BlobHealEveryTicks;
+        var lastHeal = long.MinValue;
+        while (!cancellationToken.IsCancellationRequested)
         {
+            var started = _timeProvider.GetTimestamp();
+            var wake = ArmRoundWake();
+            var before = Mark();
+            var healDue = lastHeal == long.MinValue || _timeProvider.GetElapsedTime(lastHeal, started) >= healEvery;
             StartIndexRecovery();
             WarnUnverified();
-            await RunAntiEntropyRoundAsync(probeDeparted: tick % BlobHealEveryTicks == 0, cancellationToken);
+            await RunAntiEntropyRoundAsync(probeDeparted: healDue, cancellationToken);
             await CheckAwaitingAdoptionsAsync(cancellationToken);
             await _index.FlushAsync(cancellationToken);
-            var healDue = tick % BlobHealEveryTicks == 0;
             if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)
             {
+                lastHeal = started;
                 await SyncMissingBlobsFromPeersAsync(cancellationToken);
             }
 
-            tick++;
+            SettleRound(before);
+            await WaitForNextRoundAsync(started, wake, cancellationToken);
         }
-        while (await timer.WaitForNextTickAsync(cancellationToken));
     }
 
     public ValueTask CloseIndexAsync(CancellationToken cancellationToken) => _index.CloseAsync(cancellationToken);
@@ -237,6 +244,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
         };
 
         var outcome = await _engine.ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
+        if (cursorAdvance == PeerCursorAdvance.WhenContiguous && outcome is ApplyRemoteBatchResult { AppliedEntries.Count: > 0 })
+        {
+            _latency.RecordPushed(entries);
+        }
+
         return outcome switch
         {
             ApplyRemoteBatchResult result => await CompleteApplyAsync(databaseKey, isSystem, result, pendingDeletes, sourcePeerNode, cancellationToken),
@@ -366,14 +378,20 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         _currentSlot.Value?.Record(FileCatalogStore.BookmarkDatabaseKey, bookmark);
         Pulse(FileCatalogStore.BookmarkDatabaseKey);
+        OweAllPeers();
+        NoteActivity();
     }
 
     private void OnRemoteFileApplied() => Pulse(FileCatalogStore.BookmarkDatabaseKey);
 
-    private async ValueTask<bool> SyncPeerFilesLockedAsync(PeerDescriptor peer, bool forceRefreshCursor, CancellationToken cancellationToken)
+    private async ValueTask<bool> SyncPeerFilesLockedAsync(
+        PeerDescriptor peer,
+        bool forceRefreshCursor,
+        CancellationToken cancellationToken,
+        ReplicationFileHead? advertised = null)
     {
         await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{FileCatalogStore.BookmarkDatabaseKey}", cancellationToken);
-        return await _blobSync.SyncPeerFilesAsync(peer, cancellationToken, forceRefreshCursor);
+        return await _blobSync.SyncPeerFilesAsync(peer, cancellationToken, forceRefreshCursor, advertised);
     }
 
     private void OnLocalCommit(CommittedOpBatch batch)
@@ -399,6 +417,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         _active.Touch(batch.DatabaseKey);
+        NoteActivity();
         if (IsTenantKey(batch.DatabaseKey))
         {
             _index.NoteChange(batch.DatabaseKey, batch.Entries);
@@ -416,6 +435,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
             LogOutboundDropped(_logger, batch.Entries.Count, batch.DatabaseKey, dropped);
+            OweAllPeers();
         }
     }
 
@@ -559,10 +579,16 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     private async ValueTask SyncPeerAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
-        var status = await _client.GetStatusAsync(peer, cancellationToken);
+        var hint = TakeOwed(peer.Node);
+        var status = await _client.GetSyncStatusAsync(peer, hint, cancellationToken);
+        if (hint && status is not PeerStatusRead)
+        {
+            OwePeer(peer.Node);
+        }
+
         var response = status switch
         {
-            ReplicationStatusResponse found => found,
+            PeerStatusRead read => Observed(peer, read),
             PeerUnreachable unreachable => RecordFailure(unreachable),
             PeerRejected rejected => RecordRejectedStatus(peer, rejected),
         };
@@ -640,10 +666,21 @@ public sealed partial class ReplicationCoordinator : IDisposable
             NoteVerified(peer.Node);
         }
 
-        if (!await SyncPeerFilesLockedAsync(peer, forceRefreshCursor: false, cancellationToken))
+        if (!await SyncPeerFilesLockedAsync(peer, forceRefreshCursor: false, cancellationToken, response.Files))
         {
             Volatile.Write(ref _blobHealRequested, 1);
+            NoteActivity();
         }
+    }
+
+    private ReplicationStatusResponse Observed(PeerDescriptor peer, PeerStatusRead read)
+    {
+        if (read.PeerClockMs is { } peerClockMs)
+        {
+            _latency.RecordPeerTime(peer.Node, peerClockMs);
+        }
+
+        return read.Status;
     }
 
     private async ValueTask SyncPeerWithoutStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken)
@@ -697,8 +734,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
         return _index.GetPeer(node) is not null;
     }
 
-    private void RecordUnreachable(PeerUnreachable unreachable) =>
+    private void RecordUnreachable(PeerUnreachable unreachable)
+    {
+        OwePeer(unreachable.PeerNode);
         _discovery.RecordFailure(unreachable.PeerNode, unreachable.Reason, unreachable.StartedAt);
+    }
 
     private ReplicationStatusResponse? RecordRejectedStatus(PeerDescriptor peer, PeerRejected rejected)
     {
@@ -712,6 +752,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         if (IsPeerFault(rejected))
         {
+            OwePeer(peer.Node);
             _discovery.RecordFailure(peer.Node, Describe(rejected), rejected.StartedAt);
         }
         else

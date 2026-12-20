@@ -10,7 +10,7 @@ public sealed class ReplicationLatencyTracker(
     DocumentEngine engine,
     PeerDiscovery discovery,
     ServerConfig config,
-    TimeProvider timeProvider) : IServerInitializer, IDisposable
+    TimeProvider timeProvider) : IServerInitializer
 {
     public const string Collection = "replication_heartbeats";
 
@@ -20,13 +20,11 @@ public sealed class ReplicationLatencyTracker(
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Queue<LagSample>> _samples = new(StringComparer.OrdinalIgnoreCase);
-    private IDisposable? _listener;
 
     int IServerInitializer.Order => 31;
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
-        _listener ??= engine.AddRemoteApplyListener(OnRemoteApplied);
         var created = await engine.CreateCollectionAsync(SystemStore.SystemDb, Definition(), cancellationToken);
         return created switch
         {
@@ -78,29 +76,48 @@ public sealed class ReplicationLatencyTracker(
         return new ReplicationLag(Percentile(lags, 50), Percentile(lags, 95), last, lags.Length, (int)Window.TotalSeconds);
     }
 
-    public void Dispose() => _listener?.Dispose();
-
-    private void OnRemoteApplied(CommittedOpBatch batch)
+    public void RecordPeerTime(string peerNode, long peerUnixMs)
     {
-        if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (peerUnixMs <= 0 || RemoteRegion(peerNode) is not { } region)
         {
             return;
         }
 
         var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        foreach (var entry in batch.Entries)
-        {
-            if (!string.Equals(entry.Collection, Collection, StringComparison.Ordinal)
-                || discovery.Find(entry.OriginNode) is not { } origin
-                || DatabaseRegions.NormalizeRegion(origin.Region) is not { } region
-                || string.Equals(region, DatabaseRegions.NormalizeRegion(config.Region), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
+        Record(region, now, Math.Max(0, now - peerUnixMs));
+    }
 
-            Record(region, now, Math.Max(0, now - HybridLogicalClock.PhysicalMs(entry.Hlc)));
+    public void RecordPushed(IReadOnlyList<OpLogEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        Dictionary<string, long>? newest = null;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            newest ??= new Dictionary<string, long>(StringComparer.Ordinal);
+            if (!newest.TryGetValue(entry.OriginNode, out var hlc) || entry.Hlc > hlc)
+            {
+                newest[entry.OriginNode] = entry.Hlc;
+            }
+        }
+
+        if (newest is null)
+        {
+            return;
+        }
+
+        foreach (var (origin, hlc) in newest)
+        {
+            RecordPeerTime(origin, HybridLogicalClock.PhysicalMs(hlc));
         }
     }
+
+    private string? RemoteRegion(string node) =>
+        discovery.Find(node) is { } origin
+        && DatabaseRegions.NormalizeRegion(origin.Region) is { } region
+        && !string.Equals(region, DatabaseRegions.NormalizeRegion(config.Region), StringComparison.OrdinalIgnoreCase)
+            ? region
+            : null;
 
     private void Record(string region, long now, long lagMs)
     {

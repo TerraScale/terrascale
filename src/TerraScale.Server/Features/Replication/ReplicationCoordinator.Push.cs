@@ -134,6 +134,7 @@ public sealed partial class ReplicationCoordinator
             var peer = peers[i];
             if (!_discovery.IsReachable(peer.Node))
             {
+                OwePeer(peer.Node);
                 continue;
             }
 
@@ -151,6 +152,7 @@ public sealed partial class ReplicationCoordinator
             {
                 var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
                 LogPeerOutboundDropped(_logger, peer.Node, request.Entries.Count, request.DatabaseKey, dropped);
+                OwePeer(peer.Node);
             }
         }
 

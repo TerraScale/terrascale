@@ -124,6 +124,8 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
+        NoteActivity();
+
         if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
             var seq = 0L;
@@ -174,6 +176,8 @@ public sealed partial class ReplicationCoordinator
         ForgetAwaitingAdoption(deleted.DatabaseKey);
         InvalidateRegionCache(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
+        OweAllPeers();
+        NoteActivity();
     }
 
     private void OnDatabaseRestored(DatabaseRestoredEvent restored)
@@ -184,6 +188,9 @@ public sealed partial class ReplicationCoordinator
             _index.NoteRestored(restored.DatabaseKey, restored.RestoreEpoch, restored.LastSeq);
             ClearAdoptedIfCurrent(restored.DatabaseKey, restored.RestoreEpoch);
         }
+
+        OweAllPeers();
+        NoteActivity();
     }
 
     private void SeedActiveFromRecentFiles()

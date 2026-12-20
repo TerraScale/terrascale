@@ -188,6 +188,14 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             bodySize.MaxRequestBodySize = limit;
         }
 
+        if (config.InternalPort is { } peerPort
+            && context.Connection.LocalPort == peerPort
+            && path.StartsWith("/internal/", StringComparison.OrdinalIgnoreCase))
+        {
+            context.Response.Headers.CacheControl = NoStore;
+            return InvokeNextAsync(context, path);
+        }
+
         var noIndex = IsNoIndexRoute(path);
         var isAlwaysNoStore = IsAlwaysNoStoreApiRoute(path);
         if (isAlwaysNoStore || IsProtectedApiRoute(path))

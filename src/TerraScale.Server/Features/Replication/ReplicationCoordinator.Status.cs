@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -68,6 +69,18 @@ public sealed partial class ReplicationCoordinator
             OpLog = _opLogReport.Snapshot(),
             Capabilities = ReplicationWireCapabilities.Current,
             PlatformLayout = PlatformReplication.LocalLayout,
+            Files = await ReadFileHeadAsync(cancellationToken),
+        };
+    }
+
+    private async ValueTask<ReplicationFileHead?> ReadFileHeadAsync(CancellationToken cancellationToken)
+    {
+        var head = await _blobSync.FileCatalog.ReadOpLogHeadAsync(cancellationToken);
+        return head switch
+        {
+            FileOpLogPage page when page.CatalogId.Length > 0 => new ReplicationFileHead(page.CatalogId, page.HeadSeq, page.HeadHlc),
+            FileOpLogPage => null,
+            FileCatalogStorageError => null,
         };
     }
 

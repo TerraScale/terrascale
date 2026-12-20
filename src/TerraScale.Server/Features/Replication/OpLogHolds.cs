@@ -18,6 +18,8 @@ public sealed class OpLogHolds
 {
     public const string FileName = "oplog-holds.db";
 
+    public static readonly TimeSpan PersistRefresh = TimeSpan.FromMinutes(5);
+
     private const string SchemaSql = """
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS holds (
@@ -43,6 +45,7 @@ public sealed class OpLogHolds
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Dictionary<string, Hold>> _holds = new(StringComparer.Ordinal);
     private readonly HashSet<(string DatabaseKey, string PeerNode)> _dirty = [];
+    private readonly Dictionary<(string DatabaseKey, string PeerNode), DateTimeOffset> _persisted = [];
     private readonly HashSet<string> _forgotten = new(StringComparer.Ordinal);
 
     public OpLogHolds(string stateDirectory, TimeProvider timeProvider)
@@ -90,7 +93,10 @@ public sealed class OpLogHolds
 
             advanced = previous.ReportedAt == default || previous.Seq != seq || previous.RestoreEpoch != restoreEpoch;
             peers[peerNode] = new Hold(seq, restoreEpoch, now);
-            _dirty.Add((databaseKey, peerNode));
+            if (advanced || !_persisted.TryGetValue((databaseKey, peerNode), out var persistedAt) || now - persistedAt >= PersistRefresh)
+            {
+                _dirty.Add((databaseKey, peerNode));
+            }
         }
 
         if (advanced)
@@ -106,6 +112,11 @@ public sealed class OpLogHolds
             if (_holds.Remove(databaseKey))
             {
                 _dirty.RemoveWhere(d => string.Equals(d.DatabaseKey, databaseKey, StringComparison.Ordinal));
+            }
+
+            foreach (var key in _persisted.Keys.Where(k => string.Equals(k.DatabaseKey, databaseKey, StringComparison.Ordinal)).ToList())
+            {
+                _persisted.Remove(key);
             }
 
             _forgotten.Add(databaseKey);
@@ -205,6 +216,11 @@ public sealed class OpLogHolds
                 OpLogHoldsFlushed => true,
                 OpLogHoldsFlushFailed => false,
             };
+            if (committed)
+            {
+                NotePersisted(rows);
+            }
+
             return written;
         }
         finally
@@ -212,6 +228,20 @@ public sealed class OpLogHolds
             if (!committed)
             {
                 Requeue(rows, forgotten);
+            }
+        }
+    }
+
+    private void NotePersisted(List<(string DatabaseKey, string PeerNode, Hold Hold)> rows)
+    {
+        lock (_lock)
+        {
+            foreach (var row in rows)
+            {
+                if (_holds.ContainsKey(row.DatabaseKey))
+                {
+                    _persisted[(row.DatabaseKey, row.PeerNode)] = row.Hold.ReportedAt;
+                }
             }
         }
     }
@@ -302,7 +332,9 @@ public sealed class OpLogHolds
                     _holds[databaseKey] = peers;
                 }
 
-                peers[reader.GetString(1)] = new Hold(reader.GetInt64(2), reader.GetInt64(3), reportedAt);
+                var peerNode = reader.GetString(1);
+                peers[peerNode] = new Hold(reader.GetInt64(2), reader.GetInt64(3), reportedAt);
+                _persisted[(databaseKey, peerNode)] = reportedAt;
             }
 
             return null;
@@ -310,6 +342,7 @@ public sealed class OpLogHolds
         catch (SqliteException ex)
         {
             _holds.Clear();
+            _persisted.Clear();
             SqliteConnection.ClearAllPools();
             File.Delete(path);
             File.Delete(path + "-wal");

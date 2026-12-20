@@ -41,7 +41,11 @@ public sealed record ReplicationStatusResponse(
     public ReplicationWireCapabilities? Capabilities { get; init; }
 
     public string? PlatformLayout { get; init; }
+
+    public ReplicationFileHead? Files { get; init; }
 }
+
+public sealed record ReplicationFileHead(string CatalogId, long HeadSeq, long HeadHlc);
 
 public sealed record ReplicationWireCapabilities(
     bool BatchPush,

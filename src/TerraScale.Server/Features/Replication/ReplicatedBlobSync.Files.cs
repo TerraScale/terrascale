@@ -24,7 +24,11 @@ public sealed partial class ReplicatedBlobSync
 
     public string? FileOpLogHold => fileCatalog.OpLogHoldStatus;
 
-    public async ValueTask<bool> SyncPeerFilesAsync(PeerDescriptor peer, CancellationToken cancellationToken, bool forceRefreshCursor = false)
+    public async ValueTask<bool> SyncPeerFilesAsync(
+        PeerDescriptor peer,
+        CancellationToken cancellationToken,
+        bool forceRefreshCursor = false,
+        ReplicationFileHead? advertised = null)
     {
         ArgumentNullException.ThrowIfNull(peer);
         if (Volatile.Read(ref _disposed) != 0)
@@ -60,6 +64,13 @@ public sealed partial class ReplicatedBlobSync
         var lastHlc = cursor?.LastHlc ?? 0L;
         var fetchDue = false;
         var waiting = _olderFormatPeers.TryGetValue(peer.Node, out var heldCatalogId);
+        if (!forceRefreshCursor && !waiting && AtAdvertisedHead(cursor, advertised))
+        {
+            fileCatalog.NotePeerCatalogFormat(peer.Node, newFormat: true);
+            ClearFileSyncFailure(peer.Node);
+            fileCatalog.NotePeerSynced(peer.Node);
+            return true;
+        }
         for (var pageIndex = 0; pageIndex < MaxFileOpLogPagesPerTick; pageIndex++)
         {
             var pulled = await client.PullFileOpLogAsync(peer, afterSeq, waiting ? 1 : FileOpLogPageSize, cancellationToken);
@@ -158,6 +169,14 @@ public sealed partial class ReplicatedBlobSync
 
         return !fetchDue;
     }
+
+    private bool AtAdvertisedHead(FilePeerCursor? cursor, ReplicationFileHead? advertised) =>
+        cursor is not null
+        && advertised is not null
+        && string.Equals(cursor.CatalogId, advertised.CatalogId, StringComparison.Ordinal)
+        && cursor.LastSeq == advertised.HeadSeq
+        && cursor.LastHlc == advertised.HeadHlc
+        && timeProvider.GetUtcNow().ToUnixTimeMilliseconds() - cursor.CaughtUpAtMs < (long)CaughtUpRefresh.TotalMilliseconds;
 
     private async ValueTask<bool> ContinueFileSnapshotAsync(
         PeerDescriptor peer,

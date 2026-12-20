@@ -584,6 +584,7 @@ public sealed partial class ReplicationCoordinator
             if (droppedCount > 0 && Volatile.Read(ref _owner._draining) == 0)
             {
                 Interlocked.Add(ref _owner._droppedOutboundBatches, droppedCount);
+                _owner.OwePeer(Volatile.Read(ref _peer).Node);
             }
 
             if (keys is not null)

@@ -22,6 +22,7 @@ public sealed partial class PeerDiscovery : IDisposable
     private int _dirty = 1;
     private long _lastFileCheck;
     private long _version;
+    private long _reachabilityChanges;
     private string? _lastRejection;
 
     public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider, ILogger<PeerDiscovery> logger)
@@ -44,6 +45,8 @@ public sealed partial class PeerDiscovery : IDisposable
             return Interlocked.Read(ref _version);
         }
     }
+
+    public long ReachabilityChanges => Interlocked.Read(ref _reachabilityChanges);
 
     public IReadOnlyList<PeerDescriptor> GetPeers()
     {
@@ -129,6 +132,11 @@ public sealed partial class PeerDiscovery : IDisposable
         lock (_gate)
         {
             _firstContact.TryAdd(node, now);
+            if (_health.TryGetValue(node, out var previous) && !previous.Reachable)
+            {
+                Interlocked.Increment(ref _reachabilityChanges);
+            }
+
             _health[node] = new PeerHealth(true, now, null, stamp);
             Interlocked.Increment(ref _version);
         }
@@ -141,10 +149,16 @@ public sealed partial class PeerDiscovery : IDisposable
         {
             _firstContact.TryAdd(node, now);
             var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, long.MinValue);
-            _health[node] = previous.LastSuccessStamp != long.MinValue
+            var next = previous.LastSuccessStamp != long.MinValue
                 && _timeProvider.GetElapsedTime(previous.LastSuccessStamp, startedAt) < FailureGrace
                 ? previous with { LastError = error }
                 : previous with { Reachable = false, LastError = error };
+            if (previous.Reachable && !next.Reachable)
+            {
+                Interlocked.Increment(ref _reachabilityChanges);
+            }
+
+            _health[node] = next;
             Interlocked.Increment(ref _version);
         }
     }

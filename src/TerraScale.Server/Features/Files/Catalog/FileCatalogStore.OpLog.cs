@@ -13,6 +13,9 @@ public sealed partial class FileCatalogStore
     private int _coverageDrops;
     private string? _coverageDropSample;
 
+    public ValueTask<CatalogOpLogPageOutcome> ReadOpLogHeadAsync(CancellationToken cancellationToken) =>
+        ListOpLogPageAsync(long.MaxValue, 1, olderFormatCaller: false, cancellationToken);
+
     public ValueTask<CatalogOpLogPageOutcome> ListOpLogPageAsync(
         long afterSeq,
         int limit,
