@@ -47,6 +47,8 @@ public sealed record AuthTabModel(
 
     public int? OAuthCount { get; init; }
 
+    public AppSignInModel? AppSignIn { get; init; }
+
     public int? GateCount { get; init; }
 
     public IReadOnlyList<AuditLogEntry> Audit { get; init; } = [];

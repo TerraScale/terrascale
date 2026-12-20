@@ -13,6 +13,7 @@ public static class AuthSections
     public const string Social = DashboardAuthSections.Social;
     public const string LoginPage = DashboardAuthSections.LoginPage;
     public const string OAuth = DashboardAuthSections.OAuth;
+    public const string AppSignIn = DashboardAuthSections.AppSignIn;
     public const string Sessions = DashboardAuthSections.Sessions;
     public const string Features = DashboardAuthSections.Features;
     public const string Audit = DashboardAuthSections.Audit;
@@ -44,9 +45,10 @@ public static class AuthSections
         Social => "Let people continue with an account they already have.",
         LoginPage => "Brand the hosted sign-in page and preview it before you save.",
         OAuth => "Register applications that use Sign in with TerraScale.",
+        AppSignIn => "Let your own servers sign people in with an app's user directory over OpenID Connect.",
         Sessions => "Session lifetime, cookies and password rules for app accounts.",
         Features => "Turn features on for every tenant or for selected tenants.",
-        Audit => "Changes to the login page, OAuth apps and feature gates.",
+        Audit => "Changes to the login page, OAuth apps, app sign-in clients and feature gates.",
         _ => string.Empty,
     };
 }

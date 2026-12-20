@@ -81,7 +81,7 @@
             else
             {
                 <PageHeader Id="auth-header" Title="@Model.Section.Label" />
-                @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.Audit))
+                @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.AppSignIn or AuthSections.Audit))
                 {
                     <ErrorBanner Error="@pageError" RetryUrl="@Model.Link(Model.Section.Key)" />
                 }
@@ -103,6 +103,12 @@
                         @if (Model.OAuth is { } oauth)
                         {
                             <OAuthAppsPanel Model="@oauth" />
+                        }
+                        break;
+                    case AuthSections.AppSignIn:
+                        @if (Model.AppSignIn is { } appSignIn)
+                        {
+                            <AppSignInPanel Model="@appSignIn" />
                         }
                         break;
                     case AuthSections.Sessions:

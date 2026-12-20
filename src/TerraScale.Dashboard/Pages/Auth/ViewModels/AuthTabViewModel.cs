@@ -11,7 +11,7 @@ internal static class AuthTabViewModel
     internal const int AuditPageSize = 100;
     private const int OverviewAuditCount = 5;
 
-    private const string AuditActionPrefixQuery = "auth_page.,oauth_client.,feature.";
+    private const string AuditActionPrefixQuery = "auth_page.,oauth_client.,app_auth_client.,app_user.,feature.";
 
     internal static async ValueTask<AuthTabModel> LoadAsync(
         TerraScaleClient sdk,
@@ -28,6 +28,7 @@ internal static class AuthTabViewModel
 
         Task<AppsLoad>? appsTask = null;
         Task<KeysTabModel>? oauthTask = null;
+        Task<AppSignInModel>? appSignInTask = null;
         Task<FeatureGatesModel>? gatesTask = null;
         Task<PagedListingOutcome<OAuthClientInfo>>? oauthCountTask = null;
         Task<ListFeatureGatesOutcome>? gateCountTask = null;
@@ -50,6 +51,9 @@ internal static class AuthTabViewModel
             case AuthSections.OAuth:
                 oauthTask = OAuthAsync(sdk, projectId, cancellationToken).AsTask();
                 break;
+            case AuthSections.AppSignIn:
+                appSignInTask = AppSignInViewModel.LoadAsync(sdk, projectId, hostingEnabled, cancellationToken).AsTask();
+                break;
             case AuthSections.Features:
                 if (initialProject is not null)
                 {
@@ -64,7 +68,7 @@ internal static class AuthTabViewModel
                 break;
         }
 
-        await Task.WhenAll(new Task?[] { projectTask, pageTask, appsTask, oauthTask, gatesTask, oauthCountTask, gateCountTask, auditTask }.OfType<Task>());
+        await Task.WhenAll(new Task?[] { projectTask, pageTask, appsTask, oauthTask, appSignInTask, gatesTask, oauthCountTask, gateCountTask, auditTask }.OfType<Task>());
         var project = initialProject ?? (await projectTask! switch
         {
             ProjectInfo info => info,
@@ -113,6 +117,7 @@ internal static class AuthTabViewModel
         {
             AuthSections.LoginPage => WithApps(model, await appsTask!),
             AuthSections.OAuth => model with { OAuth = await oauthTask! },
+            AuthSections.AppSignIn => model with { AppSignIn = await appSignInTask! },
             AuthSections.Features => model with { Gates = gatesTask is not null ? await gatesTask : await FeatureGatesViewModel.LoadAsync(sdk, projectId, view[FeatureGatesModel.Selection], model.IsPlatform, cancellationToken) },
             AuthSections.Audit => auditTask is not null ? ApplyAudit(model, await auditTask) : await AuditAsync(sdk, model, AuditPageSize, cancellationToken),
             _ => model,

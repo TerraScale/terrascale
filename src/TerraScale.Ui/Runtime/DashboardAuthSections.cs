@@ -11,6 +11,7 @@ public static class DashboardAuthSections
     public const string Social = "social";
     public const string LoginPage = "login-page";
     public const string OAuth = "oauth";
+    public const string AppSignIn = "app-sign-in";
     public const string Sessions = "sessions";
     public const string Features = "features";
     public const string Audit = "audit";
@@ -22,6 +23,7 @@ public static class DashboardAuthSections
         new(Social, "Social connections", "Globe", "Authentication"),
         new(LoginPage, "Login page", "Sliders", "Authentication"),
         new(OAuth, "OAuth apps", "Shield", "Access"),
+        new(AppSignIn, "App sign-in (OIDC)", "Fingerprint", "Access", IsNew: true),
         new(Sessions, "Sessions & security", "Lock", "Access"),
         new(Features, "Feature gates", "Zap", "Controls", IsNew: true),
         new(Audit, "Audit log", "FileText", "Controls"),

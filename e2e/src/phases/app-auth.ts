@@ -128,6 +128,9 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     equal(client["scopes"], ["openid", "profile", "email"], "default scopes");
     const listed = arr(expectJson(await http.get(`${app}/auth/clients`, { token }), 200, "list clients")["items"], "clients");
     ok(listed.length === 1 && JSON.stringify(listed).indexOf(secret) < 0, "listing never reveals secrets");
+    const consoleTab = await http.get(`/app/_/tabs/auth?projectId=${a.id}&section=app-sign-in`, { headers: { cookie: `ts_session=${token}`, "datastar-request": "true" } });
+    expectStatus(consoleTab, 200, "console app sign-in section");
+    ok(consoleTab.text.includes(`app-auth-client-idp-${clientId}`) && consoleTab.text.includes(idp.issuer) && !consoleTab.text.includes(secret), "console Auth lists the client and issuer without the secret");
     const otherClient = expectJson(await http.post(`${otherApp}/auth/clients`, { name: "Other", redirectUris: [callback] }, { token }), 201, "other app client");
     const otherId = str(obj(otherClient["client"], "other client")["id"], "other client id");
     const otherSecret = str(otherClient["clientSecret"], "other secret");

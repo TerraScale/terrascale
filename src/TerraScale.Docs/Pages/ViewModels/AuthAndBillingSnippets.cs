@@ -153,4 +153,51 @@ internal static class AuthAndBillingSnippets
           ]
         }
         """;
+
+    public const string AppSignInAspNet = """
+        builder.Services.AddAuthentication(options =>
+            {
+                options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+                options.DefaultChallengeScheme = OpenIdConnectDefaults.AuthenticationScheme;
+            })
+            .AddCookie()
+            .AddOpenIdConnect(options =>
+            {
+                options.Authority = "https://shop-0a1b2c3d.example.app/_auth";
+                options.ClientId = builder.Configuration["Oidc:ClientId"];
+                options.ClientSecret = builder.Configuration["Oidc:ClientSecret"];
+                options.ResponseType = "code";
+                options.ResponseMode = "query";
+                options.UsePkce = true;
+                options.Scope.Clear();
+                options.Scope.Add("openid");
+                options.Scope.Add("profile");
+                options.Scope.Add("email");
+                options.MapInboundClaims = false;
+                options.GetClaimsFromUserInfoEndpoint = true;
+                options.SaveTokens = true;
+            });
+
+        await context.ChallengeAsync(
+            OpenIdConnectDefaults.AuthenticationScheme,
+            new OpenIdConnectChallengeProperties { Prompt = "login", MaxAge = TimeSpan.Zero, RedirectUri = "/settings/security" });
+        """;
+
+    public const string AppSignInDotnet = """
+        var apps = client.AppAuth(projectId, "shop");
+
+        var created = await apps.CreateClientAsync("Back office", ["https://admin.example.com/signin-oidc"]);
+        if (created is AppAuthClientCredentials credentials)
+        {
+            Console.WriteLine($"{credentials.Client.Issuer} {credentials.Client.Id}");
+        }
+
+        var page = await apps.ListUsersAsync(limit: 50);
+        var disabled = await apps.DisableUserAsync(userId);
+        var signedOut = await apps.RevokeUserSessionsAsync(userId);
+
+        var issuer = new AppAuthIssuerClient(new Uri("https://shop-0a1b2c3d.example.app/_auth"), clientId, clientSecret);
+        var userInfo = await issuer.GetUserInfoAsync(accessToken);
+        var revoked = await issuer.RevokeAsync(accessToken);
+        """;
 }

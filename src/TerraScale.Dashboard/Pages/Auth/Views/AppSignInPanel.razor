@@ -1,0 +1,192 @@
+@if (Model.Error is { NeedsAdminRole: true })
+{
+    <AdminRoleNotice Id="auth-app-sign-in-admin-only" What="App sign-in clients" />
+}
+else
+{
+    <section class="ts-flat-section" id="auth-app-sign-in" aria-label="App sign-in clients">
+        <header class="ts-flat-head">
+            <div class="ts-row">
+                <CountBadge Count="@ClientCount" Noun="@ClientNoun" Id="auth-app-sign-in-count" />
+            </div>
+            @if (Model.Apps.Count > 0)
+            {
+                <SlideOverForm Id="@AppSignInModel.FormId"
+                               Title="Add sign-in client"
+                               Description="Register a server that signs people in with an app's user directory."
+                               TriggerLabel="Add sign-in client"
+                               TriggerIcon="Plus"
+                               TriggerShortcut="N"
+                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                               Action="@CreateUrl"
+                               SubmitLabel="Create client"
+                               SubmitExpression="@ConsoleActions.Submit(CreateUrl)">
+                    <FormField Label="App" For="auth-app-sign-in-app" Required="true" Hint="People sign in with this app's accounts.">
+                        <select id="auth-app-sign-in-app" class="ts-select select" name="app" required>
+                            @foreach (var entry in Model.Apps)
+                            {
+                                <option value="@entry.App.Name">@entry.App.Name</option>
+                            }
+                        </select>
+                    </FormField>
+                    <FormField Label="Client name" For="auth-app-sign-in-name" Required="true">
+                        <input id="auth-app-sign-in-name" class="ts-input input" name="name" maxlength="@AppSignInModel.MaxName" placeholder="Back office" autocomplete="off" required />
+                    </FormField>
+                    <FormField Label="Redirect URIs" For="auth-app-sign-in-redirects" Required="true" Hint="1–10 exact HTTPS URLs (HTTP allowed for localhost), one per line.">
+                        <textarea id="auth-app-sign-in-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;admin.example.com/signin-oidc" required></textarea>
+                    </FormField>
+                </SlideOverForm>
+            }
+        </header>
+        @if (Model.Error is { Code: "hosting_disabled" or "feature_disabled" })
+        {
+            <EmptyState Title="App hosting unavailable" Message="App sign-in uses a hosted app's user directory, so it activates when app hosting is enabled." Icon="Globe" Compact="true" Flush="true" />
+        }
+        else if (Model.Error is { } error)
+        {
+            <ErrorBanner Error="@error" RetryUrl="@AuthSections.Page(Model.ProjectId, AuthSections.AppSignIn)" />
+        }
+        else if (Model.Apps.Count == 0)
+        {
+            <EmptyState Title="No hosted apps" Message="Deploy an app first. Its user directory becomes an OpenID Connect issuer once you add a client." Icon="Rocket" Compact="true" Flush="true">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("apps", Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Apps</a>
+            </EmptyState>
+        }
+        else
+        {
+            @foreach (var entry in Model.Apps)
+            {
+                var app = entry.App.Name;
+                <div class="ts-stack-sm" id="@($"auth-app-sign-in-{app}")" data-app="@app">
+                    <div class="ts-row">
+                        <strong>@app</strong>
+                        @if (entry.Clients.Count > 0)
+                        {
+                            <CopyPill Value="@entry.Issuer" Label="@($"issuer URL for {app}")" />
+                        }
+                        else
+                        {
+                            <span class="muted">Add a client to publish the issuer.</span>
+                        }
+                    </div>
+                    @if (entry.Error is { } appError)
+                    {
+                        <ErrorBanner Error="@appError" RetryUrl="@AuthSections.Page(Model.ProjectId, AuthSections.AppSignIn)" />
+                    }
+                    else
+                    {
+                        <DataTable TItem="AppAuthClientInfo"
+                                   Items="@entry.Clients"
+                                   Id="@($"auth-app-sign-in-table-{app}")"
+                                   Flush="true"
+                                   Caption="@($"Sign-in clients for {app}")"
+                                   EmptyTitle="No sign-in clients"
+                                   EmptyMessage="Add a client to let a server sign people in with this app's accounts."
+                                   EmptyIcon="Fingerprint">
+                            <Header>
+                                <th>Client</th>
+                                <th>Client ID &amp; scopes</th>
+                                <th>Redirect URIs</th>
+                                <th><span class="sr-only">Actions</span></th>
+                            </Header>
+                            <Row Context="client">
+                                <tr id="@($"app-auth-client-{app}-{client.Id}")" data-client-id="@client.Id">
+                                    <td>
+                                        <div class="ts-stack-xs">
+                                            <div class="ts-row">
+                                                <strong class="ts-break">@client.Name</strong>
+                                                <NewBadge CreatedAt="@client.CreatedAt" />
+                                            </div>
+                                            <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>
+                                            @if (client.PreviousSecretExpiresAt is { } previous)
+                                            {
+                                                <span class="muted">Previous secret works until @DashboardFormat.Date(previous)</span>
+                                            }
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <div class="ts-stack-xs">
+                                            <CopyPill Value="@client.Id" Label="@($"client ID for {client.Name}")" />
+                                            <div class="ts-idp-events">
+                                                @foreach (var scope in client.Scopes)
+                                                {
+                                                    <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@scope" />
+                                                }
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td class="ts-url-col">
+                                        <div class="ts-stack-xs">
+                                            @foreach (var uri in client.RedirectUris)
+                                            {
+                                                <span class="mono ts-break">@uri</span>
+                                            }
+                                        </div>
+                                    </td>
+                                    <td class="ts-nowrap">
+                                        <div class="ts-row-actions">
+                                            <button type="button"
+                                                    class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                                    data-slideover-open="@AppSignInModel.EditFormId(app, client.Id)"
+                                                    aria-haspopup="dialog"
+                                                    aria-controls="@AppSignInModel.EditFormId(app, client.Id)"
+                                                    aria-label="@($"Edit sign-in client {client.Name}")">
+                                                Edit
+                                            </button>
+                                            <form method="post" action="@RotateUrl" data-indicator="@Model.Busy("rotate", app, client.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateUrl, $"A new client secret is issued for '{client.Name}'. The current secret keeps working for one day so you can deploy the new one.", "Rotate the client secret?", "Rotate secret", danger: false)">
+                                                <input type="hidden" name="app" value="@app" />
+                                                <input type="hidden" name="clientId" value="@client.Id" />
+                                                <input type="hidden" name="grace" value="1" />
+                                                <SubmitButton Busy="@Model.Busy("rotate", app, client.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate client secret for {client.Name}")">Rotate secret</SubmitButton>
+                                            </form>
+                                            <form method="post" action="@DeleteUrl" data-indicator="@Model.Busy("delete", app, client.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(DeleteUrl, $"'{client.Name}' is deleted and every token it issued stops working.", "Delete this sign-in client?", "Delete client")">
+                                                <input type="hidden" name="app" value="@app" />
+                                                <input type="hidden" name="clientId" value="@client.Id" />
+                                                <SubmitButton Busy="@Model.Busy("delete", app, client.Id)" Variant="danger" Size="sm" AriaLabel="@($"Delete sign-in client {client.Name}")">Delete</SubmitButton>
+                                            </form>
+                                        </div>
+                                    </td>
+                                </tr>
+                            </Row>
+                        </DataTable>
+                    }
+                    @foreach (var client in entry.Clients)
+                    {
+                        <SlideOverForm Id="@AppSignInModel.EditFormId(app, client.Id)"
+                                       Title="@($"Edit {client.Name}")"
+                                       Description="Update the display name or the exact redirect URIs."
+                                       Action="@UpdateUrl"
+                                       SubmitLabel="Save changes"
+                                       SubmitExpression="@ConsoleActions.Submit(UpdateUrl)">
+                            <input type="hidden" name="app" value="@app" />
+                            <input type="hidden" name="clientId" value="@client.Id" />
+                            <FormField Label="Client name" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-name")" Required="true">
+                                <input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-name")" class="ts-input input" name="name" maxlength="@AppSignInModel.MaxName" value="@client.Name" required />
+                            </FormField>
+                            <FormField Label="Redirect URIs" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" Required="true" Hint="One redirect URI per line.">
+                                <textarea id="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
+                            </FormField>
+                        </SlideOverForm>
+                    }
+                </div>
+            }
+        }
+    </section>
+}
+
+@code {
+    private static readonly CountNoun ClientNoun = new("client", "clients");
+
+    [Parameter, EditorRequired]
+    public AppSignInModel Model { get; set; } = default!;
+
+    private CollectionCount ClientCount => CollectionCounts.Known(Model.ClientCount, Model.Error is null && Model.Apps.All(static app => app.Error is null));
+
+    private string CreateUrl => Model.Url(AppSignInModel.CreateAction);
+
+    private string UpdateUrl => Model.Url(AppSignInModel.UpdateAction);
+
+    private string RotateUrl => Model.Url(AppSignInModel.RotateAction);
+
+    private string DeleteUrl => Model.Url(AppSignInModel.DeleteAction);
+}

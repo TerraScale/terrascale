@@ -51,7 +51,7 @@
 
 <DocsHeadingAnchor Level="2" Id="users-and-storage" Text="App users, collections and files" />
 <ul>
-    <li><strong>Accounts.</strong> The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code> for each app. An anonymous request has an empty <code>UserId</code>; check it before accessing personal data. App accounts are separate from dashboard accounts.</li>
+    <li><strong>Accounts.</strong> The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code> for each app. An anonymous request has an empty <code>UserId</code>; check it before accessing personal data. App accounts are separate from dashboard accounts. Register a client to let your own servers sign people in with these accounts over <DocsLink Href="/docs/auth-and-billing#app-sign-in">OpenID Connect</DocsLink>.</li>
     <li><strong>State.</strong> The goal is shared across the app. <code>request.Collection("sessions", request.UserId)</code> partitions persistent rows by the signed-in user; omitting the partition shares the collection. Use <code>Rows</code> or <code>Find</code> to read and <code>Add</code>, <code>Update</code> or <code>Delete</code> to write. The host saves changes only on a successful POST. A button submits its action to the handler with the original page path.</li>
     <li><strong>Files.</strong> Include <code>Files(text, folder)</code> on a signed-in user's GET page. Before serving the folder, the host repeats that GET and checks that the page returns 200 and still includes the folder; a button response alone is insufficient. The host handles uploads, downloads and deletion, with up to 32 files per user per folder and 1 MiB per file.</li>
 </ul>
