@@ -15,6 +15,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Summary("Get object metadata");
         Description("Returns an object's headers (size, content type, ETag) without the body. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces(StatusCodes.Status200OK);
@@ -41,6 +42,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
             AuthorizedProjectAccess granted => await ObjectLookup.ResolveAsync(
+                HttpContext,
                 catalog,
                 granted.Project.Id,
                 bucketName,

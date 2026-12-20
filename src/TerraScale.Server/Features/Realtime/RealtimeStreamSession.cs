@@ -3,6 +3,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Live;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
@@ -16,7 +17,8 @@ public sealed class RealtimeStreamSession(
     RealtimeStreamScope scope,
     RealtimeCursor? cursor,
     Func<CancellationToken, ValueTask<bool>> reauthorize,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    LiveUsageCounter? usage = null)
 {
     private static readonly TimeSpan TerminalFlushTimeout = TimeSpan.FromSeconds(2);
 
@@ -24,13 +26,14 @@ public sealed class RealtimeStreamSession(
     private string? _lastEventId;
     private long _epoch;
 
-    public async Task RunAsync(SseClient sse, CancellationToken cancellationToken)
+    public async Task RunAsync(SseClient sse, CancellationToken requestAborted)
     {
         ArgumentNullException.ThrowIfNull(sse);
         using var owned = subscription;
-        using var background = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var heartbeat = HeartbeatAsync(sse, background.Token);
-        var reauth = ReauthorizeLoopAsync(background.Token);
+        using var background = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
+        var cancellationToken = background.Token;
+        var heartbeat = HeartbeatAsync(sse, background);
+        var reauth = ReauthorizeLoopAsync(cancellationToken);
         try
         {
             if (!await SendCommentAsync(sse, "subscribed", cancellationToken))
@@ -176,6 +179,7 @@ public sealed class RealtimeStreamSession(
             try
             {
                 await sse.SendEventAsync(termination.EventType, [json], retry: retry, cancellationToken: flush.Token);
+                if (!sse.IsClosed) { usage?.AddFrame(); }
             }
             catch (OperationCanceledException) when (flushDeadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
@@ -223,8 +227,15 @@ public sealed class RealtimeStreamSession(
             return false;
         }
 
+        if (sse.IsClosed)
+        {
+            subscription.Close();
+            return false;
+        }
+
+        usage?.AddFrame();
         _lastEventId = eventId;
-        return !sse.IsClosed;
+        return true;
     }
 
     private async ValueTask<bool> SendCommentAsync(SseClient sse, string comment, CancellationToken cancellationToken)
@@ -241,7 +252,13 @@ public sealed class RealtimeStreamSession(
             return false;
         }
 
-        return !sse.IsClosed;
+        if (sse.IsClosed)
+        {
+            subscription.Close();
+            return false;
+        }
+
+        return true;
     }
 
     private static long EventBytes(string eventType, string eventId, int utf8Bytes) =>
@@ -255,6 +272,7 @@ public sealed class RealtimeStreamSession(
         try
         {
             await sse.SendEventAsync(RealtimeEventTypes.Overflow, [json], cancellationToken: linked.Token);
+            if (!sse.IsClosed) { usage?.AddFrame(); }
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -269,7 +287,7 @@ public sealed class RealtimeStreamSession(
             using var timer = new PeriodicTimer(hub.Config.ReauthorizeInterval, timeProvider);
             Task<bool>? tick = null;
             Task<bool>? requested = null;
-            while (!subscription.IsDisposed)
+            while (!subscription.IsClosed)
             {
                 tick ??= timer.WaitForNextTickAsync(cancellationToken).AsTask();
                 requested ??= subscription.WaitForReauthorizationRequestAsync(cancellationToken).AsTask();
@@ -285,21 +303,15 @@ public sealed class RealtimeStreamSession(
                     subscription.DrainReauthorizationRequests();
                 }
 
-                try
-                {
-                    if (!await reauthorize(cancellationToken))
-                    {
-                        subscription.Terminate(RealtimeEventTypes.Revoked, "credentials_revoked");
-                        return;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                if (subscription.IsClosed || !await completed)
                 {
                     return;
                 }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
+
+                if (!await reauthorize(cancellationToken))
                 {
-                    continue;
+                    subscription.Terminate(RealtimeEventTypes.Revoked, "credentials_revoked");
+                    return;
                 }
             }
         }
@@ -309,12 +321,13 @@ public sealed class RealtimeStreamSession(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return;
+            subscription.Terminate(RealtimeEventTypes.Revoked, "reauthorization_failed");
         }
     }
 
-    private async Task HeartbeatAsync(SseClient sse, CancellationToken cancellationToken)
+    private async Task HeartbeatAsync(SseClient sse, CancellationTokenSource background)
     {
+        var cancellationToken = background.Token;
         try
         {
             using var timer = new PeriodicTimer(hub.Config.HeartbeatInterval, timeProvider);
@@ -322,8 +335,11 @@ public sealed class RealtimeStreamSession(
             {
                 if (!await SendCommentAsync(sse, "heartbeat", cancellationToken))
                 {
+                    await background.CancelAsync();
                     return;
                 }
+
+                usage?.Flush();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -332,7 +348,7 @@ public sealed class RealtimeStreamSession(
         }
         catch (IOException)
         {
-            return;
+            await background.CancelAsync();
         }
     }
 }

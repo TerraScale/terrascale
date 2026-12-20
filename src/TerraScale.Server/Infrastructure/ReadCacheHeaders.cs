@@ -124,6 +124,11 @@ public static class ReadCacheHeaders
     public static void ApplyNoStore(HttpResponse response)
     {
         ArgumentNullException.ThrowIfNull(response);
+        if (response.HasStarted)
+        {
+            return;
+        }
+
         response.Headers.CacheControl = CacheControlNoStore;
         response.Headers.Remove(CloudflareCdnCacheControlHeader);
         response.Headers.Remove(CacheTagHeader);

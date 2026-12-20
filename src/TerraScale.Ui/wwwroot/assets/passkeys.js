@@ -43,8 +43,6 @@
 
   async function runLogin(btn) {
     var statusEl = document.getElementById('passkey-login-status');
-    var emailInput = document.getElementById('login-email') || document.getElementById('auth-email');
-    var email = emailInput ? emailInput.value.trim() : '';
     var next = btn.getAttribute('data-next') || '/app';
     btn.disabled = true;
     btn.classList.add('is-loading');
@@ -54,7 +52,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email || null })
+        body: '{}'
       });
       var opt = await optRes.json();
       if (!optRes.ok) {
@@ -103,9 +101,7 @@
       window.location.assign(verify.redirect || next);
     } catch (err) {
       if (err && err.name === 'NotAllowedError') {
-        setStatus(statusEl, email
-          ? 'Passkey prompt was dismissed or timed out.'
-          : 'Sign-in was cancelled or no passkey was found. Some security keys need your email. Enter it above and try again.', true);
+        setStatus(statusEl, 'Sign-in was cancelled or no passkey was found. Try a different device or sign-in method.', true);
       } else {
         setStatus(statusEl, 'Passkey sign-in could not be completed.', true);
       }
@@ -127,10 +123,19 @@
     }
     setStatus(statusEl, '', false);
     try {
+      var password = form.elements.namedItem('password');
+      var code = form.elements.namedItem('code');
       var optRes = await fetch('/auth/passkeys/register/options', {
         method: 'POST',
-        credentials: 'same-origin'
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          password: password?.value || null,
+          code: code?.value.replace(/\s/g, '') || null
+        })
       });
+      if (password) password.value = '';
+      if (code) code.value = '';
       var opt = await optRes.json().catch(function () { return {}; });
       if (!optRes.ok) {
         setStatus(statusEl, opt.message || 'Could not start passkey registration.', true);
@@ -147,7 +152,7 @@
         pubKeyCredParams: opt.pubKeyCredParams,
         timeout: opt.timeoutMs || 300000,
         attestation: opt.attestation || 'none',
-        authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' }
+        authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'preferred' }
       };
       if (opt.excludeCredentials && opt.excludeCredentials.length > 0) {
         publicKey.excludeCredentials = opt.excludeCredentials.map(function (c) {

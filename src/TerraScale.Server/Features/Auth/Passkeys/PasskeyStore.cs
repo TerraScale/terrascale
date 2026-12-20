@@ -112,27 +112,43 @@ public sealed class PasskeyStore(
             new QueryRequest(Where: Eq("user_id", userId), Select: ["credential_id", "transports_json"], Limit: MaxPasskeysPerUser, IncludeTotal: false),
             cancellationToken);
 
-    public async ValueTask<PasskeyRegisterOptionsOutcome> CreateRegisterOptionsAsync(UserInfo user, CancellationToken cancellationToken)
+    private static string RegisterStepUpKind(string? sessionId) =>
+        "register_stepup:" + (sessionId ?? string.Empty);
+
+    public async ValueTask<PasskeyRegisterOptionsOutcome> CreateRegisterOptionsAsync(UserInfo user, string? sessionId, CancellationToken cancellationToken)
     {
         var existing = await ListDescriptorsAsync(user.Id, cancellationToken);
         return existing switch
         {
             IReadOnlyList<StoredDocument> docs when docs.Count >= MaxPasskeysPerUser => RegistrationLimitReached(),
-            IReadOnlyList<StoredDocument> docs => await IssueRegisterOptionsAsync(user, docs, cancellationToken),
+            IReadOnlyList<StoredDocument> docs => await IssueRegisterOptionsAsync(user, sessionId, docs, cancellationToken),
             SystemStorageError failure => failure,
         };
     }
+
+    public async ValueTask<PasskeyChallengeCheckOutcome> HasStepUpRegistrationChallengeAsync(
+        string userId,
+        string? sessionId,
+        string? challengeId,
+        CancellationToken cancellationToken) =>
+        await LoadChallengeAsync(challengeId, RegisterStepUpKind(sessionId), userId, cancellationToken) switch
+        {
+            StoredDocument => true,
+            PasskeyInvalid => false,
+            SystemStorageError failure => failure,
+        };
 
     private static SystemConflict RegistrationLimitReached() =>
         new($"You can register at most {MaxPasskeysPerUser} passkeys per account. Remove a passkey before adding another.");
 
     private async ValueTask<PasskeyRegisterOptionsOutcome> IssueRegisterOptionsAsync(
         UserInfo user,
+        string? sessionId,
         IReadOnlyList<StoredDocument> docs,
         CancellationToken cancellationToken)
     {
         var exclude = docs.Select(ToDescriptor).ToArray();
-        var issued = await InsertChallengeAsync("register", user.Id, cancellationToken);
+        var issued = await InsertChallengeAsync(RegisterStepUpKind(sessionId), user.Id, cancellationToken);
         return issued switch
         {
             IssuedChallenge challenge => new PasskeyRegisterOptionsResponse(
@@ -150,7 +166,9 @@ public sealed class PasskeyStore(
 
     public async ValueTask<PasskeyRegisterOutcome> CompleteRegisterAsync(
         string userId,
+        string? sessionId,
         PasskeyRegisterVerifyRequest request,
+        bool allowLegacyRegister,
         CancellationToken cancellationToken)
     {
         await using var registration = await _registrations.AcquireAsync(userId, cancellationToken);
@@ -165,7 +183,12 @@ public sealed class PasskeyStore(
             return RegistrationLimitReached();
         }
 
-        var challenge = await LoadChallengeAsync(request.ChallengeId, "register", userId, cancellationToken);
+        var challenge = await LoadChallengeAsync(request.ChallengeId, RegisterStepUpKind(sessionId), userId, cancellationToken);
+        if (challenge is PasskeyInvalid && allowLegacyRegister)
+        {
+            challenge = await LoadChallengeAsync(request.ChallengeId, "register", userId, cancellationToken);
+        }
+
         if (challenge is not StoredDocument challengeDoc)
         {
             return challenge switch
@@ -255,35 +278,9 @@ public sealed class PasskeyStore(
         }
     }
 
-    public async ValueTask<PasskeyLoginOptionsOutcome> CreateLoginOptionsAsync(string? rawEmail, CancellationToken cancellationToken)
+    public async ValueTask<PasskeyLoginOptionsOutcome> CreateLoginOptionsAsync(CancellationToken cancellationToken)
     {
-        var allow = new List<PasskeyDescriptor>();
-        string? userId = null;
-        if (AccountRules.NormalizeEmail(rawEmail) is { } email)
-        {
-            var foundUser = await authStore.FindUserByEmailAsync(email, cancellationToken);
-            if (foundUser is SystemStorageError lookupFailure)
-            {
-                return lookupFailure;
-            }
-
-            if (foundUser is UserInfo user)
-            {
-                userId = user.Id;
-                var listed = await ListDescriptorsAsync(user.Id, cancellationToken);
-                if (listed is SystemStorageError listFailure)
-                {
-                    return listFailure;
-                }
-
-                if (listed is IReadOnlyList<StoredDocument> docs)
-                {
-                    allow.AddRange(docs.Select(ToDescriptor));
-                }
-            }
-        }
-
-        var issued = await InsertChallengeAsync("login", userId, cancellationToken);
+        var issued = await InsertChallengeAsync("login", userId: null, cancellationToken);
         return issued switch
         {
             IssuedChallenge challenge => new PasskeyLoginOptionsResponse(
@@ -292,7 +289,7 @@ public sealed class PasskeyStore(
                 WebAuthnVerifier.ResolveRpId(config),
                 ChallengeTimeoutMs,
                 "preferred",
-                allow),
+                []),
             SystemStorageError s => s,
         };
     }

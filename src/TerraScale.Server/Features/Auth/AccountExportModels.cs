@@ -10,7 +10,13 @@ public sealed record AccountExport(
     IReadOnlyList<AccountExportProject> Projects,
     AccountExportSubscription? Subscription,
     AccountUsageResponse? Usage,
-    IReadOnlyList<AccountExportMembership> Memberships);
+    IReadOnlyList<AccountExportMembership> Memberships,
+    IReadOnlyList<AccountExportSocialAccount> SocialAccounts,
+    IReadOnlyList<AccountExportPasskey> Passkeys);
+
+public sealed record AccountExportSocialAccount(string Provider, string Email, DateTimeOffset CreatedAt);
+
+public sealed record AccountExportPasskey(string Id, string Name, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt);
 
 public sealed record AccountExportMembership(string ProjectId, string ProjectName, string Role, DateTimeOffset JoinedAt);
 

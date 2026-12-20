@@ -2,15 +2,23 @@
 <DocumentShell Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
     <HeadContent>
         <link rel="stylesheet" href="@StaticAssets["console.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["console-pages.css"]" />
         <link rel="stylesheet" href="@StaticAssets["console-shell.css"]" />
         <link rel="stylesheet" href="@StaticAssets["console-variants.css"]" />
         <link rel="stylesheet" href="@StaticAssets["directory.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["directory-regions-search.css"]" />
         <link rel="stylesheet" href="@StaticAssets["setup.css"]" />
         <link rel="stylesheet" href="@StaticAssets["files-redesign.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["files-inspector-upload.css"]" />
         <link rel="stylesheet" href="@StaticAssets["keys-redesign.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["keys-creation.css"]" />
         <link rel="stylesheet" href="@StaticAssets["team-audit-redesign.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["roles-audit-timeline.css"]" />
         <link rel="stylesheet" href="@StaticAssets["charts-redesign.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["charts-motion-responsive.css"]" />
         <link rel="stylesheet" href="@StaticAssets["billing-usage.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["usage-metrics.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["billing-usage-responsive.css"]" />
         <script src="@StaticAssets["console-shell.js"]" defer></script>
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
         <script src="@StaticAssets["assets/console-ux.js"]" defer></script>
@@ -21,7 +29,7 @@
     <a class="skip-link" href="#@DashboardTabs.MainId">Skip to content</a>
     <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState" data-on:focusin__window="@DashboardDialog.TrackFocus">
         <div class="ts-sidebar-backdrop" data-class:is-open="@($"${DashboardTabs.NavSignal}")" data-on:click="@($"${DashboardTabs.NavSignal} = false")" aria-hidden="true"></div>
-        <aside class="sidebar" id="ts-sidebar" data-class:is-open="@($"${DashboardTabs.NavSignal}")" data-attr:inert="@WorkspaceMain.InertExpression">
+        <aside class="sidebar" id="ts-sidebar" data-class:is-open="@($"${DashboardTabs.NavSignal}")" data-attr:data-modal-inert="@WorkspaceMain.InertExpression" data-attr:inert="@($"{WorkspaceMain.InertExpression} || (window.matchMedia('(max-width: 1023px)').matches && !${DashboardTabs.NavSignal})")">
             <div class="sidebar-top">
                 <BrandMark Href="@DashboardUrls.AppHome" Size="sm" Class="sidebar-brand" />
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-sidebar-close" aria-label="Close navigation menu" data-on:click="@($"${DashboardTabs.NavSignal} = false")">
@@ -88,7 +96,6 @@
     </div>
     <Toast />
     <ConfirmModal />
-    <VariantReview />
     <div id="@DashboardTabs.ModalId"></div>
     @if (CanonicalScript is { Length: > 0 } canonicalScript)
     {

@@ -207,6 +207,10 @@ public sealed class RequestMetricsMiddleware(
                 OperationAllowance.Get(context, route)?.Release(1);
             }
 
+            var owner = route.TryGetProjectAccess(route.HasProjectId ? projectId : string.Empty, out var access)
+                && access is AuthorizedProjectAccess granted && granted.Project.Id == projectId
+                ? granted.Project.OwnerId
+                : OperationAllowance.Get(context, route)?.OwnerId;
             aggregator.Record(
                 projectId,
                 AuthorizedDatabase(context, route),
@@ -218,7 +222,8 @@ public sealed class RequestMetricsMiddleware(
                 bytesOut,
                 status is >= 200 and < 300 ? rowsRead : 0,
                 rowsWritten,
-                operations);
+                operations,
+                owner);
         }
         else if (!route.IsBatchWrite)
         {

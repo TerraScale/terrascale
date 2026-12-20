@@ -14,7 +14,7 @@
 
 @code {
     public static string RetryMessage(string planName) =>
-        $"Your {planName} limits stay in effect while your payment provider retries payment. Update your payment method in Billing to avoid a downgrade to Free.";
+        $"Your {planName} limits stay in effect while your payment provider retries payment. Extra storage authorizations pause during payment retries, and writes that need extra space stop until payment succeeds. Update your payment method in Billing to avoid a downgrade to Free.";
 
     public static bool IsActionRequired(AccountSummary? summary) =>
         summary is { IsPastDue: true } or { IsPaymentIncomplete: true };

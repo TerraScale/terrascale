@@ -2,7 +2,7 @@
     <div class="wrap">
         <div class="grid head">
             <h2 id="live-title">Live orders and signed webhooks</h2>
-            <p>A live query sends the full result once, then only what changed over SSE. Every write also reaches your server as a webhook signed with HMAC-SHA256 in the <code>X-TerraScale-Signature</code> header. Change an order and watch both.</p>
+            <p>A <a href="/docs/realtime">live query</a> sends the full result once, then streams changes over SSE. Your server can verify <a href="/docs/webhooks">signed webhooks</a> with the <code>X-TerraScale-Signature</code> header. Change an order to see both in action.</p>
         </div>
         <div class="lv" data-lv>
             <div class="lv-phone" aria-label="Customer app with a live query">

@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Live;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
@@ -125,6 +127,24 @@ public static class RealtimeEndpointSupport
             UserId = userId,
         };
     }
+
+    internal static RealtimeEventFeed Feed(HttpContext context, RealtimeStreamSession session, LiveUsageCounter? usage) =>
+        new(async (sse, token) =>
+        {
+            try
+            {
+                await session.RunAsync(sse, token);
+            }
+            finally
+            {
+                if (usage is not null)
+                {
+                    RequestAuth.ClearAuthorizedProject(context);
+                    context.Features.Set<OperationAllowance>(null);
+                    usage.Flush();
+                }
+            }
+        });
 
     public static bool StillAuthorized(AccessDenied denied) =>
         denied.StatusCode is not (StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden or StatusCodes.Status404NotFound);

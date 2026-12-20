@@ -1,4 +1,5 @@
 using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tenancy;
 using TerraScale.Server.Infrastructure;
 
@@ -16,6 +17,9 @@ public sealed class SchemaRolloutJobs(
     SchemaRolloutJobStore jobs,
     SchemaTemplateStore templates,
     RegionalSchemaRunner rollouts,
+    PeerDiscovery peers,
+    TenantAuthorityClient client,
+    ServerConfig config,
     SystemStore systemStore,
     TenantAuthority authority)
 {
@@ -375,7 +379,49 @@ public sealed class SchemaRolloutJobs(
             return [];
         }
 
-        return (await rollouts.RunAsync(job, targets, cancellationToken)).Items;
+        var local = targets.Where(db => DatabaseRegions.AllowsRegion(db.Regions, config.Region)).ToArray();
+        if (local.Length == targets.Count)
+        {
+            return (await rollouts.RunAsync(job, targets, cancellationToken)).Items;
+        }
+
+        var results = new Dictionary<string, SchemaRolloutItem>(StringComparer.Ordinal);
+        if (local.Length > 0)
+        {
+            foreach (var item in (await rollouts.RunAsync(job, local, cancellationToken)).Items)
+            {
+                results[item.Database] = item;
+            }
+        }
+
+        foreach (var peer in peers.GetPeers().OrderByDescending(peer => peers.IsReachable(peer.Node)).ThenBy(static peer => peer.Node, StringComparer.Ordinal))
+        {
+            if (results.Count == targets.Count)
+            {
+                break;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var pending = targets.Where(db => !results.ContainsKey(db.Name) && DatabaseRegions.AllowsRegion(db.Regions, peer.Region))
+                .Select(static db => new SchemaJobTarget(db.Name, db.Id, db.CreatedAt)).ToArray();
+            if (pending.Length == 0)
+            {
+                continue;
+            }
+
+            var batch = new RegionalSchemaBatch(job.ProjectId, job.Id, pending);
+            var response = await client.SendBatchAsync(peer, batch, cancellationToken);
+            foreach (var item in response.Items)
+            {
+                if (pending.Any(target => target.Name == item.Database))
+                {
+                    results[item.Database] = item;
+                }
+            }
+        }
+
+        return targets.Select(db => results.GetValueOrDefault(db.Name) ?? new SchemaRolloutItem(
+            db.Name, SchemaRolloutStates.Failed, [], "The hosting region could not process this database. Retry when it is available.")).ToArray();
     }
 
     private static string Bucket(string state) =>

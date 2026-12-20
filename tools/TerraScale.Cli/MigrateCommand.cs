@@ -39,8 +39,11 @@ internal static class MigrateCommand
         Defaults and IDs
           Collections are created automatically in Schemaless mode if missing.
           Databases are created automatically if missing. Document IDs are deterministic:
-          valid [A-Za-z0-9_-]{1,128} keys are kept verbatim; other keys and composite
-          primary keys use a sanitized prefix plus a SHA-256 suffix.
+          Valid [A-Za-z0-9_-]{1,128} keys are kept verbatim except for the reserved
+          __ts_id_ and __ts_row_ prefixes used for normalized and missing IDs. Other keys
+          and composite primary keys use a sanitized prefix plus a SHA-256 suffix.
+          When another key identifies a document, id is imported as source_id.
+          Rename an existing source_id field first to avoid a duplicate field.
 
         Examples
           ts migrate firebase rtdb-export.json --database app_db --dry-run
@@ -386,7 +389,7 @@ internal static class MigrateCommand
             }
             if (encodedBlobs > 0)
             {
-                Console.WriteLine($"Base64-encoded binary BLOB fields: {encodedBlobs}");
+                Console.WriteLine($"Base64-encoded binary fields: {encodedBlobs}");
             }
             if (droppedIdFields > 0)
             {

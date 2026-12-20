@@ -391,7 +391,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     equal(obj(expectJson(await http.get(`${docs}/i1`, { token: key }), 200, "GET i1 after save")["data"], "i1.data")["status"], "saved", "explorer save applied once");
     const imported = await http.form(`/app/_/explorer/import?projectId=${projectId}`, { db, col, documents: '{"id":"n1","sku":"N1","status":"open"}\n{"id":"n2","sku":"N2","status":"open"}' }, { headers });
     expectStatus(imported, 200, "explorer NDJSON import");
-    ok(imported.text.includes("Documents imported") && imported.text.includes("selector #ts-tab"), "explorer import must toast and re-render the tab");
+    ok(imported.text.includes("Documents imported") && imported.text.includes(`data: selector #ts-main[data-tab='explorer'][data-project='${projectId}'] #ts-tab\n`), "explorer import must toast and re-render the tab");
     const rejected = await http.form(`/app/_/explorer/import?projectId=${projectId}`, { db, col, documents: '[{"id":"n3","sku":"N3"},{"id":"n4","sku":"A"}]' }, { headers });
     ok(rejected.text.includes("Already exists") && /unique/i.test(rejected.text) && !rejected.text.includes("Documents imported"), "explorer import must surface the exact atomic failure");
     expectStatus(await http.get(`${docs}/n3`, { token: key }), 404, "failed import rolled back atomically");

@@ -21,7 +21,7 @@ else
         </header>
         @if (Model.AuditError is { } error)
         {
-            <ErrorBanner Error="@error" />
+            <ErrorBanner Error="@error" RetryUrl="@Model.Link(Compact ? AuthSections.Overview : AuthSections.Audit)" />
         }
         @if (Model.AuditError is null || Entries.Count > 0)
         {

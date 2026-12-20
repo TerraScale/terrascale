@@ -8,6 +8,9 @@
   }
   $('#toggle').onclick=()=>menu(!$('#menu').classList.contains('open'))
   $('#menu').onclick=()=>menu(false)
+  $('.nav').addEventListener('focusout',e=>{
+    if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget))menu(false)
+  })
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&$('#menu').classList.contains('open')){menu(false);$('#toggle').focus()}
   })
@@ -272,7 +275,7 @@
     routes(400,40)
     pulse(origin,.86)
     regions.forEach(r=>state(r,r===origin?'Write here':'Ready',r===origin?'source':'pending'))
-    $('#notice').textContent='Next write from '+places[value].name
+    $('#notice').textContent='Next simulated write from '+places[value].name
     if(hovered){
       const h=hovered
       unpreview()
@@ -325,11 +328,11 @@
     live()
     await wait(380)
     swap($('#replication'),'Simulated · all regions consistent','')
-    $('#notice').textContent='Order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. Both replicas consistent. Live query updated. Webhook delivered.'
+    $('#notice').textContent='Simulated order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. Both replicas consistent. Live query updated. Webhook delivered.'
     pickers.forEach(b=>b.disabled=false)
     busy=false
     if(queued){queued=false;await wait(260);write()}
-    else{label('Send a test write');if(hovered)preview(hovered)}
+    else{label('Simulate a write');if(hovered)preview(hovered)}
   }
   $('#send').onclick=write
   const perm=$('#perm')
@@ -397,5 +400,4 @@
     })
     swap($('#rule'),rules[mode])
   })
-  requestAnimationFrame(()=>document.dispatchEvent(new Event('ts-docs-navigated')))
 })()

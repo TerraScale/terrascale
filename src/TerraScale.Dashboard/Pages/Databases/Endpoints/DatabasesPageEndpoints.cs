@@ -1,6 +1,7 @@
 using TerraScale.Dashboard.Pages.Databases.Models;
 using TerraScale.Dashboard.Pages.Databases.ViewModels;
 using TerraScale.Dashboard.Pages.Databases.Views;
+using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints.Datastar;
 
@@ -23,7 +24,10 @@ internal static class DatabasesRenderer
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(scope);
         var model = await viewModel.LoadAsync(scope.Client, scope.RequireProjectId, view, query, interactive, trigger, actionError, cancellationToken);
-        model = await model.WithDirectoryDetailsAsync(scope.Client, view, cancellationToken);
+        model = (await model.WithDirectoryDetailsAsync(scope.Client, view, cancellationToken)) with
+        {
+            CanCreateDatabase = scope.InitialProject is null || ProjectsModel.CanCreateDatabase(scope.InitialProject),
+        };
         await DashboardResponses.PatchTabAsync<DatabasesTab>(
             writer,
             DashboardResponses.Parameters((nameof(DatabasesTab.Model), model)),

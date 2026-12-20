@@ -136,7 +136,17 @@ public sealed partial class ProjectTeamStore
     public async ValueTask<InvitePreviewOutcome> PreviewInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken) =>
         await ResolveInviteAsync(user, token, cancellationToken) switch
         {
-            ResolvedInvite resolved => new ProjectInvitePreview(resolved.ProjectName, resolved.Invite.Role, resolved.Invite.ExpiresAt),
+            ResolvedInvite resolved => await billingStore.CheckTeamAccessAsync(resolved.OwnerId, cancellationToken) switch
+            {
+                QuotaAvailable => await GetMembershipAsync(resolved.Invite.ProjectId, user.UserId, cancellationToken) switch
+                {
+                    ProjectMembership => new SystemConflict("You are already a member of this project."),
+                    ProjectNonMember => new ProjectInvitePreview(resolved.ProjectName, resolved.Invite.Role, resolved.Invite.ExpiresAt),
+                    SystemStorageError error => error,
+                },
+                PlanLimitExceeded exceeded => exceeded,
+                BillingStorageError error => new SystemStorageError(error.Message),
+            },
             SystemNotFound missing => missing,
             InviteEmailMismatch mismatch => mismatch,
             SystemConflict conflict => conflict,

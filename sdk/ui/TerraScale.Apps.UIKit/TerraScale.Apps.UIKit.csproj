@@ -4,7 +4,15 @@
     <RootNamespace>TerraScale.Apps.UIKit</RootNamespace>
     <AssemblyName>TerraScale.Apps.UIKit</AssemblyName>
     <PackageId>TerraScale.Apps.UIKit</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
+    <Authors>TerraScale</Authors>
+    <Company>TerraScale</Company>
+    <Product>TerraScale</Product>
+    <Title>TerraScale Apps UI Kit</Title>
+    <Copyright>Copyright (c) TerraScale</Copyright>
+    <PackageProjectUrl>https://terrascale.tech/docs/apps</PackageProjectUrl>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <IsPackable>true</IsPackable>
     <IsTrimmable>true</IsTrimmable>
     <IsAotCompatible>true</IsAotCompatible>
@@ -12,6 +20,11 @@
     <PackageTags>terrascale;netwasm;ui;reactive;wasm</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NwUi" />

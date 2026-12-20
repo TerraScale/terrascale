@@ -14,8 +14,8 @@
         <div class="docs-step-body">
             <DocsHeadingAnchor Level="2" Id="1-create-a-project-and-an-api-key" Text="1. Create a project and an API key" />
             <ol>
-                <li><a href="@DashboardUrls.Register">Create an account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the <a href="@DashboardUrls.AppHome">console</a>.</li>
-                <li>Create your first project or select an existing one. The example uses a database named <code>main</code>.</li>
+                <li><a href="@DashboardUrls.Register">Create a free account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the <a href="@DashboardUrls.AppHome">console</a>. Start on the <strong>Free</strong> plan (no card required — 5 GiB storage, 3M operations/month, Free Read CDN included).</li>
+                <li>Create your first project or select an existing one, and keep the default <code>main</code> database name for your first run.</li>
                 <li>Verify your email before creating credentials. Open <strong>API keys</strong>, choose <strong>Create API key</strong>, enter a name and select <strong>Full access</strong> for this setup.</li>
             </ol>
             <div class="ts-callout ts-callout-warn docs-callout" role="note">
@@ -24,9 +24,9 @@
                     <strong>Copy your key secret immediately.</strong> The secret is shown once. This quickstart uses <code>admin</code> to create a database and collection; once your schema exists, issue a narrower <code>read</code> + <code>write</code> key for your application (<DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>).
                 </div>
             </div>
-            <p>Replace <code>ts_key_...</code> with your secret. If you host TerraScale yourself, change <code>TS_URL</code> too. Keep this terminal open for all three steps.</p>
+            <p>Replace <code>ts_key_...</code> with your secret and keep <code>TS_URL</code> / <code>TS_KEY</code> exported in this terminal for all three steps (if you host TerraScale yourself, change <code>TS_URL</code> too).</p>
             <InstallCommandBar Label="Export environment variables" Command="@QuickstartSdkSnippets.Environment" Id="quickstart-code-env" />
-            <p>In <strong>Overview → Connect</strong>, the console fills in the server URL. Replace <code>YOUR_API_KEY</code> locally with the secret you copied.</p>
+            <p>In <strong>Overview → Connect</strong>, the console fills in <code>TS_URL</code> for you. Replace the <code>TS_KEY</code> placeholder locally with the secret you copied.</p>
         </div>
     </section>
 
@@ -72,15 +72,17 @@
 <CodeSnippet Title="Check readiness" Language="Shell" Code="@QuickstartSnippets.S01" Id="quickstart-code-01" />
 
 <DocsHeadingAnchor Level="3" Id="register-and-sign-in" Text="Register and sign in" />
-<p>Passwords need at least 8 characters.</p>
+<p>Replace <code>you@example.com</code> and <code>replace-with-strong-password</code> with your own email address and a strong password (at least 8 characters). Every <code>curl</code> example uses <code>-fsS</code> so HTTP errors fail visibly instead of failing silently.</p>
 <CodeSnippet Title="POST /auth/register" Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S04" Id="quickstart-code-04" />
-<p>Registering also signs you in. Verify your address using the email link before creating keys. First verification revokes keys created while unverified. Sign in again if your session ended. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
+<p>Open the verification link sent to your email address before creating API keys. Completing email verification in the browser revokes the initial registration session (reusing that first token returns <code>401 unauthorized</code>), so sign in again with <code>POST /auth/login</code> using the same email and password to mint a fresh verified session token:</p>
+<CodeSnippet Title="POST /auth/login (after verifying your email)" Language="Shell" Code="@QuickstartSnippets.S04Login" Id="quickstart-code-04-login" />
+<p>Copy the top-level <code>token</code> field from the login response into <code>TS_TOKEN</code>:</p>
 <InstallCommandBar Label="Export session token" Command="@QuickstartSnippets.S05" Id="quickstart-code-05" />
 <p>Browsers receive the same token in the HTTP-only <code>ts_session</code> cookie, so the web console at <code>https://terrascale.tech/app</code> needs no extra setup.</p>
 
 <DocsHeadingAnchor Level="3" Id="create-a-project-and-a-key-over-http" Text="Create a project and a key over HTTP" />
-<p>Creating projects and API keys needs the session token, so these two calls use the <code>/projects/...</code> routes.</p>
+<p>Creating projects and API keys needs the session token, so these two calls use the <code>/projects/...</code> routes. Copy the <code>id</code> field from the project response into <code>TS_PROJECT</code>, then copy the top-level <code>secret</code> field (not <code>key.id</code> or <code>key.prefix</code>) from the key response into <code>TS_KEY</code>.</p>
 <CodeSnippet Title="POST /projects" Language="Shell" Code="@QuickstartSnippets.S06" Id="quickstart-code-06" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S07" Id="quickstart-code-07" />
 <CodeSnippet Title="POST /projects/{projectId}/keys" Language="Shell" Code="@QuickstartSnippets.S08" Id="quickstart-code-08" />
@@ -92,14 +94,15 @@
     </div>
 </div>
 <InstallCommandBar Label="Export project API key" Command="@QuickstartSnippets.S10" Id="quickstart-code-10" />
-<p>From here on, every request uses the key and the short routes.</p>
+<p>From here on, every request uses <code>TS_URL</code> and <code>TS_KEY</code> on the short routes.</p>
 
 <DocsHeadingAnchor Level="3" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
+<p>Keep the default <code>main</code> database name for your first run. On the Free plan, omitting <code>regions</code> automatically places the database in the nearest available region.</p>
 <CodeSnippet Title="Create database and hybrid collection" Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
 <p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (by default, Free and Hobby use the region handling creation, while Pro and Enterprise use all available regions); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="insert-documents" Text="Insert documents" />
-<p>Insert one document:</p>
+<p>Insert one document (the response returns the generated <code>id</code>, timestamps <code>createdAt</code>/<code>updatedAt</code>, and <code>data</code>):</p>
 <CodeSnippet Title="POST /databases/main/collections/posts/documents" Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S13" Id="quickstart-code-13" />
 <p>Insert up to 250 documents at once, atomically (every document is created or none are):</p>
@@ -124,7 +127,7 @@
 <p>The response is the same <code>QueryResponse</code> as the <code>GET</code>. To page through large result sets, send the returned <code>nextCursor</code> back as <code>cursor</code>; see <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="keep-a-query-live" Text="Keep a query live" />
-<p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
+<p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open a second terminal, re-export <code>TS_URL</code> and <code>TS_KEY</code> (using the same key from above), and start the live stream:</p>
 <CodeSnippet Title="POST /databases/main/live" Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
 <p>The following event excerpts show the query results. To reconnect without re-downloading unchanged rows, keep each query's last digest <code>d</code> and the row hashes you hold for <code>resume</code>.</p>
 <CodeSnippet Title="Initial live snapshot" Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
@@ -147,7 +150,7 @@
     <tr><td>Supabase table CSV files</td><td><code>ts migrate supabase ./exports --database app --dry-run</code></td></tr>
     <tr><td>Turso database export</td><td><code>ts migrate turso replica.db --database app --dry-run</code></td></tr>
 </ApiParameterTable>
-<p>Set <code>TS_API_URL</code> and <code>TS_API_KEY</code> in your shell and remove <code>--dry-run</code> to write. Missing collections start in Schemaless mode; create a typed schema first if you need constraints or indexes. Choose a stable <code>--id-field</code> for CSV rows. The default upsert replaces matching documents (use <code>--mode insert</code> to reject existing IDs), and each batch commits independently so previous batches remain if a later one fails.</p>
+<p>The <code>ts</code> CLI reads <code>TS_API_URL</code> and <code>TS_API_KEY</code> (export <code>TS_API_URL="$TS_URL" TS_API_KEY="$TS_KEY"</code> to reuse your shell values) and writes once you remove <code>--dry-run</code>. Missing collections start in Schemaless mode; create a typed schema first if you need constraints or indexes. Choose a stable <code>--id-field</code> for CSV rows. The default upsert replaces matching documents (use <code>--mode insert</code> to reject existing IDs), and each batch commits independently so previous batches remain if a later one fails.</p>
 <p>These commands import records — they do not migrate authentication, permissions or server functions. Keep a copy of your original export and rename source fields <code>createdAt</code> and <code>updatedAt</code> before importing if you need their original values.</p>
 
 <DocsHeadingAnchor Level="2" Id="schema-types" Text="Generate TypeScript types from a schema" />

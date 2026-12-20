@@ -23,6 +23,8 @@ internal sealed class OperationAllowance(string owner, string project, DateTimeO
     private long _fastRemaining;
     private long _allocatedLocal;
 
+    internal string OwnerId => owner;
+
     internal bool Exhausted
     {
         get
@@ -351,10 +353,29 @@ internal sealed class BatchReservation(HttpContext context) : IDisposable
     private readonly OperationAllowance? _allowance = OperationAllowance.Get(context) ?? context.Features.Get<OperationAllowance>();
     private int _reserved;
 
-    internal static IResult Exceeded() => RequestAuth.ErrorResult(
-        StatusCodes.Status402PaymentRequired,
-        "plan_limit_exceeded",
-        "This batch exceeds your remaining database operations. Submit fewer items or review your allowance in Billing.");
+    internal sealed class UnconfirmedAllowance { }
+
+    internal static readonly UnconfirmedAllowance Unconfirmed = new();
+
+    private sealed class BatchDenial : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
+            var result = httpContext.Features.Get<UnconfirmedAllowance>() is not null
+                ? RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "quota_unavailable",
+                    "We could not confirm the remaining allowance. Try again shortly.")
+                : RequestAuth.ErrorResult(
+                    StatusCodes.Status402PaymentRequired,
+                    "plan_limit_exceeded",
+                    "This batch exceeds your remaining database operations. Submit fewer items or review your allowance in Billing.");
+            return result.ExecuteAsync(httpContext);
+        }
+    }
+
+    private static readonly BatchDenial Denial = new();
+
+    internal static IResult Exceeded() => Denial;
 
     internal bool TryReserve(int count)
     {

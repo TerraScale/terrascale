@@ -1,17 +1,29 @@
 @inject DashboardAssets StaticAssets
+@{
+    var canonicalOrigin = Uri.TryCreate(CanonicalUrl, UriKind.Absolute, out var parsedCanonical)
+        ? parsedCanonical
+        : null;
+    var ogImageUrl = StaticAssets.AbsoluteStableUrl(DashboardAssets.OgCard, canonicalOrigin);
+}
 <meta name="description" content="@Description" />
 <meta name="theme-color" content="#090a0c" />
+<link rel="icon" href="/favicon.ico" sizes="any" />
 <link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+<link rel="manifest" href="/site.webmanifest" />
 <link rel="canonical" href="@CanonicalUrl" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="TerraScale" />
 <meta property="og:title" content="@Title" />
 <meta property="og:description" content="@Description" />
 <meta property="og:url" content="@CanonicalUrl" />
-<meta property="og:image" content="@StaticAssets["assets/logo-terrascale-principal.svg"]" />
-<meta name="twitter:card" content="summary" />
+<meta property="og:image" content="@ogImageUrl" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="@Title" />
 <meta name="twitter:description" content="@Description" />
+<meta name="twitter:image" content="@ogImageUrl" />
 <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
 <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
 <link rel="stylesheet" href="@StaticAssets["tokens.css"]" />

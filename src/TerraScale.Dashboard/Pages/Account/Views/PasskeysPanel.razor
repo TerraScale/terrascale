@@ -6,11 +6,12 @@
             <StatusPill Label="@StatusLabel" Tone="@StatusTone" />
         </div>
     </div>
-    <form class="ts-row" action="#" data-passkey-register id="account-passkey-add-form">
+    <form class="stack-sm" method="post" action="/auth/passkeys/register/options" data-passkey-register id="account-passkey-add-form">
         <FormField Label="Passkey label" For="account-passkey-label">
             <input class="ts-input input" id="account-passkey-label" name="name" maxlength="80" placeholder="MacBook Pro, YubiKey, Phone" />
         </FormField>
-        <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">
+        <StepUpFields Model="@Model.StepUp" />
+        <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" disabled="@Model.StepUp.SignInRequired">
             @UiIcons.Svg("Plus", 14)
             <span>Add passkey</span>
         </button>

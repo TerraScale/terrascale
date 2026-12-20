@@ -5,7 +5,7 @@
             <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
             <div class="stack-xs">
                 <strong class="ts-callout-title">Verify your email address</strong>
-                <span class="ts-callout-message">Verification link sent to <code class="mono">@Model.Email</code>.</span>
+                <span class="ts-callout-message">Verify <code class="mono">@Model.Email</code> to secure password resets, unlock paid upgrades, and sign in with Google or GitHub using the same address. Check your inbox or spam folder, or resend a verification email below.</span>
             </div>
         </div>
         <form action="@Model.ResendUrl" method="post" data-indicator="@Model.Busy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ResendUrl)">

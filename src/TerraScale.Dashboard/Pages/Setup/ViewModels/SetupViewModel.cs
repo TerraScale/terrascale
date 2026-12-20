@@ -35,7 +35,7 @@ public sealed partial class SetupViewModel(DashboardOptions options)
         var chosen = view[SetupRoutes.PlanQuery] is { Length: > 0 } requested
             && SetupRoutes.IsPlanSlug(requested)
             && requested != SetupRoutes.EnterpriseSlug
-            && (requested == SetupRoutes.FreeSlug || plans.Any(plan => string.Equals(plan.Slug, requested, StringComparison.Ordinal)))
+            && (requested == SetupRoutes.FreeSlug || plansError is not null || plans.Any(plan => string.Equals(plan.Slug, requested, StringComparison.Ordinal)))
             ? requested
             : null;
         var model = new SetupModel(

@@ -11,6 +11,9 @@ internal static class MigrationIdentity
     private const int MaxCollectionLength = 63;
     private const int MaxStemLength = 40;
     private const int HashHexLength = 16;
+    private const string MissingIdPrefix = "__ts_row_";
+    private const string NormalizedIdPrefix = "__ts_id_";
+    internal const string SourceIdField = "source_id";
 
     internal static string DeriveCollectionName(string rawName)
     {
@@ -66,23 +69,25 @@ internal static class MigrationIdentity
         return string.Concat(sb.ToString(0, prefixLength), "_", ShortHash(rawName, 8));
     }
 
-    internal static (string Id, bool Normalized) ResolveDocumentId(string rawId)
+    internal static (string Id, bool Normalized) ResolveDocumentId(string rawId, bool allowMissingIds = false)
     {
-        if (Identifiers.IsValidDocumentId(rawId))
+        if (Identifiers.IsValidDocumentId(rawId)
+            && !rawId.StartsWith(NormalizedIdPrefix, StringComparison.Ordinal)
+            && !(allowMissingIds && rawId.StartsWith(MissingIdPrefix, StringComparison.Ordinal)))
         {
             return (rawId, false);
         }
 
         var stem = BuildIdStem(rawId);
         var hash = ShortHash($"id\0{rawId}", HashHexLength);
-        return (stem.Length > 0 ? $"{stem}_{hash}" : $"id_{hash}", true);
+        return (stem.Length > 0 ? $"{NormalizedIdPrefix}{stem}_{hash}" : $"{NormalizedIdPrefix}{hash}", true);
     }
 
-    internal static (string Id, bool Normalized) ResolveCompositeDocumentId(IReadOnlyList<string> parts)
+    internal static (string Id, bool Normalized) ResolveCompositeDocumentId(IReadOnlyList<string> parts, bool allowMissingIds)
     {
         if (parts.Count == 1)
         {
-            return ResolveDocumentId(parts[0]);
+            return ResolveDocumentId(parts[0], allowMissingIds);
         }
 
         var canonical = new StringBuilder();
@@ -111,11 +116,11 @@ internal static class MigrationIdentity
 
         var hash = ShortHash(canonical.ToString(), HashHexLength);
         var stem = readable.ToString();
-        return (stem.Length > 0 ? $"{stem}_{hash}" : $"pk_{hash}", true);
+        return (stem.Length > 0 ? $"{NormalizedIdPrefix}{stem}_{hash}" : $"{NormalizedIdPrefix}pk_{hash}", true);
     }
 
-    internal static string RowFallbackId(long oneBasedRow) =>
-        string.Create(CultureInfo.InvariantCulture, $"row_{oneBasedRow}");
+    internal static string RowFallbackId(long oneBasedRow, bool hasIdColumn) =>
+        string.Create(CultureInfo.InvariantCulture, $"{(hasIdColumn ? MissingIdPrefix : "row_")}{oneBasedRow}");
 
     internal static string RowIdFallbackId(long rowId) =>
         rowId >= 0

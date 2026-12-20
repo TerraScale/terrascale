@@ -86,7 +86,7 @@ public static class AuthViewModel
 
         return await client.Auth.ForgotPasswordAsync(email, cancellationToken) switch
         {
-            ForgotPasswordResponse => new ForgotPasswordSent("If an account exists for that email, a password reset link has been sent."),
+            ForgotPasswordResponse => new ForgotPasswordSent("If an account exists for that email, check your inbox and spam folder shortly for a password reset link."),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }

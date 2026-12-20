@@ -1,10 +1,12 @@
 [package]
 name = "terrascale-sdk"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
 description = "Zero-copy, panic-free Rust SDK for TerraScale"
+homepage = "https://terrascale.tech"
+documentation = "https://terrascale.tech/docs"
 repository = "https://github.com/TerraScale/terrascale"
 include = ["src/**", "Cargo.toml", "Cargo.lock"]
 

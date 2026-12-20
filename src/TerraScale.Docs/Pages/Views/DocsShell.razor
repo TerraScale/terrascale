@@ -1,23 +1,23 @@
 @inject DashboardAssets StaticAssets
-<DocumentShell Title="@DocumentTitle" Description="@DocumentDescription" BodyClass="docs-page">
+<DocumentShell Title="@DocumentTitle"
+               Description="@DocumentDescription"
+               NoIndex="@(Page is null)"
+               CanonicalUrl="@(Page is not null ? CanonicalUrl : null)"
+               OgType="@OgType"
+               OgSiteName="TerraScale Docs"
+               TwitterCard="summary_large_image"
+               JsonLd="@JsonLd"
+               BodyClass="docs-page">
     <HeadContent>
         @if (Page is not null)
         {
-            <link rel="canonical" href="@CanonicalUrl" />
+            <meta property="og:image:alt" content="@DocumentTitle" />
         }
-        else
-        {
-            <meta name="robots" content="noindex" />
-        }
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="TerraScale Docs" />
-        <meta property="og:title" content="@DocumentTitle" />
-        <meta property="og:description" content="@DocumentDescription" />
-        <meta property="og:url" content="@CanonicalUrl" />
-        <meta name="twitter:card" content="summary" />
         <script type="module" src="@StaticAssets["sdk-tabs.js"]"></script>
         <script type="module" src="@StaticAssets["article-nav.js"]"></script>
         <link rel="stylesheet" href="@StaticAssets["docs.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["docs-examples.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["docs-navigation.css"]" />
     </HeadContent>
     <ChildContent>
         <div class="docs-app" data-signals="@Signals" data-on:click="@DocsNav.DelegatedLink" data-on:datastar-fetch__window="@DocsNav.FetchError" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
@@ -334,6 +334,60 @@
             }
           };
 
+          window.__tsDocsMeta = function (meta) {
+            if (!meta) return;
+            document.title = meta.title;
+            function upsertMeta(attr, key, value) {
+              let el = document.head.querySelector('meta[' + attr + '="' + key + '"]');
+              if (value == null) {
+                if (el) el.remove();
+                return;
+              }
+              if (!el) {
+                el = document.createElement('meta');
+                el.setAttribute(attr, key);
+                document.head.appendChild(el);
+              }
+              el.setAttribute('content', value);
+            }
+            const ogImage = meta.ogImage ?? (meta.canonical ? new URL('/assets/og-card.png', meta.canonical).href : null);
+            upsertMeta('name', 'description', meta.description);
+            upsertMeta('property', 'og:type', meta.ogType);
+            upsertMeta('property', 'og:title', meta.title);
+            upsertMeta('property', 'og:description', meta.description);
+            upsertMeta('property', 'og:url', meta.canonical ?? null);
+            upsertMeta('property', 'og:image', ogImage);
+            upsertMeta('property', 'og:image:width', ogImage ? '1200' : null);
+            upsertMeta('property', 'og:image:height', ogImage ? '630' : null);
+            upsertMeta('property', 'og:image:alt', ogImage ? meta.title : null);
+            upsertMeta('name', 'twitter:title', meta.title);
+            upsertMeta('name', 'twitter:description', meta.description);
+            upsertMeta('name', 'twitter:image', ogImage);
+            upsertMeta('name', 'robots', meta.robots ?? null);
+            let canonical = document.head.querySelector('link[rel="canonical"]');
+            if (meta.canonical) {
+              if (!canonical) {
+                canonical = document.createElement('link');
+                canonical.setAttribute('rel', 'canonical');
+                document.head.appendChild(canonical);
+              }
+              canonical.setAttribute('href', meta.canonical);
+            } else if (canonical) {
+              canonical.remove();
+            }
+            let ld = document.head.querySelector('script[type="application/ld+json"]');
+            if (meta.jsonLd) {
+              if (!ld) {
+                ld = document.createElement('script');
+                ld.type = 'application/ld+json';
+                document.head.appendChild(ld);
+              }
+              ld.textContent = meta.jsonLd;
+            } else if (ld) {
+              ld.remove();
+            }
+          };
+
           updateShortcuts();
           document.addEventListener('ts-docs-navigated', () => {
             updateShortcuts();
@@ -422,9 +476,19 @@
 
     private string DocumentTitle => Page?.DocumentTitle ?? "Not found · TerraScale Docs";
 
-    private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: a document database with real foreign keys, live queries, webhooks, auth, files and billing.";
+    private string DocumentDescription => Page?.Description ?? "TerraScale documentation: a multi-region document database with real foreign keys, live queries, webhooks, auth, files and billing.";
 
-    private string CanonicalUrl => $"{Options.PublicUri.GetLeftPart(UriPartial.Authority)}{(Page?.Href ?? DashboardUrls.Docs)}";
+    private string Origin => Options.PublicUri.GetLeftPart(UriPartial.Authority);
+
+    private string CanonicalUrl => $"{Origin}{(Page?.Href ?? DashboardUrls.Docs)}";
+
+    private string OgType => Page is { Slug.Length: > 0 } ? "article" : "website";
+
+    private string OgImageUrl => $"{Origin}/assets/og-card.png";
+
+    private string LogoUrl => $"{Origin}/assets/logo.svg";
+
+    private string? JsonLd => Page is { } active ? DocsJsonLd.ForPage(active, Origin, OgImageUrl, LogoUrl) : null;
 
     private string Signals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
     {

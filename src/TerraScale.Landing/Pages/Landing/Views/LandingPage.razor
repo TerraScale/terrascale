@@ -1,21 +1,22 @@
 @inject DashboardAssets StaticAssets
-<DocumentShell Title="TerraScale — Multi-region document database with built-in auth"
-               Description="Run schemaless, hybrid, and schema-full collections with foreign keys, live queries, files, and auth in one binary."
+<DocumentShell Title="@PageTitle"
+               Description="Build apps with a multi-region document database with built-in auth. Link documents with foreign keys, stream live queries and get free reads on CDN hits."
+               CanonicalUrl="@Model.PublicUri.AbsoluteUri"
+               OgType="website"
+               OgSiteName="TerraScale"
+               OgImageUrl="@ImageUrl"
+               TwitterCard="summary_large_image"
+               JsonLd="@SeoJsonLd.LandingGraph(Model.PublicUri, ImageUrl)"
                BodyClass="landing"
                IncludeCoreStyles="false">
     <HeadContent>
         <meta name="page-type" content="software" />
         <meta name="site-kind" content="software" />
-        <meta property="og:title" content="TerraScale — Multi-region document database with built-in auth" />
-        <meta property="og:description" content="Run schemaless, hybrid, and schema-full collections with foreign keys, live queries, files, and auth in one binary." />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="@Model.PublicUri" />
-        <meta name="twitter:card" content="summary_large_image" />
         <link rel="stylesheet" href="@StaticAssets["landing.css"]" />
+        <script type="module" src="@StaticAssets["sdk-tabs.js"]"></script>
         <script src="@StaticAssets["landing.js"]" defer></script>
         <script src="@StaticAssets["read-calculator.js"]" defer></script>
         <script src="@StaticAssets["landing-demos.js"]" defer></script>
-        <link rel="canonical" href="@Model.PublicUri" />
     </HeadContent>
     <ChildContent>
         <LandingNav Model="@Model" />
@@ -31,11 +32,14 @@
             <LandingPricing Model="@Model" />
         </main>
         <LandingFooter Model="@Model" />
-        <script type="module" src="@StaticAssets["sdk-tabs.js"]"></script>
     </ChildContent>
 </DocumentShell>
 
 @code {
+    private const string PageTitle = "Multi-Region Document Database & Built-In Auth | TerraScale";
+
+    private string ImageUrl => StaticAssets.AbsoluteStableUrl(DashboardAssets.OgCard, Model.PublicUri);
+
     [Parameter, EditorRequired]
     public LandingPageModel Model { get; set; } = default!;
 }

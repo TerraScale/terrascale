@@ -385,6 +385,9 @@ internal static class SchemaCompiler
         return new DdlSql(sb.ToString());
     }
 
+    internal static string AdvanceSetNullVersionSql(string table, string column) =>
+        $"UPDATE {table} SET _updated_at = strftime('%Y-%m-%dT%H:%M:%f0000Z', substr(_updated_at, 1, 23), '+0.001 seconds') WHERE {column}";
+
     public static BuildDdlOutcome BuildAddColumnSql(string collectionName, FieldDefinition field)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));

@@ -3,6 +3,17 @@
     var loadSiteStyles = IncludeSiteStyles
         || string.Equals(BodyClass, "legal-page", StringComparison.Ordinal)
         || string.Equals(BodyClass, "site-page", StringComparison.Ordinal);
+    var isNoIndex = NoIndex ?? (BodyClass is "app-page" or "auth-page");
+    var canonicalOrigin = CanonicalUrl is { Length: > 0 } && Uri.TryCreate(CanonicalUrl, UriKind.Absolute, out var parsedCanonical)
+        ? parsedCanonical
+        : null;
+    var resolvedOgImage = OgImageUrl is { Length: > 0 }
+        ? StaticAssets.AbsoluteStableUrl(OgImageUrl, canonicalOrigin)
+        : (OgType is { Length: > 0 } && !isNoIndex && IconUrl is not { Length: > 0 }
+            ? StaticAssets.AbsoluteStableUrl(DashboardAssets.OgCard, canonicalOrigin)
+            : null);
+    var isOgCardDimensions = resolvedOgImage is { Length: > 0 }
+        && resolvedOgImage.EndsWith("/" + DashboardAssets.OgCard, StringComparison.OrdinalIgnoreCase);
 }
 <!DOCTYPE html>
 <html lang="@Lang" data-theme="@Theme" data-default-theme="@Theme" data-radius="sharp">
@@ -13,13 +24,57 @@
     <meta name="theme-color" content="@(Theme == "light" ? "#f5f5f4" : "#090a0c")" />
     <title>@Title</title>
     <meta name="description" content="@Description" />
+    @if (isNoIndex)
+    {
+        <meta name="robots" content="noindex, nofollow" />
+    }
+    @if (CanonicalUrl is { Length: > 0 })
+    {
+        <link rel="canonical" href="@CanonicalUrl" />
+    }
+    @if (OgType is { Length: > 0 })
+    {
+        <meta property="og:type" content="@OgType" />
+        <meta property="og:title" content="@Title" />
+        <meta property="og:description" content="@Description" />
+    }
+    @if (OgSiteName is { Length: > 0 })
+    {
+        <meta property="og:site_name" content="@OgSiteName" />
+    }
+    @if (CanonicalUrl is { Length: > 0 })
+    {
+        <meta property="og:url" content="@CanonicalUrl" />
+    }
+    @if (resolvedOgImage is { Length: > 0 })
+    {
+        <meta property="og:image" content="@resolvedOgImage" />
+        @if (isOgCardDimensions)
+        {
+            <meta property="og:image:width" content="1200" />
+            <meta property="og:image:height" content="630" />
+        }
+    }
+    @if (TwitterCard is { Length: > 0 })
+    {
+        <meta name="twitter:card" content="@TwitterCard" />
+        <meta name="twitter:title" content="@Title" />
+        <meta name="twitter:description" content="@Description" />
+    }
+    @if (resolvedOgImage is { Length: > 0 })
+    {
+        <meta name="twitter:image" content="@resolvedOgImage" />
+    }
     @if (IconUrl is { Length: > 0 })
     {
         <link rel="icon" href="@IconUrl" />
     }
     else
     {
+        <link rel="icon" href="/favicon.ico" sizes="any" />
         <link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+        <link rel="manifest" href="/site.webmanifest" />
     }
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
@@ -27,13 +82,14 @@
     {
         <link rel="modulepreload" href="@StaticAssets[DashboardAssets.Datastar]" />
     }
-    @foreach (var sheet in IncludeCoreStyles ? CoreStylesheets : TokenStylesheets)
+    @foreach (var sheet in IncludeCoreStyles ? DashboardAssets.CoreStylesheets : TokenStylesheets)
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
     }
     @if (loadSiteStyles)
     {
         <link rel="stylesheet" href="@StaticAssets["site.css"]" />
+        <link rel="stylesheet" href="@StaticAssets["site-legal.css"]" />
     }
     @if (Scripts)
     {
@@ -127,6 +183,10 @@
     {
     @HeadContent
     }
+    @if (JsonLd is { Length: > 0 })
+    {
+    <script type="application/ld+json">@((MarkupString)SeoJsonLd.SanitizeForScript(JsonLd))</script>
+    }
 </head>
 <body class="@BodyClass" data-accent="@(Accent is { Length: > 0 } and not "blue" ? Accent : null)">
     @ChildContent
@@ -134,8 +194,6 @@
 </html>
 
 @code {
-    private static readonly string[] CoreStylesheets = ["tokens.css", "core.css", "app.css", "components.css"];
-
     private static readonly string[] TokenStylesheets = ["tokens.css"];
 
     [Parameter]
@@ -158,6 +216,27 @@
 
     [Parameter]
     public string Description { get; set; } = "TerraScale is a document database with schema-full collections, relations, live queries, files and auth.";
+
+    [Parameter]
+    public bool? NoIndex { get; set; }
+
+    [Parameter]
+    public string? CanonicalUrl { get; set; }
+
+    [Parameter]
+    public string? OgType { get; set; }
+
+    [Parameter]
+    public string? OgSiteName { get; set; }
+
+    [Parameter]
+    public string? OgImageUrl { get; set; }
+
+    [Parameter]
+    public string? TwitterCard { get; set; }
+
+    [Parameter]
+    public string? JsonLd { get; set; }
 
     [Parameter]
     public string? BodyClass { get; set; }

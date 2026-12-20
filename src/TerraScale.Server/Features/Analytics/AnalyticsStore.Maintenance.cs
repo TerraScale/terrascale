@@ -62,7 +62,7 @@ public sealed partial class AnalyticsStore
         command.CommandText =
             """
             SELECT project_id, period, attempts, batch_id, requests, rows_read, rows_written, frames, bytes_in, bytes_out,
-                   batch_requests, batch_rows_read, batch_rows_written, batch_frames, batch_bytes_in, batch_bytes_out FROM pending_billing
+                   batch_requests, batch_rows_read, batch_rows_written, batch_frames, batch_bytes_in, batch_bytes_out, owner_id FROM pending_billing
             WHERE requests > 0 OR rows_read > 0 OR rows_written > 0 OR frames > 0 OR bytes_in > 0 OR bytes_out > 0
             ORDER BY queue_position LIMIT @limit;
             """;
@@ -71,7 +71,9 @@ public sealed partial class AnalyticsStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), ReadUsage(reader, 4), reader.GetInt32(2), reader.GetString(3), ReadUsage(reader, 10)));
+            var owner = reader.IsDBNull(16) ? null : reader.GetString(16);
+            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), ReadUsage(reader, 4) with { OwnerId = owner },
+                reader.GetInt32(2), reader.GetString(3), ReadUsage(reader, 10) with { OwnerId = owner }));
         }
 
         return rows;
@@ -138,9 +140,10 @@ public sealed partial class AnalyticsStore
 
     private static readonly string QueueSql =
         $"""
-        INSERT INTO pending_billing (project_id, period, requests, rows_read, rows_written, frames, bytes_in, bytes_out, attempts, queue_position)
-        VALUES (@project, @period, @requests, @rows_read, @rows_written, @frames, @bytes_in, @bytes_out, 0, {NextQueuePosition})
+        INSERT INTO pending_billing (project_id, period, requests, rows_read, rows_written, frames, bytes_in, bytes_out, attempts, queue_position, owner_id)
+        VALUES (@project, @period, @requests, @rows_read, @rows_written, @frames, @bytes_in, @bytes_out, 0, {NextQueuePosition}, @owner)
         ON CONFLICT(project_id, period) DO UPDATE SET
+            owner_id = COALESCE(pending_billing.owner_id, excluded.owner_id),
             requests = requests + excluded.requests,
             rows_read = rows_read + excluded.rows_read,
             rows_written = rows_written + excluded.rows_written,
@@ -161,6 +164,7 @@ public sealed partial class AnalyticsStore
         command.CommandText = QueueSql;
         var project = command.Parameters.Add(new SqliteParameter("@project", string.Empty));
         var period = command.Parameters.Add(new SqliteParameter("@period", string.Empty));
+        var owner = command.Parameters.Add(new SqliteParameter("@owner", string.Empty));
         var requests = command.Parameters.Add(new SqliteParameter("@requests", 0L));
         var rowsRead = command.Parameters.Add(new SqliteParameter("@rows_read", 0L));
         var rowsWritten = command.Parameters.Add(new SqliteParameter("@rows_written", 0L));
@@ -171,6 +175,7 @@ public sealed partial class AnalyticsStore
         {
             project.Value = delta.ProjectId;
             period.Value = delta.Period;
+            owner.Value = (object?)delta.Usage.OwnerId ?? DBNull.Value;
             requests.Value = delta.Usage.Requests;
             rowsRead.Value = delta.Usage.RowsRead;
             rowsWritten.Value = delta.Usage.RowsWritten;
@@ -222,6 +227,12 @@ public sealed partial class AnalyticsStore
         var billingColumns = await ColumnNamesAsync(conn, "pending_billing", cancellationToken);
         await AddIntegerColumnsAsync(conn, "pending_billing", ((string[])["queue_position", "rows_read", "rows_written", "frames", "bytes_in", "bytes_out",
             "batch_requests", "batch_rows_read", "batch_rows_written", "batch_frames", "batch_bytes_in", "batch_bytes_out"]).Where(column => !billingColumns.Contains(column)).ToList(), cancellationToken);
+        if (!billingColumns.Contains("owner_id"))
+        {
+            await using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE pending_billing ADD COLUMN owner_id TEXT;";
+            await alter.ExecuteNonQueryAsync(cancellationToken);
+        }
         if (!billingColumns.Contains("batch_id"))
         {
             await using var alter = conn.CreateCommand();

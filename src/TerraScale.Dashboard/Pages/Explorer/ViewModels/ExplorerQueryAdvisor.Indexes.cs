@@ -340,7 +340,7 @@ public static partial class ExplorerQueryAdvisor
         var parts = new List<string>(5);
         if (state.IsSearch)
         {
-            parts.Add("search: full-text");
+            parts.Add("search: full-text search");
         }
 
         if (state.FilterField.Length > 0)

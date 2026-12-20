@@ -4,7 +4,7 @@
   const section=document.getElementById('pricing')
   const reduce=matchMedia('(prefers-reduced-motion: reduce)')
   const dollars=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'})
-  const grouped=new Intl.NumberFormat('en-US',{maximumFractionDigits:2})
+  const grouped=new Intl.NumberFormat('en-US',{maximumFractionDigits:15})
   const money=cents=>dollars.format(cents/100)
   const count=n=>Math.round(n).toLocaleString('en-US')
   const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2
@@ -19,6 +19,7 @@
   const PLANS=picks.map(b=>({value:b.dataset.pick,text:b.textContent.trim(),base:num(b.dataset.base),bytes:num(b.dataset.bytes),included:num(b.dataset.included),rate:num(b.dataset.rate),storage:num(b.dataset.storage),extra:num(b.dataset.extra),max:num(b.dataset.max)}))
   const out=k=>root.querySelector('[data-result="'+k+'"]')
   const tiers=Array.from(section.querySelectorAll('.pl-tier'))
+  const sales=root.querySelector('[data-sales]')
   const switcher=root.querySelector('.pl-switch')
   let manual=''
   let shown=null
@@ -51,20 +52,15 @@
     const enterprise=plan.value==='enterprise'
     const extra=enterprise?requests:Math.max(0,requests-Number(included))
     const gib=b=>grouped.format(Number(b)/GIB)+' GiB'
-    const storageHundredths=Math.round(storage*100)
-    const includedHundredths=Math.round(Number(bytes)/GIB*100)
-    const extraHundredths=extraRate&&Number(bytes)>=0?Math.max(0,storageHundredths-includedHundredths):0
+    const extraGiB=extraRate&&Number(bytes)>=0?Math.max(0,storage-Number(bytes)/GIB):0
     const extendable=!!extraRate&&!!max
     if(Number(bytes)>=0&&storage*GIB>(extendable?Number(max):Number(bytes))){
-      if(extendable){
-        const before='Storage exceeds '+plan.text+'’s '+gib(max)+' total limit, including opt-in extra storage. ',after=' about Enterprise.'
-        return {plan,short:'Over limit',kind:'warn',sales:[before,after],error:before+'Contact sales'+after}
-      }
-      if(enterprise){
-        const before='Storage exceeds Enterprise’s '+gib(bytes)+' limit. ',after=' for a custom quote.'
-        return {plan,short:'Over limit',kind:'warn',sales:[before,after],error:before+'Contact sales'+after}
-      }
-      return {plan,short:'Over limit',kind:'warn',error:'Storage exceeds this plan’s '+gib(bytes)+' limit. Reduce storage or choose a larger plan.'}
+      const error=extendable
+        ?'Storage exceeds '+plan.text+'’s '+gib(max)+' total limit, including opt-in extra storage.'
+        :enterprise
+          ?'Storage exceeds Enterprise’s '+gib(bytes)+' limit.'
+          :'Storage exceeds this plan’s '+gib(bytes)+' limit. Reduce storage or choose a larger plan.'
+      return {plan,short:'Over limit',kind:'warn',error,contact:extendable||enterprise}
     }
     if(extra&&!enterprise&&plan.value!=='pro'){
       return {plan,short:'Over limit',kind:'warn',error:'This plan has a fixed monthly limit on database operations. Upgrade to Pro for extra operations.'}
@@ -73,36 +69,36 @@
       return {plan,short:'—',kind:'error',error:'Usage rates unavailable. Check plan pricing before estimating.'}
     }
     const requestMicrocents=extra*Number(rate||0)
-    const storageMicrocents=enterprise?storageHundredths*Number(storageRate||0)*10000:extraHundredths*Number(extraRate||0)*10000
+    const storageMicrocents=Math.round((enterprise?storage*storageRate:extraGiB*Number(extraRate||0))*1000000)
     if(!enterprise&&requestMicrocents>PRO_CAP_MICROCENTS){
-      const before='This exceeds the $1,000 monthly Pro operation cap. Extra storage cannot raise it. ',after=' about Enterprise.'
-      return {plan,short:'Over cap',kind:'warn',sales:[before,after],error:before+'Contact sales'+after}
+      return {plan,short:'Over cap',kind:'warn',contact:true,error:'This exceeds the $1,000 monthly Pro operation cap. Extra storage cannot raise it.'}
     }
     const cents=Number(base)+Math.floor((requestMicrocents+storageMicrocents+500000)/1000000)
     const lines=[money(base)+' base']
     if(enterprise||extra)lines.push(money(requestMicrocents/1000000)+' for database operations')
-    lines.push(enterprise?money(storageMicrocents/1000000)+' storage':extraHundredths?money(storageMicrocents/1000000)+' for '+grouped.format(extraHundredths/100)+' extra GiB':'storage included')
+    lines.push(enterprise?money(storageMicrocents/1000000)+' storage':extraGiB?money(storageMicrocents/1000000)+' for '+grouped.format(Number(extraGiB.toFixed(12)))+' extra GiB':'storage included')
     const notes=[]
     if(extra&&!enterprise)notes.push('Requires an opt-in Pro operation cap of at least '+money(Math.floor((requestMicrocents+999999)/1000000))+' this UTC month.')
-    if(extraHundredths)notes.push('Requires an opt-in extra storage limit of at least '+count(Math.ceil(extraHundredths/100))+' GiB.')
+    if(extraGiB)notes.push('Requires an opt-in extra storage limit of at least '+count(Math.ceil(extraGiB))+' GiB.')
     return {plan,cents,detail:lines.join(' + ')+'.'+(notes.length?' '+notes.join(' '):'')}
   }
   const meta=new Map(fields.map(f=>[f,{min:Number(f.getAttribute('min')),max:Number(f.getAttribute('max')),dec:f.getAttribute('step')==='0.01',word:root.querySelector('[data-word="'+f.name+'"]')}]))
   const values=new Map()
   function parse(f){
     const {min,max,dec}=meta.get(f)
-    const s=f.value.trim().toLowerCase().replace(/[,_\s]/g,'')
+    let s=f.value.trim().toLowerCase().replace(/[_\s]/g,'')
+    if(/^[1-9]\d{0,2}(,\d{3})+(\.\d*)?[kmbt]?$/.test(s))s=s.replaceAll(',','')
+    else if(!s.includes('.'))s=s.replace(',','.')
     if(!s)return {error:'Enter a number.'}
     const m=/^(\d+\.?\d*|\.\d+)([kmbt])?$/.exec(s)
     if(!m)return {error:dec?'Enter a number such as 12 or 1.5.':'Enter a number such as 25000 or 2.5m.'}
     const [integer,fraction='']=m[1].split('.')
     const shift=SHIFT[m[2]]||0
-    const whole=Number(integer+fraction.padEnd(shift,'0').slice(0,shift))
+    const whole=integer+fraction.padEnd(shift,'0').slice(0,shift)
     const tail=fraction.slice(shift)
     if(!dec&&/[1-9]/.test(tail))return {error:'Enter a whole number.'}
-    const hundredths=Number(tail.slice(0,2).padEnd(2,'0'))+(tail[2]>='5'?1:0)
-    const v=dec?(whole*100+hundredths)/100:whole
-    if(v<min||v>max)return {error:'Enter a value from '+grouped.format(min)+' to '+grouped.format(max)+'.'}
+    const v=Number(dec?whole+'.'+tail:whole)
+    if(!Number.isFinite(v)||v<min||v>max)return {error:'Enter a value from '+grouped.format(min)+' to '+grouped.format(max)+'.'}
     return {value:v}
   }
   function word(f,v){
@@ -126,19 +122,6 @@
     values.set(f,r.value)
     meta.get(f).word.textContent=word(f,r.value)
     return r
-  }
-  function regroup(f){
-    const raw=f.value
-    if(!/^[\d,]*(\.\d*)?$/.test(raw))return
-    const caret=f.selectionStart??raw.length
-    const keep=raw.slice(0,caret).replace(/,/g,'').length
-    const [int,frac]=raw.replace(/,/g,'').split('.')
-    const next=int.replace(/^0+(?=\d)/,'').replace(/\B(?=(\d{3})+(?!\d))/g,',')+(frac!==undefined?'.'+frac:'')
-    if(next===raw)return
-    f.value=next
-    let pos=0,seen=0
-    while(pos<next.length&&seen<keep){if(next[pos]!==',')seen++;pos++}
-    if(document.activeElement===f)f.setSelectionRange(pos,pos)
   }
   function tidy(f){
     const v=values.get(f)
@@ -192,7 +175,8 @@
       r.style.setProperty('--p',Number(r.value)/10+'%')
       emulate()
     })
-    f.addEventListener('input',()=>{regroup(f);const v=check(f).value;if(v!==undefined)syncRange(r,v);emulate()})
+    f.addEventListener('focus',()=>{if(f.validity.valid)f.value=f.value.replaceAll(',','')})
+    f.addEventListener('input',()=>{const v=check(f).value;if(v!==undefined)syncRange(r,v);emulate()})
     f.addEventListener('blur',()=>tidy(f))
     f.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();tidy(f)}})
   })
@@ -229,6 +213,7 @@
     update()
     const on=picks.find(b=>b.getAttribute('aria-checked')==='true')
     if(on)on.focus()
+    else picks[0]?.focus()
   })
   addEventListener('resize',()=>movePill(picks.find(b=>b.getAttribute('aria-checked')==='true'),true))
   const tips=Array.from(root.querySelectorAll('.pl-help'))
@@ -266,6 +251,7 @@
   }
   function gauge(m,empty){
     gaugeEl.classList.toggle('is-empty',empty)
+    if(empty)gaugeEl.setAttribute('aria-label','No cache percentage available')
     cancelAnimationFrame(gRaf)
     const from=gNow,t0=performance.now(),dur=720
     if(empty||reduce.matches||from===null||from===m){gNow=m;drawGauge(m);return}
@@ -289,39 +275,30 @@
     })
   }
   tiers.forEach(t=>t.addEventListener('animationend',e=>{if(e.animationName==='sheen')t.classList.remove('sheen')}))
-  function salesDetail(el,before,after){
-    el.textContent=''
-    el.append(before)
-    const link=document.createElement('a')
-    link.className='pl-sales-link'
-    link.href='mailto:support@terrascale.tech'
-    link.textContent='Contact sales'
-    el.append(link,after)
-  }
   function bill(result,best){
     const b=out('bill'),d=out('detail'),badge=out('mode')
     b.classList.remove('is-none','is-info')
     d.classList.remove('is-error','is-warn','is-info')
+    sales.hidden=best ? !result?.contact : !PLANS.length
     if(result&&!result.error){
       tween(b,result.cents,money)
       if(lastCents!==null&&lastCents!==result.cents&&!reduce.matches){b.classList.remove('is-glow');void b.offsetWidth;b.classList.add('is-glow')}
       lastCents=result.cents
       out('plan').textContent=result.plan.text
       d.textContent=result.detail
-    }else if(!result&&PLANS.length){
+    }else if(!best&&PLANS.length){
       b.classList.add('is-none','is-info')
       settle(b,'Custom quote')
       lastCents=null
-      out('plan').textContent=''
-      salesDetail(d,'No listed plan fits this usage. ',' for a custom quote.')
-      d.classList.add('is-info')
+      out('plan').textContent=result?.plan.text??''
+      d.textContent=result?.error??'No listed plan fits this usage.'
+      d.classList.add(!result?'is-info':result.kind==='error'?'is-error':'is-warn')
     }else if(result){
       b.classList.add('is-none')
       settle(b,result.short)
       lastCents=null
       out('plan').textContent=result.plan.text
-      if(result.sales)salesDetail(d,result.sales[0],result.sales[1])
-      else d.textContent=result.error
+      d.textContent=result.error
       d.classList.add(result.kind==='error'?'is-error':'is-warn')
     }else{
       b.classList.add('is-none')
@@ -333,7 +310,7 @@
     }
     badge.hidden=!result||result!==best
     const offerBest=!!best&&!!result&&result!==best
-    const offerCustom=!best&&!!result&&PLANS.length>0
+    const offerCustom=!best&&!!result
     switcher.hidden=!offerBest&&!offerCustom
     if(offerBest)switcher.textContent='Switch to '+best.plan.text+' · '+money(best.cents)+' a month'
     else if(offerCustom)switcher.textContent='Back to custom quote'
@@ -341,6 +318,7 @@
   function update(){
     const invalid=fields.find(input=>!input.validity.valid)
     if(invalid){
+      sales.hidden=true
       for(const k of ['misses','hits','total','share'])settle(out(k),'—')
       const b=out('bill');b.classList.remove('is-info');b.classList.add('is-none');settle(b,'—')
       out('plan').textContent='';out('mode').hidden=true;switcher.hidden=true
@@ -359,8 +337,11 @@
     tween(out('hits'),v.reads-misses,count)
     tween(out('total'),total,count)
     gauge(v.reads>0?Math.max(misses/v.reads*100,misses?.8:0):0,v.reads<=0)
-    if(v.reads>0)tween(out('share'),(v.reads-misses)/v.reads*100,pct)
-    else settle(out('share'),'—')
+    if(v.reads>0){
+      const share=(v.reads-misses)/v.reads*100
+      gaugeEl.setAttribute('aria-label',pct(share)+' of reads served from the edge cache')
+      tween(out('share'),share,pct)
+    }else settle(out('share'),'—')
     const quotes=PLANS.map(p=>quote(p,total,v.storage))
     const best=quotes.filter(q=>!q.error).sort((a,b)=>a.cents-b.cents)[0]
     if(manual&&best&&best.plan.value===manual)manual=''

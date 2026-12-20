@@ -421,7 +421,7 @@ internal sealed class SseResult(Func<SseClient, CancellationToken, Task> handler
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(httpContext.RequestAborted, stopping);
         var cancellationToken = linked.Token;
         response.ContentType = "text/event-stream";
-        response.Headers.CacheControl = "no-cache, no-store";
+        response.Headers.CacheControl = "no-cache, no-store, no-transform";
         response.Headers["X-Accel-Buffering"] = "no";
         if (httpContext.Request.Protocol == HttpProtocol.Http11)
         {

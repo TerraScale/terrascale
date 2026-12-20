@@ -19,6 +19,8 @@ public sealed record QueueConsumerOptions
     public bool KeepCompletedKeys { get; init; } = true;
 
     public string? ConsumerId { get; init; }
+
+    public string? Cursor { get; init; }
 }
 
 public sealed record QueueLeaseRef(string Collection, string Tenant, string Queue, string Id, string LeaseId);
@@ -75,21 +77,26 @@ public abstract class QueueChange
 
 public sealed record QueueExhausted(string Id, int Attempts);
 
-public sealed record QueueEmpty(string Queue);
+public sealed record QueueEmpty(string Queue)
+{
+    public string? NextCursor { get; init; }
+}
 
 public sealed record QueueLeaseLost(string Id);
 
 public sealed class QueueLeased : QueueChange
 {
-    internal QueueLeased(IReadOnlyList<QueueLease> leases, IReadOnlyList<QueueExhausted> deadLettered, IReadOnlyList<QueueWrite> writes)
+    internal QueueLeased(IReadOnlyList<QueueLease> leases, IReadOnlyList<QueueExhausted> deadLettered, IReadOnlyList<QueueWrite> writes, string? nextCursor = null)
         : base(writes)
     {
         Leases = leases;
         DeadLettered = deadLettered;
+        NextCursor = nextCursor;
     }
 
     public IReadOnlyList<QueueLease> Leases { get; }
     public IReadOnlyList<QueueExhausted> DeadLettered { get; }
+    public string? NextCursor { get; }
 }
 
 public sealed class QueueAcked : QueueChange

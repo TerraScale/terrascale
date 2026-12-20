@@ -152,6 +152,7 @@ internal sealed class ParsedDatabaseRouteFeature
 
     internal void ClearAuthCache()
     {
+        ResolvedDatabase = null;
         _hasCaller = false;
         _caller = default;
         _hasAccessOutcome = false;

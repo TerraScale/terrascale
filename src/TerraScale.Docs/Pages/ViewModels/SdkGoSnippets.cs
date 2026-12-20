@@ -132,6 +132,9 @@ internal static partial class SdkGoSnippets
             RequestID         string
             RetryAfterSeconds int
             HasRetryAfter     bool
+            OutcomeUnknown    bool
+            Region            string
+            Failover          []string
             Body              []byte
             Cause             error
         }
@@ -166,6 +169,7 @@ internal static partial class SdkGoSnippets
 
     public const string ErrorHelpers = """
         _, err := posts.Insert(ctx, Post{Title: "Hello"})
+        sdkErr, _ := terrascale.AsSdkError(err)
         switch {
         case err == nil:
             fmt.Println("created")
@@ -175,6 +179,8 @@ internal static partial class SdkGoSnippets
             fmt.Println("conflict:", describe(err))
         case terrascale.IsNotFound(err):
             fmt.Println("collection is missing")
+        case sdkErr != nil && sdkErr.OutcomeUnknown:
+            fmt.Println("write may have committed; read back before retrying")
         case terrascale.IsRetryable(err):
             fmt.Println("try again later")
         default:

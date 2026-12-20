@@ -114,6 +114,7 @@ public sealed partial class BillingStore
         GroupedTotalsOutcome? apiKeys = null;
         MonthlyTrafficOutcome? traffic = null;
         BudgetReadOutcome? budget = null;
+        CountOutcome? accountRequests = null;
         if (enterpriseError is null && grantError is null && billedError is null && idsOutcome is string[] ids)
         {
             var keysOk = true;
@@ -134,6 +135,10 @@ public sealed partial class BillingStore
             if (ids.Length == 0 || (keysOk && trafficOk))
             {
                 budget = await ReadBudgetAsync(userId, period, account.Effective, account.Subscription, account.UsageEligible, settlement: true, cancellationToken);
+                if (budget is BudgetState)
+                {
+                    accountRequests = await SumAccountRequestsAsync(userId, period, cancellationToken);
+                }
             }
         }
 
@@ -217,14 +222,20 @@ public sealed partial class BillingStore
 
         return budgetVal switch
         {
-            BudgetState state => AccountTotals(userId, account, period, items, state, metered, storage, billedHours, month),
+            BudgetState state => accountRequests is { } requestsVal
+                ? requestsVal switch
+                {
+                    long requests => AccountTotals(userId, account, period, items, state, metered, storage, billedHours, month, requests),
+                    BillingStorageError error => error,
+                }
+                : new BillingStorageError("Account operation count unavailable."),
             BillingStorageError failure => failure,
         };
     }
 
     private AccountUsageResponse AccountTotals(
         string userId, AccountPlan account, string period, List<ProjectUsageResponse> items, BudgetState state, long? metered,
-        StorageGrant storage, StorageHours billedHours, DateTimeOffset month)
+        StorageGrant storage, StorageHours billedHours, DateTimeOffset month, long requests)
     {
         var databasesCount = 0;
         var bucketsCount = 0;
@@ -234,7 +245,6 @@ public sealed partial class BillingStore
         var databaseBytes = 0L;
         var backupBytes = 0L;
         var stored = 0L;
-        var requests = 0L;
         var rowsRead = 0L;
         var rowsWritten = 0L;
         var frames = 0L;
@@ -251,7 +261,6 @@ public sealed partial class BillingStore
             databaseBytes += item.DatabaseBytes;
             backupBytes += item.BackupBytes;
             stored += item.StorageBytes;
-            requests += item.MonthlyRequests;
             rowsRead += item.MonthlyRowsRead;
             rowsWritten += item.MonthlyRowsWritten;
             frames += item.MonthlyFrames;

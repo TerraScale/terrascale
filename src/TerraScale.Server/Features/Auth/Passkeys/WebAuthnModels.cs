@@ -48,7 +48,9 @@ public sealed record PasskeyRegisterVerifyRequest(
     string CredentialId,
     string ClientDataJson,
     string AttestationObject,
-    IReadOnlyList<string>? Transports = null);
+    IReadOnlyList<string>? Transports = null,
+    string? Password = null,
+    string? Code = null);
 
 public sealed record RenamePasskeyRequest(string Name);
 
@@ -73,3 +75,5 @@ public readonly union PasskeyListOutcome(IReadOnlyList<PasskeyInfo>, SystemStora
 public readonly union PasskeyRenameOutcome(PasskeyInfo, SystemValidation, PasskeyNotFound, SystemStorageError);
 
 public readonly union PasskeyDeleteOutcome(bool, PasskeyNotFound, SystemStorageError);
+
+public readonly union PasskeyChallengeCheckOutcome(bool, SystemStorageError);

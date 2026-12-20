@@ -3,6 +3,7 @@ const inflight = new Map();
 const failed = new WeakSet();
 const conflicts = new Map();
 let focus = null;
+let rejected = false;
 
 const actionPath = /^(?:\/[^/?#\\]+)*\/_actions\//;
 
@@ -122,7 +123,19 @@ const track = (field) => {
   focus = { field, form: form.id, key: keyOf(field), start, end };
 };
 
+const preserveRejected = () => {
+  if (!rejected) {
+    return;
+  }
+  const banner = document.getElementById("ts-release");
+  if (banner && (banner.hidden || banner.dataset.state !== "rejected")) {
+    banner.dataset.state = "rejected";
+    banner.hidden = false;
+  }
+};
+
 const restore = () => {
+  preserveRejected();
   for (const [id, entries] of drafts) {
     const form = inflight.has(id) ? null : document.getElementById(id);
     if (!form) {
@@ -226,7 +239,6 @@ new MutationObserver(restore).observe(document.documentElement, {
   attributeFilter: ["value", "checked", "selected", "id"],
 });
 
-let rejected = false;
 let edited = false;
 let touched = false;
 let navigated = false;
@@ -293,6 +305,7 @@ const latest = (banner) => {
 };
 
 const refresh = () => {
+  preserveRejected();
   const banner = document.getElementById("ts-release");
   if (navigated || !banner || banner.hidden || banner.dataset.state !== "updated" || dirty()) {
     return;

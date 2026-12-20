@@ -1,6 +1,7 @@
+using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Billing.Providers;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -9,8 +10,12 @@ internal readonly union UsagePassOutcome(UsagePassComplete, BillingStorageError)
 
 public sealed partial class BillingStore
 {
+    private const int OutstandingLookbackMonths = 12;
+
     private readonly record struct MeterTotal(long Requests, long ByteHours, long Cents);
     private readonly union MeterTotalOutcome(MeterTotal, BillingStorageError);
+
+    private sealed record UsagePeriod(string Subscription, string Plan, string Period, string? User, string? Customer);
 
     private static long EnterpriseCents(long requests, long byteHours, DateTimeOffset month) =>
         (long)decimal.Round(requests * 65m / 1_000_000m +
@@ -64,17 +69,22 @@ public sealed partial class BillingStore
         return new MeterTotal(requests, hours, EnterpriseCents(requests, hours, month));
     }
 
-    private async ValueTask<MeterTotalOutcome> ProTotalAsync(AccountBilling account, DateTimeOffset month, CancellationToken ct)
+    private async ValueTask<MeterTotalOutcome> ProTotalAsync(UsagePeriod source, SubscriptionInfo? subscription, DateTimeOffset month, CancellationToken ct)
     {
-        var user = account.Subscription.UserId;
-        var period = PeriodFor(month);
-        var stored = await ProStorageHoursAsync(account.Subscription.StripeSubscriptionId!, period, ct);
+        if (source.User is not { } user || await GetPlanBySlugAsync("pro", ct) is not PlanInfo plan)
+        {
+            return new BillingStorageError("Pro usage owner or plan unavailable.");
+        }
+
+        var period = source.Period;
+        var stored = await ProStorageHoursAsync(source.Subscription, period, ct);
         if (stored is not StorageHours byteHours)
         {
             return stored is BillingStorageError storageError ? storageError : new BillingStorageError("Storage meter unavailable.");
         }
 
-        var budget = await ReadBudgetAsync(user, period, account.Effective, account.Subscription, EligibleUsage(account), settlement: true, ct);
+        var budget = await ReadBudgetForSubscriptionAsync(user, period, plan, source.Subscription,
+            config.PreviewUsageBilling ? "preview" : source.Customer, plan.PerMillionRequestsCents!.Value, subscription, ct);
         if (budget is not BudgetState state)
         {
             return budget is BillingStorageError budgetError ? budgetError : new BillingStorageError("Operation budget unavailable.");
@@ -102,6 +112,7 @@ public sealed partial class BillingStore
         var sub = previous.Subscription;
         if ((!config.AutomaticUsageBilling && !config.PreviewUsageBilling)
             || sub is not { StripeSubscriptionId.Length: > 0, PlanSlug: "pro" or "enterprise", Status: ActiveStatus or PastDueStatus }
+            || !PaymentProviderIds.IsStripeSubscription(sub.StripeSubscriptionId)
             || previous.Effective.Slug != sub.PlanSlug
             || (next.Subscription.StripeSubscriptionId == sub.StripeSubscriptionId && next.Effective.Slug == sub.PlanSlug))
         {
@@ -111,29 +122,40 @@ public sealed partial class BillingStore
         var now = timeProvider.GetUtcNow();
         foreach (var month in new[] { now, now.AddMonths(-1) })
         {
-            if (await CloseMonthAsync(previous, month, review: true, ct) is { } error)
+            var source = new UsagePeriod(sub.StripeSubscriptionId, sub.PlanSlug, PeriodFor(month), sub.UserId, sub.StripeCustomerId);
+            if (await CloseMonthAsync(source, month, ct, review: true) is { } error)
             {
                 LogUsageReview(logger, UsageKey(sub.StripeSubscriptionId, PeriodFor(month), sub.PlanSlug), error.Message);
             }
         }
     }
 
-    private async ValueTask<BillingStorageError?> CloseMonthAsync(AccountBilling account, DateTimeOffset month, bool review, CancellationToken ct)
+    private async ValueTask<BillingStorageError?> CloseMonthAsync(UsagePeriod source, DateTimeOffset month, CancellationToken ct, bool review = false)
     {
-        var sub = account.Subscription;
-        var period = PeriodFor(month);
-        var id = UsageKey(sub.StripeSubscriptionId!, period, sub.PlanSlug);
+        if (!PaymentProviderIds.IsStripeSubscription(source.Subscription))
+        {
+            return null;
+        }
+
+        var id = UsageKey(source.Subscription, source.Period, source.Plan);
         var prior = await ReadMeterAsync(id, ct);
         StoredDocument? priorReview = null;
         if (prior is StoredDocument existing)
         {
-            if (review
-                || OptionalString(existing.Data, "kind") != ModeKind("review")
+            if (review)
+            {
+                return OptionalString(existing.Data, "kind") == ModeKind("pending")
+                    ? await MarkReviewAsync(id, "Subscription changed before settlement.", ct)
+                    : null;
+            }
+
+            if (OptionalString(existing.Data, "kind") != ModeKind("review")
                 || OptionalString(existing.Data, "invoice_item") is { Length: > 0 }
                 || timeProvider.GetUtcNow() - existing.CreatedAt >= TimeSpan.FromHours(23))
             {
                 return null;
             }
+
             priorReview = existing;
         }
         if (prior is BillingStorageError error)
@@ -141,9 +163,62 @@ public sealed partial class BillingStore
             return error;
         }
 
-        var totals = sub.PlanSlug == "pro"
-            ? await ProTotalAsync(account, month, ct)
-            : await EnterpriseTotalAsync(sub.StripeSubscriptionId!, month, ct);
+        SubscriptionInfo? activeSub = null;
+        if (!review)
+        {
+            if (source.User is null)
+            {
+                var holder = await RowHolderAsync(source.Subscription, ct);
+                if (holder is BillingStorageError lookup)
+                {
+                    return lookup;
+                }
+
+                if (holder is EventUser { UserId: { } owner })
+                {
+                    source = source with { User = owner };
+                }
+                else
+                {
+                    var subscription = await FindSubscriptionDocAsync("stripe_subscription_id", source.Subscription, ct);
+                    if (subscription is BillingStorageError failure)
+                    {
+                        return failure;
+                    }
+                    if (subscription is StoredDocument doc)
+                    {
+                        source = source with { User = OptionalString(doc.Data, "user_id") };
+                    }
+                }
+            }
+
+            review = true;
+            if (source.User is { } user)
+            {
+                var current = await ReadAccountBillingAsync(user, ct);
+                if (current is BillingStorageError failure)
+                {
+                    return failure;
+                }
+                if (current is AccountBilling billing && billing.Subscription.StripeSubscriptionId == source.Subscription)
+                {
+                    activeSub = billing.Subscription;
+                    source = source with { Customer = source.Customer ?? billing.Subscription.StripeCustomerId };
+                    review = !EligibleUsage(billing) || billing.Subscription.Status != ActiveStatus
+                        || billing.Subscription.PlanSlug != source.Plan
+                        || (!config.PreviewUsageBilling && billing.Subscription.StripeCustomerId != source.Customer);
+                }
+            }
+
+            if (priorReview is not null && review)
+            {
+                return null;
+            }
+        }
+
+        var totals = source.Plan == "pro"
+            ? await ProTotalAsync(source, activeSub, month, ct)
+            : await EnterpriseTotalAsync(source.Subscription, month, ct);
         if (priorReview is not null && totals is MeterTotal recomputed)
         {
             var existingCents = OptionalLong(priorReview.Data, "quantity") ?? 0;
@@ -157,7 +232,7 @@ public sealed partial class BillingStore
 
         if (review && totals is MeterTotal { Cents: > 0 })
         {
-            LogUsageReview(logger, id, "Subscription changed before settlement. Reconcile usage after the regional meters settle.");
+            LogUsageReview(logger, id, "Subscription changed or inactive. Reconcile usage after the regional meters settle.");
         }
         return totals switch
         {
@@ -165,14 +240,14 @@ public sealed partial class BillingStore
             MeterTotal amount when priorReview is not null => await UpdateMeterToPendingAsync(id, amount, ct),
             MeterTotal amount => await AddMeterAsync(id, BuildObject(writer =>
             {
-                MeterFields(writer, sub.StripeSubscriptionId!, period, review ? "review" : "pending", amount.Cents);
-                writer.WriteString("user_id", sub.UserId);
-                writer.WriteString("customer_id", sub.StripeCustomerId);
-                writer.WriteString("plan_slug", sub.PlanSlug);
+                MeterFields(writer, source.Subscription, source.Period, review ? "review" : "pending", amount.Cents);
+                writer.WriteString("user_id", source.User);
+                writer.WriteString("customer_id", source.Customer);
+                writer.WriteString("plan_slug", source.Plan);
                 writer.WriteNumber("requests", amount.Requests);
                 writer.WriteNumber("byte_hours", amount.ByteHours);
             }), ct),
-            BillingStorageError failure => failure,
+            BillingStorageError failed => failed,
         };
     }
 
@@ -194,20 +269,112 @@ public sealed partial class BillingStore
             StorageFailure s => Failed(s),
         };
 
+    private async ValueTask<BillingStorageError?> MarkReviewAsync(string id, string reason, CancellationToken ct)
+    {
+        LogUsageReview(logger, id, reason);
+        return await engine.UpdateDocumentAsync(Db, StripeUsage, id,
+            BuildObject(writer => writer.WriteString("kind", ModeKind("review"))), partial: true, cancellationToken: ct) switch
+        {
+            StoredDocument => null,
+            UniqueConstraintFailure or ForeignKeyFailure or CollectionNotFound or DocumentNotFound
+                or EngineValidationFailure or StorageFailure => new BillingStorageError("Unable to persist usage review."),
+        };
+    }
+
+    private static bool TryMonth(string period, out DateTimeOffset month) =>
+        DateTimeOffset.TryParseExact(period + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out month);
+
+    private async ValueTask<CountOutcome> CloseOutstandingAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var cutoffTime = now.AddHours(-6);
+        var cutoff = PeriodFor(cutoffTime);
+        var floor = PeriodFor(cutoffTime.AddMonths(-OutstandingLookbackMonths));
+        var periodFrom = new FilterNode(FilterOperator.Gte, "period", BuildElement(writer => writer.WriteStringValue(floor)));
+        var periodBefore = new FilterNode(FilterOperator.Lt, "period", BuildElement(writer => writer.WriteStringValue(cutoff)));
+        var closed = new FilterNode(FilterOperator.And, Children: [periodFrom, periodBefore]);
+        var periods = new Dictionary<string, UsagePeriod>(StringComparer.Ordinal);
+        var budgets = await ListAllDocsAsync(RequestBudgets, closed,
+            ["subscription_id", "user_id", "stripe_customer", "period"], ct);
+        if (budgets is not IReadOnlyList<StoredDocument> authorizations)
+        {
+            return new BillingStorageError("Unable to scan closed Pro budgets.");
+        }
+
+        foreach (var doc in authorizations)
+        {
+            if (OptionalString(doc.Data, "subscription_id") is { } subscription
+                && PaymentProviderIds.IsStripeSubscription(subscription)
+                && OptionalString(doc.Data, "period") is { } period
+                && OptionalString(doc.Data, "user_id") is { } user
+                && OptionalString(doc.Data, "stripe_customer") is { } customer
+                && (customer == "preview") == config.PreviewUsageBilling)
+            {
+                periods[UsageKey(subscription, period, "pro")] = new(subscription, "pro", period, user, customer);
+            }
+        }
+
+        var kinds = new FilterNode(FilterOperator.In, "kind", StringArray([ModeKind("requests"), ModeKind("storage"), ModeKind(ProStorageMeter)]));
+        var positive = new FilterNode(FilterOperator.Gt, "quantity", BuildElement(writer => writer.WriteNumberValue(0)));
+        var cursor = string.Empty;
+        while (true)
+        {
+            var filter = new FilterNode(FilterOperator.And, Children: [periodFrom, periodBefore, kinds, positive, Gt("id", cursor)]);
+            var page = await QueryPageAsync(StripeUsage, filter, [new SortSpec("id")],
+                ["subscription_id", "period", "kind", "user_id", "customer_id"], ct);
+            if (page is not IReadOnlyList<StoredDocument> meters)
+            {
+                return new BillingStorageError("Unable to scan closed usage meters.");
+            }
+            foreach (var doc in meters)
+            {
+                var subscription = OptionalString(doc.Data, "subscription_id");
+                var period = OptionalString(doc.Data, "period");
+                if (subscription is null || period is null || !PaymentProviderIds.IsStripeSubscription(subscription))
+                {
+                    continue;
+                }
+
+                var plan = OptionalString(doc.Data, "kind") == ModeKind(ProStorageMeter) ? "pro" : "enterprise";
+                var key = UsageKey(subscription, period, plan);
+                if (!periods.TryGetValue(key, out var source) || source.User is null)
+                {
+                    periods[key] = new(subscription, plan, period, OptionalString(doc.Data, "user_id"), OptionalString(doc.Data, "customer_id"));
+                }
+            }
+            if (meters.Count < ScanPageSize)
+            {
+                break;
+            }
+            cursor = meters[^1].Id;
+        }
+
+        long failures = 0;
+        foreach (var source in periods.Values.OrderBy(static value => value.Period, StringComparer.Ordinal))
+        {
+            if (!TryMonth(source.Period, out var month) || await CloseMonthAsync(source, month, ct) is not null)
+            {
+                failures++;
+            }
+        }
+        return failures;
+    }
+
     private static bool EligibleUsage(AccountBilling account) =>
         !account.SharedCustomer && account.LiveSubscriptions.Count == 1
         && account.Subscription is { Status: ActiveStatus or PastDueStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0,
-            PlanSlug: "pro" or "enterprise" } sub && sub.PlanSlug == account.Effective.Slug;
+            PlanSlug: "pro" or "enterprise" } sub
+        && PaymentProviderIds.IsStripeSubscription(sub.StripeSubscriptionId)
+        && sub.PlanSlug == account.Effective.Slug;
 
     private static bool MeterableEnterprise(AccountBilling account) =>
         account.Effective.Slug == "enterprise"
-        && account.Subscription is { PlanSlug: "enterprise", Status: ActiveStatus or PastDueStatus, StripeSubscriptionId.Length: > 0 };
+        && account.Subscription is { PlanSlug: "enterprise", Status: ActiveStatus or PastDueStatus, StripeSubscriptionId.Length: > 0 } sub
+        && PaymentProviderIds.IsStripeSubscription(sub.StripeSubscriptionId);
 
     internal async ValueTask<UsagePassOutcome> RunUsagePassAsync(StripeAdapter stripe, bool primary, CancellationToken ct)
     {
         var now = timeProvider.GetUtcNow();
-        var previous = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(-1);
-        var close = primary && now >= previous.AddMonths(1).AddHours(6);
         var enterprise = await GetPlanBySlugAsync("enterprise", ct);
         if (enterprise is not PlanInfo plan)
         {
@@ -220,15 +387,6 @@ public sealed partial class BillingStore
         }
 
         var candidates = rows.Select(static doc => OptionalString(doc.Data, "user_id")).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        if (close)
-        {
-            var consent = await ListAllDocsAsync(RequestBudgets, Eq("period", PeriodFor(previous)), ["user_id"], ct);
-            if (consent is not IReadOnlyList<StoredDocument> budgets)
-            {
-                return new BillingStorageError("Unable to scan Pro budgets.");
-            }
-            candidates.UnionWith(budgets.Select(static doc => OptionalString(doc.Data, "user_id")).OfType<string>());
-        }
         var storageGrants = await ListAllDocsAsync(StorageBudgets, Eq("plan_slug", "pro"), ["user_id"], ct);
         if (storageGrants is not IReadOnlyList<StoredDocument> grants)
         {
@@ -258,10 +416,6 @@ public sealed partial class BillingStore
                 {
                     failures++;
                 }
-                if (close && account.Subscription.Status == ActiveStatus && await CloseMonthAsync(account, previous, review: false, ct) is not null)
-                {
-                    failures++;
-                }
             }
             else if (MeterableEnterprise(account))
             {
@@ -269,16 +423,18 @@ public sealed partial class BillingStore
                 {
                     failures++;
                 }
-                if (close && await CloseMonthAsync(account, previous, review: true, ct) is not null)
-                {
-                    failures++;
-                }
             }
-            else if (close && account.LiveSubscriptions.Count > 1
-                && account.Subscription is { PlanSlug: "pro", Status: ActiveStatus or PastDueStatus, StripeSubscriptionId.Length: > 0 }
-                && await CloseMonthAsync(account, previous, review: true, ct) is not null)
+        }
+        if (primary)
+        {
+            switch (await CloseOutstandingAsync(now, ct))
             {
-                failures++;
+                case long deferred:
+                    failures += ToInt(deferred);
+                    break;
+                case BillingStorageError:
+                    failures++;
+                    break;
             }
         }
         if (!primary || !config.AutomaticUsageBilling)
@@ -298,7 +454,11 @@ public sealed partial class BillingStore
             var item = new UsageCharge(doc.Id, OptionalString(doc.Data, "subscription_id")!, OptionalString(doc.Data, "customer_id")!,
                 OptionalString(doc.Data, "user_id")!, OptionalString(doc.Data, "plan_slug")!, OptionalString(doc.Data, "period")!,
                 RequiredLong(doc.Data, "requests"), RequiredLong(doc.Data, "byte_hours"), RequiredLong(doc.Data, "quantity"), doc.CreatedAt);
-            var current = await ReadAccountBillingAsync(item.User, ct);
+            if (string.CompareOrdinal(item.Period, PeriodFor(now.AddHours(-6))) >= 0)
+            {
+                continue;
+            }
+            var current = await GetAccountBillingAsync(item.User, provision: false, ct);
             if (current is BillingStorageError)
             {
                 LogUsageReview(logger, doc.Id, "Account billing lookup failed.");
@@ -321,40 +481,39 @@ public sealed partial class BillingStore
                 account.Subscription.StripeSubscriptionId != item.Subscription || account.Subscription.StripeCustomerId != item.Customer ||
                 account.Subscription.PlanSlug != item.Plan || UsageKey(item.Subscription, item.Period, item.Plan) != item.Key)
             {
-                await MarkUsageReviewAsync(doc.Id, ct);
-                LogUsageReview(logger, doc.Id, "Account or subscription changed.");
-                failures++;
+                if (await MarkReviewAsync(doc.Id, "Account or subscription changed.", ct) is not null)
+                {
+                    failures++;
+                }
                 continue;
             }
-            var outcome = await stripe.PostUsageAsync(item, ct);
-            var recorded = outcome switch
+            switch (await stripe.PostUsageAsync(item, ct))
             {
-                UsagePosted postedItem => await RecordItemAsync(doc.Id, postedItem.Item, ct),
-                UsageReview reviewOutcome => await MarkReviewReasonAsync(doc.Id, reviewOutcome.Reason, ct),
-                StripeApiFailure => "Stripe request failed.",
-                StripeNotConfigured => "Stripe unavailable.",
-            };
-            if (recorded is { } reason)
-            {
-                LogUsageReview(logger, item.Key, reason);
-                failures++;
-            }
-            else
-            {
-                posted++;
+                case UsagePosted postedItem:
+                    if (await RecordItemAsync(doc.Id, postedItem.Item, ct) is { } reason)
+                    {
+                        LogUsageReview(logger, item.Key, reason);
+                        failures++;
+                    }
+                    else
+                    {
+                        posted++;
+                    }
+                    break;
+                case UsageReview decision:
+                    if (await MarkReviewAsync(item.Key, decision.Reason, ct) is not null)
+                    {
+                        failures++;
+                    }
+                    break;
+                case StripeApiFailure or StripeNotConfigured:
+                    LogUsageReview(logger, item.Key, "Stripe request failed or unavailable.");
+                    failures++;
+                    break;
             }
         }
         return new UsagePassComplete(posted, failures);
     }
-
-    private async ValueTask<string> MarkReviewReasonAsync(string id, string reason, CancellationToken ct)
-    {
-        await MarkUsageReviewAsync(id, ct);
-        return reason;
-    }
-
-    private async ValueTask MarkUsageReviewAsync(string id, CancellationToken ct) =>
-        await engine.UpdateDocumentAsync(Db, StripeUsage, id, BuildObject(writer => writer.WriteString("kind", ModeKind("review"))), partial: true, cancellationToken: ct);
 
     private async ValueTask<string?> RecordItemAsync(string id, string item, CancellationToken ct) =>
         await engine.UpdateDocumentAsync(Db, StripeUsage, id, BuildObject(writer =>

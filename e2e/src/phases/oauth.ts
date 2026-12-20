@@ -2,11 +2,15 @@ import { createHash, randomBytes } from "node:crypto";
 import { equal, ok, str } from "../assert.ts";
 import { expectJson, type HttpClient } from "../http.ts";
 
-export async function checkOAuthRevocation(http: HttpClient, clientId: string, fresh: string): Promise<void> {
+export async function checkOAuthRevocation(http: HttpClient, clientId: string, fresh: string, issuer: HttpClient, login: ReturnType<typeof oauthLogin>): Promise<void> {
+  const { refresh: limited } = await login();
+  const narrowed = expectJson(await issuer.form("/oauth/token", { grant_type: "refresh_token", refresh_token: limited, client_id: clientId, scope: "openid" }), 200, "drop offline access");
+  equal(narrowed["scope"], "openid", "narrowed grant keeps only openid");
+  ok(!("refresh_token" in narrowed), "dropping offline access ends refresh rotation");
   const malformed = await http.send("POST", "/oauth/token", { body: "x=1", contentType: "application/x-www-form-urlencoded-invalid" });
   equal(expectJson(malformed, 400, "invalid media type")["error"], "invalid_request", "OAuth request error");
-  const rotated = expectJson(await http.post("/oauth/token", { grant_type: "refresh_token", refresh_token: fresh, client_id: clientId, scope: "openid" }), 200, "JSON refresh on fra-1");
-  equal(rotated["scope"], "openid", "refresh returns the narrowed scope");
+  const rotated = expectJson(await http.post("/oauth/token", { grant_type: "refresh_token", refresh_token: fresh, client_id: clientId, scope: "openid offline_access" }), 200, "JSON refresh on fra-1");
+  equal(rotated["scope"], "openid offline_access", "refresh returns the narrowed scope");
   const access = str(rotated["access_token"], "access token");
   const next = str(rotated["refresh_token"], "rotated refresh token");
   for (const jwt of [access, str(rotated["id_token"], "ID token")]) {

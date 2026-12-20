@@ -56,11 +56,28 @@
     </SubTabBar>
 
     <div id="overview-summary" class="stack-lg" role="tabpanel" aria-labelledby="tab-overview-summary" tabindex="0" data-show="$_overviewTab === 'summary'">
+        @if (Model.NeedsFirstConnection)
+        {
+            <section class="ts-card ts-stack" id="overview-onboarding" aria-labelledby="overview-onboarding-heading">
+                <header class="ts-card-header">
+                    <div class="stack-xs">
+                        <h2 class="card-title" id="overview-onboarding-heading">Connect your first app</h2>
+                        <p class="card-sub">This project has no API keys or traffic yet. Create an API key and run your first request.</p>
+                    </div>
+                    <div class="ts-row-sm">
+                        <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" id="overview-onboarding-create-key" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) Create API key</a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="overview-onboarding-connect" href="@DashboardTabs.ConnectAnchor" data-on:click__prevent="@OverviewRoutes.OpenConnect">@UiIcons.Svg("Code", 14) All SDKs &amp; MCP</a>
+                    </div>
+                </header>
+                <QuickConnectPanel ProjectId="@Model.ProjectId" Id="overview-onboarding-quick-connect" Open="true" />
+            </section>
+        }
+
         <OverviewTrafficPanel Traffic="@Model.Traffic" />
 
         <section class="ts-section-flat" id="overview-resources" aria-labelledby="overview-resources-heading">
             <header class="ts-overview-section-head">
-                <h3 class="ts-overview-block-title" id="overview-resources-heading">Resources</h3>
+                <h2 class="ts-overview-block-title" id="overview-resources-heading">Resources</h2>
             </header>
             <div class="grid-3 ts-overview-resources">
                 @foreach (var resource in Model.Resources)
@@ -78,7 +95,7 @@
 
         <section class="ts-section-flat" id="overview-activity" aria-labelledby="overview-activity-heading">
             <header class="ts-overview-section-head">
-                <h3 class="ts-overview-block-title" id="overview-activity-heading">Recent activity</h3>
+                <h2 class="ts-overview-block-title" id="overview-activity-heading">Recent activity</h2>
                 @if (Model.CanViewActivity)
                 {
                     <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.TeamAuditUrl" data-on:click="@DashboardNav.Page">Full audit log @UiIcons.Svg("ArrowRight", 13)</a>

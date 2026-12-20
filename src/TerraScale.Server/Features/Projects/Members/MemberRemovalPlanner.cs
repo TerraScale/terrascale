@@ -120,6 +120,11 @@ public sealed class MemberRemovalPlanner(
             return new RemovalRefused(ProjectTeamHttp.MemberNotFound(userId));
         }
 
+        if (!allowNewRecord && recorded is MemberRemovalRecord prior && !prior.Keep.IsSupersetOf(requested))
+        {
+            return new RemovalRefused(ProjectTeamHttp.InsufficientRole("Only the project owner can add credentials to keep when resuming a removal."));
+        }
+
         var credentials = found is MemberCredentials remaining ? remaining : MemberCredentials.None;
         var unknown = credentials.Split(requested).Unknown;
         if (unknown.Count > 0 && !credentials.IsEmpty)

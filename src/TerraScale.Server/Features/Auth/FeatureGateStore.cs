@@ -125,6 +125,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         string? tenantId,
         bool enabled,
         bool createOnly,
+        TransactionOperation auditOperation,
         CancellationToken cancellationToken)
     {
         if (Validate(projectId, key, tenantId) is { } invalid)
@@ -136,7 +137,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         var count = await engine.CountDocumentsAsync(SystemStore.SystemDb, Collection, Eq(Project, projectId), cancellationToken);
         return count switch
         {
-            long total => await SaveAsync(projectId, key, tenantId ?? DefaultScope, enabled, createOnly, total >= MaxSettings, cancellationToken),
+            long total => await SaveAsync(projectId, key, tenantId ?? DefaultScope, enabled, createOnly, total >= MaxSettings, auditOperation, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -150,6 +151,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         bool enabled,
         bool createOnly,
         bool atCapacity,
+        TransactionOperation auditOperation,
         CancellationToken cancellationToken)
     {
         var id = SettingId(projectId, key, scope);
@@ -166,14 +168,19 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
             return new SystemValidation($"A project can have at most {MaxSettings} feature defaults and overrides combined.");
         }
 
-        var result = createOnly
-            ? await engine.InsertDocumentAsync(SystemStore.SystemDb, Collection, payload, id, cancellationToken)
+        var kind = createOnly
+            ? TransactionOpKind.Create
             : atCapacity
-                ? await engine.UpdateDocumentAsync(SystemStore.SystemDb, Collection, id, payload, partial: false, cancellationToken)
-                : await engine.UpsertDocumentAsync(SystemStore.SystemDb, Collection, id, payload, cancellationToken);
+                ? TransactionOpKind.Update
+                : TransactionOpKind.Upsert;
+        var featureOperation = new TransactionOperation(kind, Collection, id, payload);
+        var result = await engine.ExecuteTransactionAsync(
+            SystemStore.SystemDb,
+            new TransactionRequest([featureOperation, auditOperation]),
+            cancellationToken);
         return result switch
         {
-            StoredDocument => new FeatureChange(true),
+            TransactionResponse => new FeatureChange(true),
             DocumentNotFound when atCapacity => new SystemValidation($"A project can have at most {MaxSettings} feature defaults and overrides combined."),
             DocumentNotFound nf => new SystemStorageError(nf.Id),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -190,6 +197,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         string projectId,
         string key,
         string? tenantId,
+        TransactionOperation auditOperation,
         CancellationToken cancellationToken)
     {
         if (Validate(projectId, key, tenantId) is { } invalid)
@@ -199,12 +207,17 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
 
         await using var lease = await _writes.AcquireAsync(projectId, cancellationToken);
         var id = SettingId(projectId, key, tenantId ?? DefaultScope);
-        var result = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, id, cancellationToken);
+        var result = await engine.ExecuteTransactionAsync(
+            SystemStore.SystemDb,
+            new TransactionRequest([new TransactionOperation(TransactionOpKind.Delete, Collection, id), auditOperation]),
+            cancellationToken);
         return result switch
         {
-            DocumentDeleted => new FeatureChange(true),
+            TransactionResponse => new FeatureChange(true),
             DocumentNotFound => new FeatureChange(false),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };

@@ -69,18 +69,23 @@ public sealed record SetupModel(
 
     public bool PaidVerified =>
         HasLiveSubscription
-        && Subscription is { Status: "active" or "trialing" } subscription
+        && Subscription is { } subscription
+        && BillingRoutes.GrantsPlan(subscription.Status)
         && !string.Equals(subscription.PlanSlug, SetupRoutes.FreeSlug, StringComparison.Ordinal)
         && string.Equals(EffectivePlanSlug, subscription.PlanSlug, StringComparison.Ordinal);
 
     public string SelectedPlan =>
         PaidVerified ? Subscription!.PlanSlug
-        : ChosenPlan is { } chosen && PlanOf(chosen) is not null ? chosen
+        : ChosenPlan is { } chosen && (PlanOf(chosen) is not null || PlansError is not null) ? chosen
         : EffectivePlanSlug;
 
     public string SelectedPlanName => NameOf(SelectedPlan);
 
-    public bool SelectedIsPaid => PlanOf(SelectedPlan) is { MonthlyPriceCents: > 0 } && SelectedPlan != SetupRoutes.EnterpriseSlug;
+    public bool SelectedIsPaid =>
+        (PlanOf(SelectedPlan) is { } plan
+            ? plan.MonthlyPriceCents > 0
+            : !string.Equals(SelectedPlan, SetupRoutes.FreeSlug, StringComparison.Ordinal))
+        && SelectedPlan != SetupRoutes.EnterpriseSlug;
 
     public bool AwaitingPayment =>
         Checkout == SetupRoutes.CheckoutSuccess
@@ -203,10 +208,22 @@ public sealed record SetupModel(
 
         if (HasLiveSubscription)
         {
-            return string.Equals(Subscription!.PlanSlug, plan.Slug, StringComparison.Ordinal)
-                ? new(plan, PaidVerified ? SetupPlanAction.Continue : SetupPlanAction.Billing, PaidVerified ? $"Continue with {plan.Name}" : "Finish payment in Billing",
-                    PaidVerified ? "Active" : BillingRoutes.StatusText(Subscription.Status), PaidVerified ? DashboardTones.Ok : BillingRoutes.StatusTone(Subscription.Status), null, selected)
-                : new(plan, SetupPlanAction.Billing, "Change plan in Billing", null, DashboardTones.Muted, "Plan changes for an existing subscription happen in the Stripe billing portal.", selected);
+            if (string.Equals(Subscription!.PlanSlug, plan.Slug, StringComparison.Ordinal))
+            {
+                var pastDue = PaidVerified && string.Equals(Subscription.Status, "past_due", StringComparison.Ordinal);
+                return new(
+                    plan,
+                    PaidVerified ? SetupPlanAction.Continue : SetupPlanAction.Billing,
+                    PaidVerified ? $"Continue with {plan.Name}" : "Finish payment in Billing",
+                    BillingRoutes.StatusText(Subscription.Status),
+                    BillingRoutes.StatusTone(Subscription.Status),
+                    pastDue ? "Paid limits stay active while Stripe retries payment. Update your payment method in Billing." : null,
+                    selected,
+                    pastDue ? BillingUrl : null,
+                    pastDue ? "Open Billing" : null);
+            }
+
+            return new(plan, SetupPlanAction.Billing, "Change plan in Billing", null, DashboardTones.Muted, "Plan changes for an existing subscription happen in the Stripe billing portal.", selected);
         }
 
         if (Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists)

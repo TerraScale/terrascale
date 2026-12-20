@@ -23,9 +23,12 @@
         }
         else
         {
-            <EmptyState Title="No databases yet" Message="Create a database or load the starter demo." Icon="Database">
-                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", Model.ProjectId) + "#databases-create")" data-on:click="@DashboardNav.Page">Create database</a>
-                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
+            <EmptyState Title="No databases yet" Message="@(Model.CanSeed ? "Create a database or load the starter demo." : "Databases created in this project appear here.")" Icon="Database">
+                @if (Model.CanSeed)
+                {
+                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", Model.ProjectId) + "#databases-create")" data-on:click="@DashboardNav.Page">Create database</a>
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
+                }
             </EmptyState>
         }
     }

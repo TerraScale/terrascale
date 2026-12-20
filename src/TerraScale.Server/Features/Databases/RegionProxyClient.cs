@@ -44,11 +44,13 @@ public sealed class RegionProxyClient : IDisposable
 
     private readonly HttpClient _http;
     private readonly ReplicationConfig _config;
+    private readonly TimeProvider _timeProvider;
 
-    public RegionProxyClient(ReplicationConfig config)
+    public RegionProxyClient(ReplicationConfig config, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(config);
         _config = config;
+        _timeProvider = timeProvider;
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -248,7 +250,7 @@ public sealed class RegionProxyClient : IDisposable
                 || string.Equals(name, ReadCacheHeaders.CacheTagHeader, StringComparison.OrdinalIgnoreCase)))
         || (connectionTokens is not null && connectionTokens.Contains(name));
 
-    private static async Task CopyResponseBodyAsync(
+    private async Task CopyResponseBodyAsync(
         HttpResponseMessage upstream,
         HttpContext context,
         CancellationToken cancellationToken)
@@ -263,26 +265,49 @@ public sealed class RegionProxyClient : IDisposable
             return;
         }
 
+        context.Response.Headers.CacheControl = "private, no-store, no-transform";
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
-        await context.Response.Body.FlushAsync(cancellationToken);
+        if (!await WriteStreamAsync(context, ReadOnlyMemory<byte>.Empty, cancellationToken))
+        {
+            return;
+        }
+
         var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
         try
         {
             while (true)
             {
                 var read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken);
-                if (read == 0)
+                if (read == 0 || !await WriteStreamAsync(context, buffer.AsMemory(0, read), cancellationToken))
                 {
                     break;
                 }
-
-                await context.Response.Body.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                await context.Response.Body.FlushAsync(cancellationToken);
             }
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private async ValueTask<bool> WriteStreamAsync(HttpContext context, ReadOnlyMemory<byte> data, CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
+        using var write = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            if (!data.IsEmpty)
+            {
+                await context.Response.Body.WriteAsync(data, write.Token);
+            }
+
+            await context.Response.Body.FlushAsync(write.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            context.Abort();
+            return false;
         }
     }
 

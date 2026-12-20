@@ -20,7 +20,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         {
             _subscriptions =
             [
-                engine.AddLocalCommitListener(OnCommitted),
+                engine.AddLocalCommitListener(OnLocalCommitted),
                 engine.AddRemoteApplyListener(OnCommitted),
                 engine.AddDatabaseOpenedListener(opened => _catalogs.Invalidate(opened.DatabaseKey)),
                 engine.AddDatabaseDeletedListener(OnDeleted),
@@ -102,6 +102,23 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         {
             purgeQueue.EnqueueDatabase(projectId, database);
         }
+    }
+
+    private void OnLocalCommitted(CommittedOpBatch batch)
+    {
+        if (config.CloudflarePurgeEnabled && !PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey)
+            && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var database))
+        {
+            foreach (var entry in batch.Entries)
+            {
+                if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert or OpLogKinds.DocumentDelete)
+                {
+                    purgeQueue.EnqueueDocument(projectId, database, entry.Collection, entry.DocId);
+                }
+            }
+        }
+
+        OnCommitted(batch);
     }
 
     private void OnCommitted(CommittedOpBatch batch)

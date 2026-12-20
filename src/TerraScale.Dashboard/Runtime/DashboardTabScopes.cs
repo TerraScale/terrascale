@@ -11,8 +11,10 @@ public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Clie
 
     public string RequireProjectId => ProjectId ?? string.Empty;
 
-    private string TabSelector =>
-        $"{DashboardTabs.MainSelector}[data-tab='{Tab.Key}'][data-project='{Uri.EscapeDataString(RequireProjectId)}'] {DashboardTabs.TargetSelector}";
+    private string MainSelector =>
+        $"{DashboardTabs.MainSelector}[data-tab='{Tab.Key}'][data-project='{Uri.EscapeDataString(RequireProjectId)}']";
+
+    private string TabSelector => $"{MainSelector} {DashboardTabs.TargetSelector}";
 
     public ValueTask PatchTabAsync<TComponent>(
         DatastarWriter writer,
@@ -22,6 +24,30 @@ public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Clie
     {
         ArgumentNullException.ThrowIfNull(writer);
         return writer.PatchComponentAsync<TComponent>(parameters, TabSelector, DatastarPatchMode.Inner, cancellationToken);
+    }
+
+    public ValueTask RepointStreamAsync(DatastarWriter writer, string? streamUrl, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return writer.PatchComponentAsync<LiveLink>(
+            DashboardResponses.Parameters(
+                (nameof(LiveLink.Id), DashboardTabs.LinkId),
+                (nameof(LiveLink.StreamUrl), streamUrl),
+                (nameof(LiveLink.LoadingSignal), DashboardTabs.LoadingSignal),
+                (nameof(LiveLink.FailedSignal), DashboardTabs.FailedSignal)),
+            $"{MainSelector} {DashboardTabs.LinkSelector}",
+            DatastarPatchMode.Outer,
+            cancellationToken);
+    }
+
+    public ValueTask ReplaceUrlAsync(DatastarWriter writer, string url, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        return writer.ExecuteScriptAsync(
+            $"(() => {{ const main = document.querySelector({DashboardJson.JsString(MainSelector)}); if (main && !main.hidden) history.replaceState(null, '', {DashboardJson.JsString(url)}); }})();",
+            autoRemove: true,
+            cancellationToken);
     }
 
     public ValueTask ResetFormAsync(DatastarWriter writer, string formId, CancellationToken cancellationToken)
@@ -104,7 +130,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         {
             DashboardTabScope scope => await onScope(scope),
             DashboardProjectUnavailable => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
-            DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(DashboardTabs.PageUrl(tabKey, ProjectIdOf(context)), anonymous.SessionEnded),
+            DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(PageUrlOf(context, tabKey, ProjectIdOf(context)), anonymous.SessionEnded),
             DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable).Then(DashboardResponses.TabLoadedAsync),
             DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view").Then(DashboardResponses.TabLoadedAsync),
         };
@@ -129,7 +155,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(onScope);
         var outcome = await ResolveAsync(context, tabKey, cancellationToken);
-        var pageUrl = DashboardTabs.PageUrl(tabKey, ProjectIdOf(context));
+        var pageUrl = PageUrlOf(context, tabKey, ProjectIdOf(context));
         return outcome switch
         {
             DashboardTabScope scope => await onScope(scope),
@@ -157,8 +183,34 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
             ProjectInfo project => await onScope(scope with { InitialProject = project }),
             ApiFailure failure when !scope.Tab.ProjectScoped && DashboardUrls.Query(context, ProjectQuery).Length == 0 && failure is NotFound or Forbidden => await onScope(scope with { ProjectId = null }),
             ApiFailure failure when failure is NotFound or Forbidden => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
-            ApiFailure failure => TabFailed(DashboardErrorMapper.Map(failure), DashboardTabs.PageUrl(scope.Tab.Key, projectId)),
+            ApiFailure failure => TabFailed(DashboardErrorMapper.Map(failure), PageUrlOf(context, scope.Tab.Key, projectId)),
         };
+    }
+
+    private static string PageUrlOf(HttpContext context, string tabKey, string? projectId)
+    {
+        var url = DashboardTabs.PageUrl(tabKey, projectId);
+        foreach (var (key, values) in context.Request.Query)
+        {
+            if (string.Equals(key, ProjectQuery, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, DashboardLiveFeed.RenderedQuery, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, DashboardTabs.ShellQuery, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, DashboardTabs.NavigateQuery, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(key, "datastar", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (var value in values)
+            {
+                if (value is { Length: > 0 })
+                {
+                    url = DashboardUrls.Append(url, key, value);
+                }
+            }
+        }
+
+        return url;
     }
 
     private static DatastarResponse TabFailed(DashboardError error, string retryUrl) =>

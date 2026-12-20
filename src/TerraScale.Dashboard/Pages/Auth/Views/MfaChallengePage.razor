@@ -12,11 +12,11 @@
         else
         {
             <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMfa" data-signals="{_busy: false, _recovery: false}" data-effect="el.elements.code.inputMode = $_recovery ? 'text' : 'numeric'" data-on:submit="if ($_busy) { evt.preventDefault(); return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/\s+/g, ''); } if (!el.reportValidity()) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-                <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+                <ErrorBanner Error="@Model.Error" FocusOnError="true" Id="mfa-error" />
                 <input type="hidden" name="next" value="@Model.Next" />
                 <FormField For="mfa-code">
                     <label class="ts-label field-label" for="mfa-code" data-text="$_recovery ? 'Recovery code' : 'Authentication code'">Authentication code</label>
-                    <OtpCodeInput Id="mfa-code" Name="code" Placeholder="000 000" Autofocus="@(Model.Error is null)" Required="true" AllowRecoveryCode="true" Invalid="@(Model.Error is not null)" DescribedBy="mfa-code-hint" />
+                    <OtpCodeInput Id="mfa-code" Name="code" Placeholder="000 000" Autofocus="@(Model.Error is null)" Required="true" AllowRecoveryCode="true" Invalid="@(Model.Error is not null)" DescribedBy="@(Model.Error is not null ? "mfa-error mfa-code-hint" : "mfa-code-hint")" />
                     <p id="mfa-code-hint" class="ts-hint field-hint" data-text="$_recovery ? 'Enter an unused code like ABCD-EFGH. Each code works once.' : 'Enter the current 6 digits for TerraScale. Spaces are ignored.'">Enter the current 6 digits for TerraScale. Spaces are ignored.</p>
                 </FormField>
                 <SubmitButton Busy="_busy" BusyLabel="Verifying…" Variant="primary" Size="lg" Block="true">Verify and sign in</SubmitButton>

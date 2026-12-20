@@ -130,8 +130,8 @@ public sealed partial class BillingStore
                 RequestTotalsOutcome totals = account switch
                 {
                     AccountBilling { Effective.Slug: "enterprise" } or BillingNotFound or BillingStorageError => default(RequestTotals),
-                    AccountBilling { Effective.Slug: "scale" } => await SumRequestTotalsAsync(new string[] { projectId }, period, cancellationToken),
-                    AccountBilling => await SumRequestTotalsAsync(await ListCustomerProjectIdsAsync(ownerId, cancellationToken), period, cancellationToken),
+                    AccountBilling { Effective.Slug: "scale" } => await SumProjectTotalsAsync([projectId], period, cancellationToken),
+                    AccountBilling => await SumAccountTotalsAsync(ownerId, period, cancellationToken),
                 };
                 QuotaCheckOutcome outcome = (account, totals) switch
                 {
@@ -222,24 +222,71 @@ public sealed partial class BillingStore
     private readonly union RequestTotalsOutcome(RequestTotals, BillingStorageError);
 
     private async ValueTask<CountOutcome> SumAccountRequestsAsync(string ownerId, string period, CancellationToken cancellationToken) =>
-        await SumRequestTotalsAsync(await ListCustomerProjectIdsAsync(ownerId, cancellationToken), period, cancellationToken) switch
+        await SumAccountTotalsAsync(ownerId, period, cancellationToken) switch
         {
             RequestTotals counts => counts.Total,
             BillingStorageError failure => failure,
         };
 
-    private async ValueTask<RequestTotalsOutcome> SumRequestTotalsAsync(IdListOutcome ids, string period, CancellationToken ct)
+    private const string AccountRequests = "account_requests";
+
+    private static string AccountMeterId(string bucket) => $"account_{RowHash(bucket)}";
+
+    private static TransactionOperation AccountMeter(string owner, string period, string node, string bucket, long total, string? batch = null) =>
+        new(TransactionOpKind.Upsert, StripeUsage, AccountMeterId(bucket), BuildObject(writer =>
+        {
+            writer.WriteString("subscription_id", $"account_{owner}");
+            writer.WriteString("user_id", owner);
+            writer.WriteString("period", period);
+            writer.WriteString("node_id", node);
+            writer.WriteString("kind", AccountRequests);
+            writer.WriteNumber("quantity", total);
+            writer.WriteString(AppliedBatchField, batch);
+        }));
+
+    private async ValueTask<RequestTotalsOutcome> SumAccountTotalsAsync(string ownerId, string period, CancellationToken ct)
     {
+        if (_cache.IsLegacyUsageAbsent)
+        {
+            return await SumProjectTotalsAsync([], period, ct, ownerId);
+        }
+
+        var ids = await ListCustomerProjectIdsAsync(ownerId, ct);
         return ids switch
         {
-            string[] projects => await SumProjectTotalsAsync(projects, period, ct),
+            string[] projects => await SumProjectTotalsAsync(projects, period, ct, ownerId),
             BillingStorageError failure => failure,
         };
     }
 
-    private async ValueTask<RequestTotalsOutcome> SumProjectTotalsAsync(string[] projects, string period, CancellationToken ct)
+    private async ValueTask<GroupedTotalsOutcome> AccountNodesAsync(string owner, string period, CancellationToken ct)
     {
-        var current = await SumPeriodRequestsAsync(UsageRequestsCol, projects, period, ct, "node_id");
+        var request = new AggregateRequest(
+            Where: new FilterNode(FilterOperator.And, Children:
+                [Eq("subscription_id", $"account_{owner}"), Eq("period", period), Eq("kind", AccountRequests)]),
+            GroupBy: ["node_id"],
+            Metrics: [new AggregateMetric("total", AggregateFunction.Sum, "quantity")]);
+        return await engine.AggregateAsync(Db, StripeUsage, request, ct) switch
+        {
+            AggregateResponse response => CollectAccountNodes(response),
+            CollectionNotFound nf => Failed(nf),
+            EngineValidationFailure v => Failed(v),
+            StorageFailure s => Failed(s),
+        };
+    }
+
+    private static Dictionary<string, long> CollectAccountNodes(AggregateResponse response)
+    {
+        var totals = new Dictionary<string, long>(response.Rows.Count, StringComparer.Ordinal);
+        Collect(totals, response, "node_id", "total");
+        return totals;
+    }
+
+    private async ValueTask<RequestTotalsOutcome> SumProjectTotalsAsync(string[] projects, string period, CancellationToken ct, string? owner = null)
+    {
+        var current = owner is null
+            ? await SumPeriodRequestsAsync(UsageRequestsCol, projects, period, ct, "node_id")
+            : await AccountNodesAsync(owner, period, ct);
         if (current is BillingStorageError currentError)
         {
             return currentError;
@@ -250,12 +297,7 @@ public sealed partial class BillingStore
             Dictionary<string, long> map => map,
             BillingStorageError => throw new InvalidOperationException(),
         };
-        var currentTotal = 0L;
-        foreach (var count in nodes.Values)
-        {
-            currentTotal += count;
-        }
-
+        var currentTotal = SumValues(nodes);
         if (_cache.IsLegacyUsageAbsent)
         {
             return new RequestTotals(currentTotal, nodes.GetValueOrDefault(engine.NodeId));
@@ -294,7 +336,7 @@ public sealed partial class BillingStore
 
         var bucketId = RequestsBucketId(projectId, period, engine.NodeId);
         var found = await engine.GetDocumentAsync(Db, UsageRequestsCol, bucketId, cancellationToken: cancellationToken);
-        return found switch
+        RequestsIncrementOutcome result = found switch
         {
             StoredDocument bucket when string.Equals(OptionalString(bucket.Data, AppliedBatchField), batch, StringComparison.Ordinal) =>
                 new MonthlyRequestsRecorded(projectId, period, RequiredLong(bucket.Data, "requests_count")),
@@ -303,6 +345,41 @@ public sealed partial class BillingStore
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => new RequestsRejected(v.Message),
             StorageFailure s => Failed(s),
+        };
+        return result is RequestsProjectGone && delta.Requests > 0 && !PlatformIdentity.IsPlatformProject(projectId)
+            ? await ApplyDeletedProjectBatchAsync(projectId, period, bucketId, batch, delta, cancellationToken)
+            : result;
+    }
+
+    private async ValueTask<RequestsIncrementOutcome> ApplyDeletedProjectBatchAsync(
+        string projectId, string period, string bucket, string batch, OriginUsage delta, CancellationToken ct)
+    {
+        var id = AccountMeterId(bucket);
+        var prior = await ReadMeterAsync(id, ct);
+        return prior switch
+        {
+            BillingStorageError failure => failure,
+            BillingNotFound when delta.OwnerId is { Length: > 0 } owner =>
+                await AddMeterAsync(id, AccountMeter(owner, period, engine.NodeId, bucket, delta.Requests, batch).Data!.Value, ct) is { } error
+                    ? error
+                    : new MonthlyRequestsRecorded(projectId, period, delta.Requests),
+            BillingNotFound => new RequestsProjectGone(projectId),
+            StoredDocument doc when OptionalString(doc.Data, AppliedBatchField) == batch =>
+                new MonthlyRequestsRecorded(projectId, period, RequiredLong(doc.Data, "quantity")),
+            StoredDocument doc => await engine.UpdateDocumentAsync(Db, StripeUsage, id, BuildObject(writer =>
+            {
+                writer.WriteString(AppliedBatchField, batch);
+                writer.WriteNumber("quantity", RequiredLong(doc.Data, "quantity") + delta.Requests);
+            }), partial: true, cancellationToken: ct) switch
+            {
+                StoredDocument saved => new MonthlyRequestsRecorded(projectId, period, RequiredLong(saved.Data, "quantity")),
+                UniqueConstraintFailure u => Failed(u),
+                ForeignKeyFailure fk => Failed(fk),
+                DocumentNotFound nf => Failed(nf),
+                CollectionNotFound nf => Failed(nf),
+                EngineValidationFailure v => Failed(v),
+                StorageFailure s => Failed(s),
+            },
         };
     }
 

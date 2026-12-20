@@ -71,7 +71,7 @@ public readonly union InviteLookupOutcome(ProjectInviteInfo, SystemNotFound, Sys
 
 public readonly union InviteCreateOutcome(CreatedProjectInvite, InviteRoleForbidden, SystemConflict, SystemValidation, SystemStorageError);
 
-public readonly union InvitePreviewOutcome(ProjectInvitePreview, SystemNotFound, InviteEmailMismatch, SystemConflict, SystemStorageError);
+public readonly union InvitePreviewOutcome(ProjectInvitePreview, SystemNotFound, InviteEmailMismatch, SystemConflict, PlanLimitExceeded, SystemStorageError);
 
 public readonly union InviteAcceptOutcome(AcceptedProjectInviteResponse, SystemNotFound, InviteEmailMismatch, SystemConflict, PlanLimitExceeded, SystemStorageError);
 

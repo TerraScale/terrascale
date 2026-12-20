@@ -45,7 +45,8 @@ public sealed class PutObjectEndpoint(
         RaiseBodyLimit(HttpContext, security.MaxObjectBytes);
         var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
         var bucketName = DatabaseAccess.RouteValue(HttpContext, "bucket");
-        return ObjectKeys.ValidateRequest(HttpContext) switch
+        var validated = ObjectLookup.ValidateKey(HttpContext, DatabaseAccess.RouteValue(HttpContext, "key"));
+        return validated switch
         {
             InvalidObjectKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
             ValidObjectKey key => await AuthorizeAsync(projectId, bucketName, key.Value, cancellationToken),

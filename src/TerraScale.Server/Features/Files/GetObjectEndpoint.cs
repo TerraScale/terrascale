@@ -24,6 +24,7 @@ public sealed class GetObjectEndpoint(
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Summary("Download object");
         Description("Streams an object's bytes with ETag, Last-Modified and Range support. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces(StatusCodes.Status200OK);
@@ -54,6 +55,7 @@ public sealed class GetObjectEndpoint(
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
             AuthorizedProjectAccess granted => await ObjectLookup.ResolveObjectAsync(
+                HttpContext,
                 catalog,
                 granted.Project.Id,
                 bucketName,

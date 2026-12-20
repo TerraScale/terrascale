@@ -164,14 +164,21 @@ internal sealed class AppDomainService(
     {
         return await store.ClaimAsync(record.Host, record.ProjectId, record.Token, previous, cancellationToken) switch
         {
-            AppDomainClaim claim => await ClaimedAsync(record, claim, cancellationToken),
+            AppDomainClaim claim => await ClaimedAsync(record, claim, previous, cancellationToken),
             AppDomainError error => error,
         };
     }
 
-    private async ValueTask<AppDomainInfoOutcome> ClaimedAsync(AppDomainRecord record, AppDomainClaim claim, CancellationToken cancellationToken)
+    private async ValueTask<AppDomainInfoOutcome> ClaimedAsync(
+        AppDomainRecord record, AppDomainClaim claim, AppDomainClaim? previous, CancellationToken cancellationToken)
     {
         await domains.RefreshAsync(cancellationToken);
+        if (previous is not null && previous.ProjectId != claim.ProjectId)
+        {
+            var oldSubject = new AppDomainCertificateSubject(previous.ProjectId, previous.Host, record.Path,
+                record.App, record.Id, previous.Id, previous.VerifiedAt);
+            await certificates.Released(oldSubject, cancellationToken);
+        }
         var https = await certificates.Verified(Subject(record, claim), cancellationToken);
         return Info(record, claim, https);
     }

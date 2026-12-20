@@ -41,11 +41,17 @@
     <li><strong>New credentials or client.</strong> A new or expired token may require another credentialed read. Reuse clients within the same access scope.</li>
 </ul>
 <DocsHeadingAnchor Level="2" Id="policy" Text="Check the policy for your deployment" />
-<p><code>GET /billing/plans</code> returns <code>freeReadCdn</code> on every hosted plan. <code>maxAgeSeconds</code> is the freshness window. <code>staleWhileRevalidateSeconds</code> is the additional time the CDN can serve an older entry while checking for changes. <code>readTokenTtlSeconds</code> controls the token lifetime. None guarantees that an entry stays cached.</p>
+<p><code>GET /billing/plans</code> returns <code>freeReadCdn</code> on every hosted plan. Hosted TerraScale defaults are <strong>60s</strong> fresh (<code>maxAgeSeconds</code>), <strong>300s</strong> stale-while-revalidate (<code>staleWhileRevalidateSeconds</code>), and <strong>300s</strong> edge read token lifetime (<code>readTokenTtlSeconds</code>). None guarantees that an entry stays cached if evicted early.</p>
+<ApiParameterTable Caption="Hosted Free Read CDN policy defaults" Headers="@PolicyHeaders">
+    <tr><td><code>maxAgeSeconds</code></td><td><code>60</code> (60s)</td><td>Freshness window served directly from the edge cache without revalidating at origin</td></tr>
+    <tr><td><code>staleWhileRevalidateSeconds</code></td><td><code>300</code> (300s)</td><td>Additional window where the edge can serve a cached entry while refreshing in the background</td></tr>
+    <tr><td><code>readTokenTtlSeconds</code></td><td><code>300</code> (300s)</td><td>Lifetime of each signed <code>X-TerraScale-Read-Token</code> before the SDK refreshes it</td></tr>
+</ApiParameterTable>
 <p>Self-hosted servers need a configured signing key and a compatible authenticated CDN. If the server has no signing key, the policy is absent. The policy describes the origin configuration. Check the response header to confirm an individual hit.</p>
 
 @code {
     private static readonly string[] UsageHeaders = ["Cache activity", "Database operations", "Free repeat reads"];
+    private static readonly string[] PolicyHeaders = ["Field", "Hosted default", "Meaning"];
 
     private const string Example = """
         import { createClient } from '@terrascale/sdk'

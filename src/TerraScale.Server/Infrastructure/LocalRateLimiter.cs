@@ -235,6 +235,12 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
             return new NotRateLimited();
         }
 
+        if ((HttpMethods.IsPatch(request.Method) || HttpMethods.IsDelete(request.Method))
+            && path.StartsWith("/auth/passkeys/", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AuthRateLimit();
+        }
+
         if (HttpMethods.IsGet(request.Method)
             && (PathIs(path, "/oauth/authorize")
                 || PathIs(path, "/auth/me/export")

@@ -14,18 +14,18 @@ else
                     <span class="ts-collapse-icon-open" aria-hidden="true">@UiIcons.Svg("PanelLeftClose", 16)</span>
                     <span class="ts-collapse-icon-closed" aria-hidden="true">@UiIcons.Svg("PanelLeft", 16)</span>
                 </button>
-                <div class="ts-topbar-breadcrumb" aria-label="Current context">
+                <nav class="ts-topbar-breadcrumb" aria-label="Current context">
                     <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
                     <span class="ts-topbar-sep" aria-hidden="true">/</span>
                     <span class="workspace-title truncate">@Tab.Label</span>
                     <span class="ts-route-spinner" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></span>
-                </div>
+                </nav>
             </div>
             <div class="ts-topbar-center">
-                <button id="ts-search-toggle" type="button" class="ts-search-trigger" data-cmdk-open aria-label="Open command palette" aria-haspopup="dialog" aria-controls="ts-cmdk" title="Search pages and actions (Ctrl+K or ⌘K)" aria-keyshortcuts="Meta+K Control+K">
+                <button id="ts-search-toggle" type="button" class="ts-search-trigger" data-cmdk-open aria-label="Search pages and actions" aria-haspopup="dialog" aria-controls="ts-cmdk" title="Search pages and actions (Ctrl+K or ⌘K)" aria-keyshortcuts="Meta+K Control+K">
                     @UiIcons.Svg("Search", 14)
                     <span class="ts-search-trigger-label">Search console…</span>
-                    <kbd class="ts-kbd" data-kbd-mod="K">⌘K</kbd>
+                    <kbd class="ts-kbd" data-kbd-mod="K" aria-hidden="true">⌘K</kbd>
                 </button>
             </div>
             <div class="ts-topbar-right workspace-actions">
@@ -45,7 +45,7 @@ else
                             {
                                 <hr class="ts-menu-sep" />
                             }
-                            <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span></a>
+                            <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-show="@action.TargetShowExpression" style="@(action.TargetShowExpression is not null && Tab.Key is not ("databases" or "explorer") ? "display: none" : null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span></a>
                         }
                     </div>
                 </details>
@@ -205,7 +205,7 @@ else
         </div>
     </div>;
 
-    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords, string? Section = null)
+    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords, string? Section = null, string? TargetShowExpression = null)
     {
         public bool AvailableTo(ProjectInfo? project) =>
             Tab == "projects" || project is { IsPlatform: false }
@@ -219,11 +219,17 @@ else
         public string NavHref => $"{(Section is { } section ? DashboardNav.SectionHref(Tab, section) : DashboardNav.NavHref(Tab))} + '{Anchor}'";
     }
 
+    private static readonly string CollectionTargetShow =
+        $"!${DashboardTabs.LoadingSignal} && (${DashboardTabs.TabSignal} === 'databases' || ${DashboardTabs.TabSignal} === 'explorer') && Boolean(document.getElementById('databases-create-collection-slideover') || document.getElementById('database-frame-header')?.dataset.database)";
+
+    private static readonly string DocumentTargetShow =
+        $"!${DashboardTabs.LoadingSignal} && (${DashboardTabs.TabSignal} === 'explorer' || ${DashboardTabs.TabSignal} === 'databases') && Boolean(document.getElementById('explorer-insert-drawer') || document.getElementById('database-frame-header')?.dataset.documentsHref)";
+
     internal static IReadOnlyList<CreateAction> CreateActions { get; } =
     [
         new("databases", "#databases-create", "Database", "New database", "create database storage"),
-        new("databases", "#databases-create-collection-slideover", "Layers", "New collection", "create collection table schema"),
-        new("explorer", "#explorer-insert-drawer", "Braces", "Insert document", "new create json row"),
+        new("databases", "#databases-create-collection-slideover", "Layers", "New collection", "create collection table schema", TargetShowExpression: CollectionTargetShow),
+        new("explorer", "#explorer-insert-drawer", "Braces", "Insert document", "new create json row", TargetShowExpression: DocumentTargetShow),
         new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
         new("keys", "#keys-api-form", "KeyRound", "New API key", "create api key token secret"),
         new(DashboardAuthSections.Tab, "#keys-oauth-form", "ShieldCheck", "New OAuth application", "register create client oauth", DashboardAuthSections.OAuth),
@@ -368,7 +374,7 @@ else
             }
 
             var activeProject = ActiveProject;
-            foreach (var action in CreateActions.Where(a => a.AvailableTo(activeProject) && Allowed(a.Tab)))
+            foreach (var action in CreateActions.Where(a => a.AvailableTo(activeProject) && Allowed(a.Tab) && (a.TargetShowExpression is null || Tab.Key is "databases" or "explorer")))
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"create-{action.Anchor[1..]}",

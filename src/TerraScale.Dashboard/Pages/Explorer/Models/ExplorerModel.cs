@@ -29,6 +29,12 @@ public sealed record ExplorerModel(
     public bool IsMissingDatabase => Target is null && Error is { Code: ApiErrorCodes.DatabaseNotFound };
 
     public bool IsLive => Definition is not null && State.IsFirstPage && State.CanQuery;
+
+    public bool IsPlatform { get; init; }
+
+    public bool CanCreateDatabase { get; init; } = true;
+
+    public bool CanSeed => !IsPlatform && CanCreateDatabase;
 }
 
 public readonly record struct ExplorerResult(QueryResponse? Page, DashboardError? Error);

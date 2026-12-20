@@ -2,22 +2,22 @@ name: Release SDKs
 
 on:
   push:
-    tags: ['sdk-v*']
+    tags: ['sdk-v*', 'sdks-v*']
   workflow_dispatch:
     inputs:
       version:
-        description: Expected SDK version (optional, leading v or sdk-v is stripped). Must match the SDK and CLI manifests.
+        description: Expected SDK version (optional, leading v, sdk-v or sdks-v is stripped). Must match the SDK and CLI manifests.
         required: false
         type: string
         default: ''
       dry_run:
-        description: Verify, pack and smoke test only, without publishing to NuGet or npm.
+        description: Verify, pack and smoke test only, without publishing.
         required: false
         type: boolean
         default: true
 
 concurrency:
-  group: release-sdks-${{ github.ref }}
+  group: release-sdks
   cancel-in-progress: false
 
 permissions:
@@ -32,6 +32,8 @@ jobs:
       id-token: write
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+      USE_NUGET_OIDC: ${{ secrets.NUGET_USER != '' }}
+      HAS_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     steps:
@@ -44,7 +46,7 @@ jobs:
         if: env.DRY_RUN != 'true'
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin main
+          git fetch --no-tags origin main
           if ! git merge-base --is-ancestor HEAD origin/main; then
             echo "::error title=Release ref::Refusing to publish SDKs from a commit that is not on origin/main."
             exit 1
@@ -95,50 +97,37 @@ jobs:
           set -euo pipefail
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
           csproj=sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj
-          version_count="$(grep -c '<Version>' "$csproj" || true)"
-          if [ "$version_count" != 1 ]; then
-            echo "::error title=SDK version::$csproj must declare exactly one <Version> element (found $version_count)."
-            exit 1
-          fi
           dotnet_version="$(sed -n 's:.*<Version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</Version>.*:\1:p' "$csproj")"
-          cli_csproj=tools/TerraScale.Cli/TerraScale.Cli.csproj
-          cli_count="$(grep -c '<Version>' "$cli_csproj" || true)"
-          if [ "$cli_count" != 1 ]; then
-            echo "::error title=CLI version::$cli_csproj must declare exactly one <Version> element (found $cli_count)."
+          if ! [[ "$dotnet_version" =~ $semver ]]; then
+            echo "::error title=SDK version::$csproj must declare one valid SemVer version."
             exit 1
           fi
-          cli_version="$(sed -n 's:.*<Version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</Version>.*:\1:p' "$cli_csproj")"
-          npm_version="$(jq -r '.version // empty' sdk/ts/package.json)"
-          for pair in "TerraScale.Sdk.csproj:$dotnet_version" "TerraScale.Cli.csproj:$cli_version" "sdk/ts/package.json:$npm_version"; do
-            source="${pair%%:*}"
-            value="${pair#*:}"
-            if ! [[ "$value" =~ $semver ]]; then
-              echo "::error title=SDK version::$source version '$value' is not valid SemVer."
-              exit 1
-            fi
-          done
-          if [ "$dotnet_version" != "$npm_version" ]; then
-            echo "::error title=SDK version::TerraScale.Sdk.csproj ($dotnet_version) and sdk/ts/package.json ($npm_version) versions differ."
-            exit 1
-          fi
-          if [ "$cli_version" != "$dotnet_version" ]; then
-            echo "::error title=CLI version::TerraScale.Cli.csproj ($cli_version) and TerraScale.Sdk.csproj ($dotnet_version) versions differ."
-            exit 1
-          fi
-          for project in sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj; do
+          for project in "$csproj" sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj tools/TerraScale.Cli/TerraScale.Cli.csproj; do
             if [ "$(grep -c '<Version>' "$project")" != 1 ] || ! grep -qF "<Version>$dotnet_version</Version>" "$project"; then
               echo "::error title=SDK version::$project must declare version $dotnet_version."
               exit 1
             fi
           done
+          npm_version="$(jq -er '.version' sdk/ts/package.json)"
+          rust_version="$(cargo metadata --manifest-path sdk/rust/Cargo.toml --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "terrascale-sdk") | .version')"
+          if [ "$npm_version" != "$dotnet_version" ] || [ "$rust_version" != "$dotnet_version" ]; then
+            echo "::error title=SDK version::sdk/ts/package.json ($npm_version) and sdk/rust/Cargo.toml ($rust_version) must match $dotnet_version."
+            exit 1
+          fi
           requested=""
           if [ "$EVENT_NAME" = push ] && [ "$REF_TYPE" = tag ]; then
             requested="$REF_NAME"
           elif [ "$EVENT_NAME" = workflow_dispatch ]; then
             requested="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
           fi
-          requested="${requested#sdk-v}"
-          requested="${requested#v}"
+          case "$requested" in
+            sdks-v*|sdk-v*) requested="${requested#*-v}" ;;
+            v*) requested="${requested#v}" ;;
+          esac
+          if [ "$EVENT_NAME" = push ] && [ -z "$requested" ]; then
+            echo "::error title=SDK version::Missing version in release tag."
+            exit 1
+          fi
           if [ -n "$requested" ]; then
             if ! [[ "$requested" =~ $semver ]]; then
               echo "::error title=SDK version::Requested version '$requested' is not valid SemVer."
@@ -157,6 +146,18 @@ jobs:
             echo "npm_tag=latest" >> "$GITHUB_OUTPUT"
           fi
           echo "Releasing SDK version $dotnet_version (dry run: $DRY_RUN)"
+
+      - name: Verify Go module release tag
+        if: env.DRY_RUN != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="sdk/go/v${VERSION}"
+          if [ "$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "::error title=Go release::Tag $tag must point to the SDK release commit."
+            exit 1
+          fi
 
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
         run: bash scripts/verify.sh --e2e
@@ -177,6 +178,7 @@ jobs:
             unzip -tq "$core.nupkg" "$entry"
           done
           unzip -tq "$core.snupkg" lib/net11.0/TerraScale.Sdk.Core.pdb
+          unzip -tq "$NUGET_OUT/TerraScale.Apps.UIKit.$NUGET_VERSION.snupkg" lib/net10.0/TerraScale.Apps.UIKit.pdb
           for entry in lib/net10.0/TerraScale.Apps.UIKit.dll nwui-assets/styles/uikit.css buildTransitive/TerraScale.Apps.UIKit.targets; do
             unzip -tq "$kit" "$entry"
           done
@@ -197,7 +199,7 @@ jobs:
               exit 1
             fi
           done
-          unzip -tq "$nupkg" analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.props
+          unzip -tq "$nupkg" icon.png analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.props
           unzip -p "$nupkg" TerraScale.Sdk.nuspec | grep -F 'dependency id="TerraScale.Sdk.Core"'
           symbols="$(unzip -l "$snupkg")"
           if ! grep -qF 'lib/net11.0/TerraScale.Sdk.pdb' <<< "$symbols"; then
@@ -300,7 +302,7 @@ jobs:
             exit 1
           fi
           contents="$(tar -tzf "$tarball")"
-          for entry in package/dist/{index,signals,react,react-watch,react-pagination,jobs,vector-search}.{js,d.ts}; do
+          for entry in package/dist/{index,signals,react,react-watch,react-pagination,jobs,queues,vector-search}.{js,d.ts}; do
             if ! grep -qxF "$entry" <<< "$contents"; then
               printf '%s\n' "$contents"
               echo "::error title=npm pack::tarball is missing $entry."
@@ -323,6 +325,7 @@ jobs:
             "@terrascale/sdk/signals": ["signal", "computed", "effect"],
             "@terrascale/sdk/react": ["useLive", "useSignal", "useWatch", "useMutation", "usePaginatedQuery"],
             "@terrascale/sdk/jobs": ["createJobQueue"],
+            "@terrascale/sdk/queues": ["createQueueClient", "QueueClient", "QueueHandle"],
           };
           for (const [specifier, names] of Object.entries(expectations)) {
             const module = await import(specifier);
@@ -340,6 +343,10 @@ jobs:
           JS
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
+      - name: Package and verify the Rust crate
+        working-directory: sdk/rust
+        run: cargo package --locked
+
       - name: Upload release packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -348,36 +355,28 @@ jobs:
             ${{ runner.temp }}/release/nuget/*.nupkg
             ${{ runner.temp }}/release/nuget/*.snupkg
             ${{ runner.temp }}/release/npm/*.tgz
+            sdk/rust/target/package/terrascale-sdk-*.crate
           if-no-files-found: error
           retention-days: 30
 
-      - name: Require publish secrets
-        if: env.DRY_RUN != 'true'
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          missing=0
-          if [ -z "$NUGET_API_KEY" ]; then
-            echo "::error title=Missing secret::NUGET_API_KEY is not configured; refusing to publish TerraScale.Sdk."
-            missing=1
-          fi
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "::error title=Missing secret::NPM_TOKEN is not configured; refusing to publish @terrascale/sdk."
-            missing=1
-          fi
-          exit "$missing"
+      - name: Sign in to NuGet with trusted publishing
+        id: login
+        if: env.DRY_RUN != 'true' && env.USE_NUGET_OIDC == 'true'
+        continue-on-error: ${{ env.HAS_NUGET_API_KEY == 'true' }}
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
 
       - name: Publish the .NET packages to NuGet
         id: nuget
         if: env.DRY_RUN != 'true'
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
           NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
         run: |
           set -euo pipefail
           if [ -z "$NUGET_API_KEY" ]; then
-            echo "::error title=Missing secret::NUGET_API_KEY is not configured."
+            echo "::error title=Missing secret::Configure NUGET_USER for trusted publishing or provide NUGET_API_KEY."
             exit 1
           fi
           for package in TerraScale.Sdk.Core TerraScale.Sdk TerraScale.Apps.UIKit; do
@@ -392,12 +391,12 @@ jobs:
         id: cli
         if: env.DRY_RUN != 'true'
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
           NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
         run: |
           set -euo pipefail
           if [ -z "$NUGET_API_KEY" ]; then
-            echo "::error title=Missing secret::NUGET_API_KEY is not configured."
+            echo "::error title=Missing secret::Configure NUGET_USER for trusted publishing or provide NUGET_API_KEY."
             exit 1
           fi
           lower_version="$(printf '%s' "$NUGET_VERSION" | tr '[:upper:]' '[:lower:]')"
@@ -420,8 +419,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error title=Missing secret::NPM_TOKEN is not configured."
-            exit 1
+            unset NODE_AUTH_TOKEN
+            export NPM_CONFIG_USERCONFIG=/dev/null
           fi
           published="$(npm view "@terrascale/sdk@${SDK_VERSION%%+*}" version 2>/dev/null || true)"
           if [ -n "$published" ]; then
@@ -432,21 +431,56 @@ jobs:
           npm publish "$TARBALL" --provenance --access public --tag "$NPM_TAG"
           echo "status=published" >> "$GITHUB_OUTPUT"
 
+      - name: Publish the Rust crate
+        id: rust
+        if: env.DRY_RUN != 'true'
+        working-directory: sdk/rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "status=skipped (no registry token)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if curl -fsS https://index.crates.io/te/rr/terrascale-sdk \
+            | jq -se --arg version "$VERSION" 'any(.[]; .vers == $version)' >/dev/null; then
+            echo "status=skipped (already published)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cargo publish --locked
+          echo "status=published" >> "$GITHUB_OUTPUT"
+
+      - name: Warm the Go module proxy
+        if: env.DRY_RUN != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GOPROXY: https://proxy.golang.org
+        run: |
+          set -euo pipefail
+          module="$(cd sdk/go && go list -m)"
+          cd "$RUNNER_TEMP"
+          go mod download "$module@v$VERSION"
+
       - name: Summary
         env:
           SDK_VERSION: ${{ steps.version.outputs.version }}
           NUGET_STATUS: ${{ steps.nuget.outputs.status }}
           CLI_STATUS: ${{ steps.cli.outputs.status }}
           NPM_STATUS: ${{ steps.npm.outputs.status }}
+          RUST_STATUS: ${{ steps.rust.outputs.status }}
         run: |
           {
             echo "### TerraScale SDK $SDK_VERSION"
             echo ""
             if [ "$DRY_RUN" = true ]; then
-              echo "Dry run: verified and packed TerraScale.Sdk.Core, TerraScale.Sdk, TerraScale.Apps.UIKit, TerraScale.Cli and @terrascale/sdk without publishing."
+              echo "Dry run: verified and packed TerraScale.Sdk.Core, TerraScale.Sdk, TerraScale.Apps.UIKit, TerraScale.Cli, @terrascale/sdk and terrascale-sdk without publishing."
             else
               echo "- NuGet (SDK, Core and UI kit): ${NUGET_STATUS:-unknown}"
               echo "- NuGet (\`TerraScale.Cli\`): ${CLI_STATUS:-unknown}"
+              echo "- crates.io (terrascale-sdk): ${RUST_STATUS:-unknown}"
+              echo "- Go: verified sdk/go/v$SDK_VERSION and warmed proxy.golang.org"
               echo "- npm (\`@terrascale/sdk\`): ${NPM_STATUS:-unknown}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

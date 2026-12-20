@@ -379,7 +379,7 @@
 
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
 <CodeSnippet Language="C#" Title="Run aggregations and BM25 full-text search" Code="@SdkDotnetSnippets.S36" Id="sdk-dotnet-code-36" />
-<p><code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code> take <code>(field, alias)</code>. <code>SearchAsync</code> executes BM25-ranked FTS5 search returning <code>TypedQueryPage&lt;T&gt;</code>.</p>
+<p><code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code> take <code>(field, alias)</code>. <code>SearchAsync</code> executes BM25-ranked full-text search returning <code>TypedQueryPage&lt;T&gt;</code>.</p>
 
 <DocsHeadingAnchor Level="3" Id="vector-search" Text="Vector search" />
 <p><code>VectorSearchAsync(field, vector, where, limit)</code> calls <code>POST .../vector-search</code> and ranks documents by the cosine similarity between <code>vector</code> and the number array stored in <code>field</code>. <code>where</code> takes a <code>Filter</code> like queries and <code>limit</code> accepts <span class="tabular-nums">1</span>–<span class="tabular-nums">100</span> (default <span class="tabular-nums">10</span>). It returns <code>VectorSearchOutcome</code> (<code>VectorSearchResponse</code> or <code>ApiFailure</code>). Each hit carries only <code>Id</code> and <code>Score</code>, highest score first, so load the documents by ID when you need their data. See <DocsLink Href="/docs/querying#vector-search">Vector search</DocsLink> for scan limits. It needs the source checkout until the next SDK release.</p>

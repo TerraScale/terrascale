@@ -137,7 +137,9 @@ internal static partial class OpLogApplier
         {
             [fieldName] = EngineJson.ToElement(null),
         };
-        return snapshot with { Data = data };
+        var previous = QueryCompiler.ParseTimestamp(snapshot.UpdatedAt);
+        var next = DateTimeOffset.FromUnixTimeMilliseconds(previous.ToUnixTimeMilliseconds() + 1);
+        return snapshot with { Data = data, UpdatedAt = QueryCompiler.FormatTimestamp(next) };
     }
 
     private static async ValueTask<OrphanSettlement> SupersedeOrphanAsync(

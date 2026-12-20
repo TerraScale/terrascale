@@ -5,7 +5,21 @@ namespace TerraScale.Ui.Runtime;
 
 public sealed class DashboardAssets(IServiceProvider services)
 {
+    public static IReadOnlyList<string> CoreStylesheets { get; } = Array.AsReadOnly<string>(
+    [
+        "tokens.css", "core.css", "app.css", "components.css", "components-navigation.css",
+        "components-settings.css", "components-metrics.css", "components-auth.css", "components-feedback.css",
+    ]);
+
     public const string Datastar = "vendor/datastar/datastar.js";
+    public const string FaviconIco = "favicon.ico";
+    public const string AppleTouchIcon = "apple-touch-icon.png";
+    public const string WebManifest = "site.webmanifest";
+    public const string OgCard = "assets/og-card.png";
+    public const string Icon192 = "assets/icon-192.png";
+    public const string Icon512 = "assets/icon-512.png";
+
+    private static readonly Uri DefaultPublicOrigin = new("https://terrascale.tech/", UriKind.Absolute);
 
     private const string LabelProperty = "label";
     private const string FingerprintProperty = "fingerprint";
@@ -15,11 +29,35 @@ public sealed class DashboardAssets(IServiceProvider services)
 
     public string this[string label] => Url(label);
 
+    public Uri PublicOrigin => services.GetService<DashboardOptions>()?.PublicUri ?? DefaultPublicOrigin;
+
     public string Url(string label)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(label);
         var key = label.TrimStart('/');
         return Routes().TryGetValue(key, out var route) ? route : "/" + key;
+    }
+
+    public string AbsoluteUrl(string label, Uri? origin = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(label);
+        if (Uri.TryCreate(label, UriKind.Absolute, out var absolute))
+        {
+            return absolute.AbsoluteUri;
+        }
+
+        return new Uri(origin ?? PublicOrigin, Url(label)).AbsoluteUri;
+    }
+
+    public string AbsoluteStableUrl(string label, Uri? origin = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(label);
+        if (Uri.TryCreate(label, UriKind.Absolute, out var absolute))
+        {
+            return absolute.AbsoluteUri;
+        }
+
+        return new Uri(origin ?? PublicOrigin, "/" + label.TrimStart('/')).AbsoluteUri;
     }
 
     public bool IsFingerprinted(string label) => Routes().ContainsKey(label.TrimStart('/'));

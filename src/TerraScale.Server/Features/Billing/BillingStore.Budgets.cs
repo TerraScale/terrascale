@@ -60,13 +60,20 @@ public sealed partial class BillingStore
         string userId, string period, PlanInfo plan, SubscriptionInfo subscription, bool eligible, CancellationToken cancellationToken) =>
         ReadBudgetAsync(userId, period, plan, subscription, eligible, settlement: false, cancellationToken);
 
-    private async ValueTask<BudgetReadOutcome> ReadBudgetAsync(
-        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, bool eligible, bool settlement, CancellationToken cancellationToken)
+    private ValueTask<BudgetReadOutcome> ReadBudgetAsync(
+        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, bool eligible, bool settlement, CancellationToken cancellationToken) =>
+        ReadBudgetForSubscriptionAsync(
+            userId, period, plan, subscription.StripeSubscriptionId,
+            BudgetCustomer(subscription), BudgetRate(plan, subscription, eligible, settlement),
+            subscription, cancellationToken);
+
+    private async ValueTask<BudgetReadOutcome> ReadBudgetForSubscriptionAsync(
+        string userId, string period, PlanInfo plan, string? subscriptionId, string? customer, int rate,
+        SubscriptionInfo? subscription, CancellationToken cancellationToken)
     {
-        var rate = BudgetRate(plan, subscription, eligible, settlement);
         var included = plan.Limits.MaxMonthlyRequests;
         var inactive = new BudgetState(0, 0, included, included, null);
-        if (rate == 0)
+        if (rate == 0 || !PaymentProviderIds.IsStripeSubscription(subscriptionId))
         {
             return inactive;
         }
@@ -76,8 +83,8 @@ public sealed partial class BillingStore
         {
             DocumentNotFound => new BudgetState(rate, 0, included, included, null),
             StoredDocument doc when OptionalString(doc.Data, "plan_slug") == plan.Slug
-                && OptionalString(doc.Data, "stripe_customer") == BudgetCustomer(subscription)
-                && OptionalString(doc.Data, "subscription_id") == subscription.StripeSubscriptionId
+                && OptionalString(doc.Data, "stripe_customer") == customer
+                && OptionalString(doc.Data, "subscription_id") == subscriptionId
                 && OptionalLong(doc.Data, "stopped_at_requests") is { } stopped
                 && OptionalLong(doc.Data, "cap_cents") is > 0 and <= MaximumBudgetCents
                 && OptionalLong(doc.Data, "start_requests") >= included => new BudgetState(
@@ -87,10 +94,10 @@ public sealed partial class BillingStore
                     RequiredLong(doc.Data, "start_requests"),
                     stopped),
             StoredDocument doc when OptionalString(doc.Data, "plan_slug") == plan.Slug
-                && OptionalString(doc.Data, "stripe_customer") == BudgetCustomer(subscription)
-                && OptionalString(doc.Data, "subscription_id") == subscription.StripeSubscriptionId
+                && OptionalString(doc.Data, "stripe_customer") == customer
+                && OptionalString(doc.Data, "subscription_id") == subscriptionId
                 && OptionalLong(doc.Data, "rate_cents") == rate
-                && (OptionalLong(doc.Data, "epoch_at") is not { } epochAt || OptionalLong(doc.Data, "epoch_count") == BreaksSince(subscription, epochAt))
+                && (subscription is null || OptionalLong(doc.Data, "epoch_at") is not { } epochAt || OptionalLong(doc.Data, "epoch_count") == BreaksSince(subscription, epochAt))
                 && OptionalLong(doc.Data, "cap_cents") is > 0 and <= MaximumBudgetCents
                 && OptionalLong(doc.Data, "start_requests") >= included => new BudgetState(
                     rate, (int)RequiredLong(doc.Data, "cap_cents"), included,

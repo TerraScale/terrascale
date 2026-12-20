@@ -9,16 +9,19 @@ public sealed record DocsHeading(int Level, string Id, string Text);
 public sealed record DocsPageEntry(
     string Slug,
     string Title,
+    string MetaTitle,
     string Section,
-    string Summary,
+    string Description,
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType,
     string? Label = null)
 {
     public string NavLabel => Label ?? Title;
 
+    public string Summary => Description;
+
     public string Href => Slug.Length == 0 ? DashboardUrls.Docs : $"{DashboardUrls.Docs}/{Slug}";
 
-    public string DocumentTitle => Slug.Length == 0 ? "TerraScale Docs: hosted document database" : $"{Title} · TerraScale Docs";
+    public string DocumentTitle => MetaTitle;
 }
 
 public sealed record DocsSectionGroup(string Name, IReadOnlyList<DocsPageEntry> Pages);

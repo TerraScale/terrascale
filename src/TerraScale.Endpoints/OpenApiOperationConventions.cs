@@ -40,6 +40,13 @@ internal static class OpenApiOperationConventions
         operation.Security = metadata.OfType<IAllowAnonymous>().Any()
             ? []
             : [new OpenApiSecurityRequirement { [new OpenApiSecuritySchemeReference(BearerScheme, context.Document)] = [] }];
+        if (operation.RequestBody is { Required: false, Content: { } content }
+            && content.ContainsKey("application/json")
+            && metadata.OfType<RequestParametersMetadata>().Any(static parameters => parameters.Properties is not null))
+        {
+            content.Remove("*/*");
+        }
+
         ApplyIdentity(operation, description, metadata);
         ApplyQueryParameters(operation, metadata);
         ApplyResponseHeaders(operation, metadata);

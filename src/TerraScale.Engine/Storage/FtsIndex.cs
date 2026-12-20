@@ -179,8 +179,15 @@ internal static class FtsIndex
             CancellationToken cancellationToken,
             bool bulk = false)
         {
+            var sql = bulk ? edge.BulkSql : edge.ChildrenSql;
+            if (!edge.Searchable)
+            {
+                var updated = await SqliteAdapter.ExecuteAsync(conn, tx, sql, [("@parent", id)], cancellationToken).ConfigureAwait(false);
+                return updated is int ? null : updated;
+            }
+
             var rows = await SqliteAdapter.QueryAsync(
-                conn, tx, bulk ? edge.SelectBulkSql : edge.SelectChildrenSql, [("@parent", id)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+                conn, tx, sql, [("@parent", id)], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
             return rows switch
             {
                 IReadOnlyList<long> found => Add(edge.Child, found),

@@ -21,6 +21,7 @@ public sealed class DeleteObjectEndpoint(
         AuthenticateInHandler();
         Tags("Files");
         Metadata(FileRouteMetadata.Instance);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Summary("Delete object");
         Description("Deletes an object by key. Requires the write scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
@@ -61,9 +62,9 @@ public sealed class DeleteObjectEndpoint(
 
     private async ValueTask<IResult> DeleteAsync(ProjectInfo project, FileBucketRecord bucket, string key, CancellationToken cancellationToken)
     {
-        if (key.Length == 0)
+        if (ObjectLookup.ValidateKey(HttpContext, key) is InvalidObjectKey invalid)
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", "Object key is required.");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message);
         }
 
         var del = await catalog.DeleteObjectAsync(bucket.Id, key, ObjectHttp.WriteConditions(HttpContext.Request), cancellationToken);

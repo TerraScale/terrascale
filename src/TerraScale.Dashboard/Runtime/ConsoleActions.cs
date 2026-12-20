@@ -35,6 +35,17 @@ public static class ConsoleActions
     public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
         DashboardConfirm.Guard(Submit(url), title, question, label, danger);
 
+    public static string ConfirmSubmitDynamic(string url, string messageExpression, string title, string label = "Confirm", bool danger = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageExpression);
+        const string target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]'), input => [input.name, input.value])])";
+        return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {Submit(url)}) : "
+            + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, target: ({target})(el) }}, "
+            + $"${DashboardConfirm.TitleSignal} = {DashboardJson.JsString(title)}, ${DashboardConfirm.MessageSignal} = ({messageExpression}), "
+            + $"${DashboardConfirm.LabelSignal} = {DashboardJson.JsString(label)}, ${DashboardConfirm.DangerSignal} = {(danger ? "true" : "false")}, ${DashboardConfirm.OpenSignal} = true))";
+    }
+
     public static string Get(string url) => $"@get({DashboardJson.JsString(url)})";
 
     public static IReadOnlyList<string> FormValues(HttpContext context, string name)

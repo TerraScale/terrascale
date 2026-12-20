@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<JsonElement, IResult>
+public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, ReplicationCoordinator coordinator) : Endpoint<JsonElement, IResult>
 {
     public override void Configure()
     {
@@ -47,12 +47,13 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var dbKey = db.EngineKey;
+        var commit = coordinator.BeginCommitScope();
         if (condition.ExpectedUpdatedAt is { } expected)
         {
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: false, expected, cancellationToken);
             return conditional switch
             {
-                StoredDocument doc => Upserted(db, collection, doc),
+                StoredDocument doc => Upserted(db, collection, doc, commit),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -66,7 +67,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.UpsertDocumentAsync(dbKey, collection, id, payload, cancellationToken);
         return res switch
         {
-            StoredDocument doc => Upserted(db, collection, doc),
+            StoredDocument doc => Upserted(db, collection, doc, commit),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -76,10 +77,10 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         };
     }
 
-    private IResult Upserted(AuthorizedDatabase db, string collection, StoredDocument doc)
+    private IResult Upserted(AuthorizedDatabase db, string collection, StoredDocument doc, CommitBookmarkSlot commit)
     {
         if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey)
-            && engine.TryGetFormattedLocalBookmark(db.EngineKey) is { } bookmark)
+            && commit.Resolve(db.EngineKey)?.Format() is { } bookmark)
         {
             HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
         }

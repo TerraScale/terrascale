@@ -3,7 +3,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Keys.ViewModels;
 
-public sealed class KeysViewModel(TimeProvider timeProvider)
+public sealed class KeysViewModel(DashboardOptions options, TimeProvider timeProvider)
 {
     public async ValueTask<KeysTabModel> LoadAsync(
         TerraScaleClient sdk,
@@ -12,6 +12,11 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
+        if (string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal))
+        {
+            return new KeysTabModel(projectId, [], null, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
+        }
+
         var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken));
         return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }

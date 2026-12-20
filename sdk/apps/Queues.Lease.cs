@@ -7,7 +7,8 @@ public static partial class Queues
     public const int MaxLeaseMessages = 25;
     public const int MaxScanLimit = 50;
 
-    private const int MaxWriteBytes = 60 * 1024;
+    private const int MaxWriteBytes = 64 * 1024;
+    private const int MaxCursorChars = 1024;
 
     public static QueueLeaseResult Lease(Request request, string queue, int maxMessages = 1, QueueConsumerOptions? options = null)
     {
@@ -36,6 +37,10 @@ public static partial class Queues
         {
             return new QueueRejected("scanLimit", $"Scan 1 to {MaxScanLimit} messages at a time.");
         }
+        if (options.Cursor is { } cursor && (cursor.Length is 0 or > MaxCursorChars || cursor.AsSpan().ContainsAnyExceptInRange((char)0x21, (char)0x7e)))
+        {
+            return new QueueRejected("cursor", "Use a cursor returned by Queues.Lease.");
+        }
         var now = request.UnixTimeMs;
         if (Expiry(now, options.VisibilityTimeout) is not { } expiresAt)
         {
@@ -46,18 +51,21 @@ public static partial class Queues
         if (request.Results is null)
         {
             var limit = Math.Max(options.ScanLimit, maxMessages);
+            var after = options.Cursor;
             return new QueueRead(() => Response.Query(DocumentQuery.From(collection)
                 .Equal(QueueFields.Tenant, tenant)
                 .Equal(QueueFields.Queue, queue)
                 .In(QueueFields.State, QueueFields.Ready, QueueFields.Leased)
                 .LessOrEqual(QueueFields.VisibleAt, now)
                 .OrderBy(QueueFields.VisibleAt)
+                .After(after)
                 .Take(limit)));
         }
-        if (ResultsFor(request, collection) is not { } rows)
+        if (ResultSetFor(request, collection) is not { } page)
         {
             return new QueueRejected("results", "Read the queue with this lease before claiming messages.");
         }
+        var rows = page.Rows;
         var owner = string.IsNullOrEmpty(options.ConsumerId)
             ? request.InvocationId.Length > 0 ? request.InvocationId : "app"
             : options.ConsumerId;
@@ -79,7 +87,7 @@ public static partial class Queues
             QueueWrite write;
             if (record.Attempts >= record.MaxAttempts)
             {
-                write = DeadLetterWrite(collection, record, QueueFields.ReasonMaxAttempts, record.LastError, now);
+                write = DeadLetterWrite(collection, record, QueueFields.ReasonMaxAttempts, null, now);
                 if (!Fits(ref bytes, write))
                 {
                     if (writes.Count > 0)
@@ -106,12 +114,15 @@ public static partial class Queues
                 (QueueFields.LeaseId, leaseId));
             if (!Fits(ref bytes, write))
             {
-                break;
+                continue;
             }
             leases.Add(new QueueLease(collection, record, attempt, expiresAt, leaseId));
             writes.Add(write);
         }
-        return writes.Count == 0 ? new QueueEmpty(queue) : new QueueLeased(leases, exhausted, writes);
+        var nextCursor = page.HasMore ? page.Next : null;
+        return writes.Count == 0
+            ? new QueueEmpty(queue) { NextCursor = nextCursor }
+            : new QueueLeased(leases, exhausted, writes, nextCursor);
     }
 
     internal static QueueRejected? Consumer(Request request)
@@ -144,13 +155,16 @@ public static partial class Queues
         return wait > MaxTimestampMs - now ? null : now + wait;
     }
 
-    internal static IReadOnlyList<Document>? ResultsFor(Request request, string collection)
+    internal static IReadOnlyList<Document>? ResultsFor(Request request, string collection) =>
+        ResultSetFor(request, collection)?.Rows;
+
+    internal static Documents? ResultSetFor(Request request, string collection)
     {
         foreach (var set in request.Results ?? [])
         {
             if (set.Collection == collection)
             {
-                return set.Rows;
+                return set;
             }
         }
         return null;
@@ -158,14 +172,18 @@ public static partial class Queues
 
     internal static QueueWrite DeadLetterWrite(string collection, QueueRecord record, string reason, string? error, long now) =>
         error is null
-            ? record.Rewrite(collection, LeaseFields,
-                (QueueFields.State, QueueFields.Dead),
-                (QueueFields.DeadReason, reason),
-                (QueueFields.FinishedAt, now))
-            : record.Rewrite(collection, LeaseFields,
+            ? record.Patch(collection,
                 (QueueFields.State, QueueFields.Dead),
                 (QueueFields.DeadReason, reason),
                 (QueueFields.FinishedAt, now),
+                (QueueFields.LeaseOwner, default),
+                (QueueFields.LeaseId, default))
+            : record.Patch(collection,
+                (QueueFields.State, QueueFields.Dead),
+                (QueueFields.DeadReason, reason),
+                (QueueFields.FinishedAt, now),
+                (QueueFields.LeaseOwner, default),
+                (QueueFields.LeaseId, default),
                 (QueueFields.LastError, QueueFields.Truncate(error)));
 
     private static readonly string[] LeaseFields = [QueueFields.LeaseOwner, QueueFields.LeaseId];

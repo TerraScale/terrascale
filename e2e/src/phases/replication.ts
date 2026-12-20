@@ -391,7 +391,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }
     const { refresh: fresh } = await login();
     await held(h2, "fra-1", fresh);
-    await checkOAuthRevocation(h2, clientId, fresh);
+    await checkOAuthRevocation(h2, clientId, fresh, h1, login);
   });
 
   await step("an OAuth client secret rotated on gru-1 stays the only one accepted after a rename on fra-1", async () => {

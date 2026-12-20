@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -70,6 +71,18 @@ public sealed partial class BillingStore
         List<TransactionOperation> operations = [new TransactionOperation(TransactionOpKind.Delete, LegacyUsageCol, legacy.Id)];
         if (count > 0)
         {
+            if (!PlatformIdentity.IsPlatformProject(projectId))
+            {
+                var owner = await ResolveProjectOwnerAsync(projectId, cancellationToken);
+                if (owner is BillingStorageError error)
+                {
+                    return error.Message;
+                }
+                if (owner is ProjectOwner found)
+                {
+                    operations.Add(AccountMeter(found.OwnerId, period, LegacyUsageNode, RequestsBucketId(projectId, period, LegacyUsageNode), count));
+                }
+            }
             operations.Insert(0, new TransactionOperation(
                 TransactionOpKind.Upsert,
                 UsageRequestsCol,

@@ -16,7 +16,6 @@
   var popoverSelector = 'details.ts-popover, details.ts-quick-create';
   var openPopoverSelector = 'details.ts-popover[open], details.ts-quick-create[open]';
   var menuSelector = '.ts-popover-menu, .ts-quick-create-menu';
-
   function closePopovers(except) {
     document.querySelectorAll(openPopoverSelector).forEach(function (details) {
       if (details !== except) details.open = false;
@@ -50,6 +49,15 @@
   }
 
   function init() {
+    var mobileNav = window.matchMedia('(max-width: 1023px)');
+    function syncSidebarInert() {
+      var sidebar = document.getElementById('ts-sidebar');
+      if (!sidebar) return;
+      sidebar.inert = sidebar.hasAttribute('data-modal-inert') || (mobileNav.matches && !sidebar.classList.contains('is-open'));
+    }
+    syncSidebarInert();
+    mobileNav.addEventListener('change', syncSidebarInert);
+
     document.addEventListener('click', function (event) {
       var target = event.target;
       if (!target || !target.closest) return;

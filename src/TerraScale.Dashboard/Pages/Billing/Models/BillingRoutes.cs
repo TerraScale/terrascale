@@ -13,7 +13,7 @@ public static class BillingRoutes
     public const string AccountKey = "account";
     public const string ActiveStatus = "active";
     public const string AlertsSelector = "#ts-alerts";
-    public const string StripeMissing = "Billing is unavailable right now. Your plan and limits are unchanged.";
+    public const string StripeMissing = "Billing is unavailable right now. Your plan and limits are unchanged. Try again later or contact support for plan or payment changes.";
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal)
     {

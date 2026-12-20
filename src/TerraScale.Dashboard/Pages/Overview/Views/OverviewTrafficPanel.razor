@@ -1,6 +1,7 @@
 @using TerraScale.Dashboard.Pages.Analytics.Models
 <section class="ts-section-flat ts-overview-traffic" id="@OverviewRoutes.TrafficId" aria-label="Traffic"
          data-range="@Traffic.Range" data-health="@HealthKey" data-loaded-at="@Traffic.LoadedAtIso" data-refine-scope>
+    <h2 class="sr-only" id="overview-traffic-heading">Traffic</h2>
     <header class="ts-overview-traffic-head">
         <div class="ts-overview-status-line">
             <span id="overview-status" role="status" data-tone="@Traffic.StatusTone">
@@ -142,7 +143,7 @@
         <div class="ts-overview-split ts-overview-detail">
             <section class="ts-overview-block" id="overview-endpoints" aria-labelledby="overview-endpoints-heading">
                 <header class="ts-overview-block-head">
-                    <h4 class="ts-overview-block-title" id="overview-endpoints-heading">Top endpoints</h4>
+                    <h3 class="ts-overview-block-title" id="overview-endpoints-heading">Top endpoints</h3>
                     <CountBadge Id="overview-endpoints-count" Count="@CollectionCounts.Of(Traffic.EndpointCount)" Noun="@EndpointNoun" />
                 </header>
                 @if (Traffic.TopEndpoints.Count == 0)
@@ -169,7 +170,7 @@
 
             <section class="ts-overview-block" id="overview-regions" aria-labelledby="overview-regions-heading">
                 <header class="ts-overview-block-head">
-                    <h4 class="ts-overview-block-title" id="overview-regions-heading">Regions</h4>
+                    <h3 class="ts-overview-block-title" id="overview-regions-heading">Regions</h3>
                     <CountBadge Id="overview-regions-count" Count="@CollectionCounts.Of(Traffic.Regions.Count)" Noun="@RegionNoun" />
                 </header>
                 @if (Traffic.Regions.Count == 0)

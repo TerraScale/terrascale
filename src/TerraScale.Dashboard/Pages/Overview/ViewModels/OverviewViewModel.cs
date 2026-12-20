@@ -104,7 +104,7 @@ public static class OverviewViewModel
     private static OverviewCount AppsOf(ListAppsOutcome outcome) => outcome switch
     {
         HostedAppList list => new(list.Items.Count, "Hosted apps"),
-        ApiFailure failure when failure.Code == "hosting_disabled" => OverviewCount.HostingOff,
+        ApiFailure failure when failure.Code is "hosting_disabled" or "feature_disabled" => OverviewCount.HostingOff,
         ApiFailure failure => Failed(failure),
     };
 

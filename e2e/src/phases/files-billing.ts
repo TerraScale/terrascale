@@ -118,7 +118,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectStatus(downloaded, 200, "GET object");
     equal(downloaded.text, body.toString("utf8"), "object body");
     equal(downloaded.headers.get("x-content-type-options"), "nosniff", "nosniff");
-    equal(downloaded.headers.get("content-security-policy"), "sandbox", "sandbox CSP");
+    equal(downloaded.headers.get("content-security-policy"), "sandbox; frame-ancestors 'none'", "sandbox and block framing");
     equal(downloaded.headers.get("content-disposition"), 'attachment; filename="hello.txt"', "attachment disposition");
     expectStatus(await http.delete(objectPath, { token }), 200, "DELETE object");
     expectStatus(await http.get(objectPath, { token }), 404, "GET deleted object");

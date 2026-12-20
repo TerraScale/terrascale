@@ -17,9 +17,12 @@ public sealed class RequestQuotaGuard(
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
         if (HttpMethods.IsOptions(request.Method)
+            || HttpMethods.IsDelete(request.Method)
             || !HasCredentials(request)
             || ParsedDatabaseRouteFeature.GetOrParse(context) is not { } route
             || !EndpointGroups.IsBillable(route.EndpointGroup)
+            || (route.IsBatchWrite && HttpMethods.IsPost(request.Method)
+                && route.PathValue.AsSpan().TrimEnd('/').EndsWith("/bulk/delete", StringComparison.OrdinalIgnoreCase))
             || (request.Headers.ContainsKey(DashboardOptions.ConsoleHeader)
                 && RequestMetricsMiddleware.IsReadOnly(request, route) && dashboard?.IsConsoleInternal(context) == true))
         {
@@ -124,9 +127,16 @@ public sealed class RequestQuotaGuard(
                         return FinalizeBatchQuotaSlowAsync(context, route, project, operations, refill);
                     }
 
-                    if (!refill.Result && !operations.HasRemaining)
+                    if (!refill.Result)
                     {
-                        rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+                        if (!operations.HasRemaining)
+                        {
+                            rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+                        }
+                        else
+                        {
+                            context.Features.Set(BatchReservation.Unconfirmed);
+                        }
                     }
                 }
 
@@ -156,9 +166,16 @@ public sealed class RequestQuotaGuard(
         ValueTask<bool> pendingRefill)
     {
         AccessDenied? rejection = null;
-        if (!await pendingRefill && !operations.HasRemaining)
+        if (!await pendingRefill)
         {
-            rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+            if (!operations.HasRemaining)
+            {
+                rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+            }
+            else
+            {
+                context.Features.Set(BatchReservation.Unconfirmed);
+            }
         }
 
         OperationAllowance.Set(context, route, operations);

@@ -1,5 +1,7 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Billing.Providers;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -11,6 +13,10 @@ public sealed partial class DeleteMeEndpoint(
     SystemStore systemStore,
     BillingStore billingStore,
     StripeAdapter stripe,
+    AuthLedger ledger,
+    DeletedAccounts deletedAccounts,
+    ProjectTeamStore team,
+    MemberCredentialOffboarding offboarding,
     ILogger<DeleteMeEndpoint> logger)
     : Endpoint<AccountStepUpRequest, IResult>
 {
@@ -21,6 +27,7 @@ public sealed partial class DeleteMeEndpoint(
     private readonly union SweepOutcome(SweepPlanned, SweepRefused);
 
     private const string BillingUnreadable = "the billing of the account could not be read from storage";
+    private const string ExternalSubscription = "the account has a recurring subscription that must be cancelled through its provider";
     private const string NotConfiguredWithLive = "the account has live subscriptions and Stripe billing is not configured";
     private const string NotConfigured = "Stripe billing is not configured, so the subscriptions of the account's Stripe customer cannot be checked";
     private const string ListUnusable = "Stripe did not give a usable list of the subscriptions of the account's Stripe customer";
@@ -31,6 +38,7 @@ public sealed partial class DeleteMeEndpoint(
     private const string CancelUnconfirmed = "Stripe did not confirm that a live subscription of the account ended";
     private const string PlatformOwner = "the account owns the platform";
     private const string DatabaseBusy = "the database was busy";
+    private const string OffboardingFailed = "the account's memberships in other teams' projects could not be offboarded";
     private const string DeleteFailed = "the account could not be deleted from storage";
 
     public override void Configure()
@@ -78,16 +86,23 @@ public sealed partial class DeleteMeEndpoint(
     private async ValueTask<IResult> DeleteUnderAccountGateAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
         await using var accountGate = await billingStore.AcquireAccountGateAsync(user.UserId, cancellationToken);
-        return await DeleteAsync(user, cancellationToken);
+        return await CommitDeletionAsync(user, null, [], cancellationToken);
     }
 
     private async ValueTask<IResult> SweepEveryCustomerAsync(AuthenticatedUser user, AccountBilling account, CancellationToken cancellationToken)
     {
         await using var accountGate = await billingStore.AcquireAccountGateAsync(user.UserId, cancellationToken);
+        if (account.LiveSubscriptions.Any(static live => !PaymentProviderIds.IsStripeSubscription(live.SubscriptionId)
+            && !PaymentProviderIds.IsPrepaidProvider(PaymentProviderIds.ProviderOfSubscription(live.SubscriptionId))))
+        {
+            return Refuse(user.UserId, ExternalSubscription, ActiveSubscription());
+        }
+
+        var subscriptions = account.LiveSubscriptions.Where(static live => PaymentProviderIds.IsStripeSubscription(live.SubscriptionId)).ToArray();
         var carried = await billingStore.AccountCustomersAsync(user.UserId, null, cancellationToken);
         return carried switch
         {
-            AccountCustomers known => await SweepThenDeleteAsync(user, Customers(account, known.CustomerIds), 0, new SweepPlanned(account.LiveSubscriptions), cancellationToken),
+            AccountCustomers known => await SweepThenDeleteAsync(user, account, Customers(account, known.CustomerIds), 0, new SweepPlanned(subscriptions), cancellationToken),
             BillingStorageError s => Refuse(user.UserId, CustomersUnreadable, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message)),
         };
     }
@@ -98,20 +113,22 @@ public sealed partial class DeleteMeEndpoint(
             .Append(account.Subscription.StripeCustomerId)
             .Concat(carried)
             .OfType<string>()
+            .Where(PaymentProviderIds.IsStripeCustomer)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
     private async ValueTask<IResult> SweepThenDeleteAsync(
         AuthenticatedUser user,
+        AccountBilling account,
         string[] customers,
         int next,
         SweepPlanned planned,
         CancellationToken cancellationToken) =>
         next >= customers.Length
-            ? await CancelThenDeleteAsync(user, planned.Cancel, Guid.NewGuid().ToString("N"), 0, cancellationToken)
+            ? await CommitDeletionAsync(user, account, planned.Cancel, cancellationToken)
             : (await SweepCustomerAsync(user.UserId, customers[next], planned, cancellationToken)) switch
             {
-                SweepPlanned swept => await SweepThenDeleteAsync(user, customers, next + 1, swept, cancellationToken),
+                SweepPlanned swept => await SweepThenDeleteAsync(user, account, customers, next + 1, swept, cancellationToken),
                 SweepRefused refused => refused.Result,
             };
 
@@ -221,22 +238,33 @@ public sealed partial class DeleteMeEndpoint(
             "subscription_active",
             "Cancel your active subscription before deleting your account.");
 
+    private ValueTask<IResult> CommitDeletionAsync(
+        AuthenticatedUser user,
+        AccountBilling? account,
+        IReadOnlyList<LiveSubscription> subscriptions,
+        CancellationToken cancellationToken) =>
+        CancelThenDeleteAsync(user, account, subscriptions, Guid.NewGuid().ToString("N"), 0, cancelledAny: false, cancellationToken);
+
     private async ValueTask<IResult> CancelThenDeleteAsync(
         AuthenticatedUser user,
+        AccountBilling? account,
         IReadOnlyList<LiveSubscription> subscriptions,
         string attemptId,
         int next,
+        bool cancelledAny,
         CancellationToken cancellationToken)
     {
         if (next >= subscriptions.Count)
         {
-            return await DeleteAsync(user, cancellationToken);
+            return await OffboardThenDeleteAsync(user, account, cancelledAny, cancellationToken);
         }
 
-        var cancelled = await stripe.CancelSubscriptionAsync(subscriptions[next].SubscriptionId, subscriptions[next].CustomerId, attemptId, cancellationToken);
+        var live = subscriptions[next];
+        var customerId = PaymentProviderIds.IsStripeCustomer(live.CustomerId) ? live.CustomerId : null;
+        var cancelled = await stripe.CancelSubscriptionAsync(live.SubscriptionId, customerId, attemptId, cancellationToken);
         return cancelled switch
         {
-            SubscriptionCancelled done => await CancelledThenNextAsync(user, subscriptions, attemptId, next, done, cancellationToken),
+            SubscriptionCancelled done => await CancelledThenNextAsync(user, account, subscriptions, attemptId, next, done, cancellationToken),
             StripeNotConfigured => Refuse(user.UserId, NotConfiguredWithLive, ActiveSubscription()),
             StripeApiFailure f => Refuse(user.UserId, CancelUnconfirmed, RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "billing_provider_error", f.Message)),
         };
@@ -244,6 +272,7 @@ public sealed partial class DeleteMeEndpoint(
 
     private async ValueTask<IResult> CancelledThenNextAsync(
         AuthenticatedUser user,
+        AccountBilling? account,
         IReadOnlyList<LiveSubscription> subscriptions,
         string attemptId,
         int next,
@@ -251,20 +280,128 @@ public sealed partial class DeleteMeEndpoint(
         CancellationToken cancellationToken)
     {
         LogCancelled(logger, user.UserId, done.SubscriptionId, subscriptions[next].CustomerId ?? "none", done.Status);
-        return await CancelThenDeleteAsync(user, subscriptions, attemptId, next + 1, cancellationToken);
+        return await CancelThenDeleteAsync(user, account, subscriptions, attemptId, next + 1, cancelledAny: true, cancellationToken);
     }
 
-    private async ValueTask<IResult> DeleteAsync(AuthenticatedUser user, CancellationToken cancellationToken)
+    private async ValueTask<IResult> OffboardThenDeleteAsync(
+        AuthenticatedUser user,
+        AccountBilling? account,
+        bool cancelledAny,
+        CancellationToken cancellationToken)
+    {
+        if (await OffboardMembershipsAsync(user.UserId, cancellationToken) is { } failure)
+        {
+            if (!cancelledAny)
+            {
+                return Refuse(user.UserId, OffboardingFailed, AccountAccess.StorageFailure(failure));
+            }
+
+            LogOffboardingFailed(logger, user.UserId, failure.Message);
+        }
+
+        if (account is { Subscription.SupportsMeteredUsage: true })
+        {
+            await billingStore.ReviewAccountDeletionUsageAsync(account, cancellationToken);
+        }
+
+        return await DeleteAsync(user, cancelledAny, cancellationToken);
+    }
+
+    private async ValueTask<SystemStorageError?> OffboardMembershipsAsync(string userId, CancellationToken cancellationToken)
+    {
+        var listed = await team.ListMembershipsForUserAsync(userId, cancellationToken);
+        return listed switch
+        {
+            IReadOnlyList<ProjectMembership> memberships => await OffboardMembershipsAsync(memberships, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<SystemStorageError?> OffboardMembershipsAsync(IReadOnlyList<ProjectMembership> memberships, CancellationToken cancellationToken)
+    {
+        foreach (var membership in memberships)
+        {
+            if (await OffboardMembershipAsync(membership, cancellationToken) is { } failure)
+            {
+                return failure;
+            }
+        }
+
+        return null;
+    }
+
+    private async ValueTask<SystemStorageError?> OffboardMembershipAsync(ProjectMembership membership, CancellationToken cancellationToken)
+    {
+        var found = await offboarding.FindAsync(membership.ProjectId, membership.UserId, cancellationToken);
+        return found switch
+        {
+            MemberCredentials credentials => await offboarding.CommitAsync(HttpContext, membership, credentials, [], cancellationToken) switch
+            {
+                MemberOffboardingApplied => null,
+                OffboardingDeferred => await OffboardSequentiallyAsync(membership, credentials, cancellationToken),
+                SystemStorageError failure => failure,
+            },
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<SystemStorageError?> OffboardSequentiallyAsync(
+        ProjectMembership membership,
+        MemberCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        var removed = await team.RemoveAsync(membership, [], cancellationToken);
+        return removed switch
+        {
+            bool or SystemNotFound => await offboarding.RevokeAsync(HttpContext, membership.ProjectId, membership.UserId, credentials, cancellationToken) switch
+            {
+                MemberOffboardingApplied => null,
+                SystemStorageError failure => failure,
+            },
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<IResult> DeleteAsync(AuthenticatedUser user, bool cancelledAny, CancellationToken cancellationToken)
     {
         var deleted = await systemStore.DeleteAccountAsync(user.UserId, cancellationToken);
         return deleted switch
         {
             AccountDeletedResponse response => Deleted(response),
-            UserNotFound => AccountAccess.UserGone(),
+            UserNotFound => cancelledAny ? Deleted(new AccountDeletedResponse(user.UserId, 0)) : AccountAccess.UserGone(),
             SystemConflict conflict => ProtectedOwner(user.UserId, conflict),
-            SystemBusy busy => Refuse(user.UserId, DatabaseBusy, RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message)),
+            SystemBusy busy => await TombstoneAsync(
+                user,
+                DatabaseBusy,
+                busy.Message,
+                RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
+                cancellationToken),
+            SystemStorageError s when cancelledAny => await TombstoneAsync(
+                user,
+                DeleteFailed,
+                s.Message,
+                AccountAccess.StorageFailure(s),
+                cancellationToken),
             SystemStorageError s => Refuse(user.UserId, DeleteFailed, AccountAccess.StorageFailure(s)),
         };
+    }
+
+    private async ValueTask<IResult> TombstoneAsync(
+        AuthenticatedUser user,
+        string reason,
+        string detail,
+        IResult fallback,
+        CancellationToken cancellationToken)
+    {
+        if (await ledger.WriteAsync([ledger.RecordDeletion(user.UserId)], cancellationToken) is { } failure)
+        {
+            LogTombstoneFailed(logger, user.UserId, failure.Message);
+            return Refuse(user.UserId, reason, fallback);
+        }
+
+        deletedAccounts.Sweep(new EraseDeletedAccount(user.UserId));
+        LogDeletionDeferred(logger, user.UserId, detail);
+        return Deleted(new AccountDeletedResponse(user.UserId, 0));
     }
 
     private IResult ProtectedOwner(string userId, SystemConflict conflict) =>
@@ -293,4 +430,13 @@ public sealed partial class DeleteMeEndpoint(
 
     [LoggerMessage(EventId = 7690, Level = LogLevel.Error, Message = "Deletion of account {UserId} was refused and the account is kept: {Reason}")]
     private static partial void LogDeletionRefused(ILogger logger, string userId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Account {UserId} deletion tombstoned and queued for background erasure after storage deferred: {Detail}")]
+    private static partial void LogDeletionDeferred(ILogger logger, string userId, string detail);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Account {UserId} deletion could not record its ledger tombstone: {Detail}")]
+    private static partial void LogTombstoneFailed(ILogger logger, string userId, string detail);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Account {UserId} deletion could not offboard team credentials after Stripe cancellation: {Detail}")]
+    private static partial void LogOffboardingFailed(ILogger logger, string userId, string detail);
 }

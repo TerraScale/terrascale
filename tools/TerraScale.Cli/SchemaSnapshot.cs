@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using TerraScale.Sdk;
 
 namespace TerraScale.Cli;
@@ -159,7 +160,7 @@ internal static class SchemaSnapshot
         Note(differences, "max", actual.Max, wanted.Max);
         Note(differences, "minLength", actual.MinLength, wanted.MinLength);
         Note(differences, "maxLength", actual.MaxLength, wanted.MaxLength);
-        Note(differences, "allowedValues", Join(actual.AllowedValues), Join(wanted.AllowedValues));
+        Note(differences, "allowedValues", FormatValues(actual.AllowedValues), FormatValues(wanted.AllowedValues));
         return string.Join(", ", differences);
     }
 
@@ -181,8 +182,8 @@ internal static class SchemaSnapshot
         return string.Join(", ", differences);
     }
 
-    private static string? Join(IReadOnlyList<string>? values) =>
-        values is null ? null : $"[{string.Join(", ", values)}]";
+    private static string? FormatValues(IReadOnlyList<string>? values) =>
+        values is null ? null : JsonSerializer.Serialize(values);
 
     private static void Note<T>(List<string> differences, string name, T actual, T wanted)
     {

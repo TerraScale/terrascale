@@ -21,7 +21,6 @@ public sealed partial class AppWeb(
 {
     private const string PagePolicy = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
     private static readonly string BrowserPagePolicy = PagePolicy.Replace("script-src 'self'", "script-src 'self' blob:", StringComparison.Ordinal);
-    private static readonly string[] AuthStylesheets = ["tokens.css", "core.css", "app.css", "components.css"];
 
     public static bool IsAsset(HttpRequest request, DashboardAssets assets)
     {
@@ -33,8 +32,8 @@ public sealed partial class AppWeb(
         }
 
         var path = request.Path.Value;
-        return path is "/apps.css" or "/apps.js" or "/fonts/Geist-Variable.woff2" or "/fonts/GeistMono-Variable.woff2" or "/vendor/datastar/datastar.js"
-            || AuthStylesheets.Any(sheet => string.Equals(path, assets.Url(sheet), StringComparison.Ordinal));
+        return path is "/apps.css" or "/apps-workspace.css" or "/apps.js" or "/fonts/Geist-Variable.woff2" or "/fonts/GeistMono-Variable.woff2" or "/vendor/datastar/datastar.js"
+            || DashboardAssets.CoreStylesheets.Any(sheet => string.Equals(path, assets.Url(sheet), StringComparison.Ordinal));
     }
 
     private static AppRequest WithOrigin(HttpRequest input, AppRequest request) =>

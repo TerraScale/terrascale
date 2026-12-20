@@ -285,7 +285,7 @@ public sealed partial class TieredStorageService
 
             if (found is null || (level + 1 == index.Levels && found.Collection != collection))
             {
-                return new CollectionNotFound(collection);
+                return null;
             }
 
             if (found.Block.Offset >= block.Offset)

@@ -32,9 +32,9 @@ public sealed class ExplorerQueryEndpoint(DashboardTabScopes scopes, DashboardLi
         {
             var rendered = live.RenderMark();
             var model = await viewModel.LoadAsync(scope, state, null, null, ct);
-            await ExplorerRenderer.PatchAsync(writer, model, ct);
-            await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(model.State.StreamUrl(projectId), rendered), ct);
-            await DashboardResponses.ReplaceUrlAsync(writer, model.State.PageUrl(projectId), ct);
+            await ExplorerRenderer.PatchAsync(writer, scope, model, ct);
+            await scope.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(model.State.StreamUrl(projectId), rendered), ct);
+            await scope.ReplaceUrlAsync(writer, model.State.PageUrl(projectId), ct);
             await DashboardResponses.TabLoadedAsync(writer, ct);
         }));
     }

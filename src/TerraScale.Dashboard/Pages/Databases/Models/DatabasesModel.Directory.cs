@@ -10,6 +10,8 @@ public sealed partial record DatabasesModel
 {
     public bool IsPlatform { get; init; }
 
+    public bool CanCreateDatabase { get; init; } = true;
+
     public string StandardLabel => IsPlatform ? "Shared" : "Databases";
 
     public string TenantsLabel => IsPlatform ? "People & projects" : "Tenants";

@@ -43,14 +43,17 @@
 
     <LegalSection Id="billing" Number="4" Title="Plans, quotas, billing, and cancellation">
         <ul>
-            <li>Each plan sets quotas such as projects, databases, buckets, storage, and monthly database operations. The current limits are shown on the <a href="/#pricing">pricing section</a> and in the console. Requests that exceed a quota return <code>402 plan_limit_exceeded</code> until you upgrade or usage falls below the limit.</li>
-            <li>Monthly plan fees are billed in advance through Stripe. Stripe automatically adds usage for a completed UTC calendar month to the next subscription invoice. Bulk writes count one operation per document inserted, updated or deleted. Transactions count one operation per committed item. A batch that rolls back or affects no documents uses zero operations. Other database requests, including cache fills and refreshes, count once. CDN hits and non-database tasks count as zero operations. Prices exclude taxes unless stated otherwise, and Stripe may collect applicable taxes.</li>
-            <li>Free includes 3 million database operations per UTC month and Hobby includes 10 million. Both limits are fixed. Hobby customers must upgrade to Pro for more operations. Pro includes 100 million database operations per UTC month. By authorizing a spending cap, you agree to pay $0.75 per million additional database operations, prorated to actual usage up to your cap. The cap expires at month end. Stopping early leaves charges already incurred due.</li>
-            <li>Pro includes 50 GiB of storage. The operation cap never pays for storage. By separately authorizing an extra storage limit, you agree to pay $1.00 per GiB-month stored above 50 GiB, measured hourly and capped at the extra storage you authorized, with total Pro storage limited to 500 GiB. The authorization continues each month until you change or stop it, or your Pro subscription ends or changes plan. TerraScale never raises it for you. When it ends, your data is kept, and writes that need more space are refused until you delete data or authorize storage again.</li>
-            <li>Enterprise costs $999 per month plus $0.65 per million database operations from the first operation and $0.80 per GiB-month of storage, measured hourly, unless your service agreement specifies different terms.</li>
+            <li>Each plan sets quotas such as projects, databases, buckets, storage, and monthly database operations. The current limits are shown on the <a href="/#pricing">pricing section</a> and in the console. A confirmed quota limit returns <code>402 plan_limit_exceeded</code>. If a region cannot confirm the remaining allowance, it returns <code>503 quota_unavailable</code> and you can retry.</li>
+            <li>Monthly plan fees are billed in advance through Stripe. After each UTC calendar month ends, we allow six hours for regional usage records to settle. Stripe then adds metered charges to the next subscription invoice. Prices exclude taxes unless stated otherwise, and Stripe may collect applicable taxes.</li>
+            <li>Bulk writes count one operation per document inserted, updated or deleted. Transactions count one operation per committed item. A batch that rolls back or affects no documents uses zero operations. Other database requests, including cache fills and refreshes, count once. CDN hits and non-database tasks count as zero operations.</li>
+            <li>Free includes 3 million database operations per UTC month and Hobby includes 10 million. Both limits are fixed. Hobby customers must upgrade to Pro for more operations.</li>
+            <li>Pro includes 100 million database operations per UTC month. Extra operations are blocked by default. You can authorize a spending cap of $0.01 to $1,000 for that month. We charge $0.75 per million additional operations, prorated to actual usage up to your cap. The cap expires at UTC month end. If you stop early, you still owe charges already incurred.</li>
+            <li>Pro includes 50 GiB of storage. The operation cap never pays for storage. By separately authorizing an extra storage limit in whole GiB, you agree to pay $1.00 per GiB-month stored above 50 GiB, up to the amount you authorize. Pro storage cannot exceed 500 GiB in total. The authorization continues each month until you change or stop it, or your Pro subscription ends, becomes unpaid or changes plan. TerraScale never raises it for you. When it ends, your data is kept, and writes that need more space are refused until you delete data or authorize storage again.</li>
+            <li>Unless your service agreement specifies different terms, Enterprise costs $999 per month plus $0.65 per million database operations and $0.80 per GiB-month of storage. We meter usage from the first operation and the first GiB. Metering continues during payment retries. If you change plans or cancel before settlement, we flag accrued charges for review against the original subscription.</li>
+            <li>For each hour of the UTC month, we measure storage above the included amount up to your authorized limit on Pro, or all storage on Enterprise. We divide the sum of those measurements by the number of hours in the month. Missing samples count as zero.</li>
             <li>You can upgrade, downgrade, or cancel at any time from the <a href="/app/billing">Billing page</a> or the Stripe customer portal. Cancellation takes effect at the end of the current billing period, and your account then returns to the Free plan.</li>
             <li>Except where required by law, payments are non-refundable and we do not provide credits for partial periods.</li>
-            <li>If a payment fails, we may retry it and, after reasonable notice, downgrade the account to the Free plan.</li>
+            <li>Paid plan limits remain in effect while Stripe retries a past-due payment. Pro extra storage pauses during this period and we do not bill for it. If payment still fails, we may downgrade the account to Free after reasonable notice.</li>
             <li>We may change prices with at least 30 days’ notice. The new price applies from your next billing period after the notice.</li>
         </ul>
     </LegalSection>
@@ -62,7 +65,7 @@
 
     <LegalSection Id="availability" Number="6" Title="Backups, availability, and limitation of liability">
         <ul>
-            <li>We replicate data across regions and offer manual and, where enabled, scheduled backups. Backups are a safety net, not a guarantee: you remain responsible for keeping copies of Customer Data that you cannot afford to lose, for example by downloading backups or exporting data through the API.</li>
+            <li>We replicate data across your configured regions and offer manual and, where enabled, scheduled backups. Backups are a safety net, not a guarantee: you remain responsible for keeping copies of Customer Data that you cannot afford to lose, for example by downloading backups or exporting data through the API.</li>
             <li>We aim for high availability and publish live service and region health on the <a href="@DashboardUrls.Status">region health status page</a>. Unless a separate written service level agreement applies to your account, the Service is provided “as is” and “as available”, without warranties of any kind, to the extent permitted by law.</li>
             <li>To the extent permitted by law, neither party is liable for indirect, incidental, special, consequential, or punitive damages, or for lost profits, revenue, or data. Our total liability arising out of these Terms in any 12-month period is limited to the amounts you paid us for the Service during that period.</li>
             <li>Nothing in these Terms limits liability that cannot be limited by law, including for fraud, gross negligence, or willful misconduct.</li>
@@ -70,7 +73,7 @@
     </LegalSection>
 
     <LegalSection Id="termination" Number="7" Title="Suspension and termination">
-        <p>You can delete your account at any time from the <a href="/app/account">Account page</a>. Deleting your account permanently removes your projects and their databases, files, keys, and webhooks.</p>
+        <p>You can delete your account at any time from the <a href="/app/account">Account page</a>. Deletion permanently closes your account and removes the projects you own, including their databases, keys and webhooks. File cleanup runs in the background. See the <a href="/privacy#retention">retention schedule</a> for records we keep.</p>
         <p>We may suspend or terminate access if you materially breach these Terms, if required by law, or if your use poses a security or stability risk to the Service. Where practical, we will notify you first and give you a chance to fix the problem and to export your data.</p>
         <p>Sections that by their nature should survive termination, such as payment obligations and limitation of liability, survive.</p>
     </LegalSection>
@@ -86,7 +89,7 @@
 
 @code {
     private static readonly LegalDate Effective = new("2026-12-06", "December 6, 2026");
-    private static readonly LegalDate Updated = new("2026-12-12", LegalLayout.LastUpdated);
+    private static readonly LegalDate Updated = new("2026-12-19", LegalLayout.LastUpdated);
 
     private static readonly IReadOnlyList<LegalSectionItem> Sections =
     [

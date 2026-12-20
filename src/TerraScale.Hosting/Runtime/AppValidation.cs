@@ -47,6 +47,13 @@ public static class AppValidation
             return HostingError.Invalid("Request a valid uploaded file on a successful GET.");
         }
 
+        if (reply.Writes is not null && (method != "POST" || reply.Status >= 400 || reply.Write is not null
+            || reply.State is not null || reply.SaveFile is not null || reply.Attachment is not null
+            || reply.Writes.Count is 0 or > AppDocumentStore.MaxWrites))
+        {
+            return HostingError.Invalid("A batch of database writes requires a successful POST without other writes.");
+        }
+
         if (reply.Write is not null && (reply.State is not null || method != "POST" || reply.Status >= 400))
         {
             return HostingError.Invalid("A database write requires a successful POST without a state change.");

@@ -7,7 +7,7 @@
              Sections="@Sections"
              SummaryFacts="@SummaryFacts"
              ContactHeading="Privacy requests and data protection"
-             ContactDescription="Email our privacy team for data access, rectification, portability, or LGPD and GDPR inquiries. We respond within 30 days, or 15 days where LGPD requires."
+             ContactDescription="Email our privacy team for data access, rectification, portability, or LGPD and GDPR inquiries. We respond to GDPR requests within one month and to LGPD requests within 15 days where required."
              ContactEmail="@LegalLayout.PrivacyEmail"
              Previous="@PreviousDoc"
              Next="@NextDoc"
@@ -19,7 +19,7 @@
         <ul>
             <li><strong>Account data:</strong> your email address, name, and password hash. Passwords are hashed with Argon2id and are never stored in plain text.</li>
             <li><strong>OAuth profile:</strong> when you sign in with Google or GitHub, we receive your provider account id, email address, verification status, and display name. We do not receive your provider password.</li>
-            <li><strong>Usage and billing metadata:</strong> projects, databases, and storage you create, request counts per project, plan, subscription status, spending authorizations, and hourly Enterprise storage totals. We send Stripe the billing period, metered quantities, and amounts needed to invoice your subscription. Stripe collects billing names, addresses, and any tax identifiers you provide for invoicing. Card details are collected and stored by Stripe, never by TerraScale.</li>
+            <li><strong>Usage and billing metadata:</strong> projects, databases, and storage you create, request counts per project, plan, subscription status, spending authorizations, and hourly storage measurements for Pro and Enterprise. We send Stripe the billing period, metered quantities, and amounts needed to invoice your subscription. Stripe collects billing names, addresses, and any tax identifiers you provide for invoicing. Card details are collected and stored by Stripe, never by TerraScale.</li>
             <li><strong>Request telemetry:</strong> request ids, routes, status codes, latency, and region, used for analytics, debugging, and abuse prevention. Error reports are scrubbed of secrets, API keys, cookies, and personal data before they leave our servers.</li>
             <li><strong>Customer Data:</strong> the content you store in your projects. We process it only to provide the Service, as described in the <a href="@($"{DashboardUrls.Terms}#customer-data")">Terms of Service</a>.</li>
         </ul>
@@ -117,7 +117,15 @@
                     <tbody>
                         <tr>
                             <td><strong>Account data</strong></td>
-                            <td>Kept while your account is active and deleted when you delete your account</td>
+                            <td>We remove your account profile when you delete your account. We retain the records listed below for their stated purposes and periods.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Account deletion markers</strong></td>
+                            <td>We permanently retain a deletion marker with your internal user ID to prevent a delayed update from restoring a deleted account.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Files in projects you own</strong></td>
+                            <td>After account deletion, we remove stored files in the background. Cleanup can finish after you lose access.</td>
                         </tr>
                         <tr>
                             <td><strong>Per-minute request analytics</strong></td>
@@ -149,12 +157,12 @@
         <p>Under GDPR and LGPD you can access, correct, delete, or port your personal data, object to or restrict processing, withdraw consent, and request information about who we share data with. You can exercise most of these rights yourself:</p>
         <ul>
             <li><strong>Correction:</strong> update your name and email from the <a href="/app/account">Account page</a>.</li>
-            <li><strong>Deletion:</strong> delete your account from the <a href="/app/account">Account page</a>. This permanently removes your account, projects, databases, files, keys, and webhooks.</li>
+            <li><strong>Deletion:</strong> delete your account from the <a href="/app/account">Account page</a>. This permanently closes your account and removes the projects you own, including their databases, keys and webhooks. See <a href="#retention">Retention</a> for file cleanup and deletion markers.</li>
             <li><strong>Export and portability:</strong> download a JSON export of your account, sessions, projects, keys metadata, webhooks, subscription, and usage directly from the <a href="/app/account">Account page</a> or via <code>POST /auth/me/export</code>, and export project documents, backups, and files at any time through the API, SDKs, or console.</li>
         </ul>
         <div class="ts-callout ts-callout-info ts-legal-callout">
             <p class="ts-legal-callout-title">Response timelines and supervisory authorities</p>
-            <p>For any other request, email <a href="@($"mailto:{LegalLayout.PrivacyEmail}")">@LegalLayout.PrivacyEmail</a>. We answer within 30 days, or within 15 days for LGPD requests where required. You also have the right to lodge a complaint with your data protection authority, such as your EU supervisory authority or Brazil’s Autoridade Nacional de Proteção de Dados (ANPD).</p>
+            <p>For any other request, email <a href="@($"mailto:{LegalLayout.PrivacyEmail}")">@LegalLayout.PrivacyEmail</a>. We respond to GDPR requests without undue delay and within one month of receipt. If the number or complexity of requests requires up to two additional months, we explain the extension within the first month. For LGPD requests, we respond within 15 days where required. You also have the right to lodge a complaint with your data protection authority, such as your EU supervisory authority or Brazil’s Autoridade Nacional de Proteção de Dados (ANPD).</p>
         </div>
     </LegalSection>
 
@@ -173,7 +181,7 @@
 
 @code {
     private static readonly LegalDate Effective = new("2026-12-06", "December 6, 2026");
-    private static readonly LegalDate Updated = new("2026-12-12", LegalLayout.LastUpdated);
+    private static readonly LegalDate Updated = new("2026-12-19", LegalLayout.LastUpdated);
 
     private static readonly IReadOnlyList<LegalSectionItem> Sections =
     [
@@ -193,7 +201,7 @@
         new("Data roles", "Controller for account data; processor for Customer Data"),
         new("Compliance", "EU and UK GDPR and Brazil’s LGPD"),
         new("Tracking cookies", "None; essential auth and CSRF cookies only"),
-        new("Request SLA", "30 days (15 days for LGPD where required)"),
+        new("Response time", "Within one month under GDPR and 15 days where LGPD requires"),
     ];
 
     private static readonly LegalCrossLink PreviousDoc = new("Previous", "Terms of Service", DashboardUrls.Terms);

@@ -42,6 +42,21 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return next(context);
         }
 
+        if (context.Items.ContainsKey(HttpHardeningMiddleware.TranslatedHeadItemKey))
+        {
+            context.Response.OnStarting(static state =>
+            {
+                var response = (HttpResponse)state;
+                if (IsVaryEligibleResponse(response))
+                {
+                    ThresholdCompressionFeature.AppendVaryAcceptEncoding(response.Headers);
+                }
+
+                return Task.CompletedTask;
+            }, context.Response);
+            return next(context);
+        }
+
         var original = context.Features.Get<IHttpResponseBodyFeature>();
         if (original is null)
         {
@@ -188,6 +203,19 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
     }
 
     private static async Task AwaitValueTaskAsync(ValueTask pending) => await pending;
+
+    private static bool IsVaryEligibleResponse(HttpResponse response)
+    {
+        var status = response.StatusCode;
+        if (status < StatusCodes.Status200OK
+            || status is StatusCodes.Status204NoContent or StatusCodes.Status205ResetContent or StatusCodes.Status304NotModified
+            || response.Headers.ContainsKey("Content-Range"))
+        {
+            return false;
+        }
+
+        return IsCompressibleMimeType(response.ContentType);
+    }
 
     private static ThresholdCompressionKind SelectEncoding(HttpContext context)
     {
@@ -382,7 +410,10 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return false;
         }
 
+        var route = value.AsSpan().TrimEnd('/');
         if (path.StartsWithSegments("/mcp")
+            || route.EndsWith("/live", StringComparison.OrdinalIgnoreCase)
+            || route.EndsWith("/events", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/discovery", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/ready", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/health", StringComparison.OrdinalIgnoreCase)

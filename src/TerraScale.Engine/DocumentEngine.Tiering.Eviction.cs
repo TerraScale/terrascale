@@ -14,7 +14,7 @@ public sealed partial class DocumentEngine
 {
     private static ReadOnlySpan<byte> SqliteHeaderMagicBytes => "SQLite format 3\0"u8;
 
-    [GeneratedRegex(@"^(?:[0-9A-Z]{26}\.[0-9A-Z]{26}\.restore\.sqlite|.+\.[0-9A-Z]{26}\.hydrate\.tmp)(?:\.[0-9A-Z]{26}\.tmp)?(?:-journal|-wal|-shm)?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:[0-9A-Z]{26}\.[0-9A-Z]{26}\.restore\.sqlite|.+\.[0-9A-Z]{26}\.hydrate\.tmp|.+\.restore-[0-9a-fA-F]{32}\.tmp)(?:\.[0-9A-Z]{26}\.tmp)?(?:-journal|-wal|-shm)?$", RegexOptions.CultureInvariant)]
     private static partial Regex StagingFileName();
 
     public void SweepTieringTempFiles()

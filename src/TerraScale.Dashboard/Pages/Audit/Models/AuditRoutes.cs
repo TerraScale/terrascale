@@ -32,11 +32,12 @@ public static class AuditRoutes
     public static readonly IReadOnlyList<(string Group, IReadOnlyList<string> Actions)> AuditActionGroups =
     [
         ("Members & invites", ["member.invited", "member.joined", "member.role_updated", "member.removed", "invite.revoked"]),
-        ("Keys & OAuth", ["api_key.created", "api_key.rotated", "api_key.revoked", "oauth_client.created", "oauth_client.updated", "oauth_client.secret_rotated", "oauth_client.deleted"]),
+        ("Keys & auth", ["api_key.created", "api_key.rotated", "api_key.revoked", "oauth_client.created", "oauth_client.updated", "oauth_client.secret_rotated", "oauth_client.deleted", "auth_page.updated", "auth_page.reset"]),
         ("Project & features", ["project.updated", "feature.set", "feature.deleted"]),
-        ("Databases & schema", ["database.created", "database.deleted", "database.evicted", "database.hydrated", "collection.created", "collection.deleted", "field.added", "field.dropped", "relation.added", "relation.dropped", "index.created", "index.dropped"]),
+        ("Databases & schema", ["database.created", "database.deleted", "database.evicted", "database.hydrated", "collection.created", "collection.deleted", "field.added", "field.dropped", "relation.added", "relation.dropped", "index.created", "index.dropped", "schema.published", "schema.rollout"]),
+        ("Tenancy", ["tenancy.updated", "tenant.created", "tenant_database.reserved"]),
         ("Storage & backups", ["bucket.created", "bucket.deleted", "backup.created", "backup.downloaded", "backup.restored", "backup.deleted"]),
-        ("Webhooks", ["webhook.created", "webhook.deleted", "webhook.secret_rotated", "webhook.updated", "webhook.disabled_on_member_removal", "webhook.disabled_on_verification"]),
+        ("Webhooks", ["webhook.created", "webhook.deleted", "webhook.secret_rotated", "webhook.updated", "webhook.disabled_on_verification"]),
         ("Apps", ["app.deployed", "app.invoked", "app.rolled_back", "app.deleted"]),
         ("App domains", ["app_domain.created", "app_domain.verified", "app_domain.deleted"]),
         ("Containers", ["container.deploy_requested", "container.rollback_requested"]),
@@ -115,6 +116,7 @@ public static class AuditRoutes
         ArgumentNullException.ThrowIfNull(action);
         return action.StartsWith("member.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("invite.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("auth_page.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("auth.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("session.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("mfa.", StringComparison.OrdinalIgnoreCase)
@@ -127,6 +129,10 @@ public static class AuditRoutes
     {
         ArgumentNullException.ThrowIfNull(action);
         return action.StartsWith("database.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("schema.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("tenancy.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("tenant.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("tenant_database.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("collection.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("field.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("relation.", StringComparison.OrdinalIgnoreCase)
@@ -203,6 +209,10 @@ public static class AuditRoutes
         }
 
         if (action.StartsWith("database.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("schema.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("tenancy.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("tenant.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("tenant_database.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("collection.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("field.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("relation.", StringComparison.OrdinalIgnoreCase)
@@ -241,6 +251,13 @@ public static class AuditRoutes
             "oauth_client.updated" => "updated",
             "oauth_client.secret_rotated" => "rotated secret for",
             "oauth_client.deleted" => "deleted",
+            "auth_page.updated" => "updated",
+            "auth_page.reset" => "reset",
+            "schema.published" => "published",
+            "schema.rollout" => "rolled out",
+            "tenancy.updated" => "updated",
+            "tenant.created" => "created",
+            "tenant_database.reserved" => "reserved",
             "project.updated" => "updated",
             "feature.set" => "enabled",
             "feature.deleted" => "removed",
@@ -266,7 +283,6 @@ public static class AuditRoutes
             "webhook.updated" => "updated",
             "webhook.deleted" => "deleted",
             "webhook.secret_rotated" => "rotated secret for",
-            "webhook.disabled_on_member_removal" => "auto-disabled",
             "webhook.disabled_on_verification" => "disabled",
             "app.deployed" => "deployed",
             "app.invoked" => "invoked",

@@ -28,7 +28,7 @@
             <div class="ts-popover-menu ts-picker-menu">
                 <div class="ts-picker-search">
                     @UiIcons.Svg("Search", 14)
-                    <input type="search" class="ts-picker-input" placeholder="Find a project" aria-label="Find a project" autocomplete="off" spellcheck="false" data-picker-filter />
+                    <input type="search" id="@($"{Id}-filter")" name="projectFilter" class="ts-picker-input" placeholder="Find a project" aria-label="Find a project" autocomplete="off" spellcheck="false" data-picker-filter />
                 </div>
                 <div class="ts-picker-list">
                     @foreach (var (label, items) in Groups)

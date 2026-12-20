@@ -65,7 +65,8 @@ public sealed record TeamTabModel(
 
         foreach (var member in Members)
         {
-            if (string.Equals(member.UserId, userId, StringComparison.Ordinal))
+            if (string.Equals(member.UserId, userId, StringComparison.Ordinal)
+                || string.Equals(member.Email, userId, StringComparison.OrdinalIgnoreCase))
             {
                 return string.IsNullOrWhiteSpace(member.Name) ? member.Email : member.Name;
             }

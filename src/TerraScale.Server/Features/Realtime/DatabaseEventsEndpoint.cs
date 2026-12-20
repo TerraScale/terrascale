@@ -1,6 +1,7 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -21,7 +22,8 @@ public sealed class DatabaseEventsEndpoint(
     DocumentEngine engine,
     TimeProvider timeProvider,
     ChangeStreamHub? hub = null,
-    LiveDatabasePin? pins = null) : Endpoint<ChangeStreamRequest, DatabaseEventsResult>
+    LiveDatabasePin? pins = null,
+    LiveUsageMeter? meter = null) : Endpoint<ChangeStreamRequest, DatabaseEventsResult>
 {
     public override void Configure()
     {
@@ -101,8 +103,9 @@ public sealed class DatabaseEventsEndpoint(
             HttpContext.Response.RegisterForDispose(pinLease);
         }
         var context = HttpContext;
-        var session = new RealtimeStreamSession(engine, changes, subscription, scope, cursor, ct => ReauthorizeAsync(context, ct), timeProvider);
-        return new RealtimeEventFeed(session.RunAsync);
+        var usage = meter?.Start(context, projectId, ChangeStreamHub.DatabaseNameOf(scope.DatabaseKey!));
+        var session = new RealtimeStreamSession(engine, changes, subscription, scope, cursor, ct => ReauthorizeAsync(context, ct), timeProvider, usage);
+        return RealtimeEndpointSupport.Feed(context, session, usage);
     }
 
     private async ValueTask<bool> ReauthorizeAsync(HttpContext context, CancellationToken cancellationToken)

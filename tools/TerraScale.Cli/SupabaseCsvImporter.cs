@@ -255,17 +255,17 @@ internal static class SupabaseCsvImporter
                 {
                     return new MigrationError($"Empty value for --id-field '{options.IdField}' at {location}.");
                 }
-                docId = MigrationIdentity.RowFallbackId(dataRowNumber);
+                docId = MigrationIdentity.RowFallbackId(dataRowNumber, hasIdColumn: true);
                 normalized = false;
             }
             else
             {
-                (docId, normalized) = MigrationIdentity.ResolveDocumentId(idCell.Value);
+                (docId, normalized) = MigrationIdentity.ResolveDocumentId(idCell.Value, allowMissingIds: options.IdField is null);
             }
         }
         else
         {
-            docId = MigrationIdentity.RowFallbackId(dataRowNumber);
+            docId = MigrationIdentity.RowFallbackId(dataRowNumber, hasIdColumn: false);
             normalized = false;
         }
 
@@ -277,11 +277,11 @@ internal static class SupabaseCsvImporter
             var name = headers[i];
             if (string.Equals(name, "id", StringComparison.Ordinal))
             {
-                if (i != idColumnIndex)
+                if (i == idColumnIndex)
                 {
-                    sink.RecordDroppedIdField(collection);
+                    continue;
                 }
-                continue;
+                name = MigrationIdentity.SourceIdField;
             }
 
             var cell = row.Fields[i];

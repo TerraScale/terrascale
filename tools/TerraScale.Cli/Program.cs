@@ -37,6 +37,7 @@ internal static class Program
         ts delete APP --yes           Delete the app, releases, accounts and state
         ts migrate SOURCE PATH        Import Firebase JSON, Supabase CSV or a Turso export
         ts schema COMMAND             Generate, publish, preview and apply schema templates
+        ts schema types [FILE]        Generate TypeScript types from a schema
         ts branch COMMAND             Create a schema-only branch database and compare schemas
         ts domain COMMAND             Register, verify and manage app domains and paths
         ts container COMMAND          Inspect usage and request a container release

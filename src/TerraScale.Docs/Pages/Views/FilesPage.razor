@@ -86,7 +86,7 @@
 
 <DocsHeadingAnchor Level="2" Id="objects" Text="Objects" />
 <ApiParameterTable Caption="Object routes" Headers="@ObjectRouteHeaders">
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="PUT" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>ObjectInfo</code></td></tr>
+    <tr><td><Badge Tone="sky" Mono="true" Text="PUT" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>ObjectInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td>Raw bytes with the stored <code>Content-Type</code>, <code>200</code>, <code>206</code> or <code>304</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="HEAD" /></td><td><code>/buckets/{bucket}/objects/{key}</code></td><td>Headers only, <code>200</code> or <code>304</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/buckets/{bucket}/objects?prefix=users/&amp;limit=&amp;cursor=</code></td><td><code>{ "items": ObjectInfo[], "nextCursor": "..." }</code></td></tr>

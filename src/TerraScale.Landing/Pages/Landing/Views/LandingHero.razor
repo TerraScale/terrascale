@@ -4,11 +4,15 @@
         <div class="desk grid">
             <div class="pitch">
                 <span class="status" id="replication" data-mode="">Simulated replication</span>
-                <h1 id="title"><span class="line"><span>One database,</span></span><span class="line"><span>three regions</span></span></h1>
+                <h1 id="title"><span class="line"><span>One database,</span></span> <span class="line"><span>three regions</span></span></h1>
                 <p>TerraScale is a multi-region document database with built-in auth. Write an order in São Paulo and read it back in Frankfurt.</p>
-                <p class="guide">In-region reads take under 15 ms. Pick a pin to send your next test write from that region.</p>
+                <div class="row hero-actions">
+                    <a class="btn primary" href="@Model.PrimaryHref">@(Model.SignedIn ? Model.PrimaryLabel : "Start free")</a>
+                    <a class="btn" href="/docs/quickstart">Quickstart</a>
+                </div>
+                <p class="guide">In-region reads take under 15 ms. Pick a pin to simulate a write from that region.</p>
             </div>
-            <div class="atlas" role="group" aria-label="Choose the region for your test write">
+            <div class="atlas" role="group" aria-label="Choose the region for your simulated write">
                 <svg class="mapart" viewBox="-400 0 1600 560" preserveAspectRatio="none" aria-hidden="true">
                     <defs>
                         <radialGradient id="soft"><stop offset=".82" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
@@ -24,20 +28,17 @@
                     </g></g>
                     <g id="leaving"></g><g id="routes"></g><g id="beams"></g><g id="traffic"></g>
                 </svg>
-                <button class="node" data-region="gru" aria-pressed="true" aria-label="Write from São Paulo, GRU"><i></i><span class="ring"></span><span class="label"><code>GRU</code><span>São Paulo</span></span></button>
-                <button class="node" data-region="sjc" aria-pressed="false" aria-label="Write from San Francisco Bay Area, SJC"><i></i><span class="ring"></span><span class="label"><code>SJC</code><span>Bay Area</span></span></button>
-                <button class="node" data-region="fra" aria-pressed="false" aria-label="Write from Frankfurt, FRA"><i></i><span class="ring"></span><span class="label"><code>FRA</code><span>Frankfurt</span></span></button>
+                <button class="node" data-region="gru" aria-pressed="true" aria-label="Simulate a write from São Paulo, GRU"><i></i><span class="ring"></span><span class="label"><code>GRU</code><span>São Paulo</span></span></button>
+                <button class="node" data-region="sjc" aria-pressed="false" aria-label="Simulate a write from San Francisco Bay Area, SJC"><i></i><span class="ring"></span><span class="label"><code>SJC</code><span>Bay Area</span></span></button>
+                <button class="node" data-region="fra" aria-pressed="false" aria-label="Simulate a write from Frankfurt, FRA"><i></i><span class="ring"></span><span class="label"><code>FRA</code><span>Frankfurt</span></span></button>
             </div>
             <div class="access">
-                <ul id="stations" aria-label="Regional clocks and test status">
+                <ul id="stations" aria-label="Simulated write results by region">
                     <li class="station"><img src="@StaticAssets["assets/flags/br.svg"]" alt="" /><span>São Paulo<time data-clock="America/Sao_Paulo"></time></span><i class="state" id="gru" data-mode="source">Committed</i></li>
                     <li class="station"><img src="@StaticAssets["assets/flags/us.svg"]" alt="" /><span>Bay Area<time data-clock="America/Los_Angeles"></time></span><i class="state" id="sjc">Consistent</i></li>
                     <li class="station"><img src="@StaticAssets["assets/flags/de.svg"]" alt="" /><span>Frankfurt<time data-clock="Europe/Berlin"></time></span><i class="state" id="fra">Consistent</i></li>
                 </ul>
-                <div class="hero-actions">
-                    <button class="btn" id="send"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v11L13 8Z" fill="currentColor"/></svg><span>Send a test write</span></button>
-                    <a class="btn primary hero-cta" href="@Model.PrimaryHref">@Model.PrimaryLabel</a>
-                </div>
+                <button class="btn" id="send"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v11L13 8Z" fill="currentColor"/></svg><span>Simulate a write</span></button>
                 <div class="sr" role="status" id="notice"></div>
             </div>
         </div>

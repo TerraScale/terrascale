@@ -1,6 +1,7 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -19,7 +20,8 @@ public sealed class ProjectEventsEndpoint(
     RequestAuth auth,
     DocumentEngine engine,
     TimeProvider timeProvider,
-    ChangeStreamHub? hub = null) : Endpoint<ProjectEventsRequest, ProjectEventsResult>
+    ChangeStreamHub? hub = null,
+    LiveUsageMeter? meter = null) : Endpoint<ProjectEventsRequest, ProjectEventsResult>
 {
     public override void Configure()
     {
@@ -82,6 +84,7 @@ public sealed class ProjectEventsEndpoint(
     {
         HttpContext.Response.RegisterForDispose(subscription);
         var context = HttpContext;
+        var usage = meter?.Start(context, projectId, string.Empty);
         var session = new RealtimeStreamSession(
             engine,
             changes,
@@ -89,8 +92,8 @@ public sealed class ProjectEventsEndpoint(
             new RealtimeStreamScope(null, null, filter, RealtimeEndpointSupport.EventLimit(HttpContext)),
             null,
             ct => ReauthorizeAsync(context, projectId, ct),
-            timeProvider);
-        return new RealtimeEventFeed(session.RunAsync);
+            timeProvider, usage);
+        return RealtimeEndpointSupport.Feed(context, session, usage);
     }
 
     private async ValueTask<bool> ReauthorizeAsync(HttpContext context, string projectId, CancellationToken cancellationToken)

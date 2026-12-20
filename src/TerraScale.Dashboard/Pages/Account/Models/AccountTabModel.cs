@@ -36,7 +36,7 @@ public sealed record MfaRecoveryModalModel(IReadOnlyList<string> RecoveryCodes)
         DashboardResponses.CopyString(DashboardJson.JsString(string.Join('\n', RecoveryCodes)), "Copy codes");
 }
 
-public sealed record PasskeysPanelModel(string UserId, string? ProjectId, IReadOnlyList<PasskeyInfo>? Passkeys)
+public sealed record PasskeysPanelModel(string UserId, string? ProjectId, IReadOnlyList<PasskeyInfo>? Passkeys, AccountStepUpModel StepUp)
 {
     public string RenameUrl => AccountRoutes.ActionUrl(AccountRoutes.PasskeyRenameAction, ProjectId);
 

@@ -127,7 +127,10 @@ public sealed record BillingTransition(
     string NewStatus,
     bool PreviousCancelAtPeriodEnd,
     bool CancelAtPeriodEnd,
-    DateTimeOffset? CurrentPeriodEnd);
+    DateTimeOffset? CurrentPeriodEnd)
+{
+    internal string? SubscriptionId { get; init; }
+}
 
 public sealed record WebhookReceiptResponse(bool Received, string EventId, string EventType, bool Duplicate);
 

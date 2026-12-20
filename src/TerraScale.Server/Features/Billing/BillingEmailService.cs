@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
@@ -118,12 +120,28 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
         IReadOnlyList<BillingEmailKind> kinds,
         CancellationToken cancellationToken)
     {
+        var account = $"{transition.UserId}:{transition.SubscriptionId}";
+        var plans = $"{transition.PreviousPlanSlug}:{transition.NewPlanSlug}";
+        var statuses = $"{transition.PreviousStatus}:{transition.NewStatus}";
+        var cancellation = $"{transition.PreviousCancelAtPeriodEnd}:{transition.CancelAtPeriodEnd}";
+        var period = transition.CurrentPeriodEnd?.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var material = Encoding.UTF8.GetBytes($"{account}:{plans}:{statuses}:{cancellation}:{period}");
+        var identity = Convert.ToHexStringLower(SHA256.HashData(material));
         var queued = 0;
         string? unavailableReason = null;
         foreach (var kind in kinds)
         {
             var mail = await ComposeAsync(kind, user, transition, cancellationToken);
-            switch (await outbox.EnqueueAsync(mail, cancellationToken))
+            var notice = kind switch
+            {
+                PlanActivatedNotice => "activated",
+                PaymentFailedNotice => "failed",
+                SubscriptionSuspendedNotice => "suspended",
+                CancellationScheduledNotice => "scheduled",
+                SubscriptionEndedNotice => "ended",
+            };
+            var key = $"billing_{notice}_{identity}";
+            switch (await outbox.EnqueueAsync(mail with { IdempotencyKey = key }, cancellationToken))
             {
                 case MailEnqueued:
                     queued++;

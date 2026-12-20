@@ -92,6 +92,14 @@ public sealed record OverviewModel(
 
     public string TeamAuditUrl => DashboardTabs.PageUrl(DashboardTabs.Audit, ProjectId);
 
+    public int? ApiKeyCount => Resources.FirstOrDefault(static resource => resource.Id == "overview-keys")?.Count.Value;
+
+    public bool NeedsFirstConnection =>
+        !Project.IsPlatform
+        && Traffic.Loaded
+        && !Traffic.HasTraffic
+        && ApiKeyCount is 0;
+
     public static string AuditTone(string action)
     {
         ArgumentNullException.ThrowIfNull(action);

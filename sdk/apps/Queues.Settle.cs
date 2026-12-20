@@ -107,7 +107,7 @@ public static partial class Queues
             if (row.Id == lease.Id)
             {
                 return QueueRecord.TryRead(row, out var record) && record.Tenant == lease.Tenant && record.Queue == lease.Queue
-                    && record.State == QueueFields.Leased && record.LeaseId == lease.LeaseId
+                    && record.State == QueueFields.Leased && record.LeaseId == lease.LeaseId && record.VisibleAtMs > request.UnixTimeMs
                     ? new Held(record, request.UnixTimeMs)
                     : new QueueLeaseLost(lease.Id);
             }

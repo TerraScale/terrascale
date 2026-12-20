@@ -28,12 +28,21 @@ public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWitho
         return AwaitResultAsync(task);
     }
 
-    private static async ValueTask<IResult> AwaitResultAsync(ValueTask<PublicPlansOutcome> task) =>
+    private async ValueTask<IResult> AwaitResultAsync(ValueTask<PublicPlansOutcome> task) =>
         ToResult(await task);
 
-    private static IResult ToResult(PublicPlansOutcome outcome) => outcome switch
+    private IResult ToResult(PublicPlansOutcome outcome)
     {
-        CachedAnalyticsJson json => json,
-        BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
-    };
+        if (outcome is CachedAnalyticsJson)
+        {
+            HttpContext.Response.Headers.CacheControl = "public, max-age=300, stale-while-revalidate=600";
+            HttpContext.Response.Headers.Vary = "Accept-Encoding";
+        }
+
+        return outcome switch
+        {
+            CachedAnalyticsJson json => json,
+            BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+        };
+    }
 }

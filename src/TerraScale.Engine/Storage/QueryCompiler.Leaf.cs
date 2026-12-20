@@ -67,7 +67,6 @@ internal static partial class QueryCompiler
             null => (bool?)true,
             { ValueKind: JsonValueKind.True } => true,
             { ValueKind: JsonValueKind.False } => false,
-            { ValueKind: JsonValueKind.Null } => true,
             { } => null,
         };
         if (isNull is not { } expectNull)

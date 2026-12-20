@@ -133,7 +133,7 @@ if ((${#size_roots[@]} > 0)); then
   oversized="$(
     find "${size_roots[@]}" \
       \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache \) -prune \
-      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.ts' -o -name '*.mjs' -o -name '*.go' -o -name '*.rs' \) \
+      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.css' -o -name '*.ts' -o -name '*.mjs' -o -name '*.go' -o -name '*.rs' \) \
       -exec awk -v max="$max_lines" '
         FNR == 1 && lines > max { print file ": " lines " lines" }
         { file = FILENAME; lines = FNR }
@@ -274,6 +274,19 @@ dotnet_sdk_packages=(
   sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj
 )
 
+verify_package_version() {
+  local project version declared
+  for project in "${dotnet_sdk_packages[@]}" tools/TerraScale.Cli/TerraScale.Cli.csproj; do
+    declared="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' "$project")"
+    if [[ -z "$declared" || "$declared" != "${version:-$declared}" ]]; then
+      echo "verify: $project must declare the same version as the SDK" >&2
+      return 1
+    fi
+    version="$declared"
+  done
+  printf '%s-verify.%s.%s' "${version%%+*}" "$(date +%s)" "$$"
+}
+
 check_sdk_project_paths() {
   local project reference resolved sdk_root bad=""
   sdk_root="$(realpath sdk)"
@@ -330,7 +343,7 @@ check_dotnet_sdk_package() (
   step "sdk/dotnet pack check"
   local pack_dir packages_root version
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
-  version="0.1.0-verify.$(date +%s).$$"
+  version="$(verify_package_version)"
   packages_root="$(dotnet nuget locals global-packages --list | sed -n 's/^global-packages: //p')"
   cleanup_sdk_pack() {
     local id
@@ -459,9 +472,13 @@ check_dotnet_cli_package() (
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-app-check.XXXXXX")"
   trap 'rm -rf -- "$pack_dir"' EXIT
   local version
-  version="0.1.0-verify.$(date +%s).$$"
+  version="$(verify_package_version)"
   dotnet pack tools/TerraScale.Cli/TerraScale.Cli.csproj -c Release -o "$pack_dir" --no-build -p:PackageVersion="$version"
   dotnet tool install --tool-path "$pack_dir/bin" TerraScale.Cli --version "$version" --add-source "$pack_dir"
+  if [[ -z "${DOTNET_ROOT:-}" ]]; then
+    DOTNET_ROOT="$(dotnet --list-runtimes | sed -n 's|^Microsoft.NETCore.App [^ ]* \[\(.*\)/shared/Microsoft.NETCore.App\]$|\1|p' | tail -n 1)"
+    export DOTNET_ROOT
+  fi
   "$pack_dir/bin/ts" new "$pack_dir/demo"
   test -s "$pack_dir/demo/TerraScale/application.wit"
   test -s "$pack_dir/demo/TerraScale/Storage.cs"

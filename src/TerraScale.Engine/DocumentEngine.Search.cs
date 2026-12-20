@@ -236,7 +236,7 @@ public sealed partial class DocumentEngine
         if (whereOutcome is QueryCompileError error) { return new EngineValidationFailure(error.Message); }
         var where = whereOutcome switch { CompiledWhere w => w, QueryCompileError => default };
         var plan = new SearchPlan(compiled.Schema, compiled, ftsQuery, where);
-        var sql = $"SELECT {compiled.SelectColumnsT0} FROM {plan.Source} WHERE {plan.Predicate} ORDER BY f.rank ASC LIMIT @_limit OFFSET @_offset;";
+        var sql = $"SELECT {compiled.SelectColumnsT0} FROM {plan.Source} WHERE {plan.Predicate} ORDER BY f.rank ASC, t0.rowid ASC LIMIT @_limit OFFSET @_offset;";
         var parameters = plan.Parameters(2);
         parameters.Add(("@_limit", request.Limit));
         parameters.Add(("@_offset", request.Offset));
@@ -615,7 +615,7 @@ public sealed partial class DocumentEngine
         var parameters = plan.Parameters(2);
         parameters.Add(("@_limit", request.Limit));
         parameters.Add(("@_offset", request.Offset));
-        var sql = $"SELECT {selectCols} FROM {plan.Source} WHERE {plan.Predicate} ORDER BY f.rank ASC LIMIT @_limit OFFSET @_offset;";
+        var sql = $"SELECT {selectCols} FROM {plan.Source} WHERE {plan.Predicate} ORDER BY f.rank ASC, t0.rowid ASC LIMIT @_limit OFFSET @_offset;";
 
         if (SqliteRaw.RentStatement(db, state, sql, out var lease) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
         var healthy = false;

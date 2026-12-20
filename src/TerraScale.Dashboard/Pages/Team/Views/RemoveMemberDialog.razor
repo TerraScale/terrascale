@@ -64,6 +64,6 @@
     private string SubmitExpression => $"{ConsoleActions.Submit(Preview.RemoveUrl)}; {DashboardDialog.Dismiss}";
 
     private static string Label(MemberCredentialEntry entry) =>
-        entry.Kind == "webhook" ? TerraScale.Dashboard.Pages.Webhooks.Models.WebhooksRoutes.HostLabel(entry.Name)
+        entry.Kind == "webhook" && Uri.TryCreate(entry.Name, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host
         : entry.Name.Length > 0 ? entry.Name : "(no name)";
 }

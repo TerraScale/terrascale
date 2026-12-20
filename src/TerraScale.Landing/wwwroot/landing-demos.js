@@ -102,13 +102,24 @@
       await wait(640)
       if(t===tick){show(reader,'read');ping(reader)}
     }
-    rw.addEventListener('click',e=>{
+    let copyTimer
+    rw.addEventListener('click',async e=>{
       const t=e.target.closest('button');if(!t||!rw.contains(t))return
       if(t.dataset.rwRead){readIn(t.dataset.rwRead);return}
       if(t.dataset.rwWrite){writeFrom(t.dataset.rwWrite);return}
       if(t.hasAttribute('data-rw-copy')){
-        navigator.clipboard?.writeText(codeEl.textContent).catch(()=>{})
-        t.textContent='Copied';setTimeout(()=>t.textContent='Copy',1600);return
+        clearTimeout(copyTimer)
+        t.disabled=true
+        try{
+          await navigator.clipboard.writeText(codeEl.textContent)
+          t.textContent='Copied'
+        }catch{
+          t.textContent='Copy failed'
+        }finally{
+          t.disabled=false
+          copyTimer=setTimeout(()=>t.textContent='Copy',2000)
+        }
+        return
       }
       if(t.classList.contains('rw-chip')){
         if(t._dragged){t._dragged=false;return}

@@ -37,7 +37,7 @@ public static class ObjectHttp
         var headers = response.Headers;
         headers.XContentTypeOptions = "nosniff";
         var html = contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
-        headers.ContentSecurityPolicy = html ? "sandbox; frame-ancestors 'none'" : "sandbox";
+        headers.ContentSecurityPolicy = "sandbox; frame-ancestors 'none'";
         if (html)
         {
             headers.XFrameOptions = "DENY";

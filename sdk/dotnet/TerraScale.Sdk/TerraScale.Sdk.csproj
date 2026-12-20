@@ -8,13 +8,14 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <PackageId>TerraScale.Sdk</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
     <Title>TerraScale .NET SDK</Title>
     <Copyright>Copyright (c) TerraScale</Copyright>
     <Description>TerraScale .NET SDK for databases, documents, realtime change streams, files, webhooks, auth, OAuth, and billing.</Description>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -32,6 +33,7 @@
     <ProjectReference Include="..\TerraScale.Sdk.Generators\TerraScale.Sdk.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="icon.png" Pack="true" PackagePath="" />
     <None Include="TerraScale.Sdk.props" Pack="true" PackagePath="buildTransitive/" Visible="false" />
     <None Include="..\TerraScale.Sdk.Generators\bin\$(Configuration)\netstandard2.0\TerraScale.Sdk.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
   </ItemGroup>

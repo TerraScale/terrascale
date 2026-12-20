@@ -299,7 +299,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
       json: { queries: { articles: { collection: col } } },
     });
     try {
-      equal(stream.headers.get("cache-control"), "no-cache, no-store", "live SSE cache-control");
+      equal(stream.headers.get("cache-control"), "no-cache, no-store, no-transform", "live SSE cache-control");
       equal(stream.headers.get("x-accel-buffering"), "no", "live SSE X-Accel-Buffering");
       await nextFrame(stream, "cdn live initial");
 

@@ -51,6 +51,7 @@
                         </div>
                     </div>
                 }
+                <ErrorBanner Error="@Model.UsageError" RetryUrl="@Model.UrlFor(SetupStep.Database)" Id="setup-usage-error" />
                 <ErrorBanner Error="@Model.RegionsError" RetryUrl="@Model.UrlFor(SetupStep.Database)" Id="setup-regions-error" />
                 @if (Model.Regions.Count > 0)
                 {

@@ -255,7 +255,6 @@ public sealed partial class BillingStore
             return new BudgetRejected(string.Create(CultureInfo.InvariantCulture,
                 $"Your projects store more than the included {grant.Included / BytesPerGiB} GiB. Delete data before lowering extra storage below {floor} GiB. Your data is never deleted for you."));
         }
-
         var month = timeProvider.GetUtcNow();
         if (extraGiB != grant.ExtraGiB)
         {
@@ -335,6 +334,7 @@ public sealed partial class BillingStore
                     writer.WriteNumber("rate_cents", active.Rate);
                     writer.WriteNumber("rated_quantity", billable * active.Rate);
                     writer.WriteString("user_id", sub.UserId);
+                    writer.WriteString("customer_id", sub.StripeCustomerId);
                 }), ct),
             StorageBreakdownBytes => null,
             BillingStorageError failure => failure,

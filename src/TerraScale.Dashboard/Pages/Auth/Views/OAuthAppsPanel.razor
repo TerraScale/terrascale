@@ -44,7 +44,7 @@ else
         </header>
         @if (Model.OAuthError is not null)
         {
-            <ErrorBanner Error="@Model.OAuthError" />
+            <ErrorBanner Error="@Model.OAuthError" RetryUrl="@AuthSections.Page(Model.ProjectId, AuthSections.OAuth)" />
         }
         @if (Model.OAuthError is null || Model.OAuthClients.Count > 0)
         {

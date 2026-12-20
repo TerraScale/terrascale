@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
@@ -5,7 +6,13 @@ namespace TerraScale.Server.Features.Files;
 
 internal static class ObjectLookup
 {
+    internal static ObjectKeyOutcome ValidateKey(HttpContext context, string key) =>
+        ObjectKeys.HasDotSegments(context.Features.Get<IHttpRequestFeature>()?.RawTarget)
+            ? new InvalidObjectKey("Object key must not contain empty, '.' or '..' path segments.")
+            : ObjectKeys.Validate(key);
+
     internal static ValueTask<IResult> ResolveAsync(
+        HttpContext context,
         FileCatalogStore catalog,
         string projectId,
         string bucketName,
@@ -13,6 +20,7 @@ internal static class ObjectLookup
         Func<FileBucketRecord, FileObjectRecord, ValueTask<IResult>> found,
         CancellationToken cancellationToken) =>
         ResolveObjectAsync(
+            context,
             catalog,
             projectId,
             bucketName,
@@ -21,6 +29,7 @@ internal static class ObjectLookup
             cancellationToken);
 
     internal static async ValueTask<IResult> ResolveObjectAsync(
+        HttpContext context,
         FileCatalogStore catalog,
         string projectId,
         string bucketName,
@@ -28,12 +37,12 @@ internal static class ObjectLookup
         Func<FileObjectRecord, ValueTask<IResult>> found,
         CancellationToken cancellationToken)
     {
-        if (key.Length == 0)
+        if (ValidateKey(context, key) is InvalidObjectKey invalid)
         {
-            var emptyBucket = await catalog.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
-            return emptyBucket switch
+            var bucket = await catalog.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
+            return bucket switch
             {
-                FileBucketRecord => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", "Object key is required."),
+                FileBucketRecord => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
                 FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
                 FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
             };

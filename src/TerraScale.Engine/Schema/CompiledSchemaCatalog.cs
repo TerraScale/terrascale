@@ -268,8 +268,8 @@ internal sealed class CompiledCollection
         FtsDeletePositionalSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = ?1;";
         FtsUpsertSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (@rowid, @id, @content);";
         FtsUpsertPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (?1, ?2, ?3);";
-        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2 OFFSET ?3;";
-        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2;";
+        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC, t0.rowid ASC LIMIT ?2 OFFSET ?3;";
+        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC, t0.rowid ASC LIMIT ?2;";
         SearchCountNoWherePositionalSql = $"SELECT COUNT(*) FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1;";
         CountAllSql = $"SELECT COUNT(*) FROM {QuotedTable};";
         ExportSelectSqlExpr = BuildExportSelectSqlExpr(schema, QuotedFieldColumns, HasRealFields);

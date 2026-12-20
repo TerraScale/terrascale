@@ -15,7 +15,7 @@ internal sealed class MigrationSink : IDisposable
     private readonly Dictionary<string, CollectionTracker> _trackers = new(StringComparer.Ordinal);
     private readonly List<CollectionTracker> _ordered = [];
     private readonly List<BufferedDocument> _batch;
-    private readonly ArrayBufferWriter<byte>? _batchJson;
+    private readonly ArrayBufferWriter<byte> _batchJson;
     private bool _databaseChecked;
     private bool _databaseCreated;
     private int _batchBytes;
@@ -29,9 +29,9 @@ internal sealed class MigrationSink : IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
         _startTimestamp = _timeProvider.GetTimestamp();
         _batch = new List<BufferedDocument>(options.BatchSize);
+        _batchJson = new ArrayBufferWriter<byte>(64 * 1024);
         if (!options.DryRun && options.Remote is { } remote && options.Database is { } database)
         {
-            _batchJson = new ArrayBufferWriter<byte>(64 * 1024);
             _client = new TerraScaleClient(remote.Endpoint, remote.Token);
             _database = remote.ProjectId is { Length: > 0 } projectId
                 ? _client.Database(projectId, database)
@@ -147,13 +147,10 @@ internal sealed class MigrationSink : IDisposable
             }
         }
 
-        if (_batchJson is { } batchJson)
-        {
-            var sep = batchJson.GetSpan(1);
-            sep[0] = _batch.Count == 0 ? (byte)'[' : (byte)',';
-            batchJson.Advance(1);
-            batchJson.Write(payloadUtf8.Span);
-        }
+        var sep = _batchJson.GetSpan(1);
+        sep[0] = _batch.Count == 0 ? (byte)'[' : (byte)',';
+        _batchJson.Advance(1);
+        _batchJson.Write(payloadUtf8.Span);
 
         _batch.Add(new BufferedDocument(tracker, id, normalizedId, payloadUtf8.Length));
         _batchBytes += estimatedBytes;
@@ -174,35 +171,39 @@ internal sealed class MigrationSink : IDisposable
 
         try
         {
-            if (!_options.DryRun && _batchJson is { } batchJson)
+            var close = _batchJson.GetSpan(1);
+            close[0] = (byte)']';
+            _batchJson.Advance(1);
+
+            JsonDocument batchDoc;
+            try
             {
-                var close = batchJson.GetSpan(1);
-                close[0] = (byte)']';
-                batchJson.Advance(1);
-
-                JsonDocument batchDoc;
-                try
-                {
-                    batchDoc = JsonDocument.Parse(
-                        batchJson.WrittenMemory,
-                        new JsonDocumentOptions { MaxDepth = MigrationLimits.MaxJsonDepth + 1 });
-                }
-                catch (JsonException error)
-                {
-                    return new MigrationError($"Invalid JSON payload in batch {collectionTracker.Batches + 1} for collection '{collectionTracker.Collection}': {error.Message}");
-                }
-
-                using (batchDoc)
-                {
-                    var tx = _database!.Transaction();
-                    var index = 0;
-                    foreach (var element in batchDoc.RootElement.EnumerateArray())
+                batchDoc = JsonDocument.Parse(
+                    _batchJson.WrittenMemory,
+                    new JsonDocumentOptions
                     {
-                        var item = _batch[index++];
-                        if (element.ValueKind != JsonValueKind.Object)
-                        {
-                            return new MigrationError($"Document '{item.Id}' in collection '{item.Tracker.Collection}' must serialize to a JSON object.");
-                        }
+                        MaxDepth = MigrationLimits.MaxJsonDepth + 1,
+                        AllowDuplicateProperties = false,
+                    });
+            }
+            catch (JsonException error)
+            {
+                return new MigrationError($"Invalid JSON payload in batch {collectionTracker.Batches + 1} for collection '{collectionTracker.Collection}': {error.Message}");
+            }
+
+            using (batchDoc)
+            {
+                var tx = !_options.DryRun && _database is not null ? _database.Transaction() : null;
+                var index = 0;
+                foreach (var element in batchDoc.RootElement.EnumerateArray())
+                {
+                    var item = _batch[index++];
+                    if (element.ValueKind != JsonValueKind.Object)
+                    {
+                        return new MigrationError($"Document '{item.Id}' in collection '{item.Tracker.Collection}' must serialize to a JSON object.");
+                    }
+                    if (tx is not null)
+                    {
                         if (_options.Mode == MigrationWriteMode.Upsert)
                         {
                             tx.Upsert(item.Tracker.Collection, item.Id, element);
@@ -212,7 +213,10 @@ internal sealed class MigrationSink : IDisposable
                             tx.Create(item.Tracker.Collection, element, item.Id);
                         }
                     }
+                }
 
+                if (tx is not null)
+                {
                     var outcome = await tx.CommitAsync(ct);
                     if (outcome is ApiFailure failure)
                     {
@@ -297,7 +301,7 @@ internal sealed class MigrationSink : IDisposable
     {
         _batch.Clear();
         _batchBytes = 0;
-        _batchJson?.ResetWrittenCount();
+        _batchJson.ResetWrittenCount();
     }
 
     private async Task<MigrationStepOutcome> EnsureDatabaseAsync(CancellationToken ct)

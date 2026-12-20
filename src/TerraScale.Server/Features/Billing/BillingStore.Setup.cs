@@ -126,6 +126,8 @@ public sealed partial class BillingStore : IServerInitializer
         await EnsureFieldAsync(RequestBudgets, new FieldDefinition("stripe_customer", FieldType.Text), cancellationToken);
         await EnsureFieldAsync(RequestBudgets, new FieldDefinition("epoch_at", FieldType.Whole, Min: 0), cancellationToken);
         await EnsureFieldAsync(RequestBudgets, new FieldDefinition("epoch_count", FieldType.Whole, Min: 0), cancellationToken);
+        await EnsureFieldAsync(StripeUsage, new FieldDefinition("node_id", FieldType.Text), cancellationToken);
+        await EnsureFieldAsync(StripeUsage, new FieldDefinition(AppliedBatchField, FieldType.Text), cancellationToken);
         await EnsureFieldAsync(StripeUsage, new FieldDefinition("rate_cents", FieldType.Whole, Min: 1), cancellationToken);
         await EnsureFieldAsync(StripeUsage, new FieldDefinition("rated_quantity", FieldType.Whole, Min: 0), cancellationToken);
         await EnsureCollectionAsync(new CreateCollectionRequest(
@@ -199,6 +201,7 @@ public sealed partial class BillingStore : IServerInitializer
             await EnsureFieldAsync(UsageRequestsCol, new FieldDefinition(field, FieldType.Whole, Min: 0), cancellationToken);
         }
 
+        await BackfillAccountMetersAsync(cancellationToken);
         await EnsureFieldAsync(ProjectsCol, new FieldDefinition("personal_owner", FieldType.Text), cancellationToken);
         await EnsureIndexAsync(ProjectsCol, new CreateIndexRequest("personal_project", ["personal_owner"], Unique: true), cancellationToken);
 
@@ -206,6 +209,65 @@ public sealed partial class BillingStore : IServerInitializer
         for (var i = 0; i < seeds.Length; i++)
         {
             await SeedPlanAsync(seeds[i], cancellationToken);
+        }
+    }
+
+    private async ValueTask BackfillAccountMetersAsync(CancellationToken ct)
+    {
+        const string marker = "account_requests_v1";
+        var existing = await ReadMeterAsync(marker, ct);
+        if (existing is StoredDocument)
+        {
+            return;
+        }
+        if (existing is BillingStorageError error)
+        {
+            throw new InvalidOperationException(error.Message);
+        }
+
+        var cursor = string.Empty;
+        while (true)
+        {
+            var page = await QueryPageAsync(UsageRequestsCol, Gt("id", cursor), [new SortSpec("id")],
+                ["project_id", "period", "node_id", "requests_count", AppliedBatchField], ct);
+            if (page is BillingStorageError failure)
+            {
+                throw new InvalidOperationException(failure.Message);
+            }
+            if (page is not IReadOnlyList<StoredDocument> rows || rows.Count == 0)
+            {
+                break;
+            }
+
+            foreach (var row in rows)
+            {
+                if (OptionalString(row.Data, "project_id") is not { } project || PlatformIdentity.IsPlatformProject(project)
+                    || OptionalString(row.Data, "period") is not { } period || OptionalString(row.Data, "node_id") is not { } node)
+                {
+                    continue;
+                }
+
+                var owner = await ResolveProjectOwnerAsync(project, ct);
+                if (owner is BillingStorageError lookup)
+                {
+                    throw new InvalidOperationException(lookup.Message);
+                }
+                if (owner is ProjectOwner found)
+                {
+                    var meter = AccountMeter(found.OwnerId, period, node, row.Id,
+                        RequiredLong(row.Data, "requests_count"), OptionalString(row.Data, AppliedBatchField));
+                    if (await AddMeterAsync(meter.Id!, meter.Data!.Value, ct) is { } failed)
+                    {
+                        throw new InvalidOperationException(failed.Message);
+                    }
+                }
+            }
+            cursor = rows[^1].Id;
+        }
+
+        if (await AddMeterAsync(marker, BuildObject(writer => MeterFields(writer, marker, CurrentPeriod(), "migration", 0)), ct) is { } save)
+        {
+            throw new InvalidOperationException(save.Message);
         }
     }
 

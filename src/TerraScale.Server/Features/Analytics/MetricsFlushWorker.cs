@@ -75,11 +75,20 @@ public sealed partial class MetricsFlushWorker(
         await FoldLegacyUsageAsync(cancellationToken);
         await MeterBillingAsync(cancellationToken);
         await publisher.PublishAsync(cancellationToken);
+        var remote = aggregator.TakeRemoteRollups();
+        if (remote.Count > 0 && notices is { IsConfigured: true })
+        {
+            var period = timeProvider.GetUtcNow().ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+            foreach (var projectId in remote.Take(10_000 - _alertProjects.Count))
+            {
+                _alertProjects[projectId] = period;
+            }
+        }
         await CheckRequestAlertsAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
         await CheckpointWalIfDueAsync(cancellationToken);
         var changed = new HashSet<string>(flushed.ProjectRequests.Keys, StringComparer.Ordinal);
-        changed.UnionWith(aggregator.TakeRemoteRollups());
+        changed.UnionWith(remote);
         if (changed.Count > 0)
         {
             aggregator.NotifyFlushed(changed);

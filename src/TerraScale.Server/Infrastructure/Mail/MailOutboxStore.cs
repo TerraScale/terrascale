@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -77,6 +79,8 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
 
     public const string StatusDueIndex = "status_due";
 
+    public const string IdempotencyKeyIndex = "idempotency_key";
+
     public const int MaxErrorLength = 1024;
 
     private static readonly string[] OpenStatuses = [MailOutboxStatus.Pending, MailOutboxStatus.Retrying];
@@ -138,7 +142,9 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
     {
         ArgumentNullException.ThrowIfNull(mail);
         var now = timeProvider.GetUtcNow();
-        var id = Ulid.NewUlid(now).ToString();
+        var id = !string.IsNullOrEmpty(mail.IdempotencyKey)
+            ? IdempotentRecordId(mail.IdempotencyKey)
+            : Ulid.NewUlid(now).ToString();
         var body = _seal.Seal(id, mail.Text, mail.Html, mail.ExpiresAt);
         var values = new Dictionary<string, object?>
         {
@@ -173,8 +179,60 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
             CollectionNotFound nf => new MailOutboxStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             DocumentNotFound dnf => new MailOutboxStorageFailure($"Mail outbox entry '{dnf.Id}' vanished during insert."),
             EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
+            UniqueConstraintFailure u when !string.IsNullOrEmpty(mail.IdempotencyKey) =>
+                await FindExistingIdempotentAsync(id, mail.IdempotencyKey, u.Detail, cancellationToken),
             UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
             ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
+            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
+        };
+    }
+
+    public static string IdempotentRecordId(string idempotencyKey)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(idempotencyKey);
+        return "mail_" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(idempotencyKey)))[..48];
+    }
+
+    private async ValueTask<MailOutboxInsertOutcome> FindExistingIdempotentAsync(
+        string id,
+        string idempotencyKey,
+        string conflictDetail,
+        CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(
+            SystemStore.SystemDb,
+            CollectionName,
+            id,
+            cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument existing => ToRecord(existing),
+            DocumentNotFound => await QueryByIdempotencyKeyAsync(idempotencyKey, conflictDetail, cancellationToken),
+            CollectionNotFound nf => new MailOutboxStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
+            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
+            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
+        };
+    }
+
+    private async ValueTask<MailOutboxInsertOutcome> QueryByIdempotencyKeyAsync(
+        string idempotencyKey,
+        string conflictDetail,
+        CancellationToken cancellationToken)
+    {
+        var listed = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            CollectionName,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.Eq, "idempotency_key", SystemDocuments.ToElement(idempotencyKey)),
+                Limit: 1,
+                IncludeTotal: false),
+            cancellationToken);
+        return listed switch
+        {
+            QueryResponse { Items: [var existing] } => ToRecord(existing),
+            QueryResponse => new MailOutboxStorageFailure(conflictDetail),
+            CollectionNotFound nf => new MailOutboxStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
+            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
             StorageFailure s => new MailOutboxStorageFailure(s.Detail),
         };
     }

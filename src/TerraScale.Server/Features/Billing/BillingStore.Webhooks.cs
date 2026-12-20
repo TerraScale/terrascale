@@ -366,7 +366,7 @@ public sealed partial class BillingStore
                 current.Status,
                 previous.CancelAtPeriodEnd,
                 current.CancelAtPeriodEnd,
-                current.CurrentPeriodEnd);
+                current.CurrentPeriodEnd) { SubscriptionId = current.StripeSubscriptionId ?? previous.StripeSubscriptionId };
 
     private static string MapStripeStatus(string? stripeStatus) =>
         stripeStatus is { } value && StripeStatusMap.TryGetValue(value, out var mapped) ? mapped : IncompleteStatus;

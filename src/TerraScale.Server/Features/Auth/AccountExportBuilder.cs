@@ -1,5 +1,6 @@
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Auth.Mfa;
+using TerraScale.Server.Features.Auth.Passkeys;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Projects;
@@ -16,6 +17,7 @@ public sealed class AccountExportBuilder(
     FileCatalogStore fileCatalog,
     AuthStore authStore,
     MfaStore mfaStore,
+    PasskeyStore passkeyStore,
     BillingStore billingStore,
     WebhookStore webhookStore,
     ProjectTeamStore teamStore,
@@ -120,6 +122,18 @@ public sealed class AccountExportBuilder(
             return new SystemStorageError(usageFailure.Message);
         }
 
+        var socialAccounts = await authStore.ListSocialIdentitiesAsync(userId, cancellationToken);
+        if (socialAccounts is SystemStorageError socialFailure)
+        {
+            return socialFailure;
+        }
+
+        var passkeys = await passkeyStore.ListAsync(userId, cancellationToken);
+        if (passkeys is SystemStorageError passkeyFailure)
+        {
+            return passkeyFailure;
+        }
+
         return new AccountExport(
             timeProvider.GetUtcNow(),
             new AccountExportProfile(userId, user.Email, user.Name, user.CreatedAt, user.EmailVerified, mfaEnabled),
@@ -130,7 +144,9 @@ public sealed class AccountExportBuilder(
                 ? new AccountExportSubscription(info.PlanSlug, info.PlanName, info.Status, info.CurrentPeriodEnd, info.CancelAtPeriodEnd)
                 : null,
             usage is AccountUsageResponse accountUsage ? accountUsage : null,
-            memberships is IReadOnlyList<AccountExportMembership> joined ? joined : []);
+            memberships is IReadOnlyList<AccountExportMembership> joined ? joined : [],
+            [.. (socialAccounts is IReadOnlyList<SocialIdentityInfo> linked ? linked : []).Select(static s => new AccountExportSocialAccount(s.Provider, s.Email, s.CreatedAt))],
+            [.. (passkeys is IReadOnlyList<PasskeyInfo> keys ? keys : []).Select(static p => new AccountExportPasskey(p.Id, p.Name, p.CreatedAt, p.LastUsedAt))]);
     }
 
     private static async ValueTask<ExportItems<T>> AllPagesAsync<T>(Func<PageRequest, ValueTask<ExportPage<T>>> load, int limit = CursorPagination.MaxLimit)

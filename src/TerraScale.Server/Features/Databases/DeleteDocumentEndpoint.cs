@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
+public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, ReplicationCoordinator coordinator) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -45,12 +45,13 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var dbKey = db.EngineKey;
+        var commit = coordinator.BeginCommitScope();
         if (condition.ExpectedUpdatedAt is { } expected)
         {
             var conditional = await engine.DeleteDocumentConditionalAsync(dbKey, collection, id, expected, cancellationToken);
             return conditional switch
             {
-                DocumentDeleted del => Deleted(db, collection, del.Id),
+                DocumentDeleted del => Deleted(db, collection, del.Id, commit),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -63,7 +64,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.DeleteDocumentAsync(dbKey, collection, id, cancellationToken);
         return res switch
         {
-            DocumentDeleted del => Deleted(db, collection, del.Id),
+            DocumentDeleted del => Deleted(db, collection, del.Id, commit),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
@@ -71,10 +72,10 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         };
     }
 
-    private IResult Deleted(AuthorizedDatabase db, string collection, string id)
+    private IResult Deleted(AuthorizedDatabase db, string collection, string id, CommitBookmarkSlot commit)
     {
         if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey)
-            && engine.TryGetFormattedLocalBookmark(db.EngineKey) is { } bookmark)
+            && commit.Resolve(db.EngineKey)?.Format() is { } bookmark)
         {
             HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
         }

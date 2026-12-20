@@ -453,7 +453,16 @@
     .btn.is-loading::before,
     .ts-btn.is-loading::before,
     .ts-spinner,
-    .ts-skeleton-bar::after {
+    .ts-skeleton-bar::after,
+    .modal-backdrop,
+    .confirm-backdrop,
+    .ts-modal,
+    .modal,
+    dialog.ts-slideover[open],
+    .ts-toast,
+    .toast,
+    .toast.is-leaving,
+    .toast-timer {
       animation: none;
     }
   }

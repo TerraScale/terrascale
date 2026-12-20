@@ -124,8 +124,14 @@ public sealed partial class AuthClient
             cancellationToken);
 
     public Task<PasskeyRegisterOptionsOutcome> BeginPasskeyRegisterAsync(CancellationToken cancellationToken = default) =>
-        _transport.PostEmptyAsync<PasskeyRegisterOptionsResponse, PasskeyRegisterOptionsOutcome>(
+        BeginPasskeyRegisterAsync(new AccountStepUp(), cancellationToken);
+
+    public Task<PasskeyRegisterOptionsOutcome> BeginPasskeyRegisterAsync(AccountStepUp stepUp, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<AccountStepUp, PasskeyRegisterOptionsResponse, PasskeyRegisterOptionsOutcome>(
+            HttpMethod.Post,
             "auth/passkeys/register/options",
+            stepUp,
+            SdkWireJsonContext.Default.AccountStepUp,
             SdkWireJsonContext.Default.PasskeyRegisterOptionsResponse,
             static body => body,
             cancellationToken);

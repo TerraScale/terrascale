@@ -542,7 +542,7 @@ public sealed class DatabaseAccess : IDisposable
 
     private static AuthorizedDatabase Stamp(HttpContext context, AuthorizedDatabase granted)
     {
-        if (granted.Database.Tenant is not null)
+        if (!context.Response.HasStarted && granted.Database.Tenant is not null)
         {
             ReadCacheHeaders.ApplyNoStore(context.Response);
         }

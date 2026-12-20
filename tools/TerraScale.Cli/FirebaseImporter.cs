@@ -313,12 +313,8 @@ internal static class FirebaseImporter
                                     extractedId = ExtractScalarId(valToken);
                                 }
 
-                                if (string.Equals(propName, "id", StringComparison.Ordinal))
+                                if (string.Equals(propName, "id", StringComparison.Ordinal) && isCustomIdField)
                                 {
-                                    if (!isCustomIdField)
-                                    {
-                                        sink.RecordDroppedIdField(collection);
-                                    }
                                     if (await SkipValueAsync(cursor, valToken, ct) is MigrationError skipIdErr)
                                     {
                                         return skipIdErr;
@@ -326,7 +322,9 @@ internal static class FirebaseImporter
                                     break;
                                 }
 
-                                writer.WritePropertyName(propName);
+                                writer.WritePropertyName(string.Equals(propName, "id", StringComparison.Ordinal)
+                                    ? MigrationIdentity.SourceIdField
+                                    : propName);
                                 if (await WriteValueAsync(cursor, valToken, writer, recordBuffer, 1, location, ct) is MigrationError writeErr)
                                 {
                                     return writeErr;

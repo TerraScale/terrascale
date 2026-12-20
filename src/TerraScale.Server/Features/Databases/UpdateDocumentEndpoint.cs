@@ -7,7 +7,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
+public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, ReplicationCoordinator coordinator) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -56,8 +56,9 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         {
             if (condition.ExpectedUpdatedAt is null && !PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
             {
+                var commit = coordinator.BeginCommitScope();
                 var fast = await engine.UpdateDocumentUtf8WithBookmarkAsync(db.EngineKey, collection, id, body.Memory, partial: true, cancellationToken);
-                var bookmark = fast.FormattedBookmark ?? (fast.HasBookmark ? fast.Bookmark.Format() : null);
+                var bookmark = fast.FormattedBookmark ?? (fast.HasBookmark ? fast.Bookmark.Format() : commit.Resolve(db.EngineKey)?.Format());
                 return MapWriteOutcome(db, collection, fast.Outcome, bookmark);
             }
 
@@ -86,12 +87,13 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var dbKey = db.EngineKey;
+        var commit = coordinator.BeginCommitScope();
         if (condition.ExpectedUpdatedAt is { } expected)
         {
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: true, expected, cancellationToken);
             return conditional switch
             {
-                StoredDocument doc => Updated(db, collection, doc),
+                StoredDocument doc => Updated(db, collection, doc, commit.Resolve(dbKey)?.Format()),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 PreconditionFailed pf => Preconditions.Failed(pf),
@@ -103,10 +105,10 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var res = await engine.UpdateDocumentAsync(dbKey, collection, id, payload, partial: true, cancellationToken);
-        return MapWriteOutcome(db, collection, res);
+        return MapWriteOutcome(db, collection, res, commit.Resolve(dbKey)?.Format());
     }
 
-    private IResult MapWriteOutcome(AuthorizedDatabase db, string collection, WriteDocumentOutcome res, string? formattedBookmark = null) => res switch
+    private IResult MapWriteOutcome(AuthorizedDatabase db, string collection, WriteDocumentOutcome res, string? formattedBookmark) => res switch
     {
         StoredDocument doc => Updated(db, collection, doc, formattedBookmark),
         CollectionNotFound nf => RequestAuth.MapEngineError(nf),
@@ -117,15 +119,11 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         StorageFailure s => RequestAuth.MapEngineError(s),
     };
 
-    private IResult Updated(AuthorizedDatabase db, string collection, StoredDocument doc, string? formattedBookmark = null)
+    private IResult Updated(AuthorizedDatabase db, string collection, StoredDocument doc, string? formattedBookmark)
     {
-        if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+        if (formattedBookmark is not null && ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
         {
-            var bookmark = formattedBookmark ?? engine.TryGetFormattedLocalBookmark(db.EngineKey);
-            if (bookmark is not null)
-            {
-                HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
-            }
+            HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = formattedBookmark;
         }
 
         ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsWritten: 1);

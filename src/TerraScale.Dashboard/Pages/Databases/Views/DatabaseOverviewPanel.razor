@@ -154,11 +154,15 @@
             <section class="ts-stack" id="database-collections-tile" aria-labelledby="database-collections-title">
                 <header class="ts-flat-head ts-overview-block-head">
                     <h4 class="ts-flat-title" id="database-collections-title">Collections</h4>
-                    <a class="ts-db-tile-link" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections.FirstOrDefault()?.Name)" data-on:click="@DashboardNav.Page">@($"All {Detail.Collections.Count}")</a>
+                    <a class="ts-db-tile-link" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections.FirstOrDefault()?.Name)" data-on:click="@DashboardNav.Page">@(Detail.CollectionsError is null ? $"All {Detail.Collections.Count}" : "Open Explorer")</a>
                 </header>
                 @if (Detail.Cold)
                 {
                     <p class="muted">Collections stay hidden while the database is in cold storage.</p>
+                }
+                else if (Detail.CollectionsError is { } collectionsError)
+                {
+                    <ErrorBanner Error="@collectionsError" RetryUrl="@DatabasesRoutes.SelectUrl(Model.ProjectId, Detail.Name, Model.SelectedTenantId)" Id="database-collections-error" />
                 }
                 else if (Detail.Collections.Count == 0)
                 {

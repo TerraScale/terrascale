@@ -8,13 +8,13 @@
     <IsPackable>true</IsPackable>
     <ToolCommandName>ts</ToolCommandName>
     <PackageId>TerraScale.Cli</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
     <Title>TerraScale CLI</Title>
     <Copyright>Copyright (c) TerraScale</Copyright>
-    <Description>The ts command for TerraScale: create, run locally, build, deploy and roll back C# WebAssembly apps, and import Firebase, Supabase and Turso data.</Description>
+    <Description>Use ts on .NET 11 to build and deploy C# WebAssembly apps, manage schemas, generate types and import Firebase, Supabase and Turso data.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>

@@ -60,11 +60,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         long bytesOut,
         long rowsRead = 0,
         long rowsWritten = 0,
-        long operations = 1)
+        long operations = 1,
+        string? ownerId = null)
     {
         var minute = CurrentMinuteEpoch();
         var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region);
-        Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut, new OriginUsage(operations, rowsRead, rowsWritten, 0, bytesIn, bytesOut));
+        Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut,
+            new OriginUsage(operations, rowsRead, rowsWritten, 0, bytesIn, bytesOut) { OwnerId = ownerId });
     }
 
     private long CurrentMinuteEpoch()
@@ -106,7 +108,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             try
             {
                 Interlocked.Add(ref shard.Requests, requests);
-                if (statusCode is >= 200 and < 300) { Interlocked.Add(ref shard.Status2xx, requests); }
+                if (statusCode is >= 200 and < 300 or StatusCodes.Status304NotModified) { Interlocked.Add(ref shard.Status2xx, requests); }
                 else if (statusCode is >= 400 and < 500) { Interlocked.Add(ref shard.Status4xx, requests); }
                 else if (statusCode >= 500) { Interlocked.Add(ref shard.Status5xx, requests); }
                 if (bytesIn > 0) { Interlocked.Add(ref shard.BytesIn, bytesIn); }
@@ -269,7 +271,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             var usage = counter.Drain();
             if (usage != default)
             {
-                drained.Add(new BillableDelta(counter.Key.ProjectId, counter.Key.Period, usage));
+                drained.Add(new BillableDelta(counter.Key.ProjectId, counter.Key.Period, usage with { OwnerId = counter.OwnerId }));
             }
         }
 
@@ -718,10 +720,12 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     {
         public readonly BillableKey Key = key;
         private readonly BillableShard[] _shards = new BillableShard[ShardCount];
+        public volatile string? OwnerId;
         public int Queued;
 
         public void Add(OriginUsage usage, int shardIndex)
         {
+            if (usage.OwnerId is { } owner) { OwnerId = owner; }
             ref var shard = ref _shards[shardIndex];
             if (usage.Requests != 0) { Interlocked.Add(ref shard.Requests, usage.Requests); }
             if (usage.RowsRead != 0) { Interlocked.Add(ref shard.RowsRead, usage.RowsRead); }

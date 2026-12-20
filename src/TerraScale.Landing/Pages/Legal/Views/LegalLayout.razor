@@ -1,16 +1,14 @@
 @inject DashboardAssets StaticAssets
 @inject DashboardOptions Options
-<DocumentShell Title="@($"{Title} · TerraScale")" Description="@Description" BodyClass="legal-page">
+<DocumentShell Title="@($"{Title} · TerraScale")"
+               Description="@Description"
+               BodyClass="legal-page"
+               CanonicalUrl="@CanonicalHref"
+               OgType="article"
+               OgSiteName="TerraScale"
+               OgImageUrl="@ImageUrl"
+               TwitterCard="summary_large_image">
     <HeadContent>
-        <link rel="canonical" href="@CanonicalHref" />
-        <meta property="og:type" content="article" />
-        <meta property="og:site_name" content="TerraScale" />
-        <meta property="og:title" content="@($"{Title} · TerraScale")" />
-        <meta property="og:description" content="@Description" />
-        <meta property="og:url" content="@CanonicalHref" />
-        <meta name="twitter:card" content="summary" />
-        <meta name="twitter:title" content="@($"{Title} · TerraScale")" />
-        <meta name="twitter:description" content="@Description" />
         <script type="module" src="@StaticAssets["article-nav.js"]"></script>
         @LegalStyles.Markup
     </HeadContent>
@@ -180,7 +178,7 @@
 </DocumentShell>
 
 @code {
-    public const string LastUpdated = "December 12, 2026";
+    public const string LastUpdated = "December 19, 2026";
     public const string SupportEmail = "support@terrascale.tech";
     public const string PrivacyEmail = "privacy@terrascale.tech";
     public const string SecurityEmail = "security@terrascale.tech";
@@ -201,7 +199,7 @@
     public LegalDate EffectiveDate { get; set; } = new("2026-12-06", "December 6, 2026");
 
     [Parameter, EditorRequired]
-    public LegalDate UpdatedDate { get; set; } = new("2026-12-12", LastUpdated);
+    public LegalDate UpdatedDate { get; set; } = new("2026-12-19", LastUpdated);
 
     [Parameter]
     public IReadOnlyList<LegalSectionItem> Sections { get; set; } = [];
@@ -229,6 +227,8 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private string ImageUrl => StaticAssets.AbsoluteStableUrl(DashboardAssets.OgCard, Options.PublicUri);
 
     private string CanonicalHref => new Uri(Options.PublicUri, Path).AbsoluteUri;
 

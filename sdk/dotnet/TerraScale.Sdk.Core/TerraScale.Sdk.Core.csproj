@@ -10,13 +10,13 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <PackageId>TerraScale.Sdk.Core</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
     <Title>TerraScale .NET SDK core</Title>
     <Copyright>Copyright (c) TerraScale</Copyright>
-    <Description>Portable TerraScale document codecs, typed document contracts and outcomes for .NET 10, Native AOT and WebAssembly components. No HTTP and no reflection.</Description>
+    <Description>Portable TerraScale document codecs, typed document contracts and outcomes for .NET 10 and 11, Native AOT and WebAssembly components. No HTTP and no reflection.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>

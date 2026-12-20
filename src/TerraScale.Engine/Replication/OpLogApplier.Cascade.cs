@@ -80,7 +80,7 @@ internal static partial class OpLogApplier
                     var rows = await SqliteAdapter.QueryAsync(
                         conn,
                         tx,
-                        edge.SelectChildrenSql,
+                        edge.ChildrenSql,
                         [("@parent", parent.Id)],
                         static reader => reader.GetString(0),
                         cancellationToken).ConfigureAwait(false);

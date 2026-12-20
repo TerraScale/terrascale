@@ -26,7 +26,11 @@ internal static class McpExtensions
             pipeline.Dispatch = next;
             return next;
         });
-        app.UseRouting();
+        var tools = app.Services.GetRequiredService<McpTools>();
+        app.MapMethods("/mcp", ["GET", "DELETE", "POST"], (HttpContext context) => HandleAsync(context, tools)).ExcludeFromDescription();
+    }
+
+    public static IApplicationBuilder UseMcpOperationGuard(this IApplicationBuilder app) =>
         app.Use(static (context, next) =>
         {
             if (context.Features.Get<McpOperation>() is { } operation && !operation.Matches(context.GetEndpoint()))
@@ -37,9 +41,6 @@ internal static class McpExtensions
 
             return next(context);
         });
-        var tools = app.Services.GetRequiredService<McpTools>();
-        app.MapMethods("/mcp", ["GET", "DELETE", "POST"], (HttpContext context) => HandleAsync(context, tools)).ExcludeFromDescription();
-    }
 
     private const string VersionHeader = "MCP-Protocol-Version";
     private const string Instructions = "Send your bearer token and optional X-TerraScale-Project and X-TerraScale-Database on each request. Start with me or guide. Find operations with search_tools, check describe_tool, then execute.";

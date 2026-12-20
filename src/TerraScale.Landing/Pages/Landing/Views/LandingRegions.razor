@@ -3,7 +3,7 @@
     <div class="wrap">
         <div class="grid head">
             <h2 id="r-title">Read your own writes across regions</h2>
-            <p>Each write returns a bookmark in the <code>X-TerraScale-Bookmark</code> header. Send it with the next read in any region, and that replica waits until it has your write. Drag the order to another region to read it back there. <a class="link" href="/docs/architecture">Read replication architecture</a></p>
+            <p>Each write returns a bookmark in the <code>X-TerraScale-Bookmark</code> header. Send it with the next read in any region, and that replica waits until it has your write. Drag the order to another region to read it back there. <a class="link" href="/docs/architecture">How regional replication works</a></p>
         </div>
         <div class="frame app-frame rw" data-rw>
             <div class="bar"><span class="mark"><i class="indicator"></i>Read after a write</span><code>orders / <span data-rw-order>ord_48221</span></code></div>
@@ -27,7 +27,7 @@
                 </div>
                 <svg class="rw-flight" aria-hidden="true"><path class="rw-trail"/></svg>
             </div>
-            <div class="rw-code"><span class="rw-lang">TypeScript</span><code data-rw-code></code><button type="button" class="rw-copy" data-rw-copy>Copy</button></div>
+            <div class="rw-code"><span class="rw-lang">TypeScript</span><code data-rw-code></code><button type="button" class="rw-copy" data-rw-copy aria-live="polite">Copy</button></div>
         </div>
     </div>
 </section>

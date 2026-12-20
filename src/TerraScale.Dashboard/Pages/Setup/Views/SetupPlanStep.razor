@@ -43,6 +43,7 @@
     }
     <ErrorBanner Error="@Model.PlansError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-plans-error" />
     <ErrorBanner Error="@Model.SubscriptionError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-subscription-error" />
+    <ErrorBanner Error="@Model.UsageError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-usage-error" />
 
     @if (Model.SelfServeOptions.Count > 0)
     {
@@ -133,7 +134,7 @@
     else
     {
         <div class="ts-setup-actions">
-            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, SetupRoutes.FreeSlug)" data-on:click="@DashboardNav.Page" id="setup-plan-fallback">Continue on Free</a>
+            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, Model.SelectedIsPaid ? Model.SelectedPlan : SetupRoutes.FreeSlug)" data-on:click="@DashboardNav.Page" id="setup-plan-fallback">@(Model.SelectedIsPaid ? $"Continue with {Model.SelectedPlanName}" : "Continue on Free")</a>
         </div>
     }
 

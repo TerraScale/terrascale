@@ -11,7 +11,7 @@ public sealed class ExportMeEndpoint(RequestAuth auth, AccountStepUp stepUp, Tim
     public const string ExportRoute = "/auth/me/export";
 
     public const string Purpose =
-        "Downloads a JSON copy of the signed-in user's personal data (GDPR / LGPD): profile, sessions, OAuth clients, projects with API key, database, bucket and webhook metadata, subscription and usage. Never includes password, token, key or secret hashes. Rate limited. ";
+        "Downloads a JSON copy of the signed-in user's personal data (GDPR / LGPD): profile, sessions, linked social accounts, passkeys metadata, OAuth clients, projects with API key, database, bucket and webhook metadata, subscription and usage. Never includes password, token, key or secret hashes. Rate limited. ";
 
     public override void Configure()
     {

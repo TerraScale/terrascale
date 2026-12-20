@@ -18,11 +18,11 @@ internal static class ExplorerRenderer
         CancellationToken cancellationToken)
     {
         var model = await viewModel.LoadAsync(scope, state, trigger, actionError, cancellationToken);
-        await PatchAsync(writer, model, cancellationToken);
+        await PatchAsync(writer, scope, model, cancellationToken);
     }
 
-    public static ValueTask PatchAsync(DatastarWriter writer, ExplorerModel model, CancellationToken cancellationToken) =>
-        DashboardResponses.PatchTabAsync<ExplorerTab>(
+    public static ValueTask PatchAsync(DatastarWriter writer, DashboardTabScope scope, ExplorerModel model, CancellationToken cancellationToken) =>
+        scope.PatchTabAsync<ExplorerTab>(
             writer,
             DashboardResponses.Parameters((nameof(ExplorerTab.Model), model)),
             cancellationToken);

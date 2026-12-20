@@ -1,7 +1,10 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Endpoints;
+using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -71,7 +74,7 @@ public sealed class EvaluateFeatureEndpoint(FeatureGateAccess access, FeatureGat
     }
 }
 
-public sealed class SetFeatureEndpoint(FeatureGateAccess access, FeatureGateStore store, AuditStore audit) : Endpoint<SetFeatureRequest, IResult>
+public sealed class SetFeatureEndpoint(FeatureGateAccess access, FeatureGateStore store, RequestAuth auth, TimeProvider timeProvider) : Endpoint<SetFeatureRequest, IResult>
 {
     public override void Configure()
     {
@@ -84,16 +87,17 @@ public sealed class SetFeatureEndpoint(FeatureGateAccess access, FeatureGateStor
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
     }
 
     public override ValueTask<IResult> HandleAsync(SetFeatureRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return FeatureGateHttp.ChangeAsync(HttpContext, access, store, audit, request, cancellationToken);
+        return FeatureGateHttp.ChangeAsync(HttpContext, access, store, auth, timeProvider, request, cancellationToken);
     }
 }
 
-public sealed class DeleteFeatureEndpoint(FeatureGateAccess access, FeatureGateStore store, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class DeleteFeatureEndpoint(FeatureGateAccess access, FeatureGateStore store, RequestAuth auth, TimeProvider timeProvider) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -107,10 +111,11 @@ public sealed class DeleteFeatureEndpoint(FeatureGateAccess access, FeatureGateS
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
     }
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        FeatureGateHttp.ChangeAsync(HttpContext, access, store, audit, null, cancellationToken);
+        FeatureGateHttp.ChangeAsync(HttpContext, access, store, auth, timeProvider, null, cancellationToken);
 }
 
 public sealed class FeatureGateAccess(RequestAuth auth, SystemStore systemStore)
@@ -146,7 +151,8 @@ internal static class FeatureGateHttp
         HttpContext context,
         FeatureGateAccess access,
         FeatureGateStore store,
-        AuditStore audit,
+        RequestAuth auth,
+        TimeProvider timeProvider,
         SetFeatureRequest? request,
         CancellationToken cancellationToken)
     {
@@ -157,7 +163,7 @@ internal static class FeatureGateHttp
             AuthorizedProjectAccess when request is not null && context.Request.Query.Count != 0 => Invalid("Provide enabled and optional tenantId in the JSON body only."),
             AuthorizedProjectAccess when request is null && context.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: true } =>
                 Invalid("Provide optional tenantId in the query only."),
-            AuthorizedProjectAccess granted => await ApplyAsync(context, granted.Project.Id, store, audit, request, cancellationToken),
+            AuthorizedProjectAccess granted => await ApplyAsync(context, granted.Project.Id, store, auth, timeProvider, request, cancellationToken),
         };
     }
 
@@ -165,29 +171,77 @@ internal static class FeatureGateHttp
         HttpContext context,
         string projectId,
         FeatureGateStore store,
-        AuditStore audit,
+        RequestAuth auth,
+        TimeProvider timeProvider,
         SetFeatureRequest? request,
         CancellationToken cancellationToken)
     {
         var key = AuthHttp.RouteValue(context, "key");
         var tenantId = request is null ? QueryTenant(context.Request) : request.TenantId;
+        if (FeatureGateStore.Validate(projectId, key, tenantId) is { } invalidInput)
+        {
+            return Invalid(invalidInput.Message);
+        }
+
+        var auditOperation = await BuildAuditOperationAsync(context, auth, timeProvider, projectId, key, tenantId, request, cancellationToken);
         var result = request is null
-            ? await store.DeleteAsync(projectId, key, tenantId, cancellationToken)
-            : await store.SetAsync(projectId, key, tenantId, request.Enabled, request.CreateOnly, cancellationToken);
+            ? await store.DeleteAsync(projectId, key, tenantId, auditOperation, cancellationToken)
+            : await store.SetAsync(projectId, key, tenantId, request.Enabled, request.CreateOnly, auditOperation, cancellationToken);
         return result switch
         {
             FeatureAlreadyExists => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "feature_already_exists", "This feature already exists. Refresh the list to change it."),
-            FeatureChange { Changed: false } => Results.NoContent(),
-            FeatureChange => await audit.RecordedAsync(
-                context,
-                Results.NoContent(),
-                projectId,
-                request is null ? AuditActions.FeatureDeleted : AuditActions.FeatureSet,
-                AuditTargets.Feature,
-                key,
-                AuditStore.Details(("tenant_id", tenantId), ("enabled", request?.Enabled.ToString()))),
+            FeatureChange => Results.NoContent(),
             SystemValidation invalid => Invalid(invalid.Message),
             SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
         };
     }
+
+    private static async ValueTask<TransactionOperation> BuildAuditOperationAsync(
+        HttpContext context,
+        RequestAuth auth,
+        TimeProvider timeProvider,
+        string projectId,
+        string key,
+        string? tenantId,
+        SetFeatureRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var caller = await auth.ResolveCallerAsync(context, cancellationToken);
+        var (actorType, actorId, actorLabel) = caller switch
+        {
+            AuthenticatedUser user => (AuditActors.User, user.UserId, user.Email),
+            AuthenticatedApiKey apiKey => (AuditActors.ApiKey, apiKey.KeyId, apiKey.Prefix is { Length: > 0 } prefix ? $"{prefix}…" : apiKey.Name),
+            UnauthorizedCaller => (AuditActors.System, AuditActors.System, AuditActors.System),
+        };
+        var now = timeProvider.GetUtcNow();
+        var values = new Dictionary<string, object?>
+        {
+            ["project_id"] = projectId,
+            ["actor_type"] = actorType,
+            ["actor_id"] = actorId,
+            ["actor_label"] = Truncate(actorLabel, AuditStore.MaxLabelLength),
+            ["action"] = request is null ? AuditActions.FeatureDeleted : AuditActions.FeatureSet,
+            ["target_type"] = AuditTargets.Feature,
+            ["target_id"] = Truncate(key, AuditStore.MaxLabelLength),
+            ["created_at"] = SystemDocuments.Timestamp(now),
+        };
+        var details = AuditStore.Details(("tenant_id", tenantId), ("enabled", request?.Enabled.ToString()));
+        if (details.Count > 0)
+        {
+            values["metadata_json"] = JsonSerializer.Serialize(details, ServerJson.Options);
+        }
+
+        if (context.Connection.RemoteIpAddress is { } ip)
+        {
+            values["ip_address"] = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : ip.ToString();
+        }
+
+        return new TransactionOperation(
+            TransactionOpKind.Create,
+            AuditStore.Collection,
+            Ulid.NewUlid(now).ToString(),
+            SystemDocuments.BuildJson(values));
+    }
+
+    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 }

@@ -1,0 +1,193 @@
+@layer surface {
+  @media (max-width: 960px) {
+    :is(.ts-bu-kpis, #usage-kpis, #usage-kpis-account, #usage-kpis-project) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      border-bottom: 0;
+    }
+
+    :is(.ts-bu-kpis, #usage-kpis, #usage-kpis-account, #usage-kpis-project) .ts-metric-item {
+      padding: 16px 20px;
+      border-right: 0;
+      border-bottom: 1px solid var(--ts-line);
+    }
+
+    :is(.ts-bu-kpis, #usage-kpis, #usage-kpis-account, #usage-kpis-project) .ts-metric-item:nth-child(odd) {
+      padding-left: 0;
+      border-right: 1px solid var(--ts-line);
+    }
+
+    :is(.ts-bu-kpis, #usage-kpis, #usage-kpis-account, #usage-kpis-project) .ts-metric-item:nth-child(even) {
+      padding-right: 0;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .ts-bu-estimator {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ts-bu-est-controls {
+      padding: 4px 0 20px;
+    }
+
+    .ts-bu-est-result {
+      padding: 20px 0 4px;
+      border-left: 0;
+      border-top: 1px solid var(--ts-line);
+    }
+
+    .ts-bu-rail-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px 16px;
+    }
+
+    .ts-bu-rail-meter {
+      grid-column: 1 / -1;
+      order: 3;
+    }
+  }
+
+  @media (max-width: 820px) {
+    .ts-bu-cycle-split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ts-bu-cycle-left {
+      padding: 4px 0 20px;
+    }
+
+    .ts-bu-cycle-right {
+      padding: 20px 0 16px;
+      border-left: 0;
+      border-top: 1px solid var(--ts-line);
+    }
+
+    .ts-bu-upgrade-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ts-bu-upgrade-grid > :not(input[type="hidden"]) + :not(input[type="hidden"]) {
+      border-left: 0;
+      border-top: 1px solid var(--ts-line);
+    }
+  }
+
+  @media (max-width: 720px) {
+    .ts-bu-col-hide-sm {
+      display: none;
+    }
+  }
+
+  @media (max-width: 640px) {
+    :is(.ts-bu-kpis, #usage-kpis, #usage-kpis-account, #usage-kpis-project) {
+      grid-template-columns: minmax(0, 1fr);
+      border-bottom: 0;
+    }
+
+    :is(.ts-bu-kpis, #usage-kpis, #usage-kpis-account, #usage-kpis-project) .ts-metric-item:is(:nth-child(odd), :nth-child(even)) {
+      padding: 14px 0;
+      border-right: 0;
+      border-bottom: 1px solid var(--ts-line);
+    }
+
+    .ts-bu-rail-btn,
+    .ts-bu-scope-btn,
+    .ts-bu-chip,
+    .ts-bu-inline-provider,
+    .ts-bu-tier-btn,
+    .ts-bu-provider-option,
+    .ts-bu-guard-form .ts-input,
+    .ts-bu-guard-form .ts-btn,
+    .ts-bu-plan-actions .ts-btn,
+    .ts-bu-rail-actions .ts-btn,
+    .ts-bu-advisory .ts-btn {
+      min-height: 44px;
+    }
+
+    .ts-bu-inline-provider {
+      height: 44px;
+    }
+
+    .ts-bu-plan-table thead th,
+    .ts-bu-plan-table tbody th,
+    .ts-bu-plan-table tbody td {
+      padding: 12px;
+    }
+
+    .ts-bu-plan-actions {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+    }
+
+    .ts-bu-rail-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    .ts-bu-rail-meter {
+      order: 0;
+    }
+
+    .ts-bu-rail-meter:empty {
+      display: none;
+    }
+
+    .ts-bu-rail-stats {
+      align-items: flex-start;
+      text-align: left;
+    }
+
+    dialog.ts-bu-upgrade-dialog,
+    .ts-bu-upgrade-dialog {
+      width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+    }
+
+    .ts-bu-upgrade-head,
+    .ts-bu-upgrade-foot,
+    .ts-bu-upgrade-grid > :not(input[type="hidden"]) {
+      padding: 16px;
+    }
+
+    .ts-bu-upgrade-dialog .ts-drawer-error {
+      padding: 10px 16px;
+    }
+
+    .ts-bu-guard-form .ts-input,
+    .ts-bu-guard-form .input {
+      flex: 1 1 120px;
+      max-width: none;
+      font-size: 1rem;
+    }
+
+    .ts-bu-est-range {
+      height: 36px;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .ts-bu-rail-btn,
+    .ts-bu-scope-btn,
+    .ts-bu-chip,
+    .ts-bu-inline-provider,
+    .ts-bu-provider-option {
+      min-height: 44px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ts-bu-cycle-fill,
+    .ts-bu-rail-fill,
+    .ts-bu-rail-btn,
+    .ts-bu-scope-btn,
+    .ts-bu-chip,
+    .ts-bu-tier-btn,
+    .ts-bu-provider-option,
+    .ts-bu-trend-bar,
+    .ts-bu-plan-table tbody tr,
+    dialog.ts-bu-upgrade-dialog[open] {
+      transition: none;
+      animation: none;
+    }
+  }
+}

@@ -149,6 +149,18 @@ internal static class TerraScaleOpenApi
                 }
             }
 
+            if (operation.Parameters?.Any(static p => string.Equals(p.Name, "afterSeq", StringComparison.OrdinalIgnoreCase)) == true
+                && operation.Responses?.Values.Any(static r => r.Content?.ContainsKey("text/event-stream") == true) == true)
+            {
+                operation.Parameters.Add(new OpenApiParameter
+                {
+                    Name = "Last-Event-ID",
+                    In = ParameterLocation.Header,
+                    Description = "Resume after a previously received event ID (nodeId:restoreEpoch:seq:hlc). Takes precedence over afterSeq.",
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                });
+            }
+
             if (operation.OperationId is { Length: > 0 } id)
             {
                 var unique = id;
@@ -183,6 +195,8 @@ internal static class TerraScaleOpenApi
     {
         var cache = context.RequestServices.GetRequiredService<OpenApiDocumentCache>();
         var payload = await cache.GetBytesAsync(context.RequestServices, context.RequestAborted).ConfigureAwait(false);
+        context.Response.Headers.CacheControl = "public, max-age=300";
+        context.Response.Headers.Vary = "Accept-Encoding";
         context.Response.ContentType = "application/json;charset=utf-8";
         context.Response.ContentLength = payload.Length;
         await context.Response.Body.WriteAsync(payload, context.RequestAborted).ConfigureAwait(false);

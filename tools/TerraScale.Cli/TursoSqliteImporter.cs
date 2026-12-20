@@ -62,7 +62,7 @@ internal static class TursoSqliteImporter
         }
         catch (SqliteException error)
         {
-            return new MigrationError($"Error reading Turso database export '{options.InputPath}': {error.Message}");
+            return new MigrationError($"Could not read Turso database export '{options.InputPath}' (database error {error.SqliteExtendedErrorCode}).");
         }
     }
 
@@ -291,7 +291,7 @@ internal static class TursoSqliteImporter
             bool normalized;
             if (idColumns.Count > 0 && !missingIdValue)
             {
-                (docId, normalized) = MigrationIdentity.ResolveCompositeDocumentId(pkParts);
+                (docId, normalized) = MigrationIdentity.ResolveCompositeDocumentId(pkParts, allowMissingIds: options.IdField is null);
             }
             else if (options.IdField is not null)
             {
@@ -304,7 +304,7 @@ internal static class TursoSqliteImporter
             }
             else
             {
-                docId = MigrationIdentity.RowFallbackId(rowNumber);
+                docId = MigrationIdentity.RowFallbackId(rowNumber, hasIdColumn: idColumns.Count > 0);
                 normalized = false;
             }
 
@@ -317,11 +317,11 @@ internal static class TursoSqliteImporter
                 var colName = columns[i].Name;
                 if (string.Equals(colName, "id", StringComparison.Ordinal))
                 {
-                    if (!(idColumns.Count == 1 && idColumns[0] == i))
+                    if (idColumns.Count == 1 && idColumns[0] == i)
                     {
-                        sink.RecordDroppedIdField(collection);
+                        continue;
                     }
-                    continue;
+                    colName = MigrationIdentity.SourceIdField;
                 }
 
                 writer.WritePropertyName(colName);

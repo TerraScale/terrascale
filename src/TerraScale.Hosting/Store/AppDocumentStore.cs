@@ -261,14 +261,78 @@ public sealed partial class AppDocumentStore(DocumentEngine engine, HostingDatab
             {
                 return outcome is HostingError error ? error : HostingError.Storage();
             }
+            var remaining = HostingLimits.MaxStateBytes - bytes;
+            var pageBytes = SerializedLength(page);
+            if (pageBytes > remaining)
+            {
+                if (requests[i] is not { } queryRequest || IsComputed(queries[i]) || page.Rows.Count <= 1)
+                {
+                    return TooLarge;
+                }
+                var shrunk = await ShrinkPageToBudgetAsync(db, queries[i], queryRequest, page, remaining, ct);
+                if (shrunk is not AppDocuments fitted)
+                {
+                    return shrunk is HostingError error ? error : HostingError.Storage();
+                }
+                page = fitted;
+                pageBytes = SerializedLength(page);
+                if (pageBytes > remaining)
+                {
+                    return TooLarge;
+                }
+            }
             results[i] = page;
-            bytes += JsonSerializer.SerializeToUtf8Bytes(results[i], HostingJson.Options).Length;
-            if (bytes > HostingLimits.MaxStateBytes)
+            bytes += pageBytes;
+        }
+        return new AppReads(results, db);
+    }
+
+    private static int SerializedLength(AppDocuments page) =>
+        JsonSerializer.SerializeToUtf8Bytes(page, HostingJson.Options).Length;
+
+    private async ValueTask<PageResult> ShrinkPageToBudgetAsync(
+        string db, AppQuery query, QueryRequest request, AppDocuments initial, long budgetBytes, CancellationToken ct)
+    {
+        const long EnvelopeReserveBytes = 256 + MaxCursorChars;
+        var rowLimit = EstimateRowLimit(initial.Rows, Math.Max(0, budgetBytes - EnvelopeReserveBytes));
+        var paged = request.Limit == query.Limit;
+        while (rowLimit >= 1)
+        {
+            var resizedQuery = query with { Limit = rowLimit };
+            var resizedRequest = request with { Limit = paged ? rowLimit : rowLimit + 1 };
+            var outcome = await QueryPageAsync(db, resizedQuery, resizedRequest, ct);
+            if (outcome is not AppDocuments candidate)
+            {
+                return outcome;
+            }
+            if (SerializedLength(candidate) <= budgetBytes)
+            {
+                return candidate;
+            }
+            if (rowLimit == 1)
             {
                 return TooLarge;
             }
+            rowLimit = Math.Min(rowLimit - 1, Math.Max(1, rowLimit / 2));
         }
-        return new AppReads(results, db);
+        return TooLarge;
+    }
+
+    private static int EstimateRowLimit(IReadOnlyList<AppDocument> rows, long targetBytes)
+    {
+        var used = 0L;
+        var count = 0;
+        for (var i = 0; i < rows.Count - 1; i++)
+        {
+            var rowBytes = JsonSerializer.SerializeToUtf8Bytes(rows[i], HostingJson.Options).Length + 1;
+            if (used + rowBytes > targetBytes)
+            {
+                break;
+            }
+            used += rowBytes;
+            count++;
+        }
+        return Math.Max(1, count);
     }
 
     private readonly union PageResult(AppDocuments, HostingError);

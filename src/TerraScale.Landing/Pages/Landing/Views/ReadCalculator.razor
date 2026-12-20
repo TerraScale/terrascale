@@ -41,12 +41,12 @@
             </div>
             <div class="pl-live" aria-live="polite" aria-atomic="true">
                 <strong><output data-result="bill">—</output><em data-result="plan"></em><small class="pl-badge" data-result="mode" hidden>Best plan</small></strong>
-                <p class="pl-detail" data-result="detail"></p>
+                <p class="pl-detail"><span data-result="detail"></span> <a href="@DashboardUrls.Support" data-sales hidden>Contact sales</a></p>
             </div>
             <button type="button" class="pl-switch" hidden></button>
         </div>
         <div class="pl-meter">
-            <div class="pl-gauge" role="img" aria-label="Share of reads answered by the edge cache">
+            <div class="pl-gauge" role="img" aria-label="99.9% of reads served from the edge cache">
                 <svg viewBox="0 0 220 122" aria-hidden="true">
                     <path class="pl-g-track" d="M18 110A92 92 0 0 1 202 110" pathLength="100" />
                     <path class="pl-g-hits" d="M18 110A92 92 0 0 1 202 110" pathLength="100" />
@@ -71,7 +71,7 @@
             <div class="pl-bar"><b></b></div>
         </div>
         <noscript><p class="pl-fine">Enable JavaScript to change the example and estimate your monthly bill.</p></noscript>
-        <p class="pl-fine">Before tax. Check project and region limits separately. This estimate never changes your plan, spending cap or storage limit.</p>
+        <p class="pl-fine">Before tax. This estimate assumes steady storage all month. Pro bills the average of each hour’s storage above 50 GiB. Check project and region limits separately. This estimate never changes your plan, spending cap or storage limit.</p>
     </div>
 </div>
 
@@ -90,7 +90,7 @@
         new("locations", "CDN locations per query", "1", "1", "1000", "1", "How many CDN locations serve each query. Visitors far apart usually reach different locations, and each location fills its own cache."),
         new("fills", "Fills per query per location", "1", "0", "1000000000000", "1", "How often each location reaches the database for a query this month. Start at 1 and add 1 for each refill after a write, expiry or eviction. Use 0 if the cache is already warm."),
         new("other", "Other database operations", "0", "0", "1000000000000", "1", "Writes, reads that acquire a read token, bookmark reads and anything else that skips the cache. For a bulk write affecting 100 documents, enter 100. For transactions, count each committed item. Leave out non-database tasks."),
-        new("storage", "Storage in GiB", "1", "0", "1000000", "0.01", "Average data stored across the month. Free and Hobby include a fixed amount. Pro bills opt-in extra storage above its included amount. Enterprise bills every GiB-month."),
+        new("storage", "Storage in GiB", "1", "0", "1000000", "0.01", "Data stored throughout the month, assuming usage stays constant. Free and Hobby include a fixed amount. Pro bills opt-in extra storage above its included amount. Enterprise bills every GiB-month."),
     ];
 
     private static readonly LegendRow[] Legend =

@@ -275,7 +275,7 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             null,
             "Choose a plan",
             mail.BillingUrl,
-            "If this was unexpected, check your payment method in the billing portal or reply to your last Stripe receipt.");
+            "If this was unexpected, check your payment method at https://terrascale.tech/app/billing or contact support@terrascale.tech.");
         return RenderBillingNoticeAsync(mail.To, model, cancellationToken);
     }
 
@@ -329,6 +329,9 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         lines.Add(string.Empty);
         lines.Add(footnote);
         lines.Add(string.Empty);
+        lines.Add("Support: support@terrascale.tech");
+        lines.Add("Billing: https://terrascale.tech/app/billing");
+        lines.Add(string.Empty);
         lines.Add("TerraScale");
         return string.Join("\r\n", lines);
     }
@@ -353,6 +356,9 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
 
         lines.Add(string.Empty);
         lines.Add(footnote);
+        lines.Add(string.Empty);
+        lines.Add("Support: support@terrascale.tech");
+        lines.Add("Billing: https://terrascale.tech/app/billing");
         lines.Add(string.Empty);
         lines.Add("TerraScale");
         return string.Join("\r\n", lines);

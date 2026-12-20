@@ -51,7 +51,24 @@ internal sealed partial class AppRoutes : BackgroundService
     {
         var hosts = Volatile.Read(ref _current).Hosts;
         var dot = host.IndexOf('.');
-        return hosts.ContainsKey(host) || dot > 0 && hosts.ContainsKey("*" + host[dot..]);
+        if (hosts.ContainsKey(host) || dot > 0 && hosts.ContainsKey("*" + host[dot..]))
+        {
+            return true;
+        }
+
+        if (host.StartsWith("*.", StringComparison.Ordinal))
+        {
+            foreach (var candidate in hosts.Keys)
+            {
+                var separator = candidate.IndexOf('.');
+                if (separator > 0 && candidate.AsSpan(separator).SequenceEqual(host.AsSpan(1)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     internal bool IsReservedZone(string zone) =>

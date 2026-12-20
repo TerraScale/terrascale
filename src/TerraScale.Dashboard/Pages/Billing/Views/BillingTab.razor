@@ -241,7 +241,7 @@
                 @hint.Message
                 @if (hint.Url is { } hintUrl)
                 {
-                    @(" ")<a href="@hintUrl" data-on:click="@DashboardNav.Page">Open account settings</a>
+                    @(" ")<a href="@hintUrl" data-on:click="@(hintUrl.StartsWith('/') ? DashboardNav.Page : null)">@(hint.Link ?? "Open account settings")</a>
                 }
             </p>
         }
@@ -298,7 +298,7 @@
     [Parameter, EditorRequired]
     public BillingTabModel Model { get; set; } = default!;
 
-    private sealed record PlanNotice(string Message, string? Url);
+    private sealed record PlanNotice(string Message, string? Url, string? Link);
 
     private string? EffectiveRecommendedSlug =>
         Model.Forecast.ShouldRecommendUpgrade && Model.Forecast.RecommendedPlanSlug is { } forecastSlug
@@ -314,13 +314,13 @@
                 var card = Model.Card(plan);
                 if (card.Hint is { Length: > 0 } message)
                 {
-                    return new PlanNotice(message, card.HintUrl);
+                    return new PlanNotice(message, card.HintUrl, card.HintLink);
                 }
             }
 
             if (Model.EnterprisePlan is { } enterprise && Model.Card(enterprise) is { Hint: { Length: > 0 } entMessage } entCard)
             {
-                return new PlanNotice(entMessage, entCard.HintUrl);
+                return new PlanNotice(entMessage, entCard.HintUrl, entCard.HintLink);
             }
 
             return null;

@@ -1,6 +1,7 @@
 @if (Model.Database is { } database && Model.Project is { } project)
 {
     <div class="ts-setup-body" id="setup-review">
+        <ErrorBanner Error="@Model.UsageError" RetryUrl="@Model.UrlFor(SetupStep.Review)" Id="setup-usage-error" />
         <article class="ts-flat-section ts-setup-resource" id="setup-resource" aria-labelledby="setup-resource-name">
             <div class="ts-setup-resource-head">
                 <span class="ts-setup-resource-icon" aria-hidden="true">@UiIcons.Svg("Database", 20)</span>

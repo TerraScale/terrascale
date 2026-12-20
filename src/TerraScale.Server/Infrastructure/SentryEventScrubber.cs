@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Sentry;
@@ -11,7 +13,8 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor? accessor =
 {
     public const string Filtered = "[Filtered]";
 
-    private static readonly SearchValues<char> ScrubTriggerChars = SearchValues.Create(":=_\"bB");
+    private static readonly SearchValues<char> ScrubTriggerChars = SearchValues.Create(":=_\"bB@.");
+    private static readonly SearchValues<char> HexDigits = SearchValues.Create("0123456789abcdefABCDEF");
 
     private static readonly PropertyInfo? LogMessageProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Message));
     private static readonly PropertyInfo? LogTemplateProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Template));
@@ -298,8 +301,42 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor? accessor =
                     : match.Value);
         }
 
+        if (current.AsSpan().Contains('@'))
+        {
+            current = EmailPattern().Replace(current, Filtered);
+        }
+
+        if (current.AsSpan().Contains(':'))
+        {
+            current = Ipv6Pattern().Replace(current, static match =>
+                IsIpv6Address(match.Value) ? Filtered : match.Value);
+        }
+
+        if (current.AsSpan().Contains('.'))
+        {
+            var snapshot = current;
+            current = Ipv4Pattern().Replace(snapshot, match =>
+                IsAssemblyVersion(snapshot, match.Index) ? match.Value : Filtered);
+        }
+
         return current;
     }
+
+    private static bool IsIpv6Address(ReadOnlySpan<char> candidate)
+    {
+        var zone = candidate.IndexOf('%');
+        var address = zone < 0 ? candidate : candidate[..zone];
+        var firstColon = address.IndexOf(':');
+        if (firstColon < 0 || firstColon == address.LastIndexOf(':') || !address.ContainsAny(HexDigits))
+        {
+            return false;
+        }
+
+        return IPAddress.TryParse(address, out var parsed) && parsed.AddressFamily == AddressFamily.InterNetworkV6;
+    }
+
+    private static bool IsAssemblyVersion(string text, int matchIndex) =>
+        matchIndex >= 8 && text.AsSpan(matchIndex - 8, 8).Equals("version=", StringComparison.OrdinalIgnoreCase);
 
     [return: NotNullIfNotNull(nameof(url))]
     public static string? ScrubUrl(string? url)
@@ -480,4 +517,13 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor? accessor =
 
     [GeneratedRegex(@"\b(?<prefix>ts_sess_|ts_key_|ts_rt_|ts_cs_|ts_at_|sk_live_|sk_test_|rk_live_|rk_test_|whsec_)[A-Za-z0-9_\-]+", RegexOptions.CultureInvariant)]
     private static partial Regex PrefixedSecretPattern();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex EmailPattern();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9:._\-])[0-9A-Fa-f:]{2,39}(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){0,3}(?:%[A-Za-z0-9._\-]+)?(?![A-Za-z0-9:_\-])", RegexOptions.CultureInvariant)]
+    private static partial Regex Ipv6Pattern();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9._\-])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![A-Za-z0-9_\-]|\.\d)", RegexOptions.CultureInvariant)]
+    private static partial Regex Ipv4Pattern();
 }

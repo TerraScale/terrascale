@@ -29,7 +29,9 @@ public static class OAuthPrincipals
             Claims.Name,
             Claims.Role);
         var granted = principal.GetScopes();
-        return WithProfile(identity, user, requested.IsDefaultOrEmpty ? granted : [.. granted.Intersect(requested, StringComparer.Ordinal)]);
+        var effective = requested.IsDefaultOrEmpty ? granted : [.. granted.Intersect(requested, StringComparer.Ordinal)];
+        identity.SetScopes(effective);
+        return WithProfile(identity, user, effective);
     }
 
     private static ClaimsIdentity WithProfile(ClaimsIdentity identity, UserInfo user, ImmutableArray<string> scopes)

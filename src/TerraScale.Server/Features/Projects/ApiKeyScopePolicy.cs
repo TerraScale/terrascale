@@ -54,7 +54,8 @@ public static class ApiKeyScopePolicy
         (ApiKeyScopes.AuditRead, AuditReadScope),
     ];
 
-    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit"];
+    private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit",
+        "schema-templates", "schema-rollouts", "schema-rollout-jobs"];
 
     public static ApiKeyScopesParseOutcome Parse(IReadOnlyList<string>? requested)
     {

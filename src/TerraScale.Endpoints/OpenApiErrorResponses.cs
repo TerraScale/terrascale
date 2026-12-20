@@ -15,7 +15,7 @@ internal static class OpenApiErrorResponses
     {
         [StatusCodes.Status400BadRequest] = new("BadRequest", "The request is malformed or failed validation. `errors` maps fields to validation messages when present.", false),
         [StatusCodes.Status401Unauthorized] = new("Unauthorized", "Authentication failed: the credentials or bearer token are missing, expired or invalid.", false),
-        [StatusCodes.Status402PaymentRequired] = new("PaymentRequired", "The plan or usage quota does not allow this request.", false),
+        [StatusCodes.Status402PaymentRequired] = new("PaymentRequired", "The plan or usage quota does not allow this request (`plan_limit_exceeded`).", false),
         [StatusCodes.Status403Forbidden] = new("Forbidden", "The caller is authenticated but lacks the scope or access this request needs.", false),
         [StatusCodes.Status404NotFound] = new("NotFound", "The resource does not exist or is not visible to the caller.", false),
         [StatusCodes.Status409Conflict] = new("Conflict", "The request conflicts with the current state, such as a duplicate name or a unique constraint.", false),
@@ -26,7 +26,7 @@ internal static class OpenApiErrorResponses
         [StatusCodes.Status429TooManyRequests] = new("TooManyRequests", "Too many requests. Wait for the `Retry-After` interval before retrying.", true),
         [StatusCodes.Status500InternalServerError] = new("InternalError", "An unexpected server error occurred. Include `requestId` when you report it.", false),
         [StatusCodes.Status502BadGateway] = new("BadGateway", "An upstream service failed to complete the request.", false),
-        [StatusCodes.Status503ServiceUnavailable] = new("ServiceUnavailable", "The service or one of its dependencies is temporarily unavailable. Honor `Retry-After` when present.", true),
+        [StatusCodes.Status503ServiceUnavailable] = new("ServiceUnavailable", "The service or one of its dependencies is temporarily unavailable. A quota check can fail with `quota_unavailable`. Honor `Retry-After` when present.", true),
     };
 
     internal static void Apply(OpenApiDocument document)
@@ -40,12 +40,15 @@ internal static class OpenApiErrorResponses
         var retired = new HashSet<string>(StringComparer.Ordinal);
         foreach (var operation in TerraScaleOpenApi.Operations(document))
         {
-            if (operation.Security is { Count: > 0 }
-                && (operation.Responses is null || !operation.Responses.ContainsKey("401")))
+            if (operation.Tags?.Any(static tag => tag.Name is "Databases" or "Collections" or "Documents" or "Transactions" or "Realtime") == true)
             {
-                var unauthorized = Shared[StatusCodes.Status401Unauthorized];
-                Register(document, components, unauthorized, envelope);
-                (operation.Responses ??= [])["401"] = new OpenApiResponseReference(unauthorized.Name, document);
+                AddMissing(document, components, operation, envelope, StatusCodes.Status402PaymentRequired);
+                AddMissing(document, components, operation, envelope, StatusCodes.Status503ServiceUnavailable);
+            }
+
+            if (operation.Security is { Count: > 0 })
+            {
+                AddMissing(document, components, operation, envelope, StatusCodes.Status401Unauthorized);
             }
 
             foreach (var (code, response) in operation.Responses?.ToArray() ?? [])
@@ -64,6 +67,19 @@ internal static class OpenApiErrorResponses
 
         retired.Remove(envelope);
         Prune(document, components, retired);
+    }
+
+    private static void AddMissing(OpenApiDocument document, OpenApiComponents components, OpenApiOperation operation, string envelope, int status)
+    {
+        var code = status.ToString(CultureInfo.InvariantCulture);
+        if (operation.Responses?.ContainsKey(code) == true)
+        {
+            return;
+        }
+
+        var shared = Shared[status];
+        Register(document, components, shared, envelope);
+        (operation.Responses ??= [])[code] = new OpenApiResponseReference(shared.Name, document);
     }
 
     private static void Prune(OpenApiDocument document, OpenApiComponents components, HashSet<string> retired)

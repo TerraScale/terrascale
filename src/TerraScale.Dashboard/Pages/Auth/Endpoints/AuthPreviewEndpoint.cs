@@ -8,7 +8,7 @@ using TerraScale.Ui.Components;
 
 namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
-public sealed class AuthPreviewEndpoint(DashboardSession session) : EndpointWithoutRequest<IResult>
+public sealed class AuthPreviewEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -28,9 +28,22 @@ public sealed class AuthPreviewEndpoint(DashboardSession session) : EndpointWith
         headers["Referrer-Policy"] = "no-referrer";
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
+            DashboardUser user when Console => await AuthorizePlatformOwnerAsync(user, cancellationToken),
             DashboardUser => Render(),
             DashboardAnonymous => Results.StatusCode(StatusCodes.Status401Unauthorized),
             DashboardUnavailable => Results.StatusCode(StatusCodes.Status503ServiceUnavailable),
+        };
+    }
+
+    private async ValueTask<IResult> AuthorizePlatformOwnerAsync(DashboardUser user, CancellationToken cancellationToken)
+    {
+        var client = sdk.ForToken(HttpContext, user.Token);
+        return await client.Projects.GetProjectAsync(sdk.Options.PlatformProjectId, cancellationToken) switch
+        {
+            ProjectInfo { IsPlatform: true, Role: ProjectRoles.Owner } project when project.OwnerId == user.Id => Render(),
+            ProjectInfo => Results.StatusCode(StatusCodes.Status403Forbidden),
+            ApiFailure failure when failure is TerraScale.Sdk.NotFound or Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+            ApiFailure => Results.StatusCode(StatusCodes.Status503ServiceUnavailable),
         };
     }
 

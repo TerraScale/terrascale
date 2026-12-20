@@ -37,6 +37,8 @@ else
 
             <ErrorBanner Error="@Detail.BackupsError" />
 
+            @if (Detail.BackupsError is null || Detail.Backups.Count > 0)
+            {
             <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Compact="true" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
                 <EmptyActions>
                     <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-backup-slideover">
@@ -102,6 +104,7 @@ else
                     </tr>
                 </Row>
             </DataTable>
+            }
         </section>
 
         @if (Detail.Backups.Count > 0)
@@ -161,7 +164,7 @@ else
     private static string BackupStatusTone(string status) =>
         IsCompleted(status) ? DashboardTones.Ok
         : string.Equals(status, BackupStatuses.Failed, StringComparison.OrdinalIgnoreCase) ? DashboardTones.Danger
-        : DashboardTones.Warn;
+        : DashboardTones.Info;
 
     private static string BackupStatusLabel(string status)
     {

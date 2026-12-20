@@ -32,7 +32,8 @@ public sealed record BillingPlanCard(
     BillingPlanAction Action,
     string Label,
     string? Hint,
-    string? HintUrl = null);
+    string? HintUrl = null,
+    string? HintLink = null);
 
 public sealed record BillingTabModel(
     string? ProjectId,
@@ -303,7 +304,13 @@ public sealed record BillingTabModel(
             var portal = subscribed ? PortalAction
                 : plan.MonthlyPriceCents == 0 ? $"Cancel subscription in {ProviderName}"
                 : $"Change plan in {ProviderName}";
-            return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Portal, portal, PortalBlocked);
+            var (portalHintUrl, portalHintLink) = PortalState switch
+            {
+                PortalUnknown => (PageUrl, "Retry"),
+                PortalUnavailable or PortalSharedCustomer => (DashboardUrls.Support, "Contact support"),
+                PortalAvailable or PortalNoCustomer => ((string?)null, (string?)null),
+            };
+            return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Portal, portal, PortalBlocked, portalHintUrl, portalHintLink);
         }
 
         if (plan.MonthlyPriceCents == 0)
@@ -314,13 +321,19 @@ public sealed record BillingTabModel(
         var providers = ProvidersFor(plan.Slug);
         var hasProviderForPlan = providers.Count > 0;
         var verifyEmail = AnyProviderEnabled && (!EmailVerified || Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
-        var hint = SubscriptionError is not null ? "Your subscription details could not be loaded. Refresh before changing plans."
-            : verifyEmail ? "Verify your email address before upgrading so receipts and payment alerts reach you."
-            : !AnyProviderEnabled || SharedCustomer ? PortalBlocked
-            : Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists ? $"Manage your existing plan in {ProviderName} before starting a new checkout."
-            : Subscription?.CheckoutBlocked == true ? "Billing checkout is currently unavailable for this account."
-            : plan.Slug == "scale" || !hasProviderForPlan ? "Checkout is currently unavailable for this plan."
-            : null;
-        return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, $"Upgrade to {plan.Name}", hint, verifyEmail && SubscriptionError is null ? AccountUrl : null);
+        var (hint, hintUrl, hintLink) = SubscriptionError is not null
+            ? ("Your subscription details could not be loaded. Refresh before changing plans.", PageUrl, "Retry")
+            : verifyEmail
+                ? ("Verify your email address before upgrading so receipts and payment alerts reach you.", AccountUrl, "Open account settings")
+            : !AnyProviderEnabled || SharedCustomer
+                ? (PortalBlocked, DashboardUrls.Support, "Contact support")
+            : Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists
+                ? ($"Manage your existing plan in {ProviderName} before starting a new checkout.", PageUrl, "Refresh billing")
+            : Subscription?.CheckoutBlocked == true
+                ? ("Billing checkout is currently unavailable for this account. Try again later or contact support.", DashboardUrls.Support, "Contact support")
+            : plan.Slug == "scale" || !hasProviderForPlan
+                ? ("Checkout is currently unavailable for this plan. Contact support for help upgrading.", DashboardUrls.Support, "Contact support")
+            : ((string?)null, (string?)null, (string?)null);
+        return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, $"Upgrade to {plan.Name}", hint, hintUrl, hintLink);
     }
 }

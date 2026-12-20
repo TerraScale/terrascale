@@ -1,3 +1,4 @@
+using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
@@ -85,6 +86,14 @@ public sealed partial class MailOutboxStore
             return null;
         }
 
+        if (index.Unique && string.Equals(index.Name, IdempotencyKeyIndex, StringComparison.Ordinal))
+        {
+            if (await DeduplicateIdempotencyKeysAsync(cancellationToken) is { } dedupeFailure)
+            {
+                return dedupeFailure;
+            }
+        }
+
         var created = await engine.CreateIndexAsync(
             SystemStore.SystemDb,
             CollectionName,
@@ -95,6 +104,151 @@ public sealed partial class MailOutboxStore
             CollectionDefinition => null,
             CollectionNotFound nf => new MailOutboxStorageFailure($"Collection '{nf.Name}' is missing."),
             EngineValidationFailure v => new MailOutboxStorageFailure($"Invalid {index.Name} index: {v.Message}"),
+            UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
+            ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
+            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
+        };
+    }
+
+    private readonly record struct IdempotencyWinner(
+        string Id,
+        bool Sent,
+        DateTimeOffset? SentAt,
+        DateTimeOffset CreatedAt,
+        DateTimeOffset UpdatedAt);
+
+    private async ValueTask<MailOutboxStorageFailure?> DeduplicateIdempotencyKeysAsync(CancellationToken cancellationToken)
+    {
+        const int PageSize = 500;
+        var nonNullKey = new FilterNode(
+            FilterOperator.IsNull,
+            "idempotency_key",
+            JsonSerializer.SerializeToElement(false, ServerJson.Options));
+        var winners = new Dictionary<string, IdempotencyWinner>(StringComparer.Ordinal);
+        string? cursor = null;
+        while (true)
+        {
+            var filter = cursor is null
+                ? nonNullKey
+                : new FilterNode(
+                    FilterOperator.And,
+                    Children:
+                    [
+                        nonNullKey,
+                        new FilterNode(FilterOperator.Gt, "id", SystemDocuments.ToElement(cursor)),
+                    ]);
+            var listed = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                CollectionName,
+                new QueryRequest(
+                    Where: filter,
+                    Sort: [new SortSpec("id", SortDirection.Asc)],
+                    Select: ["id", "status", "idempotency_key", "created_at", "sent_at"],
+                    Limit: PageSize,
+                    IncludeTotal: false),
+                cancellationToken);
+            if (listed is not QueryResponse response)
+            {
+                return listed switch
+                {
+                    CollectionNotFound => null,
+                    EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
+                    StorageFailure s => new MailOutboxStorageFailure(s.Detail),
+                    QueryResponse => null,
+                };
+            }
+
+            foreach (var item in response.Items)
+            {
+                var key = SystemDocuments.ReadString(item, "idempotency_key");
+                if (string.IsNullOrEmpty(key))
+                {
+                    if (await ClearIdempotencyKeyAsync(item.Id, cancellationToken) is { } clearEmptyFailure)
+                    {
+                        return clearEmptyFailure;
+                    }
+
+                    continue;
+                }
+
+                var candidate = new IdempotencyWinner(
+                    item.Id,
+                    string.Equals(SystemDocuments.ReadString(item, "status"), MailOutboxStatus.Sent, StringComparison.Ordinal),
+                    SystemDocuments.ReadTimestamp(item, "sent_at"),
+                    SystemDocuments.ReadTimestamp(item, "created_at") ?? item.CreatedAt,
+                    item.UpdatedAt);
+                if (!winners.TryGetValue(key, out var existing))
+                {
+                    winners[key] = candidate;
+                    continue;
+                }
+
+                if (IsPreferredIdempotencyWinner(candidate, existing))
+                {
+                    if (await ClearIdempotencyKeyAsync(existing.Id, cancellationToken) is { } clearExistingFailure)
+                    {
+                        return clearExistingFailure;
+                    }
+
+                    winners[key] = candidate;
+                }
+                else if (await ClearIdempotencyKeyAsync(candidate.Id, cancellationToken) is { } clearCandidateFailure)
+                {
+                    return clearCandidateFailure;
+                }
+            }
+
+            if (response.Items.Count < PageSize)
+            {
+                return null;
+            }
+
+            cursor = response.Items[^1].Id;
+        }
+    }
+
+    private static bool IsPreferredIdempotencyWinner(IdempotencyWinner candidate, IdempotencyWinner existing)
+    {
+        if (candidate.Sent != existing.Sent)
+        {
+            return candidate.Sent;
+        }
+
+        if (candidate.Sent && candidate.SentAt != existing.SentAt)
+        {
+            return (candidate.SentAt ?? DateTimeOffset.MinValue) > (existing.SentAt ?? DateTimeOffset.MinValue);
+        }
+
+        if (candidate.CreatedAt != existing.CreatedAt)
+        {
+            return candidate.CreatedAt > existing.CreatedAt;
+        }
+
+        if (candidate.UpdatedAt != existing.UpdatedAt)
+        {
+            return candidate.UpdatedAt > existing.UpdatedAt;
+        }
+
+        return string.CompareOrdinal(candidate.Id, existing.Id) > 0;
+    }
+
+    private async ValueTask<MailOutboxStorageFailure?> ClearIdempotencyKeyAsync(
+        string id,
+        CancellationToken cancellationToken)
+    {
+        var updated = await engine.UpdateDocumentAsync(
+            SystemStore.SystemDb,
+            CollectionName,
+            id,
+            SystemDocuments.BuildJson(new Dictionary<string, object?> { ["idempotency_key"] = null }),
+            partial: true,
+            cancellationToken: cancellationToken);
+        return updated switch
+        {
+            StoredDocument => null,
+            DocumentNotFound => null,
+            CollectionNotFound => null,
+            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
             UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
             ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
             StorageFailure s => new MailOutboxStorageFailure(s.Detail),
@@ -140,6 +294,7 @@ public sealed partial class MailOutboxStore
             new IndexDefinition(StatusNextIndex, ["status", "next_attempt_at"]),
             new IndexDefinition(StatusCreatedIndex, ["status", "created_at"]),
             new IndexDefinition(StatusDueIndex, ["status", "due_at"]),
+            new IndexDefinition(IdempotencyKeyIndex, ["idempotency_key"], Unique: true),
         ]);
 
     private static MailOutboxRecord ToRecord(StoredDocument document)

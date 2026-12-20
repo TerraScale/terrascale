@@ -6,13 +6,13 @@ internal static class QuickstartSnippets
 {
     public const string S01 = """
         export TS_URL=https://terrascale.tech
-        curl -fsS -o /dev/null -w '%{http_code}' "$TS_URL/ready"
+        curl -fsS -o /dev/null -w '%{http_code}\n' "$TS_URL/ready"
         """;
 
     public const string S03 = """
-        curl -s -X POST $TS_URL/auth/register \
+        curl -fsS -X POST "$TS_URL/auth/register" \
           -H 'Content-Type: application/json' \
-          -d '{"email":"ada@example.com","password":"correct-horse-battery","name":"Ada"}'
+          -d '{"email":"you@example.com","password":"replace-with-strong-password","name":"Ada"}'
         """;
 
     public const string S04 = """
@@ -20,7 +20,7 @@ internal static class QuickstartSnippets
           "token": "ts_sess_...",
           "user": {
             "id": "01JF...",
-            "email": "ada@example.com",
+            "email": "you@example.com",
             "name": "Ada",
             "createdAt": "2026-12-03T10:00:00+00:00",
             "emailVerified": false
@@ -28,12 +28,18 @@ internal static class QuickstartSnippets
         }
         """;
 
+    public const string S04Login = """
+        curl -fsS -X POST "$TS_URL/auth/login" \
+          -H 'Content-Type: application/json' \
+          -d '{"email":"you@example.com","password":"replace-with-strong-password"}'
+        """;
+
     public const string S05 = """
         export TS_TOKEN=ts_sess_...
         """;
 
     public const string S06 = """
-        curl -s -X POST $TS_URL/projects \
+        curl -fsS -X POST "$TS_URL/projects" \
           -H "Authorization: Bearer $TS_TOKEN" \
           -H 'Content-Type: application/json' \
           -d '{"name":"blog"}'
@@ -46,7 +52,7 @@ internal static class QuickstartSnippets
     public const string S08 = """
         export TS_PROJECT=01JFPROJ...
 
-        curl -s -X POST $TS_URL/projects/$TS_PROJECT/keys \
+        curl -fsS -X POST "$TS_URL/projects/$TS_PROJECT/keys" \
           -H "Authorization: Bearer $TS_TOKEN" \
           -H 'Content-Type: application/json' \
           -d '{"name":"backend"}'
@@ -70,12 +76,12 @@ internal static class QuickstartSnippets
         """;
 
     public const string S11 = """
-        curl -s -X POST $TS_URL/databases \
+        curl -fsS -X POST "$TS_URL/databases" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{"name":"main"}'
 
-        curl -s -X POST $TS_URL/databases/main/collections \
+        curl -fsS -X POST "$TS_URL/databases/main/collections" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{
@@ -90,7 +96,7 @@ internal static class QuickstartSnippets
         """;
 
     public const string S12 = """
-        curl -s -X POST $TS_URL/databases/main/collections/posts/documents \
+        curl -fsS -X POST "$TS_URL/databases/main/collections/posts/documents" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{"title":"Hello TerraScale","views":42,"published":true,"tags":["intro"]}'
@@ -106,7 +112,7 @@ internal static class QuickstartSnippets
         """;
 
     public const string S14 = """
-        curl -s -X POST $TS_URL/databases/main/collections/posts/bulk/insert \
+        curl -fsS -X POST "$TS_URL/databases/main/collections/posts/bulk/insert" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{"documents":[
@@ -128,7 +134,7 @@ internal static class QuickstartSnippets
         """;
 
     public const string S16 = """
-        curl -s -G $TS_URL/databases/main/collections/posts/documents \
+        curl -fsS -G "$TS_URL/databases/main/collections/posts/documents" \
           -H "Authorization: Bearer $TS_KEY" \
           --data-urlencode 'where={"published":true,"views":{"$gte":10}}' \
           --data-urlencode 'sort=-views,title' \
@@ -149,7 +155,7 @@ internal static class QuickstartSnippets
         """;
 
     public const string S18 = """
-        curl -s -G $TS_URL/databases/main/collections/posts/count \
+        curl -fsS -G "$TS_URL/databases/main/collections/posts/count" \
           -H "Authorization: Bearer $TS_KEY" \
           --data-urlencode 'where={"published":true}'
         """;
@@ -159,12 +165,12 @@ internal static class QuickstartSnippets
         """;
 
     public const string S20 = """
-        curl -s "$TS_URL/databases/main/collections/posts/documents/live-queries?select=title" \
+        curl -fsS "$TS_URL/databases/main/collections/posts/documents/live-queries?select=title" \
           -H "Authorization: Bearer $TS_KEY"
         """;
 
     public const string S21 = """
-        curl -s -X POST $TS_URL/databases/main/collections/posts/query \
+        curl -fsS -X POST "$TS_URL/databases/main/collections/posts/query" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{
@@ -176,7 +182,10 @@ internal static class QuickstartSnippets
         """;
 
     public const string S22 = """
-        curl -N -X POST $TS_URL/databases/main/live \
+        export TS_URL=https://terrascale.tech
+        export TS_KEY=ts_key_...
+
+        curl -fsSN -X POST "$TS_URL/databases/main/live" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{"queries":{"top":{"collection":"posts","where":{"published":true},"sort":["-views"],"limit":10,"total":true}}}'
@@ -189,7 +198,7 @@ internal static class QuickstartSnippets
         """;
 
     public const string S24 = """
-        curl -s -X PATCH $TS_URL/databases/main/collections/posts/documents/live-queries \
+        curl -fsS -X PATCH "$TS_URL/databases/main/collections/posts/documents/live-queries" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{"views":99}'
@@ -202,13 +211,13 @@ internal static class QuickstartSnippets
         """;
 
     public const string S26 = """
-        curl -N $TS_URL/databases/main/collections/posts/events \
+        curl -fsSN "$TS_URL/databases/main/collections/posts/events" \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Accept: text/event-stream'
         """;
 
     public const string S27 = """
-        curl -s $TS_URL/openapi.json -o terrascale-openapi.json
+        curl -fsS "$TS_URL/openapi.json" -o terrascale-openapi.json
         """;
 
 }

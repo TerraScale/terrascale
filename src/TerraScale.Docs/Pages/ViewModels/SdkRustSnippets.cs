@@ -8,20 +8,23 @@ internal static partial class SdkRustSnippets
     [
         new("cargo add", "Shell", """
             cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale --tag sdks-v0.1.0
-            cargo add tokio --features rt-multi-thread,macros
+            cargo add tokio --features rt-multi-thread,macros,time
             cargo add serde --features derive
             cargo add serde_json futures-util
             """),
         new("Cargo.toml", "TOML", """
             [dependencies]
             terrascale-sdk = { git = "https://github.com/TerraScale/terrascale", tag = "sdks-v0.1.0" }
-            tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+            tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
             serde = { version = "1", features = ["derive"] }
             serde_json = "1"
             futures-util = "0.3"
             """),
         new("Checkout", "Shell", """
             cargo add terrascale-sdk --path ../terrascale/sdk/rust
+            cargo add tokio --features rt-multi-thread,macros,time
+            cargo add serde --features derive
+            cargo add serde_json futures-util
             cargo build --release
             """),
     ];
@@ -91,6 +94,7 @@ internal static partial class SdkRustSnippets
             pub message: String,
             pub request_id: Option<String>,
             pub retry_after_seconds: Option<u64>,
+            pub outcome_unknown: bool,
         }
 
         pub type SdkResult<T> = Result<T, SdkError>;
@@ -128,6 +132,7 @@ internal static partial class SdkRustSnippets
             Ok(created) => println!("created {}", created.id),
             Err(error) if error.code == "unique_violation" => println!("duplicate title"),
             Err(error) if error.category == ErrorCategory::NotFound => println!("collection is missing"),
+            Err(error) if error.is_outcome_unknown() => println!("write may have committed; read back before retrying"),
             Err(error) if error.is_retryable() => println!("try again: {}", describe(&error)),
             Err(error) => return Err(error.into()),
         }
@@ -221,6 +226,8 @@ internal static partial class SdkRustSnippets
         """;
 
     public const string Pagination = """
+        use futures_util::StreamExt;
+
         let projects = session.projects();
         let pages = stream_cursor_pages(
             |cursor| {
@@ -303,6 +310,8 @@ internal static partial class SdkRustSnippets
         """;
 
     public const string PostType = """
+        use serde::{Deserialize, Serialize};
+
         #[derive(Debug, Clone, Default, Serialize, Deserialize)]
         struct Post {
             title: String,
@@ -434,7 +443,8 @@ internal static partial class SdkRustSnippets
         let count = posts.count(Some(&popular), None).await?;
 
         let recent = Filter::gte("createdAt", "2026-01-01T00:00:00Z").and(Filter::exists("meta.featured", true));
-        println!("{count} {}", serde_json::to_string(&recent)?);
+        let json = serde_json::to_string(&recent).map_err(|err| SdkError::parse_error(err.to_string()))?;
+        println!("{count} {json}");
         """;
 
     public const string QueryBuilder = """
@@ -482,6 +492,8 @@ internal static partial class SdkRustSnippets
         """;
 
     public const string Streaming = """
+        use futures_util::StreamExt;
+
         let query = posts
             .query()
             .where_eq("published", true)

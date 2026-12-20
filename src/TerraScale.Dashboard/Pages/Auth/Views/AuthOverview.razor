@@ -44,7 +44,7 @@
             </a>
         </div>
     </header>
-    @if (Model.AppsError is { Code: "hosting_disabled" })
+    @if (Model.AppsError is { Code: "hosting_disabled" or "feature_disabled" })
     {
         @if (!Model.IsPlatform)
         {

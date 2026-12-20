@@ -308,10 +308,13 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     private void OnRestored(DatabaseRestoredEvent restored)
     {
+        var projectId = ProjectWideIdOf(restored.DatabaseKey);
         foreach (var (key, subscribers) in _topics)
         {
-            if (key.Scope is not (RealtimeTopicScope.Collection or RealtimeTopicScope.Database)
-                || !string.Equals(key.Primary, restored.DatabaseKey, StringComparison.Ordinal))
+            var matches = key.Scope == RealtimeTopicScope.Project
+                ? projectId is not null && key.Primary == projectId
+                : key.Scope is RealtimeTopicScope.Collection or RealtimeTopicScope.Database && key.Primary == restored.DatabaseKey;
+            if (!matches)
             {
                 continue;
             }

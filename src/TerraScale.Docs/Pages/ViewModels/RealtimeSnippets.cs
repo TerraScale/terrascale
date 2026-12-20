@@ -300,30 +300,33 @@ internal static class RealtimeSnippets
                     render(result.items)
             """),
         new("Swift", "Swift", """
-            let watcher = Task {
-                for try await result in tickets.query().whereEq("status", "open").sort("dueAt").limit(50).watch() {
-                    render(result.items)
+            func watchOpenTickets() -> () -> Void {
+                let watcher = Task {
+                    for try await result in tickets.query().whereEq("status", "open").sort("dueAt").limit(50).watch() {
+                        render(result.items)
+                    }
                 }
+                return { watcher.cancel() }
             }
-
-            watcher.cancel()
             """),
         new("Kotlin", "Kotlin", """
-            val job = scope.launch {
-                tickets.query().whereEq("status", "open").sort("dueAt").limit(50).watch().collect { result ->
-                    render(result.items)
+            fun watchOpenTickets(scope: CoroutineScope): () -> Unit {
+                val job = scope.launch {
+                    tickets.query().whereEq("status", "open").sort("dueAt").limit(50).watch().collect { result ->
+                        render(result.items)
+                    }
                 }
+                return { job.cancel() }
             }
-
-            job.cancel()
             """),
         new("Dart", "Dart", """
-            final subscription = tickets.query().whereEq('status', 'open').sort('dueAt').limit(50).watch().listen(
-              (result) => render(result.items),
-              onError: (Object error) => showError(error),
-            );
-
-            await subscription.cancel();
+            Future<void> Function() watchOpenTickets() {
+              final subscription = tickets.query().whereEq('status', 'open').sort('dueAt').limit(50).watch().listen(
+                (result) => render(result.items),
+                onError: (Object error) => showError(error),
+              );
+              return subscription.cancel;
+            }
             """),
     ];
 

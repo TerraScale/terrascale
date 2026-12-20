@@ -1,10 +1,11 @@
 using TerraScale.Dashboard.Pages.Databases.ViewModels;
 using TerraScale.Dashboard.Pages.Explorer.Models;
+using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Explorer.ViewModels;
 
-public sealed class ExplorerViewModel(TimeProvider timeProvider)
+public sealed class ExplorerViewModel(TimeProvider timeProvider, DashboardOptions options)
 {
     public async ValueTask<ExplorerModel> LoadAsync(
         DashboardTabScope scope,
@@ -17,7 +18,11 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(state);
         var now = timeProvider.GetUtcNow();
         var projectId = scope.RequireProjectId;
-        var empty = new ExplorerModel(projectId, state, null, [], null, null, actionError, now, trigger);
+        var empty = new ExplorerModel(projectId, state, null, [], null, null, actionError, now, trigger)
+        {
+            IsPlatform = string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal),
+            CanCreateDatabase = scope.InitialProject is null || ProjectsModel.CanCreateDatabase(scope.InitialProject),
+        };
         if (projectId.Length == 0)
         {
             return empty;

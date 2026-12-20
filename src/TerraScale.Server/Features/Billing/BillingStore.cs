@@ -53,7 +53,8 @@ public sealed partial class BillingStore(
     ILogger<BillingStore> logger,
     AnalyticsStore analytics,
     PeerDiscovery discovery,
-    PeerHttpClient peers)
+    PeerHttpClient peers,
+    BillingEmailService billingEmails)
 {
     private const int ScanPageSize = 1000;
     private const string Db = SystemStore.SystemDb;

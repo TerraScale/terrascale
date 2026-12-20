@@ -2,6 +2,7 @@ using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Billing.Providers;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -112,31 +113,6 @@ public sealed partial class BillingStore
         IReadOnlyList<StripeSubscriptionAnswer> answers,
         CancellationToken cancellationToken)
     {
-        var recorded = await RecordAnswersUnderGateAsync(userId, answers, cancellationToken);
-        return recorded switch
-        {
-            ReconcileRecorded { Written: > 0 } done => await ProjectAnswersAsync(userId, done, cancellationToken),
-            ReconcileRecorded done => done,
-            BillingStorageError s => s,
-        };
-    }
-
-    private async ValueTask<ReconcileRecordOutcome> ProjectAnswersAsync(string userId, ReconcileRecorded done, CancellationToken cancellationToken)
-    {
-        var billing = await ReadAccountBillingAsync(userId, cancellationToken);
-        return billing switch
-        {
-            AccountBilling => done,
-            BillingNotFound => done,
-            BillingStorageError s => s,
-        };
-    }
-
-    private async ValueTask<ReconcileRecordOutcome> RecordAnswersUnderGateAsync(
-        string userId,
-        IReadOnlyList<StripeSubscriptionAnswer> answers,
-        CancellationToken cancellationToken)
-    {
         await using var lease = await _accountGates.AcquireAsync(userId, cancellationToken);
         var account = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         var sources = account switch
@@ -224,18 +200,33 @@ public sealed partial class BillingStore
         var now = timeProvider.GetUtcNow();
         var rows = AnswerRows(userId, sources, attributed, now);
         var inserted = await InsertAnswersAsync(rows, 0, 0, cancellationToken);
-        if (inserted is ReconcileRecorded { Written: > 0 } wrote)
+        if (inserted is ReconcileRecorded { Written: > 0 } && sources.Account is { } account)
         {
-            var afterSources = sources with { Rows = [.. sources.Rows, .. rows] };
-            if (View(userId, sources, Derive(userId, sources, null, now)) is AccountView previous
-                && View(userId, afterSources, Derive(userId, afterSources, null, now)) is AccountView next)
+            var updated = sources with { Rows = [.. sources.Rows, .. rows] };
+            var previous = View(userId, sources, Derive(userId, sources, null, now));
+            var next = View(userId, updated, Derive(userId, updated, null, now));
+            switch (previous, next)
             {
-                await ReviewDepartingUsageAsync(previous.Billing, next.Billing, cancellationToken);
-                await EndStorageGrantAsync(previous.Billing, next.Billing, cancellationToken);
-                await EndRequestBudgetAsync(previous.Billing, next.Billing, cancellationToken);
+                case (BillingStorageError failure, AccountView or BillingStorageError):
+                    return failure;
+                case (AccountView, BillingStorageError error):
+                    return error;
+                case (AccountView before, AccountView after):
+                    var refresh = await ProjectViewAsync(userId, account, rows.MaxBy(static row => row.Created)!,
+                        before, after, [], cancellationToken);
+                    if (refresh.Transition is { } transition)
+                    {
+                        switch (await billingEmails.NotifyTransitionAsync(transition, cancellationToken))
+                        {
+                            case BillingEmailsQueued:
+                                break;
+                            case BillingEmailsSkipped or SystemStorageError:
+                                LogReconcileEmailSkipped(logger);
+                                break;
+                        }
+                    }
+                    break;
             }
-
-            return wrote with { Unattributed = [.. unattributed.Select(static answer => new UnattributedSubscription(answer.SubscriptionId, answer.CustomerId))] };
         }
         return inserted switch
         {
@@ -243,6 +234,9 @@ public sealed partial class BillingStore
             BillingStorageError s => s,
         };
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not queue a reconciled billing notification.")]
+    private static partial void LogReconcileEmailSkipped(ILogger logger);
 
     private async ValueTask<ReconcileRecordOutcome> InsertAnswersAsync(List<EventRow> rows, int next, int written, CancellationToken cancellationToken) =>
         next >= rows.Count

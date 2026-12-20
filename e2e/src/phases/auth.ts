@@ -25,6 +25,9 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       expectStatus(res, 200, `GET ${route}`);
       ok(res.text.length > 0, `${route} body`);
       if (route === "/" || route === "/login" || route === "/docs") {
+        const head = await http.send("HEAD", route);
+        expectStatus(head, 200, `HEAD ${route}`);
+        equal(head.text, "", `HEAD ${route} omits the body`);
         const script = /<script type="module" src="(\/vendor\/datastar\/datastar[^"]*\.js)"><\/script>/.exec(res.text);
         ok(script !== null && !res.text.includes("cdn.jsdelivr.net"), `${route} loads datastar from the application only`);
         const bundle = await http.get(script?.[1] ?? "");
@@ -145,8 +148,10 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     ok(location.startsWith("/forgot-password?result="), "forgot-password redirects without email");
     const cookie = formPost.headers.get("set-cookie")?.split(";")[0] ?? "";
     const sentPage = await http.get(location, { headers: { cookie } });
-    ok(sentPage.text.includes(ForgotAccepted), "forgot-password page confirms the request");
+    ok(sentPage.text.includes("If an account exists for that email, check your inbox and spam folder shortly for a password reset link."), "forgot-password page confirms the request");
     const paths = obj(expectJson(await http.get("/openapi/terrascale.json"), 200, "GET openapi")["paths"], "openapi paths");
+    const options = obj(field(paths, "/auth/passkeys/register/options.post.requestBody.content", "passkey options"), "passkey request formats");
+    equal(Object.keys(options), ["application/json"], "passkey step-up advertises JSON only");
     for (const route of ["/forgot-password", "/reset-password", "/verify-email"]) {
       const page = await http.get(route);
       expectStatus(page, 200, `GET ${route}`);
@@ -245,7 +250,10 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(await http.post("/auth/mfa/challenge", { challengeToken: chall, code: oldCodes[0] ?? "" }), 401, "old recovery code rejected");
     expectJson(await http.post("/auth/mfa/challenge", { challengeToken: chall, code: newCodes[0] ?? "" }), 200, "new recovery code works");
 
-    const regOpts = expectJson(await http.send("POST", "/auth/passkeys/register/options", { token }), 200, "POST /auth/passkeys/register/options");
+    const registerOptions = "/auth/passkeys/register/options";
+    equal(expectJson(await http.send("POST", registerOptions, { token }), 403, "passkey without step-up")["code"], "password_required", "passkey enrollment requires the current password");
+    equal(expectJson(await http.post(registerOptions, { password }, { token }), 403, "passkey without second factor")["code"], "mfa_code_required", "passkey enrollment requires MFA when enabled");
+    const regOpts = expectJson(await http.post(registerOptions, { password, code: newCodes[1] }, { token }), 200, "POST /auth/passkeys/register/options");
     const rpId = str(obj(regOpts["rp"], "rp")["id"], "rp.id");
     const origin = new URL(http.baseUrl).origin;
     const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -289,6 +297,7 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     equal(expectJson(await http.send("PATCH", `/auth/passkeys/${passkeyId}`, { token, json: { name: "Renamed Key" } }), 200, "PATCH passkey")["name"], "Renamed Key", "renamed passkey");
 
     const loginOpts = expectJson(await http.post("/auth/passkeys/login/options", { email: nextEmail }), 200, "POST /auth/passkeys/login/options");
+    equal(loginOpts["allowCredentials"], [], "login options keep registered passkey IDs private");
     const loginClientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: str(loginOpts["challenge"], "login.challenge"), origin }));
     const signCountBuf = Buffer.alloc(4);
     signCountBuf.writeUInt32BE(1);

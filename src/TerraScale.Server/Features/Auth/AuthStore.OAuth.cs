@@ -555,12 +555,30 @@ public sealed partial class AuthStore
     }
 
     private static bool IsValidRedirectUri(string uri) =>
-        uri.Length <= 2048
+        uri.Length is > 0 and <= 2048
+        && !char.IsWhiteSpace(uri[0])
+        && !char.IsWhiteSpace(uri[^1])
+        && !uri.Any(char.IsControl)
+        && !HasAuthorityAtSign(uri)
         && Uri.TryCreate(uri, UriKind.Absolute, out var parsed)
         && parsed.Fragment.Length == 0
         && parsed.UserInfo.Length == 0
         && (string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
             || (string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal) && parsed.IsLoopback));
+
+    private static bool HasAuthorityAtSign(string uri)
+    {
+        var schemeEnd = uri.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+        {
+            return true;
+        }
+
+        var authorityStart = schemeEnd + 3;
+        var authorityEnd = uri.IndexOfAny(['/', '?', '#'], authorityStart);
+        var authority = authorityEnd < 0 ? uri.AsSpan(authorityStart) : uri.AsSpan(authorityStart, authorityEnd - authorityStart);
+        return authority.Contains('@');
+    }
 
     private static OAuthClientInfo ToClientInfo(StoredDocument doc) =>
         new(
