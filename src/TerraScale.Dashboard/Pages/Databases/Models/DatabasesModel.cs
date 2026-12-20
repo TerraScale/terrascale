@@ -117,6 +117,7 @@ public sealed partial record DatabasesModel(
         "hosted_auth_clients",
         "hosted_auth_grants",
         "hosted_auth_keys",
+        "hosted_auth_logouts",
         "databases",
         "buckets",
         "objects",

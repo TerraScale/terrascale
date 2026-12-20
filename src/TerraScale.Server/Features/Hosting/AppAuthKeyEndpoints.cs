@@ -32,7 +32,7 @@ public sealed class ListAppAuthKeysEndpoint(RequestAuth auth, AppService? apps =
 }
 
 public sealed class RotateAppAuthKeyEndpoint(RequestAuth auth, AuditStore audit, AppService? apps = null, AppAuthKeys? keys = null)
-    : EndpointWithoutRequest<IResult>
+    : Endpoint<RotateAppAuthKeyRequest, IResult>
 {
     public override void Configure()
     {
@@ -40,7 +40,7 @@ public sealed class RotateAppAuthKeyEndpoint(RequestAuth auth, AuditStore audit,
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Rotate the app sign-in signing key");
-        Description("Starts signing with the published next key, publishes a new next key and keeps the previous key in JWKS for a day. Rotations are at least 10 minutes apart." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
+        Description("Starts signing with the published next key, publishes a new next key and keeps the previous key in JWKS for a day. Rotations are at least 10 minutes apart. Send retirePrevious: true after a suspected key leak to rotate at once and drop the previous key immediately, which also invalidates every token it signed." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -49,9 +49,9 @@ public sealed class RotateAppAuthKeyEndpoint(RequestAuth auth, AuditStore audit,
         Produces<AppAuthSigningKeys>(StatusCodes.Status200OK);
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
+    public override ValueTask<IResult> HandleAsync(RotateAppAuthKeyRequest request, CancellationToken cancellationToken) =>
         AppAuthEndpointSupport.RunAsync(HttpContext, auth, apps, keys, async (key, service) =>
-            await service.RotateAsync(key, cancellationToken) switch
+            await service.RotateAsync(key, request, cancellationToken) switch
             {
                 AppAuthSigningKeys rotated => await AppAuthEndpointSupport.AuditAsync(HttpContext, audit, key,
                     AuditActions.AppAuthKeyRotated, AuditTargets.AppAuthKey, rotated.Items[0].Kid, rotated),

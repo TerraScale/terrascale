@@ -110,6 +110,7 @@ public sealed partial class AppAuth
                 Offline = offline,
             },
         };
+        active = active with { Data = active.Data with { IdleUntil = Math.Min(now + client.RefreshIdle, active.Data.RefreshUntil) } };
         var moved = await grants.MoveAsync(active, AppAuthGrants.ActiveState, Expiry(now, active.Data), ct);
         if (moved is HostingError movedError)
         {

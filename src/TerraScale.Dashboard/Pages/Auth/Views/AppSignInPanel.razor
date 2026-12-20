@@ -73,6 +73,11 @@ else
                                 <input type="hidden" name="app" value="@app" />
                                 <SubmitButton Busy="@Model.Busy("rotate-key", app, "issuer")" Variant="ghost" Size="sm" AriaLabel="@($"Rotate the signing key for {app}")">Rotate signing key</SubmitButton>
                             </form>
+                            <form method="post" action="@RotateKeyUrl" data-indicator="@Model.Busy("retire-key", app, "issuer")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateKeyUrl, $"{app} rotates now and drops the previous key from JWKS at once. Every token it signed stops verifying, so people may need to sign in again. Use this only if you suspect the key leaked.", "Rotate and revoke the old key?", "Revoke old key")">
+                                <input type="hidden" name="app" value="@app" />
+                                <input type="hidden" name="retire" value="1" />
+                                <SubmitButton Busy="@Model.Busy("retire-key", app, "issuer")" Variant="danger" Size="sm" AriaLabel="@($"Rotate the signing key for {app} and revoke the previous key")">Revoke old key</SubmitButton>
+                            </form>
                         }
                         else
                         {

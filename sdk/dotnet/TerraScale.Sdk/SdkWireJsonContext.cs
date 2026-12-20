@@ -33,6 +33,7 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(AppUserPage))]
 [JsonSerializable(typeof(AppUserSession))]
 [JsonSerializable(typeof(AppAuthSigningKeys))]
+[JsonSerializable(typeof(RotateAppAuthSigningKeyRequest))]
 [JsonSerializable(typeof(AppUserSessionList))]
 [JsonSerializable(typeof(AppAuthDiscovery))]
 [JsonSerializable(typeof(AppAuthTokens))]

@@ -80,19 +80,26 @@ class Directory {
   }
 }
 
-async function logoutReceiver(): Promise<{ url: string; tokens: string[]; close: () => Promise<void> }> {
-  const tokens: string[] = [];
+async function logoutReceiver(): Promise<{ url: string; tokens: string[]; refused: number; close: () => Promise<void> }> {
+  const state = { url: "", tokens: [] as string[], refused: 0, close: async () => undefined };
   const server = createServer(async (req, res) => {
     const body = new URLSearchParams(await text(req));
     const value = body.get("logout_token");
+    if (state.refused === 0) {
+      state.refused++;
+      res.writeHead(503).end();
+      return;
+    }
     if (req.method === "POST" && req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded") && value !== null) {
-      tokens.push(value);
+      state.tokens.push(value);
     }
     res.writeHead(200).end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}/logout`, tokens, close: () => new Promise((resolve) => server.close(() => resolve())) };
+  state.url = `http://127.0.0.1:${port}/logout`;
+  state.close = () => new Promise((resolve) => server.close(() => resolve(undefined)));
+  return state;
 }
 
 type Flow = { verifier: string; nonce: string; state: string; query: URLSearchParams };
@@ -310,7 +317,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     await failsRefresh(latest, "reuse revokes the whole token family");
     equal((await userinfo(str(narrowed["access_token"], "narrowed access"))).status, 401, "reuse revokes the family's access tokens");
 
-    equal(expectJson(await http.post(`${app}/auth/clients`, { name: "Short", redirectUris: [callback], refreshTokenLifetimeSeconds: 60 }, { token }), 400, "lifetime bounds")["code"], "invalid_app", "refresh lifetimes are bounded");
+    equal(expectJson(await http.post(`${app}/auth/clients`, { name: "Short", redirectUris: [callback], refreshTokenLifetimeSeconds: 0 }, { token }), 400, "lifetime bounds")["code"], "invalid_app", "refresh lifetimes are bounded");
     const offlineCreated = expectJson(await http.post(`${app}/auth/clients`, {
       name: "Offline", redirectUris: [callback], scopes: ["openid", "email", "offline_access"], refreshTokenLifetimeSeconds: 86400, refreshTokenIdleSeconds: 3600,
     }, { token }), 201, "offline client");
@@ -365,6 +372,31 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     expectStatus(await http.delete(`${app}/auth/clients/${offlineId}`, { token }), 200, "delete offline client");
     equal(json(await refresh(beforeDelete.refresh, offlineAuth), 401, "refresh after client deletion")["error"], "invalid_client", "deleting the client ends its refresh tokens");
 
+    const expiring = expectJson(await http.post(`${app}/auth/clients`, { name: "Expiring", redirectUris: [callback], refreshTokenLifetimeSeconds: 8, refreshTokenIdleSeconds: 4 }, { token }), 201, "short-lived client");
+    const expiringId = str(obj(expiring["client"], "expiring client")["id"], "expiring client id");
+    const expiringSecret = str(expiring["clientSecret"], "expiring secret");
+    const expiringAuth = basic(expiringId, expiringSecret);
+    const idleGrant = await grantOf({}, expiringId, expiringSecret);
+    let capped = (await grantOf({}, expiringId, expiringSecret)).refresh;
+    const started = Date.now();
+    const at = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, started + ms - Date.now())));
+    const keepAlive = async (label: string): Promise<JsonObject> => {
+      const turned = await refreshed(capped, label, expiringAuth);
+      capped = str(turned["refresh_token"], "capped refresh");
+      return turned;
+    };
+    await at(2000);
+    await keepAlive("refresh inside the idle window");
+    await at(4000);
+    await keepAlive("refresh again inside the idle window");
+    await at(5200);
+    await failsRefresh(idleGrant.refresh, "refresh tokens end after the idle window", expiringAuth);
+    await at(6000);
+    ok(num((await keepAlive("refresh near the absolute cap"))["refresh_token_expires_in"], "capped expiry") <= 2, "refresh expiry shrinks to the absolute cap");
+    await at(8600);
+    await failsRefresh(capped, "refresh tokens end at the absolute cap even when used", expiringAuth);
+    expectStatus(await http.delete(`${app}/auth/clients/${expiringId}`, { token }), 200, "delete short-lived client");
+
     const keyOf = async (scopes: string[]): Promise<string> =>
       str(expectJson(await http.post(`/projects/${a.id}/keys`, { name: `idp-${scopes.join("-").replaceAll(":", "_")}`, scopes }, { token }), 201, `create ${scopes.join(" ")} key`)["secret"], "key secret");
     const usersWriter = await keyOf(["auth:users:write"]);
@@ -401,7 +433,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
         return sid;
       };
       const loggedOutWith = async (sid: string, label: string): Promise<void> => {
-        const deadline = Date.now() + 10_000;
+        const deadline = Date.now() + 20_000;
         let found: string | undefined;
         while (found === undefined && Date.now() < deadline) {
           found = receiver.tokens.find((value) => claimsOf(value).payload["sid"] === sid);
@@ -425,6 +457,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
       const out = await idp.form("/_auth/logout", {}, { Cookie: session, Origin: idp.origin.origin });
       ok(out.status === 303 || out.status === 302, `logout: ${out.status}`);
       await loggedOutWith(signedOut, "logout");
+      ok(receiver.refused === 1, "a refused delivery is retried from the durable outbox");
       equal((await status(signedOut))["active"], false, "session lookup reports a logged-out sid as inactive");
       equal(expectJson(await http.get(`${app}/users/${subject}/sessions/not-a-sid`, { token: usersReader }), 400, "malformed sid")["code"], "invalid_app", "malformed sids are refused");
 
@@ -433,6 +466,14 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
       expectJson(await http.post(`${app}/users/${subject}/revoke-sessions`, {}, { token: usersWriter }), 200, "revoke sessions for logout");
       await loggedOutWith(revokedSid, "revoke-sessions");
       equal((await status(revokedSid))["active"], false, "revoked sessions are inactive");
+
+      session = (await idp.account("login", email)).cookie;
+      const prunedSid = await sidOf();
+      for (let index = 0; index < 5; index++) {
+        session = (await idp.account("login", email)).cookie;
+      }
+      await loggedOutWith(prunedSid, "pruned by newer sign-ins");
+      equal((await status(prunedSid))["active"], false, "pruned sessions are inactive");
 
       session = (await idp.account("login", email)).cookie;
       const disabledSid = await sidOf();
@@ -472,6 +513,11 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     ok(await verifySignature(newIdToken, rotatedJwks[0]!), "new tokens verify against the new current key");
     equal((await userinfo(str(afterRotation["access_token"], "post-rotation access"))).status, 200, "new access tokens work");
     equal(expectJson(await http.post(`${app}/auth/keys/rotate`, {}, { token: deployer }), 409, "rotate again")["code"], "auth_key_rotation_too_soon", "rotations are at least ten minutes apart");
+    const retired = arr(obj(expectJson(await http.post(`${app}/auth/keys/rotate`, { retirePrevious: true }, { token: clientManager }), 200, "emergency rotation"), "retired")["items"], "retired items").map((item) => obj(item, "key"));
+    equal(retired.map((item) => item["status"]), ["current", "next"], "an emergency rotation drops the previous key at once");
+    equal(keyIds(arr(json(await idp.send("GET", "/_auth/jwks"), 200, "jwks after emergency rotation")["keys"], "keys").map((key) => obj(key, "jwk"))), keyIds(retired), "JWKS stops publishing the retired key");
+    equal((await userinfo(str(afterRotation["access_token"], "post-rotation access"))).status, 401, "tokens signed with a retired key stop working");
+    equal(claimsOf(str((await tokens(flow(clientId)))["id_token"], "post-emergency id token")).header["kid"], keyIds(retired)[0], "new tokens use the promoted key");
     equal(keyIds(arr(json(await other.send("GET", "/_auth/jwks"), 200, "other jwks after rotation")["keys"], "keys").map((key) => obj(key, "jwk")))[0], otherJwks[0]?.["kid"], "rotating one app leaves other apps alone");
 
     expectStatus(await http.delete(`${app}/auth/clients/${clientId}`, { token }), 200, "delete client");

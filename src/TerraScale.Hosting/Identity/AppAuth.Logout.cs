@@ -1,23 +1,13 @@
-using System.Security.Cryptography;
-
 namespace TerraScale.Hosting;
 
-public sealed record AppAuthLogoutDelivery(string Uri, string LogoutToken)
+public sealed record AppAuthLogoutDelivery(Uri Uri, string LogoutToken)
 {
     public override string ToString() => nameof(AppAuthLogoutDelivery);
 }
 
-public interface IAppAuthLogoutSink
-{
-    void Enqueue(AppAuthLogoutDelivery delivery);
-}
+public sealed record AppAuthLogoutSkipped;
 
-internal sealed class DiscardedAppAuthLogouts : IAppAuthLogoutSink
-{
-    public void Enqueue(AppAuthLogoutDelivery delivery)
-    {
-    }
-}
+public readonly union AppAuthLogoutPrepared(AppAuthLogoutDelivery, AppAuthLogoutSkipped, HostingError);
 
 public sealed partial class AppAuth
 {
@@ -25,39 +15,67 @@ public sealed partial class AppAuth
     public const string LogoutEvent = "http://schemas.openid.net/event/backchannel-logout";
     private const int LogoutSeconds = 120;
 
-    private async ValueTask NotifyAsync(AppKey key, string userId, IReadOnlyList<EndedGrant> ended, CancellationToken ct)
+    public async ValueTask<AppAuthLogoutPrepared> PrepareLogoutAsync(PendingLogout pending, CancellationToken ct)
     {
-        if (ended.Count == 0 || await keys.RingAsync(key, ct) is not AppKeyRing ring)
+        ArgumentNullException.ThrowIfNull(pending);
+        var stored = await clients.LoadAsync(pending.Key, pending.ClientId, ct);
+        if (stored is not StoredAuthClient { Client.BackchannelLogoutUri: { Length: > 0 } uri })
         {
-            return;
+            return stored switch
+            {
+                StoredAuthClient or HostingError { Status: 404 } => new AppAuthLogoutSkipped(),
+                HostingError error => error,
+            };
         }
 
-        foreach (var group in ended.Distinct().GroupBy(static item => item.ClientId, StringComparer.Ordinal))
+        return await keys.RingAsync(pending.Key, ct) switch
         {
-            if (await clients.LoadAsync(key, group.Key, ct) is not StoredAuthClient { Client.BackchannelLogoutUri: { } uri })
-            {
-                continue;
-            }
+            AppKeyRing ring => new AppAuthLogoutDelivery(new Uri(uri), LogoutToken(ring, pending)),
+            HostingError error => error,
+        };
+    }
 
-            foreach (var item in group)
+    public async ValueTask SessionsEndedAsync(AppKey key, string userId, IReadOnlyList<string> sessions, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        foreach (var session in sessions)
+        {
+            if (await grants.RevokeSessionAsync(key, userId, session, keepOffline: true, ct) is EndedGrants ended)
             {
-                logouts.Enqueue(new AppAuthLogoutDelivery(uri, LogoutToken(ring, group.Key, userId, item.Session)));
+                await NotifyAsync(key, userId, ended.Items, ct);
             }
         }
     }
 
-    private string LogoutToken(AppKeyRing ring, string clientId, string userId, string session)
+    private async ValueTask NotifyAsync(AppKey key, string userId, IReadOnlyList<EndedGrant> ended, CancellationToken ct)
+    {
+        var queued = false;
+        foreach (var item in ended.Distinct())
+        {
+            if (await clients.LoadAsync(key, item.ClientId, ct) is StoredAuthClient { Client.BackchannelLogoutUri: { Length: > 0 } })
+            {
+                queued |= await logouts.AddAsync(key, item.ClientId, userId, item.Session, ct) is HostingSuccess;
+            }
+        }
+
+        if (queued)
+        {
+            signal.Wake();
+        }
+    }
+
+    private string LogoutToken(AppKeyRing ring, PendingLogout pending)
     {
         var now = time.GetUtcNow().ToUnixTimeSeconds();
         return keys.Sign(ring, LogoutTokenType, new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["iss"] = Issuer(ring.Key),
-            ["aud"] = clientId,
+            ["aud"] = pending.ClientId,
             ["iat"] = now,
             ["exp"] = now + LogoutSeconds,
-            ["jti"] = RandomNumberGenerator.GetHexString(32, lowercase: true),
-            ["sub"] = userId,
-            ["sid"] = session,
+            ["jti"] = pending.Id,
+            ["sub"] = pending.UserId,
+            ["sid"] = pending.Sid,
             ["events"] = new Dictionary<string, object>(StringComparer.Ordinal) { [LogoutEvent] = new Dictionary<string, object>() },
         });
     }

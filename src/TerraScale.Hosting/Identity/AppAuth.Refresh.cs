@@ -23,7 +23,7 @@ public sealed partial class AppAuth
 
         if (session is AppSession current)
         {
-            var ended = await grants.RevokeSessionAsync(key, current.User.Id, current.SessionId, ct);
+            var ended = await grants.RevokeSessionAsync(key, current.User.Id, current.SessionId, keepOffline: false, ct);
             if (ended is HostingError revokeFailure)
             {
                 return revokeFailure;
@@ -66,7 +66,7 @@ public sealed partial class AppAuth
 
         var now = time.GetUtcNow().ToUnixTimeSeconds();
         if (grant.State != AppAuthGrants.ActiveState || refresh.Generation != grant.Data.Generation
-            || grant.Data.RefreshUntil <= now || grant.ExpiresAt <= now)
+            || grant.Data.RefreshUntil <= now || grant.Data.IdleUntil <= now || grant.ExpiresAt <= now)
         {
             return InvalidRefresh;
         }
@@ -94,7 +94,10 @@ public sealed partial class AppAuth
             };
         }
 
-        var rotated = grant with { Data = grant.Data with { Generation = grant.Data.Generation + 1 } };
+        var rotated = grant with
+        {
+            Data = grant.Data with { Generation = grant.Data.Generation + 1, IdleUntil = Math.Min(now + grant.Data.RefreshIdle, grant.Data.RefreshUntil) },
+        };
         return await grants.MoveAsync(rotated, AppAuthGrants.ActiveState, Expiry(now, rotated.Data), ct) switch
         {
             HostingSuccess => Issue(ring, rotated, session.User, now, scope),

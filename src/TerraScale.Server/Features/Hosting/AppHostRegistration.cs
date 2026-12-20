@@ -76,11 +76,14 @@ internal static class AppHostRegistration
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton(new AppAuthSecret(System.Security.Cryptography.HMACSHA256.HashData(config.MasterKey, "terrascale:app-auth:v1"u8)));
-        services.AddSingleton<AppAuthBackchannel>();
-        services.AddSingleton<IAppAuthLogoutSink>(static provider => provider.GetRequiredService<AppAuthBackchannel>());
-        services.AddHostedService(static provider => provider.GetRequiredService<AppAuthBackchannel>());
+        if (int.TryParse(Environment.GetEnvironmentVariable("TS_APP_AUTH_MIN_REFRESH_SECONDS"), out var floor) && floor is > 0 and < AppAuthClients.MinRefreshLifetime)
+        {
+            services.AddSingleton(new AppAuthLimits(floor, Math.Min(floor, AppAuthClients.MinRefreshIdle)));
+        }
+
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
         services.AddHostedService<AppAuthSweeper>();
+        services.AddHostedService<AppAuthBackchannel>();
         services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);
         services.AddSingleton<ResolveAppDatabase>(static provider =>
         {

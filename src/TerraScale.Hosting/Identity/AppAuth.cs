@@ -18,7 +18,8 @@ public sealed partial class AppAuth(
     AppAuthGrants grants,
     AppAuthKeys keys,
     AppIdentity identity,
-    IAppAuthLogoutSink logouts,
+    AppAuthLogouts logouts,
+    AppAuthLogoutSignal signal,
     TimeProvider time)
 {
     public const string AuthorizePath = "/_auth/authorize";

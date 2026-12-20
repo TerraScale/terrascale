@@ -37,6 +37,7 @@ public static class PlatformIdentity
         HostingSchema.AuthClients,
         HostingSchema.AuthGrants,
         HostingSchema.AuthKeys,
+        HostingSchema.AuthLogouts,
         Features.Hosting.AppDomainStore.Routes,
         Features.Hosting.AppDomainStore.Claims,
         "databases",

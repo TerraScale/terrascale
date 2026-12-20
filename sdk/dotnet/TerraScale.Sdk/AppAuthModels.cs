@@ -58,6 +58,8 @@ public sealed record AppUserSession(string Sid, bool Active, DateTimeOffset? Aut
 
 public sealed record AppAuthSigningKey(string Kid, string Status, DateTimeOffset? RetiresAt = null);
 
+public sealed record RotateAppAuthSigningKeyRequest(bool RetirePrevious = false);
+
 public sealed record AppAuthSigningKeys(IReadOnlyList<AppAuthSigningKey> Items, DateTimeOffset? RotatedAt, DateTimeOffset RotatableAt);
 
 public sealed record AppUserSessionList(string UserId, IReadOnlyList<AppUserSession> Items);

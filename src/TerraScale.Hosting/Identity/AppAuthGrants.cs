@@ -17,7 +17,8 @@ internal sealed record AuthGrantData(
     int Generation = 0,
     long RefreshUntil = 0,
     int RefreshIdle = 0,
-    bool Offline = false);
+    bool Offline = false,
+    long IdleUntil = 0);
 
 internal sealed record AuthGrant(
     string Id,
@@ -114,7 +115,7 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
         };
     }
 
-    internal async ValueTask<EndedGrantsResult> RevokeSessionAsync(AppKey key, string userId, string sessionId, CancellationToken ct)
+    internal async ValueTask<EndedGrantsResult> RevokeSessionAsync(AppKey key, string userId, string sessionId, bool keepOffline, CancellationToken ct)
     {
         var where = new FilterNode(FilterOperator.And, Children: [Eq("app_id", key.Id), Eq("user_id", userId), Eq("state", ActiveState)]);
         var ended = new List<EndedGrant>();
@@ -135,7 +136,7 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
                     continue;
                 }
 
-                if (await RevokeAsync(grant.Id, ct) is HostingError failure)
+                if (!(keepOffline && grant.Data.Offline) && await RevokeAsync(grant.Id, ct) is HostingError failure)
                 {
                     return failure;
                 }

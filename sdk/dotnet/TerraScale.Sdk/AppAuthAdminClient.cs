@@ -55,9 +55,11 @@ public sealed class AppAuthAdminClient
         _transport.GetAsync<AppAuthSigningKeys, AppAuthSigningKeysOutcome>(
             $"{_appPath}/auth/keys", SdkWireJsonContext.Default.AppAuthSigningKeys, static body => body, cancellationToken);
 
-    public Task<AppAuthSigningKeysOutcome> RotateSigningKeyAsync(CancellationToken cancellationToken = default) =>
-        _transport.PostEmptyAsync<AppAuthSigningKeys, AppAuthSigningKeysOutcome>(
-            $"{_appPath}/auth/keys/rotate", SdkWireJsonContext.Default.AppAuthSigningKeys, static body => body, cancellationToken);
+    public Task<AppAuthSigningKeysOutcome> RotateSigningKeyAsync(bool retirePrevious = false, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<RotateAppAuthSigningKeyRequest, AppAuthSigningKeys, AppAuthSigningKeysOutcome>(
+            HttpMethod.Post, $"{_appPath}/auth/keys/rotate", new RotateAppAuthSigningKeyRequest(retirePrevious),
+            SdkWireJsonContext.Default.RotateAppAuthSigningKeyRequest, SdkWireJsonContext.Default.AppAuthSigningKeys,
+            static body => body, cancellationToken);
 
     public Task<AppUserPageOutcome> ListUsersAsync(int limit = 50, string? cursor = null, CancellationToken cancellationToken = default)
     {

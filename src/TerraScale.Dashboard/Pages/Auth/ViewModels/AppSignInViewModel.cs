@@ -121,12 +121,15 @@ internal static class AppSignInViewModel
             return new ConsoleInvalid("App required", "Choose the app whose signing key should rotate.");
         }
 
-        return await sdk.AppAuth(projectId, app).RotateSigningKeyAsync(cancellationToken) switch
+        var retire = form["retire"] == "1";
+        return await sdk.AppAuth(projectId, app).RotateSigningKeyAsync(retire, cancellationToken) switch
         {
             AppAuthSigningKeys rotated => new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
-                $"{app} now signs with key {rotated.Items[0].Kid}. The previous key stays in JWKS for one day.",
+                retire
+                    ? $"{app} now signs with key {rotated.Items[0].Kid}. The previous key was removed and its tokens stopped working."
+                    : $"{app} now signs with key {rotated.Items[0].Kid}. The previous key stays in JWKS for one day.",
                 "Signing key rotated"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };

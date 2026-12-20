@@ -59,7 +59,9 @@ internal sealed record AuthClientData(
 
 internal readonly union StoredAuthClientResult(StoredAuthClient, HostingError);
 
-public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase database, AppOrigins origins, TimeProvider time)
+public sealed record AppAuthLimits(int MinRefreshLifetime = AppAuthClients.MinRefreshLifetime, int MinRefreshIdle = AppAuthClients.MinRefreshIdle);
+
+public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase database, AppOrigins origins, AppAuthLimits limits, TimeProvider time)
 {
     public const int MaxClients = 20;
     public const int MaxRedirectUris = 10;
@@ -385,11 +387,11 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
             ? null
             : HostingError.Invalid("Use an absolute backchannelLogoutUri without a fragment. Use https, or http only on a loopback host for development.");
 
-    private static HostingError? ValidateRefresh(int lifetime, int idle) =>
-        lifetime is < MinRefreshLifetime or > MaxRefreshLifetime
-            ? HostingError.Invalid($"Set refreshTokenLifetimeSeconds from {MinRefreshLifetime} to {MaxRefreshLifetime}.")
-            : idle < MinRefreshIdle || idle > lifetime
-                ? HostingError.Invalid($"Set refreshTokenIdleSeconds from {MinRefreshIdle} up to the refresh token lifetime.")
+    private HostingError? ValidateRefresh(int lifetime, int idle) =>
+        lifetime < limits.MinRefreshLifetime || lifetime > MaxRefreshLifetime
+            ? HostingError.Invalid($"Set refreshTokenLifetimeSeconds from {limits.MinRefreshLifetime} to {MaxRefreshLifetime}.")
+            : idle < limits.MinRefreshIdle || idle > lifetime
+                ? HostingError.Invalid($"Set refreshTokenIdleSeconds from {limits.MinRefreshIdle} up to the refresh token lifetime.")
                 : null;
 
     private static bool ValidRedirect(string? value)

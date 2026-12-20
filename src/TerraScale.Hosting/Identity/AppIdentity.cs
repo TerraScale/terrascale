@@ -13,7 +13,7 @@ public sealed record AppUser(string Id, string Email)
     public override string ToString() => nameof(AppUser);
 }
 
-public sealed record AppLogin(AppUser User, string Token)
+public sealed record AppLogin(AppUser User, string Token, IReadOnlyList<string> Ended)
 {
     public override string ToString() => nameof(AppLogin);
 }
@@ -173,10 +173,12 @@ public sealed partial class AppIdentity(
     {
         var now = time.GetUtcNow();
         var login = Issue(account.Id, account.User, now, out var session);
-        var active = account.Sessions.Where(item => item.ExpiresAt > now).TakeLast(MaxSessions - 1);
-        return await SaveSessionsAsync(account, [.. active, session], ct) switch
+        var live = account.Sessions.Where(item => item.ExpiresAt > now).ToArray();
+        var kept = live.TakeLast(MaxSessions - 1).ToArray();
+        var ended = live.Except(kept).Select(SessionId).ToArray();
+        return await SaveSessionsAsync(account, [.. kept, session], ct) switch
         {
-            HostingSuccess => Announce(key, login),
+            HostingSuccess => Announce(key, login with { Ended = ended }),
             HostingError error => error,
         };
     }
@@ -191,7 +193,7 @@ public sealed partial class AppIdentity(
     {
         var token = $"{id}.{RandomNumberGenerator.GetHexString(64, lowercase: true)}";
         session = new Session(Digest(token), now.AddDays(LifetimeDays));
-        return new AppLogin(user, token);
+        return new AppLogin(user, token, []);
     }
 
     private async ValueTask<AppUserResult> SessionAsync(AppKey key, string token, bool revoke, CancellationToken ct)

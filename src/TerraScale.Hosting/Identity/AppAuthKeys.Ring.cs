@@ -6,7 +6,9 @@ using TerraScale.Engine.Query;
 
 namespace TerraScale.Hosting;
 
-public sealed record AppKeyRing(AppKey Key, int Generation, long RotatedAt, long Now);
+public sealed record AppKeyRing(AppKey Key, int Generation, long RotatedAt, long OverlapUntil, long Now);
+
+public sealed record RotateAppAuthKeyRequest(bool RetirePrevious = false);
 
 public readonly union AppKeyRingResult(AppKeyRing, HostingError);
 
@@ -26,8 +28,8 @@ public sealed partial class AppAuthKeys
     private const int MaxGeneration = 1_000_000;
     private static readonly TimeSpan RingLifetime = TimeSpan.FromSeconds(15);
 
-    private sealed record CachedRing(int Generation, long RotatedAt, DateTimeOffset LoadedAt);
-    private sealed record StoredRing(int Generation, long RotatedAt, string? Version);
+    private sealed record CachedRing(int Generation, long RotatedAt, long OverlapUntil, DateTimeOffset LoadedAt);
+    private sealed record StoredRing(int Generation, long RotatedAt, long OverlapUntil, string? Version);
     private readonly union StoredRingResult(StoredRing, HostingError);
 
     private readonly ConcurrentDictionary<string, CachedRing> _rings = new(StringComparer.Ordinal);
@@ -38,12 +40,12 @@ public sealed partial class AppAuthKeys
         var now = time.GetUtcNow();
         if (_rings.TryGetValue(key.Id, out var cached) && now - cached.LoadedAt < RingLifetime)
         {
-            return new AppKeyRing(key, cached.Generation, cached.RotatedAt, now.ToUnixTimeSeconds());
+            return new AppKeyRing(key, cached.Generation, cached.RotatedAt, cached.OverlapUntil, now.ToUnixTimeSeconds());
         }
 
         return await LoadRingAsync(key, ct) switch
         {
-            StoredRing stored => Remember(key, stored.Generation, stored.RotatedAt, now),
+            StoredRing stored => Remember(key, stored, now),
             HostingError error => error,
         };
     }
@@ -54,14 +56,15 @@ public sealed partial class AppAuthKeys
         var now = time.GetUtcNow();
         return await LoadRingAsync(key, ct) switch
         {
-            StoredRing stored => Describe(Remember(key, stored.Generation, stored.RotatedAt, now)),
+            StoredRing stored => Describe(Remember(key, stored, now)),
             HostingError error => error,
         };
     }
 
-    public async ValueTask<AppAuthSigningKeysResult> RotateAsync(AppKey key, CancellationToken ct)
+    public async ValueTask<AppAuthSigningKeysResult> RotateAsync(AppKey key, RotateAppAuthKeyRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(request);
         var loaded = await LoadRingAsync(key, ct);
         if (loaded is not StoredRing stored)
         {
@@ -74,7 +77,7 @@ public sealed partial class AppAuthKeys
 
         var now = time.GetUtcNow();
         var seconds = now.ToUnixTimeSeconds();
-        if (stored.RotatedAt > 0 && seconds - stored.RotatedAt < MinRotationSeconds)
+        if (!request.RetirePrevious && stored.RotatedAt > 0 && seconds - stored.RotatedAt < MinRotationSeconds)
         {
             return new HostingError(409, "auth_key_rotation_too_soon",
                 $"Signing keys rotate at most once every {MinRotationSeconds / 60} minutes so relying parties can fetch the next key first.");
@@ -86,10 +89,12 @@ public sealed partial class AppAuthKeys
         }
 
         var generation = stored.Generation + 1;
+        var overlap = request.RetirePrevious ? seconds : seconds + OverlapSeconds;
         var fields = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["generation"] = generation,
             ["rotated_at"] = seconds,
+            ["overlap_until"] = overlap,
         };
         if (stored.Version is null)
         {
@@ -113,7 +118,7 @@ public sealed partial class AppAuthKeys
                 ForeignKeyFailure => HostingError.Missing(),
                 CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
             };
-        return saved is { } failure ? failure : Describe(Remember(key, generation, seconds, now));
+        return saved is { } failure ? failure : Describe(Remember(key, new StoredRing(generation, seconds, overlap, null), now));
     }
 
     private static IEnumerable<int> Generations(AppKeyRing ring)
@@ -126,17 +131,17 @@ public sealed partial class AppAuthKeys
         }
     }
 
-    private static bool Retiring(AppKeyRing ring) => ring.Generation > 1 && ring.Now < ring.RotatedAt + OverlapSeconds;
+    private static bool Retiring(AppKeyRing ring) => ring.Generation > 1 && ring.Now < ring.OverlapUntil;
 
-    private AppKeyRing Remember(AppKey key, int generation, long rotatedAt, DateTimeOffset now)
+    private AppKeyRing Remember(AppKey key, StoredRing stored, DateTimeOffset now)
     {
-        _rings[key.Id] = new CachedRing(generation, rotatedAt, now);
+        _rings[key.Id] = new CachedRing(stored.Generation, stored.RotatedAt, stored.OverlapUntil, now);
         if (_rings.Count > MaxCached)
         {
             _rings.Clear();
         }
 
-        return new AppKeyRing(key, generation, rotatedAt, now.ToUnixTimeSeconds());
+        return new AppKeyRing(key, stored.Generation, stored.RotatedAt, stored.OverlapUntil, now.ToUnixTimeSeconds());
     }
 
     private AppAuthSigningKeys Describe(AppKeyRing ring)
@@ -149,7 +154,7 @@ public sealed partial class AppAuthKeys
         };
         if (Retiring(ring))
         {
-            items.Add(new AppAuthSigningKey(Load(ring.Key, ring.Generation - 1).Jwk.Kid, PreviousKey, DateTimeOffset.FromUnixTimeSeconds(ring.RotatedAt + OverlapSeconds)));
+            items.Add(new AppAuthSigningKey(Load(ring.Key, ring.Generation - 1).Jwk.Kid, PreviousKey, DateTimeOffset.FromUnixTimeSeconds(ring.OverlapUntil)));
         }
 
         var rotatable = rotated is { } at ? at.AddSeconds(MinRotationSeconds) : DateTimeOffset.FromUnixTimeSeconds(ring.Now);
@@ -166,7 +171,7 @@ public sealed partial class AppAuthKeys
         return await engine.GetDocumentAsync(database.DatabaseKey, HostingSchema.AuthKeys, key.Id, cancellationToken: ct) switch
         {
             StoredDocument document => Read(key, document),
-            DocumentNotFound => new StoredRing(1, 0, null),
+            DocumentNotFound => new StoredRing(1, 0, 0, null),
             CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
         };
     }
@@ -181,6 +186,7 @@ public sealed partial class AppAuthKeys
             return HostingError.Storage();
         }
 
-        return new StoredRing(value, at, document.UpdatedAt.ToString("O", CultureInfo.InvariantCulture));
+        var overlap = data.TryGetValue("overlap_until", out var until) && until.TryGetInt64(out var stored) ? stored : at + OverlapSeconds;
+        return new StoredRing(value, at, overlap, document.UpdatedAt.ToString("O", CultureInfo.InvariantCulture));
     }
 }

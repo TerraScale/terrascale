@@ -106,6 +106,11 @@ public sealed partial class AppWeb
             HostingError error => (AppLoginResult)error,
         };
         fields.Clear();
+        if (login is AppLogin { Ended.Count: > 0 } signedIn)
+        {
+            await auth.SessionsEndedAsync(key, signedIn.User.Id, signedIn.Ended, ct);
+        }
+
         await (login switch
         {
             AppLogin success => SetCookieAsync(context, cookie, success.Token, url),

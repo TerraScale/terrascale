@@ -13,6 +13,7 @@ public sealed class HostingSchema(DocumentEngine engine, HostingDatabase databas
     public const string AuthClients = "hosted_auth_clients";
     public const string AuthGrants = "hosted_auth_grants";
     public const string AuthKeys = "hosted_auth_keys";
+    public const string AuthLogouts = "hosted_auth_logouts";
 
     public async ValueTask<HostingResult> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -167,10 +168,28 @@ public sealed class HostingSchema(DocumentEngine engine, HostingDatabase databas
                     new FieldDefinition("app_id", FieldType.Ref, Required: true, RefCollection: Apps, OnDelete: OnDeleteAction.Cascade),
                     new FieldDefinition("generation", FieldType.Whole, Required: true),
                     new FieldDefinition("rotated_at", FieldType.Whole, Required: true),
+                    new FieldDefinition("overlap_until", FieldType.Whole),
                 ],
                 [
                     new IndexDefinition("hosted_auth_keys_project", ["project_id"]),
                     new IndexDefinition("hosted_auth_keys_app", ["app_id"]),
+                ]),
+            new CreateCollectionRequest(
+                AuthLogouts,
+                CollectionMode.Schema,
+                [
+                    project,
+                    new FieldDefinition("app_id", FieldType.Ref, Required: true, RefCollection: Apps, OnDelete: OnDeleteAction.Cascade),
+                    new FieldDefinition("app_name", FieldType.Text, Required: true, MaxLength: 64),
+                    new FieldDefinition("client_id", FieldType.Ref, Required: true, RefCollection: AuthClients, OnDelete: OnDeleteAction.Cascade),
+                    new FieldDefinition("user_id", FieldType.Text, Required: true, MinLength: 32, MaxLength: 32),
+                    new FieldDefinition("sid", FieldType.Text, Required: true, MinLength: 32, MaxLength: 32),
+                    new FieldDefinition("attempts", FieldType.Whole, Required: true),
+                    new FieldDefinition("due_at", FieldType.Whole, Required: true),
+                ],
+                [
+                    new IndexDefinition("hosted_auth_logouts_project", ["project_id"]),
+                    new IndexDefinition("hosted_auth_logouts_due", ["due_at"]),
                 ]),
         ];
     }
