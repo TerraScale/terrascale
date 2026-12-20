@@ -10,7 +10,7 @@ regions=(sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1)
 
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ && $revision =~ ^[0-9a-f]{40}$ ]] || exit 2
 case "$operation" in
-  stage|release)
+  stage)
     jq -e --arg digest "$digest" '.manifests | length == 1 and .[0].digest == $digest' "${layout:?OCI layout required}/index.json" >/dev/null
     ;;
   promote) ;;
