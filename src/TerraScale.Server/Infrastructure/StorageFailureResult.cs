@@ -13,12 +13,17 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
 
     public const int StorageBusyRetryAfterSeconds = 1;
 
+    public const string NodeRetiringCode = "node_retiring";
+
+    public const int NodeRetiringRetryAfterSeconds = 2;
+
     public int StatusCode => failure.Kind switch
     {
         StorageFault => StatusCodes.Status500InternalServerError,
         StorageTimedOut => StatusCodes.Status504GatewayTimeout,
         StorageContended => StatusCodes.Status503ServiceUnavailable,
         StorageWriteTimedOut => StatusCodes.Status504GatewayTimeout,
+        StorageNodeRetiring => StatusCodes.Status503ServiceUnavailable,
     };
 
     int? IStatusCodeHttpResult.StatusCode => StatusCode;
@@ -47,6 +52,12 @@ public sealed partial class StorageFailureResult(StorageFailure failure) : IResu
                 StorageBusyCode,
                 "The database is busy with other writes; nothing was written. Retry after the Retry-After delay.",
                 StorageBusyRetryAfterSeconds),
+            StorageNodeRetiring => WriteStoppedAsync(
+                httpContext,
+                StatusCodes.Status503ServiceUnavailable,
+                NodeRetiringCode,
+                DocumentEngine.LocalWritesSealedDetail,
+                NodeRetiringRetryAfterSeconds),
         };
     }
 

@@ -36,12 +36,15 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
             ReadySystemUnavailable => Unavailable(),
             ReadyDiskLow => Unavailable(),
             ReadyIssuerConflict => Unavailable(),
+            ReadyRetiring => Unavailable(RetiringCode, "This node is retiring and hands its data off to its peers; send requests to another node."),
         };
     }
 
-    private IResult Unavailable()
+    public const string RetiringCode = "retiring";
+
+    private IResult Unavailable(string code = "service_unavailable", string message = "The service is temporarily unavailable.")
     {
         HttpContext.Response.Headers[HeaderNames.RetryAfter] = "5";
-        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "service_unavailable", "The service is temporarily unavailable.");
+        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, code, message);
     }
 }

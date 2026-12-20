@@ -74,6 +74,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public bool IsEnabled => _config.Enabled && _s3.IsEnabled;
 
+    public bool LocalWritesSealed => _engine.LocalWritesSealed;
+
     public string NodeId => _engine.NodeId;
 
     public string WorkDirectory => Path.Combine(_serverConfig.DataDirectory, "tiering", ".work");

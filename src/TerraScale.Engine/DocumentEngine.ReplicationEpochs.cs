@@ -204,10 +204,10 @@ public sealed partial class DocumentEngine
     {
         committedSeq = 0;
         committedHlc = 0;
-        if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+        if (LocalCommitRefusal(databaseKey) is { } refused)
         {
             SqliteRaw.RollbackQuietlyRaw(db, state);
-            return new SqliteStorageFailure($"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+            return refused;
         }
 
         List<OpLogEntry>? entries = null;
@@ -256,10 +256,10 @@ public sealed partial class DocumentEngine
     {
         committedSeq = 0;
         committedHlc = 0;
-        if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+        if (LocalCommitRefusal(databaseKey) is { } refused)
         {
             SqliteRaw.RollbackQuietlyRaw(db, state);
-            return new SqliteStorageFailure($"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+            return refused;
         }
 
         List<OpLogEntry>? entries = null;

@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Engine;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
@@ -21,6 +22,15 @@ public sealed class FileRouteGate(RequestDelegate next, FileCatalogStore catalog
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (catalog.LocalWritesSealed
+            && !HttpMethods.IsGet(context.Request.Method)
+            && !HttpMethods.IsHead(context.Request.Method)
+            && IsBucketPath(context.Request.Path.Value)
+            && context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is not null)
+        {
+            return new StorageFailureResult(StorageFailure.Retiring).ExecuteAsync(context);
+        }
+
         if (catalog.FileRoutesOpenLatched
             || !IsBucketPath(context.Request.Path.Value)
             || context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is null)

@@ -84,6 +84,11 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
+        if (RefusesLocalWrite(databaseKey))
+        {
+            return StorageFailure.Retiring;
+        }
+
         long hlc;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {

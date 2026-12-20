@@ -12,6 +12,7 @@ public sealed record GetReplicationFilesOpLogRequest(
 public sealed class GetReplicationFilesOpLogEndpoint(
     PeerAuth peerAuth,
     FileCatalogStore fileCatalog,
+    ReplicationCoordinator coordinator,
     ReplicationWireMetrics metrics) : Endpoint<GetReplicationFilesOpLogRequest, IResult>
 {
     private const int DefaultLimit = 200;
@@ -51,6 +52,8 @@ public sealed class GetReplicationFilesOpLogEndpoint(
             {
                 return PeerAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", ackError.Message);
             }
+
+            coordinator.NoteFilesPulled(node, afterSeq);
         }
 
         var outcome = await fileCatalog.ListOpLogPageAsync(afterSeq, limit + 1, request.Node is not { Length: > 0 }, cancellationToken);

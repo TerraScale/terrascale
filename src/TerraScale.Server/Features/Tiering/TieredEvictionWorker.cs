@@ -53,7 +53,7 @@ public sealed partial class TieredEvictionWorker(
         }
 
         var morePurges = purges.MayHaveMoreDue;
-        if (!tiering.IsEnabled)
+        if (!tiering.IsEnabled || tiering.LocalWritesSealed)
         {
             return morePurges;
         }

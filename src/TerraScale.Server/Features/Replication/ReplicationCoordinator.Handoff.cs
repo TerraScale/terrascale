@@ -1,0 +1,385 @@
+using System.Collections.Concurrent;
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Files.Catalog;
+
+namespace TerraScale.Server.Features.Replication;
+
+public sealed partial class ReplicationCoordinator
+{
+    public const int HandoffItemLimit = 50;
+
+    public static readonly TimeSpan HandoffAckFreshness = TimeSpan.FromMinutes(10);
+
+    private const int HandoffConfirmationsPerRound = 64;
+
+    private static readonly TimeSpan HandoffNudgeSpacing = TimeSpan.FromSeconds(5);
+
+    private readonly ConcurrentDictionary<string, string> _handoffCopies = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string DatabaseKey, string Node), long> _handoffNudgedAt = new();
+    private readonly ConcurrentDictionary<string, FilePullAck> _filePullAcks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _retiringPeers = new(StringComparer.Ordinal);
+    private int _unacknowledgedDatabases;
+
+    private readonly record struct FilePullAck(long Seq, DateTimeOffset At);
+
+    private readonly record struct HandoffSubject(ChangeIndexRow Row, bool Readable);
+
+    private sealed record HandoffVerdict(HandoffSubject Subject, IReadOnlyList<PeerDescriptor> Eligible, string? BestPeer, long BestPeerSeq, bool Acknowledged);
+
+    private sealed record HandoffEvaluation(HandoffReport Report, List<HandoffVerdict> Pending);
+
+    public NodeRetirement Retirement { get; }
+
+    public int UnacknowledgedDatabases => Retirement.Sealed ? Volatile.Read(ref _unacknowledgedDatabases) : 0;
+
+    public RetirementOutcome SealLocalWrites()
+    {
+        var outcome = Retirement.Seal();
+        if (outcome is LocalWritesSealed)
+        {
+            OweAllPeers();
+            NoteActivity();
+        }
+
+        return outcome;
+    }
+
+    public RetirementOutcome UnsealLocalWrites()
+    {
+        var outcome = Retirement.Unseal();
+        if (outcome is LocalWritesOpen)
+        {
+            _handoffCopies.Clear();
+            _handoffNudgedAt.Clear();
+            Volatile.Write(ref _unacknowledgedDatabases, 0);
+            NoteActivity();
+        }
+
+        return outcome;
+    }
+
+    public void NoteFilesPulled(string peerNode, long afterSeq)
+    {
+        if (peerNode.Length > 0 && !string.Equals(peerNode, _config.NodeId, StringComparison.Ordinal))
+        {
+            _filePullAcks[peerNode] = new FilePullAck(afterSeq, _timeProvider.GetUtcNow());
+        }
+    }
+
+    public async ValueTask<HandoffReport> DescribeHandoffAsync(CancellationToken cancellationToken)
+    {
+        var evaluation = await EvaluateHandoffAsync(cancellationToken);
+        if (evaluation.Report is { Sealed: true, Complete: false })
+        {
+            OweAllPeers();
+            RequestRound();
+        }
+
+        return evaluation.Report;
+    }
+
+    private void NotePeerRetiring(string peerNode, bool retiring)
+    {
+        if (retiring)
+        {
+            _retiringPeers.TryAdd(peerNode, 0);
+        }
+        else
+        {
+            _retiringPeers.TryRemove(peerNode, out _);
+        }
+    }
+
+    private bool RetiredCleanly(string peerNode) =>
+        _retiringPeers.ContainsKey(peerNode) && WalkComplete(peerNode) && _index.BehindCountFor(peerNode) == 0;
+
+    private void ForgetDepartedPeer(string peerNode)
+    {
+        _index.ForgetPeer(peerNode);
+        _walks.TryRemove(peerNode, out _);
+        _retiringPeers.TryRemove(peerNode, out _);
+        _filePullAcks.TryRemove(peerNode, out _);
+        OpLogHolds.ForgetPeer(peerNode);
+    }
+
+    private async ValueTask DriveHandoffAsync(CancellationToken cancellationToken)
+    {
+        if (!Retirement.Sealed)
+        {
+            return;
+        }
+
+        var evaluation = await EvaluateHandoffAsync(cancellationToken);
+        if (evaluation.Report.Complete)
+        {
+            return;
+        }
+
+        OweAllPeers();
+        var work = new List<(ChangeIndexRow Row, PeerDescriptor Peer)>();
+        var confirmed = 0;
+        for (var i = 0; i < evaluation.Pending.Count && confirmed < HandoffConfirmationsPerRound; i++)
+        {
+            var verdict = evaluation.Pending[i];
+            if (!verdict.Subject.Readable || string.Equals(verdict.Subject.Row.DatabaseKey, FileCatalogStore.BookmarkDatabaseKey, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            confirmed++;
+            for (var p = 0; p < verdict.Eligible.Count; p++)
+            {
+                if (_discovery.IsReachable(verdict.Eligible[p].Node))
+                {
+                    work.Add((verdict.Subject.Row, verdict.Eligible[p]));
+                }
+            }
+        }
+
+        await Parallel.ForEachAsync(
+            work,
+            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
+            async (item, token) => await ConfirmHandoffAsync(item.Row, item.Peer, token));
+        RequestRound();
+    }
+
+    private async ValueTask ConfirmHandoffAsync(ChangeIndexRow local, PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.ForKey(local.DatabaseKey), cancellationToken);
+        switch (answered)
+        {
+            case ChangeIndexPage page when string.Equals(page.Node, peer.Node, StringComparison.Ordinal):
+                await NoteHandoffAnswerAsync(local, peer, page.Rows.Count > 0 ? page.Rows[0] : null, cancellationToken);
+                break;
+            case ChangeIndexPage:
+                break;
+            case PeerUnreachable unreachable:
+                RecordUnreachable(unreachable);
+                break;
+            case PeerRejected:
+                break;
+        }
+    }
+
+    private async ValueTask NoteHandoffAnswerAsync(ChangeIndexRow local, PeerDescriptor peer, ChangeIndexRow? remote, CancellationToken cancellationToken)
+    {
+        if (remote is null)
+        {
+            await NudgeAdoptionAsync(local, peer, cancellationToken);
+            return;
+        }
+
+        _handoffCopies[local.DatabaseKey] = peer.Node;
+        if (remote.RestoreEpoch != local.RestoreEpoch)
+        {
+            return;
+        }
+
+        if (!remote.Cold)
+        {
+            if (remote.CursorFor(_config.NodeId) is >= 0 and var cursor)
+            {
+                OpLogHolds.Report(local.DatabaseKey, peer.Node, cursor, local.RestoreEpoch);
+            }
+
+            return;
+        }
+
+        var target = HandoffTarget(local, peer.Node);
+        var views = OpLogHolds.Describe(local.DatabaseKey, local.RestoreEpoch, TimeSpan.MaxValue);
+        for (var i = 0; i < views.Count; i++)
+        {
+            if (string.Equals(views[i].PeerNode, peer.Node, StringComparison.Ordinal)
+                && views[i].RestoreEpoch == local.RestoreEpoch
+                && views[i].Seq >= target)
+            {
+                OpLogHolds.Report(local.DatabaseKey, peer.Node, views[i].Seq, local.RestoreEpoch);
+            }
+        }
+    }
+
+    private async ValueTask NudgeAdoptionAsync(ChangeIndexRow local, PeerDescriptor peer, CancellationToken cancellationToken)
+    {
+        if (!IsTenantKey(local.DatabaseKey))
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetTimestamp();
+        var key = (local.DatabaseKey, peer.Node);
+        if (_handoffNudgedAt.TryGetValue(key, out var last) && _timeProvider.GetElapsedTime(last, now) < HandoffNudgeSpacing)
+        {
+            return;
+        }
+
+        _handoffNudgedAt[key] = now;
+        var request = new ReplicationPushRequest(_config.NodeId, local.DatabaseKey, []) { RestoreEpoch = local.RestoreEpoch };
+        var pushed = await _client.PushOpsAsync(peer, request, cancellationToken);
+        if (pushed is PeerUnreachable unreachable)
+        {
+            RecordUnreachable(unreachable);
+        }
+    }
+
+    private async ValueTask<HandoffEvaluation> EvaluateHandoffAsync(CancellationToken cancellationToken)
+    {
+        var sealedAtMs = Retirement.SealedAtMs;
+        var sealedAt = sealedAtMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : DateTimeOffset.MaxValue;
+        var peers = _discovery.GetPeers();
+        var subjects = await CollectHandoffSubjectsAsync(cancellationToken);
+        var pending = new List<HandoffVerdict>();
+        var sole = new List<string>();
+        var coldSole = new List<string>();
+        for (var i = 0; i < subjects.Count; i++)
+        {
+            var subject = subjects[i];
+            var key = subject.Row.DatabaseKey;
+            var eligible = await FilterPeersForDatabaseAsync(key, peers, cancellationToken);
+            var verdict = Judge(subject, eligible, sealedAt);
+            if (verdict.Acknowledged)
+            {
+                continue;
+            }
+
+            pending.Add(verdict);
+            if (subject.Row.Cold && (eligible.Count == 0 || !_handoffCopies.ContainsKey(key)))
+            {
+                coldSole.Add(key);
+            }
+            else if (!subject.Row.Cold && eligible.Count == 0)
+            {
+                sole.Add(key);
+            }
+        }
+
+        var files = await JudgeFilesAsync(peers, sealedAt, cancellationToken);
+        if (!files.Acknowledged)
+        {
+            pending.Add(files);
+            if (peers.Count == 0)
+            {
+                sole.Add(FileCatalogStore.BookmarkDatabaseKey);
+            }
+        }
+
+        pending.Sort(static (a, b) => string.CompareOrdinal(a.Subject.Row.DatabaseKey, b.Subject.Row.DatabaseKey));
+        var items = new List<HandoffDatabase>(Math.Min(pending.Count, HandoffItemLimit));
+        for (var i = 0; i < pending.Count && i < HandoffItemLimit; i++)
+        {
+            var verdict = pending[i];
+            items.Add(new HandoffDatabase(verdict.Subject.Row.DatabaseKey, verdict.Subject.Row.LastSeq, verdict.BestPeer, verdict.BestPeerSeq));
+        }
+
+        Volatile.Write(ref _unacknowledgedDatabases, pending.Count);
+        var complete = sealedAtMs is not null && _index.Ready && pending.Count == 0 && sole.Count == 0 && coldSole.Count == 0;
+        var report = new HandoffReport(
+            sealedAtMs is not null,
+            sealedAtMs,
+            subjects.Count + 1,
+            new HandoffUnacknowledged(pending.Count, items),
+            sole,
+            coldSole,
+            new HandoffFiles(files.Subject.Row.LastSeq, files.BestPeerSeq),
+            complete);
+        return new HandoffEvaluation(report, pending);
+    }
+
+    private async ValueTask<List<HandoffSubject>> CollectHandoffSubjectsAsync(CancellationToken cancellationToken)
+    {
+        var subjects = new List<HandoffSubject>();
+        var stores = PlatformReplication.Stores;
+        for (var i = 0; i < stores.Count; i++)
+        {
+            var summary = await _engine.GetHeldReplicationSummaryAsync(stores[i], cancellationToken);
+            subjects.Add(summary switch
+            {
+                DatabaseReplicationSummary found => new HandoffSubject(ToRow(found), Readable: true),
+                StorageFailure => new HandoffSubject(new ChangeIndexRow(stores[i], 0, 0, 0, 0, Cold: false), Readable: false),
+            });
+        }
+
+        var rows = _index.HeldRows();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (IsTenantKey(rows[i].DatabaseKey) && !_unfinished.Contains(rows[i].DatabaseKey))
+            {
+                subjects.Add(new HandoffSubject(rows[i], Readable: true));
+            }
+        }
+
+        return subjects;
+    }
+
+    private HandoffVerdict Judge(HandoffSubject subject, IReadOnlyList<PeerDescriptor> eligible, DateTimeOffset sealedAt)
+    {
+        if (!subject.Readable)
+        {
+            return new HandoffVerdict(subject, eligible, null, 0, Acknowledged: false);
+        }
+
+        var local = subject.Row;
+        var views = OpLogHolds.Describe(local.DatabaseKey, local.RestoreEpoch, HandoffAckFreshness);
+        string? bestPeer = null;
+        var bestSeq = 0L;
+        var acknowledged = false;
+        for (var i = 0; i < views.Count; i++)
+        {
+            var view = views[i];
+            if (view.Stale || view.ReportedAt <= sealedAt || view.RestoreEpoch != local.RestoreEpoch || !Lists(eligible, view.PeerNode))
+            {
+                continue;
+            }
+
+            if (bestPeer is null || view.Seq > bestSeq)
+            {
+                bestPeer = view.PeerNode;
+                bestSeq = view.Seq;
+            }
+
+            acknowledged |= view.Seq >= HandoffTarget(local, view.PeerNode);
+        }
+
+        return new HandoffVerdict(subject, eligible, bestPeer, bestSeq, eligible.Count > 0 && (acknowledged || local.LastSeq <= 0));
+    }
+
+    private async ValueTask<HandoffVerdict> JudgeFilesAsync(IReadOnlyList<PeerDescriptor> peers, DateTimeOffset sealedAt, CancellationToken cancellationToken)
+    {
+        var head = await _blobSync.FileCatalog.ReadOpLogHeadAsync(cancellationToken);
+        var headSeq = head switch
+        {
+            FileOpLogPage page => page.HeadSeq,
+            FileCatalogStorageError => -1L,
+        };
+        string? bestPeer = null;
+        var bestSeq = 0L;
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (_filePullAcks.TryGetValue(peers[i].Node, out var ack) && ack.At > sealedAt && (bestPeer is null || ack.Seq > bestSeq))
+            {
+                bestPeer = peers[i].Node;
+                bestSeq = ack.Seq;
+            }
+        }
+
+        var row = new ChangeIndexRow(FileCatalogStore.BookmarkDatabaseKey, 0, Math.Max(headSeq, 0), 0, 0, Cold: false);
+        var acknowledged = headSeq == 0 || (headSeq > 0 && bestPeer is not null && bestSeq >= headSeq);
+        return new HandoffVerdict(new HandoffSubject(row, headSeq >= 0), peers, bestPeer, bestSeq, acknowledged);
+    }
+
+    private static long HandoffTarget(ChangeIndexRow local, string peerNode) =>
+        local.LastSeq <= 0 ? 0 : local.ForeignHighWater(peerNode) ?? local.LastSeq;
+
+    private static bool Lists(IReadOnlyList<PeerDescriptor> peers, string node)
+    {
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (string.Equals(peers[i].Node, node, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

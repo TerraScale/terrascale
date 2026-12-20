@@ -47,6 +47,7 @@ public sealed class OpLogHolds
     private readonly HashSet<(string DatabaseKey, string PeerNode)> _dirty = [];
     private readonly Dictionary<(string DatabaseKey, string PeerNode), DateTimeOffset> _persisted = [];
     private readonly HashSet<string> _forgotten = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _forgottenPeers = new(StringComparer.Ordinal);
 
     public OpLogHolds(string stateDirectory, TimeProvider timeProvider)
     {
@@ -123,6 +124,25 @@ public sealed class OpLogHolds
         }
     }
 
+    public void ForgetPeer(string peerNode)
+    {
+        lock (_lock)
+        {
+            foreach (var peers in _holds.Values)
+            {
+                peers.Remove(peerNode);
+            }
+
+            _dirty.RemoveWhere(d => string.Equals(d.PeerNode, peerNode, StringComparison.Ordinal));
+            foreach (var key in _persisted.Keys.Where(k => string.Equals(k.PeerNode, peerNode, StringComparison.Ordinal)).ToList())
+            {
+                _persisted.Remove(key);
+            }
+
+            _forgottenPeers.Add(peerNode);
+        }
+    }
+
     public OpLogHoldResolution Resolve(string databaseKey, IReadOnlyList<string> peers, long restoreEpoch, TimeSpan bound)
     {
         var now = _timeProvider.GetUtcNow();
@@ -186,6 +206,7 @@ public sealed class OpLogHolds
     {
         List<(string DatabaseKey, string PeerNode, Hold Hold)> rows;
         List<string> forgotten;
+        List<string> forgottenPeers;
         lock (_lock)
         {
             rows = new List<(string, string, Hold)>(_dirty.Count);
@@ -198,11 +219,13 @@ public sealed class OpLogHolds
             }
 
             forgotten = [.. _forgotten];
+            forgottenPeers = [.. _forgottenPeers];
             _dirty.Clear();
             _forgotten.Clear();
+            _forgottenPeers.Clear();
         }
 
-        if (rows.Count == 0 && forgotten.Count == 0)
+        if (rows.Count == 0 && forgotten.Count == 0 && forgottenPeers.Count == 0)
         {
             return new OpLogHoldsFlushed(0, 0);
         }
@@ -210,7 +233,7 @@ public sealed class OpLogHolds
         var committed = false;
         try
         {
-            var written = await WriteAsync(rows, forgotten, cancellationToken).ConfigureAwait(false);
+            var written = await WriteAsync(rows, forgotten, forgottenPeers, cancellationToken).ConfigureAwait(false);
             committed = written switch
             {
                 OpLogHoldsFlushed => true,
@@ -227,7 +250,7 @@ public sealed class OpLogHolds
         {
             if (!committed)
             {
-                Requeue(rows, forgotten);
+                Requeue(rows, forgotten, forgottenPeers);
             }
         }
     }
@@ -246,7 +269,7 @@ public sealed class OpLogHolds
         }
     }
 
-    private void Requeue(List<(string DatabaseKey, string PeerNode, Hold Hold)> rows, List<string> forgotten)
+    private void Requeue(List<(string DatabaseKey, string PeerNode, Hold Hold)> rows, List<string> forgotten, List<string> forgottenPeers)
     {
         lock (_lock)
         {
@@ -259,12 +282,14 @@ public sealed class OpLogHolds
             }
 
             _forgotten.UnionWith(forgotten);
+            _forgottenPeers.UnionWith(forgottenPeers);
         }
     }
 
     private async ValueTask<OpLogHoldsFlushOutcome> WriteAsync(
         List<(string DatabaseKey, string PeerNode, Hold Hold)> rows,
         List<string> forgotten,
+        List<string> forgottenPeers,
         CancellationToken cancellationToken)
     {
         try
@@ -278,6 +303,15 @@ public sealed class OpLogHolds
                 delete.Transaction = tx;
                 delete.CommandText = "DELETE FROM holds WHERE db_key = @db;";
                 delete.Parameters.AddWithValue("@db", databaseKey);
+                await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var peerNode in forgottenPeers)
+            {
+                await using var delete = connection.CreateCommand();
+                delete.Transaction = tx;
+                delete.CommandText = "DELETE FROM holds WHERE peer_node = @peer;";
+                delete.Parameters.AddWithValue("@peer", peerNode);
                 await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
@@ -300,7 +334,7 @@ public sealed class OpLogHolds
             }
 
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-            return new OpLogHoldsFlushed(rows.Count, forgotten.Count);
+            return new OpLogHoldsFlushed(rows.Count, forgotten.Count + forgottenPeers.Count);
         }
         catch (SqliteException ex)
         {

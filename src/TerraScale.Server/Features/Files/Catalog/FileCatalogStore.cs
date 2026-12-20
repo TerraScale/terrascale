@@ -99,6 +99,11 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
 
     public string DatabasePath => _db.DatabasePath;
 
+    public bool LocalWritesSealed => _engine.LocalWritesSealed;
+
+    private FileCatalogStorageError? LocalWriteRefusal =>
+        _engine.LocalWritesSealed ? new FileCatalogStorageError(DocumentEngine.LocalWritesSealedDetail) : null;
+
     public void SetJobSignal(Action signal)
     {
         ArgumentNullException.ThrowIfNull(signal);

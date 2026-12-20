@@ -552,11 +552,10 @@ public sealed partial class DocumentEngine
         List<PendingOp> ops,
         CancellationToken cancellationToken)
     {
-        if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+        if (LocalCommitRefusal(databaseKey) is { } refused)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new SqliteStorageFailure(
-                $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+            return refused;
         }
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());

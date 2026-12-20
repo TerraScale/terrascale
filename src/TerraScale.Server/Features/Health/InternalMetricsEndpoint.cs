@@ -162,6 +162,7 @@ public sealed class InternalMetricsEndpoint(
             BehindMs = lag?.BehindMs,
             ApplyDelayP95Ms = lag?.DelayP95Ms,
             Regions = lag?.Regions ?? [],
+            UnacknowledgedDatabases = coordinator?.UnacknowledgedDatabases ?? 0,
         };
     }
 

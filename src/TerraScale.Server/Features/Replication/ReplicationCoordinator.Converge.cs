@@ -264,7 +264,12 @@ public sealed partial class ReplicationCoordinator
                 continue;
             }
 
-            if (known.DepartedAt is not { } departedAt)
+            if (known.DepartedAt is null && RetiredCleanly(known.Node))
+            {
+                ForgetDepartedPeer(known.Node);
+                LogRetiredForgotten(_logger, known.Node);
+            }
+            else if (known.DepartedAt is not { } departedAt)
             {
                 _index.DepartPeer(known.Node, now);
                 LogPeerDeparting(_logger, known.Node);
@@ -273,8 +278,7 @@ public sealed partial class ReplicationCoordinator
             else if (now - departedAt > DepartedPeerRetention)
             {
                 LogDepartingAbandoned(_logger, known.Node, _index.BehindCountFor(known.Node));
-                _index.ForgetPeer(known.Node);
-                _walks.TryRemove(known.Node, out _);
+                ForgetDepartedPeer(known.Node);
             }
             else if (probeDeparted || _discovery.IsReachable(known.Node))
             {
@@ -358,8 +362,7 @@ public sealed partial class ReplicationCoordinator
 
         if (WalkComplete(peer.Node) && _index.GetPeer(peer.Node) is { DepartedAt: not null } && _index.BehindCountFor(peer.Node) == 0)
         {
-            _index.ForgetPeer(peer.Node);
-            _walks.TryRemove(peer.Node, out _);
+            ForgetDepartedPeer(peer.Node);
             LogDepartedDrained(_logger, peer.Node);
         }
     }
@@ -619,6 +622,9 @@ public sealed partial class ReplicationCoordinator
 
     [LoggerMessage(EventId = 7114, Level = LogLevel.Error, Message = "Replication abandoned departed peer {Node} after it stayed undrained past the retention window ({Behind} database(s) still behind it)")]
     private static partial void LogDepartingAbandoned(ILogger logger, string node, int behind);
+
+    [LoggerMessage(EventId = 7155, Level = LogLevel.Information, Message = "Replication forgot peer {Node} as soon as it left the peer list: it retired after handing off everything this node needed from it")]
+    private static partial void LogRetiredForgotten(ILogger logger, string node);
 
     [LoggerMessage(EventId = 7116, Level = LogLevel.Information, Message = "Replication change index rebuilt from local state: {Hot} hot and {Cold} cold database(s), {Removed} stale row(s) removed, {Unreadable} unreadable")]
     private static partial void LogIndexRecovered(ILogger logger, int hot, int cold, int removed, int unreadable);

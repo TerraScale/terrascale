@@ -22,7 +22,9 @@ public readonly record struct ReadyDiskLow(long AvailableBytes, long RequiredByt
 
 public readonly record struct ReadyIssuerConflict;
 
-public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadyInitialSync, ReadyWarming, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict);
+public readonly record struct ReadyRetiring;
+
+public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadyInitialSync, ReadyWarming, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict, ReadyRetiring);
 
 public readonly record struct DiskSpace(long AvailableBytes, long TotalBytes);
 
@@ -59,6 +61,11 @@ public sealed partial class ReadinessProbe(
         if (lifetime.ApplicationStopping.IsCancellationRequested)
         {
             return new ReadyStopping();
+        }
+
+        if (engine.LocalWritesSealed)
+        {
+            return new ReadyRetiring();
         }
 
         if (replication is { InitialSyncComplete: false })

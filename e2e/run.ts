@@ -13,6 +13,7 @@ import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
+import { retirementPhase } from "./src/phases/retirement.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
@@ -35,6 +36,7 @@ const phases = {
   apps: appsPhase,
   containers: containersPhase,
   replication: replicationPhase,
+  retirement: retirementPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -42,6 +44,10 @@ type PhaseName = keyof typeof phases;
 const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
+
+const clusterPhases = ["replication", "retirement"] as const satisfies readonly PhaseName[];
+
+const isClusterPhase = (name: PhaseName): boolean => (clusterPhases as readonly PhaseName[]).includes(name);
 
 function selectPhases(): PhaseName[] {
   const { values } = parseArgs({ options: { filter: { type: "string" } }, strict: true });
@@ -61,12 +67,12 @@ async function main(): Promise<number> {
   const binary = resolveServerBinary();
   const server = await ServerProcess.create(binary);
   const starter = selected.includes("apps") ? prepareStarter() : undefined;
-  let replicationCheck: Promise<void> | undefined;
+  let clusterChecks: Promise<unknown> | undefined;
   const shutdown = (signal: NodeJS.Signals): void => {
     console.log(`\nreceived ${signal}, stopping server`);
     void server.stop().finally(async () => {
       try {
-        await Promise.all([replicationCheck, starter]);
+        await Promise.all([clusterChecks, starter]);
       } finally {
         process.exit(130);
       }
@@ -80,9 +86,7 @@ async function main(): Promise<number> {
     server.start();
     const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir, server.paymentProviders);
     const runner = new Runner(server);
-    if (selected.includes("replication")) {
-      replicationCheck = runner.phase("replication", (step) => phases.replication(ctx, step));
-    }
+    clusterChecks = Promise.all(clusterPhases.filter((name) => selected.includes(name)).map((name) => runner.phase(name, (step) => phases[name](ctx, step))));
     try {
       await server.waitUntilReady(20_000);
     } catch (error) {
@@ -90,11 +94,11 @@ async function main(): Promise<number> {
       return 1;
     }
     for (const name of selected) {
-      if (name !== "replication") {
+      if (!isClusterPhase(name)) {
         await runner.phase(name, (step) => phases[name](ctx, step, starter));
       }
     }
-    await replicationCheck;
+    await clusterChecks;
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (runner.failures.length > 0) {
       console.log(`\n${runner.passed} steps passed, ${runner.failures.length} failed in ${seconds}s`);
@@ -106,7 +110,7 @@ async function main(): Promise<number> {
     console.log(`\nall ${runner.passed} steps passed across ${selected.length} phases in ${seconds}s`);
     return 0;
   } finally {
-    await Promise.all([server.stop(), replicationCheck, starter]);
+    await Promise.all([server.stop(), clusterChecks, starter]);
     console.log(`server stopped, removed ${server.dataDir}, ${server.s3Dir} and ${server.mailDir}`);
   }
 }

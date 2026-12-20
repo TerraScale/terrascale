@@ -186,6 +186,11 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
+        if (admission.Kind == RestoreKind.OperatorRestore && RefusesLocalWrite(databaseKey))
+        {
+            return StorageFailure.Retiring;
+        }
+
         if (admission.Kind == RestoreKind.OperatorRestore)
         {
             var snapshotEpoch = await ReadSnapshotEpochAsync(sourcePath, cancellationToken).ConfigureAwait(false);

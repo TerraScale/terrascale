@@ -39,6 +39,11 @@ public sealed partial class FileCatalogStore
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
+        if (LocalWriteRefusal is { } refused)
+        {
+            return ValueTask.FromResult<CatalogObjectCommitOutcome>(refused);
+        }
+
         var now = _timeProvider.GetUtcNow();
         var nowMs = now.ToUnixTimeMilliseconds();
         var sha256Bytes = input.Sha256Bytes.Length > 0
@@ -469,6 +474,11 @@ public sealed partial class FileCatalogStore
         ObjectWriteConditions conditions,
         CancellationToken cancellationToken)
     {
+        if (LocalWriteRefusal is { } refused)
+        {
+            return refused;
+        }
+
         var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         string? objectId = null;
         var outcome = await _db.WriteAsync<CatalogObjectDeleteOutcome>(

@@ -37,6 +37,8 @@ public sealed record ReplicationConfig(
 
     public string StateDirectory { get; init; } = string.Empty;
 
+    public string DataDirectory { get; init; } = string.Empty;
+
     public IReadOnlyList<string> StartupWarnings { get; init; } = [];
 
     public static ReplicationConfig Load(ServerConfig config)
@@ -86,6 +88,7 @@ public sealed record ReplicationConfig(
         {
             ActiveRetention = TimeSpan.FromSeconds(ReadPositiveLong("TS_REPLICATION_ACTIVE_RETENTION_SECONDS", (long)DefaultActiveRetention.TotalSeconds)),
             StateDirectory = Path.Combine(config.DataDirectory, "replication"),
+            DataDirectory = config.DataDirectory,
             StartupWarnings = warnings,
         };
     }

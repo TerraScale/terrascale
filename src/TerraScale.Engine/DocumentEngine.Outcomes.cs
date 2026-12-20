@@ -35,16 +35,23 @@ public readonly record struct StorageContended;
 
 public readonly record struct StorageWriteTimedOut(TimeSpan Budget);
 
-public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut);
+public readonly record struct StorageNodeRetiring;
+
+public readonly union StorageFailureKind(StorageFault, StorageTimedOut, StorageContended, StorageWriteTimedOut, StorageNodeRetiring);
 
 public readonly record struct StorageFailure(string Detail, StorageFailureKind Kind)
 {
     public StorageFailure(string detail)
-        : this(detail, new StorageFault())
+        : this(detail, RetiringOr(detail, new StorageFault()))
     {
     }
 
-    public static StorageFailure Busy(string detail) => new(detail, new StorageContended());
+    public static StorageFailure Busy(string detail) => new(detail, RetiringOr(detail, new StorageContended()));
+
+    public static StorageFailure Retiring => new(DocumentEngine.LocalWritesSealedDetail, new StorageNodeRetiring());
+
+    private static StorageFailureKind RetiringOr(string detail, StorageFailureKind otherwise) =>
+        detail.Contains(DocumentEngine.LocalWritesSealedDetail, StringComparison.Ordinal) ? new StorageNodeRetiring() : otherwise;
 
     public static StorageFailure TimedOut(TimeSpan budget) =>
         new($"The operation exceeded its {(long)budget.TotalMilliseconds} ms time budget and was stopped.", new StorageTimedOut(budget));

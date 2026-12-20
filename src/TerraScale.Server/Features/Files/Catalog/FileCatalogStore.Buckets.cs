@@ -18,6 +18,11 @@ public sealed partial class FileCatalogStore
             return new FileCatalogValidation("Project ID is required.");
         }
 
+        if (LocalWriteRefusal is { } refused)
+        {
+            return refused;
+        }
+
         var trimmed = (name ?? string.Empty).Trim();
         if (!Identifiers.IsValidName(trimmed))
         {
@@ -187,6 +192,11 @@ public sealed partial class FileCatalogStore
         string name,
         CancellationToken cancellationToken)
     {
+        if (LocalWriteRefusal is { } refused)
+        {
+            return refused;
+        }
+
         var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         var outcome = await _db.WriteAsync<CatalogBucketDeleteOutcome>(
             async (conn, tx, ct) =>
@@ -243,6 +253,11 @@ public sealed partial class FileCatalogStore
         string projectId,
         CancellationToken cancellationToken)
     {
+        if (LocalWriteRefusal is { } refused)
+        {
+            return refused;
+        }
+
         var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         var outcome = await _db.WriteAsync<CatalogUnitOutcome>(
             async (conn, tx, ct) =>

@@ -268,6 +268,23 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         }
     }
 
+    public List<ChangeIndexRow> HeldRows()
+    {
+        var rows = new List<ChangeIndexRow>();
+        foreach (var (_, entry) in _rows)
+        {
+            lock (entry.Gate)
+            {
+                if (entry.Held && !entry.Removed)
+                {
+                    rows.Add(entry.ToRow());
+                }
+            }
+        }
+
+        return rows;
+    }
+
     public bool AddBehind(string databaseKey, string node)
     {
         var entry = _rows.GetOrAdd(databaseKey, static key => new Entry(key));

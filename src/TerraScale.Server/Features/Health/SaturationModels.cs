@@ -76,6 +76,8 @@ public sealed record ReplicationSaturation(
     public double? ApplyDelayP95Ms { get; init; }
 
     public IReadOnlyList<RegionReplicationLag> Regions { get; init; } = [];
+
+    public int UnacknowledgedDatabases { get; init; }
 }
 
 public sealed record TieringSaturation(bool Enabled, long PendingS3Tasks);

@@ -43,6 +43,8 @@ public sealed record ReplicationStatusResponse(
     public string? PlatformLayout { get; init; }
 
     public ReplicationFileHead? Files { get; init; }
+
+    public bool Retiring { get; init; }
 }
 
 public sealed record ReplicationFileHead(string CatalogId, long HeadSeq, long HeadHlc);

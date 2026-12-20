@@ -95,6 +95,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _uncleanStart = EnterUnverified(engine);
         _unfinished = new UnfinishedCopies(config.StateDirectory, timeProvider.GetUtcNow());
         OpLogHolds = new OpLogHolds(config.StateDirectory, timeProvider);
+        Retirement = new NodeRetirement(config.DataDirectory, engine, timeProvider);
         AccountForLedger();
         _index.OnBehindCleared(ClearFailing);
         latency.UsePendingCheck((databaseKey, node) => PlatformReplication.IsStore(databaseKey) || _index.IsBehind(databaseKey, node));
@@ -197,6 +198,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             WarnUnverified();
             await RunAntiEntropyRoundAsync(probeDeparted: healDue, cancellationToken);
             await CheckAwaitingAdoptionsAsync(cancellationToken);
+            await DriveHandoffAsync(cancellationToken);
             await _index.FlushAsync(cancellationToken);
             if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)
             {
@@ -678,6 +680,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private ReplicationStatusResponse Observed(PeerDescriptor peer, PeerStatusRead read)
     {
         _latency.RecordPeerStatus(peer.Node, read.PeerClockMs, read.AnsweredAtMs, read.RoundTripMs);
+        NotePeerRetiring(peer.Node, read.Status.Retiring);
         return read.Status;
     }
 
@@ -720,6 +723,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     public bool IsFormerPeer(string node)
     {
+        if (string.Equals(node, _config.NodeId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         var peers = _discovery.GetPeers();
         for (var i = 0; i < peers.Count; i++)
         {

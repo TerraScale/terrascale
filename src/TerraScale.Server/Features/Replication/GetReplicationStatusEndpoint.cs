@@ -24,7 +24,8 @@ public static class ReplicationStatusSync
             status.Restores,
             status.Capabilities,
             status.PlatformLayout,
-            status.Files);
+            status.Files,
+            status.Retiring);
         var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(view, ServerJson.Options));
         return $"\"{Convert.ToHexStringLower(hash.AsSpan(0, 16))}\"";
     }
@@ -40,7 +41,8 @@ public static class ReplicationStatusSync
         IReadOnlyList<RestoreEpochStatus>? Restores,
         ReplicationWireCapabilities? Capabilities,
         string? PlatformLayout,
-        ReplicationFileHead? Files);
+        ReplicationFileHead? Files,
+        bool Retiring);
 }
 
 public sealed class GetReplicationStatusEndpoint(

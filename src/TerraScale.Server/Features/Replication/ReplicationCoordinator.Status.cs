@@ -69,7 +69,8 @@ public sealed partial class ReplicationCoordinator
             OpLog = _opLogReport.Snapshot(),
             Capabilities = ReplicationWireCapabilities.Current,
             PlatformLayout = PlatformReplication.LocalLayout,
-            Files = await ReadFileHeadAsync(cancellationToken),
+            Files = Retirement.Sealed ? null : await ReadFileHeadAsync(cancellationToken),
+            Retiring = Retirement.Sealed,
         };
     }
 
