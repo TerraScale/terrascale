@@ -39,6 +39,7 @@ public static class PlatformGuards
                 || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Users, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
+                || collection is HostingSchema.AuthClients or HostingSchema.AuthGrants
                 || collection is Hosting.AppDomainStore.Routes or Hosting.AppDomainStore.Claims
                 || string.Equals(collection, AuthFailuresCollection, StringComparison.Ordinal)))
         {

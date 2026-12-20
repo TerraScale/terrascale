@@ -36,6 +36,8 @@ public sealed partial class AuthCache
         "email_change_tokens",
         "email_verification_tokens",
         "hosted_apps",
+        "hosted_auth_clients",
+        "hosted_auth_grants",
         "hosted_domain_claims",
         "hosted_domains",
         "hosted_payments",
