@@ -56,6 +56,10 @@ public sealed record AppUserPage(IReadOnlyList<AppUserRecord> Items, string? Nex
 
 public sealed record AppUserSession(string Sid, bool Active, DateTimeOffset? AuthTime = null, DateTimeOffset? ExpiresAt = null);
 
+public sealed record AppAuthSigningKey(string Kid, string Status, DateTimeOffset? RetiresAt = null);
+
+public sealed record AppAuthSigningKeys(IReadOnlyList<AppAuthSigningKey> Items, DateTimeOffset? RotatedAt, DateTimeOffset RotatableAt);
+
 public sealed record AppUserSessionList(string UserId, IReadOnlyList<AppUserSession> Items);
 
 public sealed record AppAuthDiscovery(
@@ -150,6 +154,11 @@ public readonly union AppUserOutcome(AppUserRecord, ApiFailure) : ISdkOutcome<Ap
 public readonly union AppUserSessionListOutcome(AppUserSessionList, ApiFailure) : ISdkOutcome<AppUserSessionListOutcome>
 {
     static AppUserSessionListOutcome ISdkOutcome<AppUserSessionListOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union AppAuthSigningKeysOutcome(AppAuthSigningKeys, ApiFailure) : ISdkOutcome<AppAuthSigningKeysOutcome>
+{
+    static AppAuthSigningKeysOutcome ISdkOutcome<AppAuthSigningKeysOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union AppUserSessionOutcome(AppUserSession, ApiFailure) : ISdkOutcome<AppUserSessionOutcome>

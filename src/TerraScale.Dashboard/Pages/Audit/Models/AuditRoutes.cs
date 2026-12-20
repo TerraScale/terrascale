@@ -40,7 +40,7 @@ public static class AuditRoutes
         ("Webhooks", ["webhook.created", "webhook.deleted", "webhook.secret_rotated", "webhook.updated", "webhook.disabled_on_verification"]),
         ("Apps", ["app.deployed", "app.invoked", "app.rolled_back", "app.deleted"]),
         ("App domains", ["app_domain.created", "app_domain.verified", "app_domain.deleted"]),
-        ("App sign-in", ["app_auth_client.created", "app_auth_client.updated", "app_auth_client.rotated", "app_auth_client.deleted", "app_user.disabled", "app_user.enabled", "app_user.signed_out"]),
+        ("App sign-in", ["app_auth_client.created", "app_auth_client.updated", "app_auth_client.rotated", "app_auth_client.deleted", "app_auth_key.rotated", "app_user.disabled", "app_user.enabled", "app_user.signed_out"]),
         ("Containers", ["container.deploy_requested", "container.rollback_requested"]),
     ];
 
@@ -111,6 +111,7 @@ public static class AuditRoutes
         return action.StartsWith("api_key.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("oauth_client.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("app_auth_client.", StringComparison.OrdinalIgnoreCase)
+            || action.StartsWith("app_auth_key.", StringComparison.OrdinalIgnoreCase)
             || action.StartsWith("app_user.", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -298,6 +299,7 @@ public static class AuditRoutes
             "app_auth_client.updated" => "updated",
             "app_auth_client.rotated" => "rotated secret for",
             "app_auth_client.deleted" => "deleted",
+            "app_auth_key.rotated" => "rotated",
             "app_user.disabled" => "disabled",
             "app_user.enabled" => "enabled",
             "app_user.signed_out" => "signed out",
@@ -315,6 +317,7 @@ public static class AuditRoutes
             "api_key" => "API key",
             "oauth_client" => "OAuth app",
             "app_auth_client" => "app sign-in client",
+            "app_auth_key" => "app sign-in signing key",
             "app_user" => "app user",
             "project_member" or "member" => "member",
             "project_invite" or "invite" => "invite",

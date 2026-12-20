@@ -44,7 +44,7 @@ public sealed partial class AppWeb
         await ((route, get, post) switch
         {
             ("discovery", true, _) => PublicJsonAsync(context, auth.Discovery(key)),
-            ("jwks", true, _) => PublicJsonAsync(context, auth.Jwks(key)),
+            ("jwks", true, _) => JwksAsync(context, key, ct),
             ("authorize", true, _) => AuthorizeAsync(context, key, token, ct),
             ("userinfo", _, _) when get || post => UserInfoAsync(context, key, ct),
             ("token" or "revoke" or "introspect", _, true) => ClientRequestAsync(context, key, route, ct),
@@ -52,6 +52,13 @@ public sealed partial class AppWeb
         });
         return true;
     }
+
+    private async Task JwksAsync(HttpContext context, AppKey key, CancellationToken ct) =>
+        await (await auth.JwksAsync(key, ct) switch
+        {
+            AuthJwks jwks => PublicJsonAsync(context, jwks.Values),
+            HostingError error => ErrorAsync(context, error),
+        });
 
     private async Task AuthorizeAsync(HttpContext context, AppKey key, string token, CancellationToken ct)
     {

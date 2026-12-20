@@ -12,6 +12,7 @@ public sealed class HostingSchema(DocumentEngine engine, HostingDatabase databas
     public const string Users = "hosted_users";
     public const string AuthClients = "hosted_auth_clients";
     public const string AuthGrants = "hosted_auth_grants";
+    public const string AuthKeys = "hosted_auth_keys";
 
     public async ValueTask<HostingResult> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -157,6 +158,19 @@ public sealed class HostingSchema(DocumentEngine engine, HostingDatabase databas
                     new IndexDefinition("hosted_auth_grants_app_user", ["app_id", "user_id"]),
                     new IndexDefinition("hosted_auth_grants_client", ["client_id"]),
                     new IndexDefinition("hosted_auth_grants_expiry", ["expires_at"]),
+                ]),
+            new CreateCollectionRequest(
+                AuthKeys,
+                CollectionMode.Schema,
+                [
+                    project,
+                    new FieldDefinition("app_id", FieldType.Ref, Required: true, RefCollection: Apps, OnDelete: OnDeleteAction.Cascade),
+                    new FieldDefinition("generation", FieldType.Whole, Required: true),
+                    new FieldDefinition("rotated_at", FieldType.Whole, Required: true),
+                ],
+                [
+                    new IndexDefinition("hosted_auth_keys_project", ["project_id"]),
+                    new IndexDefinition("hosted_auth_keys_app", ["app_id"]),
                 ]),
         ];
     }

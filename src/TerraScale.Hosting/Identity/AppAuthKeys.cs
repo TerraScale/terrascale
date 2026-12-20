@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using TerraScale.Engine;
 
 namespace TerraScale.Hosting;
 
@@ -15,11 +16,10 @@ public sealed record AppAuthSecret(byte[] Key)
 
 public sealed record AppAuthJwk(string Kty, string Crv, string X, string Y, string Kid, string Use, string Alg);
 
-public sealed class AppAuthKeys(AppAuthSecret secret) : IDisposable
+public sealed partial class AppAuthKeys(AppAuthSecret secret, DocumentEngine engine, HostingDatabase database, TimeProvider time) : IDisposable
 {
     public const string Algorithm = "ES256";
-    public const int Generation = 1;
-    private const int MaxCached = 1024;
+    private const int MaxCached = 4096;
     private const int MaxTokenLength = 4096;
     private static readonly BigInteger Order = BigInteger.Parse(
         "0FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", NumberStyles.HexNumber, CultureInfo.InvariantCulture);
@@ -29,12 +29,13 @@ public sealed class AppAuthKeys(AppAuthSecret secret) : IDisposable
     private readonly ConcurrentDictionary<string, Material> _keys = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
 
-    public AppAuthJwk PublicKey(AppKey key) => Load(key).Jwk;
+    public IReadOnlyList<AppAuthJwk> Published(AppKeyRing ring) => [.. Generations(ring).Select(generation => Load(ring.Key, generation).Jwk)];
 
-    public string Sign(AppKey key, string type, IReadOnlyDictionary<string, object> claims)
+    public string Sign(AppKeyRing ring, string type, IReadOnlyDictionary<string, object> claims)
     {
+        ArgumentNullException.ThrowIfNull(ring);
         ArgumentNullException.ThrowIfNull(claims);
-        var material = Load(key);
+        var material = Load(ring.Key, ring.Generation);
         var header = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["alg"] = Algorithm,
@@ -47,20 +48,21 @@ public sealed class AppAuthKeys(AppAuthSecret secret) : IDisposable
         return input + "." + Base64Url.EncodeToString(signature);
     }
 
-    public JsonElement? Verify(AppKey key, string type, string? token)
+    public JsonElement? Verify(AppKeyRing ring, string type, string? token)
     {
+        ArgumentNullException.ThrowIfNull(ring);
         if (token is not { Length: > 0 and <= MaxTokenLength } || token.Split('.') is not [var head, var body, var mac])
         {
             return null;
         }
 
-        var material = Load(key);
         try
         {
             using var header = JsonDocument.Parse(Base64Url.DecodeFromChars(head));
             var root = header.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !Is(root, "alg", Algorithm) || !Is(root, "typ", type) || !Is(root, "kid", material.Jwk.Kid))
+            if (root.ValueKind != JsonValueKind.Object || !Is(root, "alg", Algorithm) || !Is(root, "typ", type)
+                || !root.TryGetProperty("kid", out var kid) || kid.ValueKind != JsonValueKind.String
+                || Generations(ring).Select(generation => Load(ring.Key, generation)).FirstOrDefault(item => kid.ValueEquals(item.Jwk.Kid)) is not { } material)
             {
                 return null;
             }
@@ -104,17 +106,18 @@ public sealed class AppAuthKeys(AppAuthSecret secret) : IDisposable
     private static bool Is(JsonElement root, string name, string expected) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.ValueEquals(expected);
 
-    private Material Load(AppKey key)
+    private Material Load(AppKey key, int generation)
     {
         ArgumentNullException.ThrowIfNull(key);
-        if (_keys.TryGetValue(key.Id, out var cached))
+        var id = $"{key.Id}:{generation}";
+        if (_keys.TryGetValue(id, out var cached))
         {
             return cached;
         }
 
         lock (_gate)
         {
-            if (_keys.TryGetValue(key.Id, out cached))
+            if (_keys.TryGetValue(id, out cached))
             {
                 return cached;
             }
@@ -129,17 +132,17 @@ public sealed class AppAuthKeys(AppAuthSecret secret) : IDisposable
                 _keys.Clear();
             }
 
-            var created = Create(key);
-            _keys[key.Id] = created;
+            var created = Create(key, generation);
+            _keys[id] = created;
             return created;
         }
     }
 
-    private Material Create(AppKey key)
+    private Material Create(AppKey key, int generation)
     {
         for (var counter = 0; ; counter++)
         {
-            var scalar = HMACSHA256.HashData(secret.Key, Encoding.UTF8.GetBytes($"app-auth-signing:v1:{key.Id}:{Generation}:{counter}"));
+            var scalar = HMACSHA256.HashData(secret.Key, Encoding.UTF8.GetBytes($"app-auth-signing:v1:{key.Id}:{generation}:{counter}"));
             var value = new BigInteger(scalar, isUnsigned: true, isBigEndian: true);
             if (value.IsZero || value >= Order)
             {

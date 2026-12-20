@@ -51,6 +51,14 @@ public sealed class AppAuthAdminClient
         _transport.DeleteAsync<DeletedAppAuthClient, DeleteAppAuthClientOutcome>(
             ClientPath(clientId), SdkWireJsonContext.Default.DeletedAppAuthClient, static body => body, cancellationToken);
 
+    public Task<AppAuthSigningKeysOutcome> ListSigningKeysAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<AppAuthSigningKeys, AppAuthSigningKeysOutcome>(
+            $"{_appPath}/auth/keys", SdkWireJsonContext.Default.AppAuthSigningKeys, static body => body, cancellationToken);
+
+    public Task<AppAuthSigningKeysOutcome> RotateSigningKeyAsync(CancellationToken cancellationToken = default) =>
+        _transport.PostEmptyAsync<AppAuthSigningKeys, AppAuthSigningKeysOutcome>(
+            $"{_appPath}/auth/keys/rotate", SdkWireJsonContext.Default.AppAuthSigningKeys, static body => body, cancellationToken);
+
     public Task<AppUserPageOutcome> ListUsersAsync(int limit = 50, string? cursor = null, CancellationToken cancellationToken = default)
     {
         var query = cursor is { Length: > 0 } ? $"?limit={limit}&cursor={Uri.EscapeDataString(cursor)}" : $"?limit={limit}";

@@ -16,6 +16,7 @@ public sealed record AppSignInModel(string ProjectId, IReadOnlyList<AppSignInApp
     public const string UpdateAction = "app-sign-in/update";
     public const string RotateAction = "app-sign-in/rotate-secret";
     public const string DeleteAction = "app-sign-in/delete";
+    public const string RotateKeyAction = "app-sign-in/rotate-key";
     public const int MaxName = 80;
     public const string OfflineScope = "offline_access";
 

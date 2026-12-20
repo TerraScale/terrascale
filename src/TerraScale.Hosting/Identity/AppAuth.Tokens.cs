@@ -9,10 +9,12 @@ namespace TerraScale.Hosting;
 
 public sealed record AuthProtocolError(int Status, string Error, string Description);
 public sealed record AuthClaims(Dictionary<string, object> Values);
+public sealed record AuthJwks(Dictionary<string, object> Values);
 public readonly record struct AuthenticatedClient(string Id, int RefreshLifetime, int RefreshIdle);
 
 public readonly union AuthClaimsOutcome(AuthClaims, AuthProtocolError);
 public readonly union AuthClientOutcome(AuthenticatedClient, AuthProtocolError);
+public readonly union AuthJwksResult(AuthJwks, HostingError);
 
 public sealed partial class AppAuth
 {
@@ -42,9 +44,14 @@ public sealed partial class AppAuth
             return new AuthProtocolError(400, "invalid_request", "Send each parameter once.");
         }
 
+        if (await keys.RingAsync(key, ct) is not AppKeyRing ring)
+        {
+            return Unavailable;
+        }
+
         if (form["grant_type"] == "refresh_token")
         {
-            return await RefreshAsync(key, client, form, ct);
+            return await RefreshAsync(ring, client, form, ct);
         }
 
         if (form["grant_type"] != "authorization_code")
@@ -111,7 +118,7 @@ public sealed partial class AppAuth
 
         return await identity.CheckSessionAsync(key, grant.Data.Account, grant.UserId, grant.Data.Session, ct) switch
         {
-            AppSession session => Issue(key, active, session.User, now, active.Data.Scope),
+            AppSession session => Issue(ring, active, session.User, now, active.Data.Scope),
             AppSignedOut => await RevokedAsync(grant.Id, ct),
             HostingError => Unavailable,
         };
@@ -167,7 +174,12 @@ public sealed partial class AppAuth
             };
         }
 
-        if (ReadAccess(key, token, ignoreExpiry: true) is not { } claims || claims.ClientId != client.Id)
+        if (await keys.RingAsync(key, ct) is not AppKeyRing ring)
+        {
+            return HostingError.Storage();
+        }
+
+        if (ReadAccess(ring, token, ignoreExpiry: true) is not { } claims || claims.ClientId != client.Id)
         {
             return new HostingSuccess();
         }
@@ -208,7 +220,13 @@ public sealed partial class AppAuth
 
     private async ValueTask<AuthClaimsOutcome> CheckAccessAsync(AppKey key, string? token, string? clientId, CancellationToken ct)
     {
-        if (ReadAccess(key, token, ignoreExpiry: false) is not { } claims || clientId is not null && claims.ClientId != clientId)
+        var loaded = await keys.RingAsync(key, ct);
+        if (loaded is not AppKeyRing ring)
+        {
+            return Unavailable;
+        }
+
+        if (ReadAccess(ring, token, ignoreExpiry: false) is not { } claims || clientId is not null && claims.ClientId != clientId)
         {
             return InvalidToken;
         }
@@ -246,15 +264,15 @@ public sealed partial class AppAuth
         };
     }
 
-    private AccessClaims? ReadAccess(AppKey key, string? token, bool ignoreExpiry)
+    private AccessClaims? ReadAccess(AppKeyRing ring, string? token, bool ignoreExpiry)
     {
-        if (keys.Verify(key, AccessTokenType, token) is not { } claims)
+        if (keys.Verify(ring, AccessTokenType, token) is not { } claims)
         {
             return null;
         }
 
         var now = time.GetUtcNow().ToUnixTimeSeconds();
-        var issuer = Issuer(key);
+        var issuer = Issuer(ring.Key);
         if (!Text(claims, "iss", out var iss) || iss != issuer || !Text(claims, "aud", out var aud) || aud != issuer
             || !Text(claims, "sub", out var sub) || !Text(claims, "client_id", out var client) || !Text(claims, "jti", out var jti)
             || !Text(claims, "scope", out var scope) || !Number(claims, "exp", out var exp) || !Number(claims, "iat", out var iat)
@@ -266,10 +284,11 @@ public sealed partial class AppAuth
         return new AccessClaims(sub, client, jti, scope, iat, exp, authTime);
     }
 
-    private AuthClaims Issue(AppKey key, AuthGrant grant, AppUser user, long now, string scope)
+    private AuthClaims Issue(AppKeyRing ring, AuthGrant grant, AppUser user, long now, string scope)
     {
+        var key = ring.Key;
         var issuer = Issuer(key);
-        var access = keys.Sign(key, AccessTokenType, new Dictionary<string, object>(StringComparer.Ordinal)
+        var access = keys.Sign(ring, AccessTokenType, new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["iss"] = issuer,
             ["aud"] = issuer,
@@ -305,7 +324,7 @@ public sealed partial class AppAuth
             ["access_token"] = access,
             ["token_type"] = "Bearer",
             ["expires_in"] = AccessSeconds,
-            ["id_token"] = keys.Sign(key, IdTokenType, identityClaims),
+            ["id_token"] = keys.Sign(ring, IdTokenType, identityClaims),
             ["scope"] = scope,
         };
         if (grant.Data.Generation > 0)

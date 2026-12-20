@@ -443,6 +443,37 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
       await receiver.close();
     }
 
+    const keyIds = (keys: JsonObject[]): string[] => keys.map((item) => str(item["kid"], "kid"));
+    const signing = obj(expectJson(await http.get(`${app}/auth/keys`, { token: clientManager }), 200, "list signing keys"), "signing keys");
+    const ring = arr(signing["items"], "key items").map((item) => obj(item, "key"));
+    equal(ring.map((item) => item["status"]), ["current", "next"], "a fresh issuer has a current and a next key");
+    equal(keyIds(ring), keyIds(jwks), "JWKS publishes the next key before it signs anything");
+    equal(keyIds(ring)[0], header["kid"], "tokens are signed with the current key");
+    await denied(403, "users:write cannot list signing keys", http.get(`${app}/auth/keys`, { token: usersWriter }));
+    await denied(403, "users:write cannot rotate signing keys", http.post(`${app}/auth/keys/rotate`, {}, { token: usersWriter }));
+    session = (await idp.account("login", email)).cookie;
+    const beforeRotation = await tokens(flow(clientId));
+    const oldAccess = str(beforeRotation["access_token"], "pre-rotation access");
+    const oldIdToken = str(beforeRotation["id_token"], "pre-rotation id token");
+    const turned = obj(expectJson(await http.post(`${app}/auth/keys/rotate`, {}, { token: clientManager }), 200, "rotate signing key"), "rotated keys");
+    const after = arr(turned["items"], "rotated items").map((item) => obj(item, "key"));
+    equal(after.map((item) => item["status"]), ["current", "next", "previous"], "rotation keeps the previous key published");
+    const [oldCurrent, oldNext] = keyIds(ring);
+    const [newCurrent, newNext, previousKid] = keyIds(after);
+    ok(newCurrent === oldNext && previousKid === oldCurrent && newNext !== oldCurrent && newNext !== oldNext, "the published next key becomes current and a new next key appears");
+    ok(typeof after[2]?.["retiresAt"] === "string", "the previous key reports when it leaves JWKS");
+    const rotatedJwks = arr(json(await idp.send("GET", "/_auth/jwks"), 200, "jwks after rotation")["keys"], "keys").map((key) => obj(key, "jwk"));
+    equal(keyIds(rotatedJwks), keyIds(after), "JWKS serves current, next and previous keys");
+    ok(await verifySignature(oldIdToken, rotatedJwks.find((key) => key["kid"] === oldCurrent)!), "tokens signed before the rotation still verify against JWKS");
+    equal((await userinfo(oldAccess)).status, 200, "access tokens signed with the previous key keep working");
+    const afterRotation = await tokens(flow(clientId));
+    const newIdToken = str(afterRotation["id_token"], "post-rotation id token");
+    equal(claimsOf(newIdToken).header["kid"], newCurrent, "new tokens use the new current key");
+    ok(await verifySignature(newIdToken, rotatedJwks[0]!), "new tokens verify against the new current key");
+    equal((await userinfo(str(afterRotation["access_token"], "post-rotation access"))).status, 200, "new access tokens work");
+    equal(expectJson(await http.post(`${app}/auth/keys/rotate`, {}, { token: deployer }), 409, "rotate again")["code"], "auth_key_rotation_too_soon", "rotations are at least ten minutes apart");
+    equal(keyIds(arr(json(await other.send("GET", "/_auth/jwks"), 200, "other jwks after rotation")["keys"], "keys").map((key) => obj(key, "jwk")))[0], otherJwks[0]?.["kid"], "rotating one app leaves other apps alone");
+
     expectStatus(await http.delete(`${app}/auth/clients/${clientId}`, { token }), 200, "delete client");
     equal((await idp.send("GET", "/_auth/.well-known/openid-configuration")).status, 404, "deleting the last client turns the issuer off");
   } finally {

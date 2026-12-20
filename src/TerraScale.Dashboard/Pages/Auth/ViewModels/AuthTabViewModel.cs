@@ -11,7 +11,7 @@ internal static class AuthTabViewModel
     internal const int AuditPageSize = 100;
     private const int OverviewAuditCount = 5;
 
-    private const string AuditActionPrefixQuery = "auth_page.,oauth_client.,app_auth_client.,app_user.,feature.";
+    private const string AuditActionPrefixQuery = "auth_page.,oauth_client.,app_auth_client.,app_auth_key.,app_user.,feature.";
 
     internal static async ValueTask<AuthTabModel> LoadAsync(
         TerraScaleClient sdk,

@@ -69,6 +69,10 @@ else
                         @if (entry.Clients.Count > 0)
                         {
                             <CopyPill Value="@entry.Issuer" Label="@($"issuer URL for {app}")" />
+                            <form method="post" action="@RotateKeyUrl" data-indicator="@Model.Busy("rotate-key", app, "issuer")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateKeyUrl, $"{app} starts signing with the next key its JWKS already publishes. The current key stays published for one day, so tokens already issued keep verifying. You can rotate again after 10 minutes.", "Rotate the signing key?", "Rotate key", danger: false)">
+                                <input type="hidden" name="app" value="@app" />
+                                <SubmitButton Busy="@Model.Busy("rotate-key", app, "issuer")" Variant="ghost" Size="sm" AriaLabel="@($"Rotate the signing key for {app}")">Rotate signing key</SubmitButton>
+                            </form>
                         }
                         else
                         {
@@ -202,6 +206,7 @@ else
     private string UpdateUrl => Model.Url(AppSignInModel.UpdateAction);
 
     private string RotateUrl => Model.Url(AppSignInModel.RotateAction);
+    private string RotateKeyUrl => Model.Url(AppSignInModel.RotateKeyAction);
 
     private string DeleteUrl => Model.Url(AppSignInModel.DeleteAction);
 }

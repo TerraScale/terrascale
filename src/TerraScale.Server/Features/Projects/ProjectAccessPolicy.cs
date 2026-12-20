@@ -88,6 +88,8 @@ public static class ProjectAccessPolicy
         new(Patch, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
         new(Delete, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
         new(Post, App + "/auth/clients/{clientId}/rotate-secret", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/auth/keys", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Post, App + "/auth/keys/rotate", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
         new(Get, App + "/users", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
         new(Get, App + "/users/{userId}", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
         new(Get, App + "/users/{userId}/sessions", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),

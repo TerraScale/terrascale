@@ -111,6 +111,27 @@ internal static class AppSignInViewModel
         };
     }
 
+    internal static async ValueTask<ConsoleCommandOutcome> RotateKeyAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(form);
+        var app = form["app"];
+        if (app.Length == 0)
+        {
+            return new ConsoleInvalid("App required", "Choose the app whose signing key should rotate.");
+        }
+
+        return await sdk.AppAuth(projectId, app).RotateSigningKeyAsync(cancellationToken) switch
+        {
+            AppAuthSigningKeys rotated => new ConsoleApplied(
+                null,
+                DashboardTones.Ok,
+                $"{app} now signs with key {rotated.Items[0].Kid}. The previous key stays in JWKS for one day.",
+                "Signing key rotated"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
+    }
+
     internal static async ValueTask<ConsoleCommandOutcome> DeleteAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);

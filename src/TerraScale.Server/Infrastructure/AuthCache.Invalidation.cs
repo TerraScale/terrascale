@@ -38,6 +38,7 @@ public sealed partial class AuthCache
         "hosted_apps",
         "hosted_auth_clients",
         "hosted_auth_grants",
+        "hosted_auth_keys",
         "hosted_domain_claims",
         "hosted_domains",
         "hosted_payments",

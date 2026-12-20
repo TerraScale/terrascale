@@ -97,8 +97,12 @@ public sealed partial class AppAuth(
         };
     }
 
-    public Dictionary<string, object> Jwks(AppKey key) =>
-        new(StringComparer.Ordinal) { ["keys"] = new[] { keys.PublicKey(key) } };
+    public async ValueTask<AuthJwksResult> JwksAsync(AppKey key, CancellationToken ct) =>
+        await keys.RingAsync(key, ct) switch
+        {
+            AppKeyRing ring => new AuthJwks(new Dictionary<string, object>(StringComparer.Ordinal) { ["keys"] = keys.Published(ring) }),
+            HostingError error => error,
+        };
 
     public async ValueTask<string?> FormActionAsync(AppKey key, string page, CancellationToken ct)
     {

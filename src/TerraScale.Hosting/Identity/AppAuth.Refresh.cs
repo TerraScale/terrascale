@@ -41,8 +41,9 @@ public sealed partial class AppAuth
         return await identity.LogoutAsync(key, token, ct);
     }
 
-    private async ValueTask<AuthClaimsOutcome> RefreshAsync(AppKey key, AuthenticatedClient client, IFormCollection form, CancellationToken ct)
+    private async ValueTask<AuthClaimsOutcome> RefreshAsync(AppKeyRing ring, AuthenticatedClient client, IFormCollection form, CancellationToken ct)
     {
+        var key = ring.Key;
         if (ReadRefresh(key, form["refresh_token"].ToString()) is not { } refresh)
         {
             return InvalidRefresh;
@@ -96,7 +97,7 @@ public sealed partial class AppAuth
         var rotated = grant with { Data = grant.Data with { Generation = grant.Data.Generation + 1 } };
         return await grants.MoveAsync(rotated, AppAuthGrants.ActiveState, Expiry(now, rotated.Data), ct) switch
         {
-            HostingSuccess => Issue(key, rotated, session.User, now, scope),
+            HostingSuccess => Issue(ring, rotated, session.User, now, scope),
             HostingError { Code: "app_conflict" } => await RevokedRefreshAsync(grant.Id, ct),
             HostingError => Unavailable,
         };

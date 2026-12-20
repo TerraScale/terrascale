@@ -62,6 +62,7 @@ public static class AuditActions
     public const string AppAuthClientUpdated = "app_auth_client.updated";
     public const string AppAuthClientRotated = "app_auth_client.rotated";
     public const string AppAuthClientDeleted = "app_auth_client.deleted";
+    public const string AppAuthKeyRotated = "app_auth_key.rotated";
     public const string AppUserDisabled = "app_user.disabled";
     public const string AppUserEnabled = "app_user.enabled";
     public const string AppUserSignedOut = "app_user.signed_out";
@@ -115,6 +116,7 @@ public static class AuditTargets
     public const string App = "app";
     public const string AppDomain = "app_domain";
     public const string AppAuthClient = "app_auth_client";
+    public const string AppAuthKey = "app_auth_key";
     public const string AppUser = "app_user";
     public const string Container = "container";
     public const string Database = "database";

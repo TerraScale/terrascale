@@ -116,6 +116,7 @@ public sealed partial record DatabasesModel(
         "hosted_payments",
         "hosted_auth_clients",
         "hosted_auth_grants",
+        "hosted_auth_keys",
         "databases",
         "buckets",
         "objects",

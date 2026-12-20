@@ -27,6 +27,11 @@ public sealed partial class AppAuth
 
     private async ValueTask NotifyAsync(AppKey key, string userId, IReadOnlyList<EndedGrant> ended, CancellationToken ct)
     {
+        if (ended.Count == 0 || await keys.RingAsync(key, ct) is not AppKeyRing ring)
+        {
+            return;
+        }
+
         foreach (var group in ended.Distinct().GroupBy(static item => item.ClientId, StringComparer.Ordinal))
         {
             if (await clients.LoadAsync(key, group.Key, ct) is not StoredAuthClient { Client.BackchannelLogoutUri: { } uri })
@@ -36,17 +41,17 @@ public sealed partial class AppAuth
 
             foreach (var item in group)
             {
-                logouts.Enqueue(new AppAuthLogoutDelivery(uri, LogoutToken(key, group.Key, userId, item.Session)));
+                logouts.Enqueue(new AppAuthLogoutDelivery(uri, LogoutToken(ring, group.Key, userId, item.Session)));
             }
         }
     }
 
-    private string LogoutToken(AppKey key, string clientId, string userId, string session)
+    private string LogoutToken(AppKeyRing ring, string clientId, string userId, string session)
     {
         var now = time.GetUtcNow().ToUnixTimeSeconds();
-        return keys.Sign(key, LogoutTokenType, new Dictionary<string, object>(StringComparer.Ordinal)
+        return keys.Sign(ring, LogoutTokenType, new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["iss"] = Issuer(key),
+            ["iss"] = Issuer(ring.Key),
             ["aud"] = clientId,
             ["iat"] = now,
             ["exp"] = now + LogoutSeconds,

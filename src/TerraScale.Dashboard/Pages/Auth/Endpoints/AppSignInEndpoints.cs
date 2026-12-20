@@ -28,6 +28,14 @@ public sealed class RotateAppSignInSecretEndpoint(DashboardTabScopes scopes) : A
         AppSignInViewModel.RotateAsync(scope.Client, projectId, form, cancellationToken);
 }
 
+public sealed class RotateAppSignInKeyEndpoint(DashboardTabScopes scopes) : AuthCommandEndpoint(scopes)
+{
+    protected override string ActionPath => AppSignInModel.RotateKeyAction;
+
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AppSignInViewModel.RotateKeyAsync(scope.Client, projectId, form, cancellationToken);
+}
+
 public sealed class DeleteAppSignInClientEndpoint(DashboardTabScopes scopes) : AuthCommandEndpoint(scopes)
 {
     protected override string ActionPath => AppSignInModel.DeleteAction;
