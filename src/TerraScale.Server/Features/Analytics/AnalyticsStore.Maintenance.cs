@@ -221,6 +221,11 @@ public sealed partial class AnalyticsStore
                 missing.Add("max_latency_us");
             }
 
+            if (!existing.Contains("client_closed"))
+            {
+                missing.Add("client_closed");
+            }
+
             await AddIntegerColumnsAsync(conn, table, missing, cancellationToken);
         }
 

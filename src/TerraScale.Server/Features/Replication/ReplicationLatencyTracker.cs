@@ -3,6 +3,7 @@ using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -16,10 +17,16 @@ public sealed class ReplicationLatencyTracker(
 
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(5);
 
-    private const int MaxSamplesPerRegion = 512;
+    private const int MaxDelaySamplesPerRegion = 4096;
+
+    private const int MaxTransportSamplesPerRegion = 512;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Queue<LagSample>> _samples = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LatencyWindow> _delays = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LatencyWindow> _roundTrips = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LatencyWindow> _clockOffsets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string DatabaseKey, string Node), long> _pendingSince = [];
+    private Func<string, string, bool> _stillPending = static (_, _) => true;
 
     int IServerInitializer.Order => 31;
 
@@ -44,112 +51,223 @@ public sealed class ReplicationLatencyTracker(
             new FieldDefinition("beat_at", FieldType.Whole, Required: true),
         ]);
 
-    public ReplicationLag? Lag(string region)
+    public void UsePendingCheck(Func<string, string, bool> stillPending)
     {
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        long[] lags;
-        long last;
+        ArgumentNullException.ThrowIfNull(stillPending);
         lock (_gate)
         {
-            if (!_samples.TryGetValue(region, out var queue))
-            {
-                return null;
-            }
-
-            Trim(queue, now);
-            if (queue.Count == 0)
-            {
-                return null;
-            }
-
-            lags = new long[queue.Count];
-            var i = 0;
-            last = 0;
-            foreach (var sample in queue)
-            {
-                lags[i++] = sample.LagMs;
-                last = sample.LagMs;
-            }
+            _stillPending = stillPending;
         }
-
-        Array.Sort(lags);
-        return new ReplicationLag(Percentile(lags, 50), Percentile(lags, 95), last, lags.Length, (int)Window.TotalSeconds);
     }
 
-    public void RecordPeerTime(string peerNode, long peerUnixMs)
+    public ReplicationLag? Lag(string region)
     {
-        if (peerUnixMs <= 0 || RemoteRegion(peerNode) is not { } region)
+        if (DatabaseRegions.NormalizeRegion(region) is not { } normalized || IsLocal(normalized))
         {
-            return;
+            return null;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        Record(region, now, Math.Max(0, now - peerUnixMs));
+        LatencyWindow? delays, roundTrips, offsets;
+        lock (_gate)
+        {
+            _delays.TryGetValue(normalized, out delays);
+            _roundTrips.TryGetValue(normalized, out roundTrips);
+            _clockOffsets.TryGetValue(normalized, out offsets);
+        }
+
+        var delay = delays?.Snapshot();
+        var transport = Transport(roundTrips?.Snapshot(), offsets?.Snapshot());
+        var behind = BehindMs(normalized);
+        if (delay is null && transport is null && behind is null)
+        {
+            return null;
+        }
+
+        var measured = delay ?? new LatencySnapshot(0, 0, 0, 0, 0);
+        return new ReplicationLag(measured.P50Ms, measured.P95Ms, measured.LastMs, measured.Samples, measured.WindowSeconds)
+        {
+            BehindMs = behind,
+            Transport = transport,
+        };
+    }
+
+    public ReplicationLagSummary Summary()
+    {
+        var regions = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var peer in discovery.GetPeers())
+        {
+            if (DatabaseRegions.NormalizeRegion(peer.Region) is { } region && !IsLocal(region))
+            {
+                regions.Add(region);
+            }
+        }
+
+        var lags = new List<RegionReplicationLag>(regions.Count);
+        double? behind = null;
+        double? delayP95 = null;
+        foreach (var region in regions)
+        {
+            if (Lag(region) is not { } lag)
+            {
+                continue;
+            }
+
+            lags.Add(new RegionReplicationLag(region, lag));
+            if (lag.BehindMs is { } regionBehind)
+            {
+                behind = Math.Max(behind ?? 0, regionBehind);
+            }
+
+            if (lag.Samples > 0)
+            {
+                delayP95 = Math.Max(delayP95 ?? double.MinValue, lag.P95Ms);
+            }
+        }
+
+        return new ReplicationLagSummary(behind, delayP95, lags);
     }
 
     public void RecordPushed(IReadOnlyList<OpLogEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        Dictionary<string, long>? newest = null;
+        Dictionary<string, long>? oldest = null;
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
-            newest ??= new Dictionary<string, long>(StringComparer.Ordinal);
-            if (!newest.TryGetValue(entry.OriginNode, out var hlc) || entry.Hlc > hlc)
+            oldest ??= new Dictionary<string, long>(StringComparer.Ordinal);
+            if (!oldest.TryGetValue(entry.OriginNode, out var hlc) || entry.Hlc < hlc)
             {
-                newest[entry.OriginNode] = entry.Hlc;
+                oldest[entry.OriginNode] = entry.Hlc;
             }
         }
 
-        if (newest is null)
+        if (oldest is null)
         {
             return;
         }
 
-        foreach (var (origin, hlc) in newest)
+        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        foreach (var (origin, hlc) in oldest)
         {
-            RecordPeerTime(origin, HybridLogicalClock.PhysicalMs(hlc));
+            var committed = HybridLogicalClock.PhysicalMs(hlc);
+            if (committed > 0 && RemoteRegion(origin) is { } region)
+            {
+                WindowFor(_delays, region, MaxDelaySamplesPerRegion).Record(now - committed);
+            }
         }
     }
+
+    public void RecordPeerStatus(string peerNode, long? peerClockMs, long answeredAtMs, double roundTripMs)
+    {
+        if (RemoteRegion(peerNode) is not { } region || !double.IsFinite(roundTripMs) || roundTripMs < 0)
+        {
+            return;
+        }
+
+        WindowFor(_roundTrips, region, MaxTransportSamplesPerRegion).Record(roundTripMs);
+        if (peerClockMs is { } peerClock && answeredAtMs > 0)
+        {
+            WindowFor(_clockOffsets, region, MaxTransportSamplesPerRegion).Record(peerClock - (answeredAtMs - (roundTripMs / 2)));
+        }
+    }
+
+    public void NotePending(string databaseKey, string node, bool restart)
+    {
+        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        lock (_gate)
+        {
+            if (restart || !_pendingSince.ContainsKey((databaseKey, node)))
+            {
+                _pendingSince[(databaseKey, node)] = now;
+            }
+        }
+    }
+
+    public void NoteCaughtUp(string databaseKey, string node)
+    {
+        lock (_gate)
+        {
+            _pendingSince.Remove((databaseKey, node));
+        }
+    }
+
+    private double? BehindMs(string region)
+    {
+        var nodes = new HashSet<string>(StringComparer.Ordinal);
+        var reachable = false;
+        foreach (var peer in discovery.GetPeers())
+        {
+            if (string.Equals(DatabaseRegions.NormalizeRegion(peer.Region), region, StringComparison.OrdinalIgnoreCase))
+            {
+                nodes.Add(peer.Node);
+                reachable |= discovery.IsReachable(peer.Node);
+            }
+        }
+
+        if (!reachable)
+        {
+            return null;
+        }
+
+        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var oldest = now;
+        lock (_gate)
+        {
+            List<(string, string)>? resolved = null;
+            foreach (var ((databaseKey, node), since) in _pendingSince)
+            {
+                if (discovery.Find(node) is null || !_stillPending(databaseKey, node))
+                {
+                    (resolved ??= []).Add((databaseKey, node));
+                }
+                else if (nodes.Contains(node) && since < oldest)
+                {
+                    oldest = since;
+                }
+            }
+
+            foreach (var key in resolved ?? [])
+            {
+                _pendingSince.Remove(key);
+            }
+        }
+
+        return now - oldest;
+    }
+
+    private static ReplicationTransport? Transport(LatencySnapshot? roundTrips, LatencySnapshot? offsets) =>
+        roundTrips is { } rtt
+            ? new ReplicationTransport(rtt.P50Ms, rtt.P95Ms, rtt.Samples, rtt.WindowSeconds)
+            {
+                ClockOffsetMs = offsets?.P50Ms,
+            }
+            : null;
+
+    private LatencyWindow WindowFor(Dictionary<string, LatencyWindow> windows, string region, int capacity)
+    {
+        lock (_gate)
+        {
+            if (!windows.TryGetValue(region, out var window))
+            {
+                window = new LatencyWindow(Window, capacity, timeProvider);
+                windows[region] = window;
+            }
+
+            return window;
+        }
+    }
+
+    private bool IsLocal(string region) =>
+        string.Equals(region, DatabaseRegions.NormalizeRegion(config.Region), StringComparison.OrdinalIgnoreCase);
 
     private string? RemoteRegion(string node) =>
         discovery.Find(node) is { } origin
         && DatabaseRegions.NormalizeRegion(origin.Region) is { } region
-        && !string.Equals(region, DatabaseRegions.NormalizeRegion(config.Region), StringComparison.OrdinalIgnoreCase)
+        && !IsLocal(region)
             ? region
             : null;
-
-    private void Record(string region, long now, long lagMs)
-    {
-        lock (_gate)
-        {
-            if (!_samples.TryGetValue(region, out var queue))
-            {
-                queue = new Queue<LagSample>();
-                _samples[region] = queue;
-            }
-
-            queue.Enqueue(new LagSample(now, lagMs));
-            Trim(queue, now);
-        }
-    }
-
-    private static void Trim(Queue<LagSample> queue, long now)
-    {
-        var cutoff = now - (long)Window.TotalMilliseconds;
-        while (queue.Count > 0 && (queue.Count > MaxSamplesPerRegion || queue.Peek().AtMs < cutoff))
-        {
-            queue.Dequeue();
-        }
-    }
-
-    private static double Percentile(long[] sorted, int percentile)
-    {
-        var rank = (percentile / 100.0) * (sorted.Length - 1);
-        var lower = (int)Math.Floor(rank);
-        var upper = (int)Math.Ceiling(rank);
-        return Math.Round(sorted[lower] + ((sorted[upper] - sorted[lower]) * (rank - lower)), 1);
-    }
-
-    private readonly record struct LagSample(long AtMs, long LagMs);
 }
+
+public sealed record RegionReplicationLag(string Region, ReplicationLag Lag);
+
+public sealed record ReplicationLagSummary(double? BehindMs, double? DelayP95Ms, IReadOnlyList<RegionReplicationLag> Regions);

@@ -37,6 +37,7 @@ internal sealed class S3HttpTransport : IDisposable
 
         _config = config;
         _timeProvider = timeProvider;
+        Latency = new LatencyWindow(TimeSpan.FromMinutes(5), 2048, timeProvider);
         _signer = new SigV4Signer(config.AccessKey, config.SecretKey, config.Region, config.SessionToken, timeProvider);
         if (httpClient is null)
         {
@@ -54,6 +55,8 @@ internal sealed class S3HttpTransport : IDisposable
     }
 
     public StorageConfig Config => _config;
+
+    public LatencyWindow Latency { get; }
 
     public TimeProvider TimeProvider => _timeProvider;
 
@@ -158,8 +161,10 @@ internal sealed class S3HttpTransport : IDisposable
             try
             {
                 _signer.Sign(request, payloadHash);
+                var sent = _timeProvider.GetTimestamp();
                 response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                     .ConfigureAwait(false);
+                Latency.Record(_timeProvider.GetElapsedTime(sent).TotalMilliseconds);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException
                 && (retryAfterSend || NeverSent(ex))

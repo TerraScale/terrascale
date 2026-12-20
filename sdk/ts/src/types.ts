@@ -54,12 +54,22 @@ export interface HealthResponse {
 
 export type RegionStatus = 'healthy' | 'unreachable' | 'pending';
 
+export interface ReplicationTransport {
+  readonly roundTripP50Ms: number;
+  readonly roundTripP95Ms: number;
+  readonly samples: number;
+  readonly windowSeconds: number;
+  readonly clockOffsetMs?: number | null;
+}
+
 export interface ReplicationLag {
   readonly p50Ms: number;
   readonly p95Ms: number;
   readonly lastMs: number;
   readonly samples: number;
   readonly windowSeconds: number;
+  readonly behindMs?: number | null;
+  readonly transport?: ReplicationTransport | null;
 }
 
 export interface RegionPeer {
@@ -600,6 +610,8 @@ export interface LatencySummary {
   readonly p95: number;
   readonly p99: number;
   readonly avg: number;
+  readonly maxMs?: number;
+  readonly samples?: number;
 }
 
 export interface AnalyticsTotals {
@@ -611,6 +623,7 @@ export interface AnalyticsTotals {
   readonly bytesIn: number;
   readonly bytesOut: number;
   readonly latencyMs: LatencySummary;
+  readonly clientClosed?: number;
 }
 
 export interface AnalyticsBucket {
@@ -622,6 +635,11 @@ export interface AnalyticsBucket {
   readonly p50Ms: number;
   readonly p95Ms: number;
   readonly p99Ms: number;
+  readonly status2xx?: number;
+  readonly status4xx?: number;
+  readonly status5xx?: number;
+  readonly clientClosed?: number;
+  readonly latencySamples?: number;
 }
 
 export interface AnalyticsEndpointStat {
@@ -630,6 +648,7 @@ export interface AnalyticsEndpointStat {
   readonly errors: number;
   readonly p95Ms: number;
   readonly bytesOut: number;
+  readonly latencySamples?: number;
 }
 
 export interface AnalyticsStorage {
@@ -663,6 +682,8 @@ export interface MetricsSummary {
   readonly hotDbBytes: number;
   readonly coldDbBytes: number;
   readonly blobBytes: number;
+  readonly clientClosed?: number;
+  readonly latencySamples?: number;
 }
 
 export interface CreateWebhookRequest {

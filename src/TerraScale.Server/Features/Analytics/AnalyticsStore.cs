@@ -14,6 +14,7 @@ public sealed partial class AnalyticsStore(
     private static readonly string[] SumColumns = [
         "requests", "status_2xx", "status_4xx", "status_5xx", "bytes_in", "bytes_out", "latency_sum_us",
         .. Enumerable.Range(0, MetricTotals.HistogramBuckets).Select(static i => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"hist_b{i}")),
+        "client_closed",
     ];
     private static readonly string AggregateColumns = string.Join(", ", SumColumns.Select(static name => $"SUM({name})")) + ", MAX(max_latency_us)";
     private static readonly string MinuteUpsert = UpsertSql(AnalyticsWindow.MinuteTable);
@@ -312,7 +313,8 @@ public sealed partial class AnalyticsStore(
             Check(raw.sqlite3_bind_int64(statement, 13 + i, totals.Histogram[i]), db);
         }
 
-        Check(raw.sqlite3_bind_int64(statement, 13 + MetricTotals.HistogramBuckets, totals.MaxLatencyUs), db);
+        Check(raw.sqlite3_bind_int64(statement, 13 + MetricTotals.HistogramBuckets, totals.ClientClosed), db);
+        Check(raw.sqlite3_bind_int64(statement, 14 + MetricTotals.HistogramBuckets, totals.MaxLatencyUs), db);
         var rc = raw.sqlite3_step(statement);
         if (rc != raw.SQLITE_DONE) { SqliteException.ThrowExceptionForRC(rc, db); }
         Check(raw.sqlite3_reset(statement), db);
@@ -461,6 +463,7 @@ public sealed partial class AnalyticsStore(
             bytes_out INTEGER NOT NULL DEFAULT 0,
             latency_sum_us INTEGER NOT NULL DEFAULT 0{histogram},
             max_latency_us INTEGER NOT NULL DEFAULT 0,
+            client_closed INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (bucket_epoch, project_id, database_key, endpoint_group, region)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS ix_{table}_project ON {table} (project_id, bucket_epoch);

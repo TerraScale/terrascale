@@ -1,4 +1,3 @@
-using System.Globalization;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Analytics.Models;
@@ -101,27 +100,16 @@ public sealed record AnalyticsTabModel(
 
     public bool HasLatency => Requests > 0 && (P50 > 0d || P95 > 0d || P99 > 0d);
 
-    public string SuccessRateDisplay
-    {
-        get
-        {
-            if (Requests <= 0L)
-            {
-                return "—";
-            }
+    public long ServerErrors => Analytics?.Totals.Status5xx ?? 0L;
 
-            var ratio = Math.Clamp(1d - ErrorRate, 0d, 1d);
-            return ratio switch
-            {
-                >= 1d => "100%",
-                >= 0.9999d => "99.99%",
-                _ => (Math.Floor(ratio * 10000d) / 100d).ToString("0.##", CultureInfo.InvariantCulture) + "%",
-            };
-        }
-    }
+    public long ClientClosed => Analytics?.Totals.ClientClosed ?? Summary?.ClientClosed ?? 0L;
+
+    public long? LatencySamples => Analytics?.Totals.LatencyMs.Samples ?? Summary?.LatencySamples;
+
+    public string SuccessRateDisplay => Analytics is null ? "—" : AnalyticsCharts.ServedPercent(Requests, ServerErrors);
 
     public AnalyticsCharts BuildCharts() =>
-        AnalyticsCharts.FromSeries(Analytics?.Series, Range, LoadedAt, Analytics?.Totals);
+        AnalyticsCharts.FromSeries(Analytics?.Series, Range, LoadedAt);
 
     public IReadOnlyList<(string Range, string Label)> WiderRanges => Range switch
     {

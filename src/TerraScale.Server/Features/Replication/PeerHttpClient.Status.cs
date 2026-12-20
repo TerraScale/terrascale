@@ -5,7 +5,12 @@ using System.Text.Json;
 
 namespace TerraScale.Server.Features.Replication;
 
-public readonly record struct PeerStatusRead(ReplicationStatusResponse Status, long? PeerClockMs, bool Unchanged);
+public readonly record struct PeerStatusRead(ReplicationStatusResponse Status, long? PeerClockMs, bool Unchanged)
+{
+    public long AnsweredAtMs { get; init; }
+
+    public double RoundTripMs { get; init; } = -1;
+}
 
 public readonly union PeerSyncStatusOutcome(PeerStatusRead, PeerUnreachable, PeerRejected);
 
@@ -51,11 +56,12 @@ public sealed partial class PeerHttpClient
             }
 
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            var timing = new StatusTiming(_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), _timeProvider.GetElapsedTime(started).TotalMilliseconds);
             NoteResponseEncodings(peer.Node, response);
             var clock = ReplicationStatusSync.ReadClock(HeaderValue(response.Headers, ReplicationStatusSync.ClockHeader));
             if (response.StatusCode == HttpStatusCode.NotModified && cached is not null)
             {
-                return new PeerStatusRead(cached.Status, clock, Unchanged: true);
+                return new PeerStatusRead(cached.Status, clock, Unchanged: true) { AnsweredAtMs = timing.AnsweredAtMs, RoundTripMs = timing.RoundTripMs };
             }
 
             if (!response.IsSuccessStatusCode)
@@ -69,7 +75,7 @@ public sealed partial class PeerHttpClient
                 peer,
                 response,
                 started,
-                status => Remember(peer.Node, digest, status, clock),
+                status => Remember(peer.Node, digest, status, clock) with { AnsweredAtMs = timing.AnsweredAtMs, RoundTripMs = timing.RoundTripMs },
                 static rejected => rejected,
                 token);
         }
@@ -109,4 +115,6 @@ public sealed partial class PeerHttpClient
         headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
 
     private sealed record CachedPeerStatus(string Digest, ReplicationStatusResponse Status);
+
+    private readonly record struct StatusTiming(long AnsweredAtMs, double RoundTripMs);
 }

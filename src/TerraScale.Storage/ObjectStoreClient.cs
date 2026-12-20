@@ -25,6 +25,8 @@ public sealed class ObjectStoreClient : IDisposable
 
     public bool IsEnabled => _backend is not null;
 
+    public LatencySnapshot? OperationLatency => _backend is RemoteS3Backend remote ? remote.OperationLatency : null;
+
     public StorageConfig Config => _config;
 
     public bool TryGetLocalPath(string key, out string localPath)

@@ -78,12 +78,18 @@ public sealed class InternalMetricsEndpoint(
     private ProcessSaturation ProcessStats()
     {
         using var process = Process.GetCurrentProcess();
+        var resident = ProcessMemory.Read();
         return new ProcessSaturation(
             process.WorkingSet64,
             GC.GetTotalMemory(false),
             ThreadPool.ThreadCount,
             ThreadPool.PendingWorkItemCount,
-            (timeProvider.GetUtcNow() - new DateTimeOffset(process.StartTime.ToUniversalTime())).TotalSeconds);
+            (timeProvider.GetUtcNow() - new DateTimeOffset(process.StartTime.ToUniversalTime())).TotalSeconds)
+        {
+            AnonymousBytes = resident.AnonymousBytes,
+            MappedFileBytes = resident.MappedFileBytes,
+            GcCommittedBytes = GC.GetGCMemoryInfo().TotalCommittedBytes,
+        };
     }
 
     private RealtimeSaturation? RealtimeStats() =>
@@ -144,13 +150,19 @@ public sealed class InternalMetricsEndpoint(
         var peers = discovery.GetSyncStates();
         var reachable = peers.Count(static peer => peer.Reachable);
         var coordinator = services.GetService<ReplicationCoordinator>();
+        var lag = services.GetService<ReplicationLatencyTracker>()?.Summary();
         return new ReplicationSaturation(
             peers.Count,
             reachable,
             coordinator?.ActiveDatabaseCount ?? 0,
             coordinator?.DroppedOutboundBatches ?? 0,
             coordinator?.DroppedStaleEpochOps ?? 0,
-            coordinator?.RestoreDiscardedWrites ?? 0);
+            coordinator?.RestoreDiscardedWrites ?? 0)
+        {
+            BehindMs = lag?.BehindMs,
+            ApplyDelayP95Ms = lag?.DelayP95Ms,
+            Regions = lag?.Regions ?? [],
+        };
     }
 
     private async ValueTask<TieringSaturation?> TieringStatsAsync(CancellationToken cancellationToken)
@@ -203,7 +215,7 @@ public sealed class InternalMetricsEndpoint(
             return new ObjectStorageSaturation("disabled", null, null);
         }
 
-        return probe.Last switch
+        var status = probe.Last switch
         {
             null => new ObjectStorageSaturation("unknown", null, null),
             { } last => last switch
@@ -213,5 +225,6 @@ public sealed class InternalMetricsEndpoint(
                 StorageProbeUnhealthy unhealthy => new ObjectStorageSaturation(unhealthy.Code, null, unhealthy.CheckedAt),
             },
         };
+        return status with { Operations = probe.OperationLatency };
     }
 }

@@ -206,7 +206,8 @@ public sealed partial class AnalyticsStore
         values.BytesIn = raw.sqlite3_column_int64(statement, offset + 4);
         values.BytesOut = raw.sqlite3_column_int64(statement, offset + 5);
         values.LatencySumUs = raw.sqlite3_column_int64(statement, offset + 6);
-        values.MaxLatencyUs = raw.sqlite3_column_int64(statement, offset + 7 + MetricTotals.HistogramBuckets);
+        values.ClientClosed = raw.sqlite3_column_int64(statement, offset + 7 + MetricTotals.HistogramBuckets);
+        values.MaxLatencyUs = raw.sqlite3_column_int64(statement, offset + 8 + MetricTotals.HistogramBuckets);
         for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
         {
             values.Histogram[i] = raw.sqlite3_column_int64(statement, offset + 7 + i);

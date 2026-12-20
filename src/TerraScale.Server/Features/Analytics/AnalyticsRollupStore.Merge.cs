@@ -111,17 +111,27 @@ public sealed partial class AnalyticsRollupStore
     {
         foreach (var (key, values) in published)
         {
-            if (!local.TryGetValue(key, out var target))
+            if (!local.TryGetValue(key, out var fresh) || Prefers(values, fresh))
             {
                 local[key] = values;
-                continue;
-            }
-
-            for (var i = 0; i < target.Length; i++)
-            {
-                target[i] = Math.Max(target[i], values[i]);
             }
         }
+    }
+
+    private static bool Prefers(long[] published, long[] fresh) =>
+        !Covers(fresh, published) && (Covers(published, fresh) || published[0] > fresh[0]);
+
+    private static bool Covers(long[] larger, long[] smaller)
+    {
+        for (var i = 0; i < smaller.Length; i++)
+        {
+            if (i != MaxLatencyIndex && (i < larger.Length ? larger[i] : 0) < smaller[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool Same(CellMap left, CellMap right) =>

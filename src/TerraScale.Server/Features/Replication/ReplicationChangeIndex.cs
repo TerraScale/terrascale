@@ -308,6 +308,9 @@ public sealed partial class ReplicationChangeIndex : IDisposable
         MarkDirty(entry);
     }
 
+    public bool IsBehind(string databaseKey, string node) =>
+        _rows.TryGetValue(databaseKey, out var entry) && Array.IndexOf(Volatile.Read(ref entry.Behind), node) >= 0;
+
     public int BehindCountFor(string node) => _behindPerNode.TryGetValue(node, out var count) ? count : 0;
 
     public int CountHeldOrBehind()

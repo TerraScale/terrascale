@@ -19,7 +19,17 @@ public sealed record RegionPeer(
     public ReplicationLag? Replication { get; init; }
 }
 
-public sealed record ReplicationLag(double P50Ms, double P95Ms, double LastMs, int Samples, int WindowSeconds);
+public sealed record ReplicationLag(double P50Ms, double P95Ms, double LastMs, int Samples, int WindowSeconds)
+{
+    public double? BehindMs { get; init; }
+
+    public ReplicationTransport? Transport { get; init; }
+}
+
+public sealed record ReplicationTransport(double RoundTripP50Ms, double RoundTripP95Ms, int Samples, int WindowSeconds)
+{
+    public double? ClockOffsetMs { get; init; }
+}
 
 public sealed record OidcConfig(
     string Issuer,

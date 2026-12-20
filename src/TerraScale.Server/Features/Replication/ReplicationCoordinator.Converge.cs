@@ -393,7 +393,23 @@ public sealed partial class ReplicationCoordinator
         }
         else
         {
-            _index.AddBehind(theirs.DatabaseKey, node);
+            var added = _index.AddBehind(theirs.DatabaseKey, node);
+            if (HoldsCopy(theirs.DatabaseKey))
+            {
+                _latency.NotePending(theirs.DatabaseKey, node, added);
+            }
+        }
+    }
+
+    private void NotePlatformProgress(string databaseKey, string node, bool converged)
+    {
+        if (converged)
+        {
+            _latency.NoteCaughtUp(databaseKey, node);
+        }
+        else
+        {
+            _latency.NotePending(databaseKey, node, restart: false);
         }
     }
 

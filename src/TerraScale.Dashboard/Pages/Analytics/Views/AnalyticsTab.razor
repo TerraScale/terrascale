@@ -296,7 +296,7 @@
         : $"0 requests in the last {Model.Range} · Waiting for traffic";
 
     private string ErrorsChartSummary => Model.Requests > 0
-        ? $"{DashboardFormat.Count(Model.Errors)} · {Model.SuccessRateDisplay} ok"
+        ? $"{DashboardFormat.Count(Model.Errors)} · {Model.SuccessRateDisplay} {AnalyticsCharts.ServedSuffix}"
         : "0 errors";
 
     private string ErrorsZeroMessage => Model.HasTraffic
@@ -305,11 +305,11 @@
 
     private string LatencyDetail => Model.HasLatency
         ? $"p50 {AnalyticsRoutes.Milliseconds(Model.P50)} · p99 {AnalyticsRoutes.Milliseconds(Model.P99)}"
-        : "No timed requests";
+        : AnalyticsCharts.LatencyGap(Model.LatencySamples);
 
     private string LatencySummary => Model.HasLatency
         ? $"p50 {AnalyticsRoutes.Milliseconds(Model.P50)} · p95 {AnalyticsRoutes.Milliseconds(Model.P95)} · p99 {AnalyticsRoutes.Milliseconds(Model.P99)}"
-        : "No timed requests";
+        : AnalyticsCharts.LatencyGap(Model.LatencySamples);
 
     private string ErrorValueClass => Model.ErrorRate >= 0.05d
         ? "text-danger"
@@ -325,6 +325,7 @@
 
     private string ErrorSplitSubtitle => Model.Analytics is { } a
         ? $"{DashboardFormat.Compact(a.Totals.Status4xx)} 4xx · {DashboardFormat.Compact(a.Totals.Status5xx)} 5xx"
+            + (Model.ClientClosed > 0 ? $" · {DashboardFormat.Compact(Model.ClientClosed)} closed by client" : string.Empty)
         : "4xx and 5xx responses";
 
     private string? Rank(string sort) => Model.Sort == sort ? "descending" : null;

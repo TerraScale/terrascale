@@ -16,7 +16,7 @@ public sealed class RegionsEndpoint(
         AllowAnonymous();
         Tags("Discovery");
         Summary("List regions");
-        Description("Lists available regions, their public endpoints and service status. For every other region, replication reports how long changes written there took to become readable in the answering region over the last five minutes.");
+        Description("Lists available regions, their public endpoints and service status. For every other region, replication reports how long changes written there took to become readable in the answering region (p50, p95 and the latest change, over the samples kept from the last five minutes; windowSeconds is the span those samples cover), behindMs as how long the oldest change known to be waiting for this region has been waiting (0 when caught up, absent when the region cannot be reached), and transport as the status round trip and estimated clock offset to that region.");
         Produces<IReadOnlyList<RegionPeer>>();
     }
 

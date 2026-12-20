@@ -13,7 +13,7 @@ public sealed partial class AnalyticsCluster
         {
             if (rollup.Series.TryGetValue(bucket, out var point))
             {
-                var (p50, p95, p99, _) = LatencyHistogram.Percentiles(point);
+                var (p50, p95, p99, timed) = LatencyHistogram.Percentiles(point);
                 series.Add(new AnalyticsSeriesPoint(
                     DateTimeOffset.FromUnixTimeSeconds(bucket),
                     point.Requests,
@@ -22,7 +22,14 @@ public sealed partial class AnalyticsCluster
                     point.BytesOut,
                     p50,
                     p95,
-                    p99));
+                    p99)
+                {
+                    Status2xx = point.Status2xx,
+                    Status4xx = point.Status4xx,
+                    Status5xx = point.Status5xx,
+                    ClientClosed = point.ClientClosed,
+                    LatencySamples = timed,
+                });
             }
             else
             {
@@ -42,12 +49,7 @@ public sealed partial class AnalyticsCluster
             .Where(static pair => !pair.Value.IsEmpty)
             .OrderByDescending(static pair => pair.Value.Requests)
             .ThenBy(static pair => pair.Key, StringComparer.Ordinal)
-            .Select(static pair => new EndpointBreakdownItem(
-                pair.Key,
-                pair.Value.Requests,
-                pair.Value.Errors,
-                LatencyHistogram.Percentiles(pair.Value).P95,
-                pair.Value.BytesOut))
+            .Select(static pair => Endpoint(pair.Key, pair.Value))
             .ToArray();
 
         return new ProjectAnalyticsResponse(
@@ -62,7 +64,10 @@ public sealed partial class AnalyticsCluster
                 ErrorRate(totals),
                 totals.BytesIn,
                 totals.BytesOut,
-                LatencyHistogram.Stats(totals)),
+                LatencyHistogram.Stats(totals))
+            {
+                ClientClosed = totals.ClientClosed,
+            },
             series,
             endpoints,
             storage,
@@ -88,7 +93,20 @@ public sealed partial class AnalyticsCluster
             storage.HotDbBytes,
             storage.ColdDbBytes,
             storage.BlobBytes,
-            cluster.Coverage);
+            cluster.Coverage)
+        {
+            ClientClosed = totals.ClientClosed,
+            LatencySamples = latency.Samples,
+        };
+    }
+
+    private static EndpointBreakdownItem Endpoint(string group, MetricTotals totals)
+    {
+        var (_, p95, _, timed) = LatencyHistogram.Percentiles(totals);
+        return new EndpointBreakdownItem(group, totals.Requests, totals.Errors, p95, totals.BytesOut)
+        {
+            LatencySamples = timed,
+        };
     }
 
     private static double ErrorRate(MetricTotals totals) =>

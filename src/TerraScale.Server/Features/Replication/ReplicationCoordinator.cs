@@ -97,6 +97,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         OpLogHolds = new OpLogHolds(config.StateDirectory, timeProvider);
         AccountForLedger();
         _index.OnBehindCleared(ClearFailing);
+        latency.UsePendingCheck((databaseKey, node) => PlatformReplication.IsStore(databaseKey) || _index.IsBehind(databaseKey, node));
         _index.OnOriginsWanted(RequestOrigins);
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =
@@ -244,9 +245,9 @@ public sealed partial class ReplicationCoordinator : IDisposable
         };
 
         var outcome = await _engine.ApplyRemoteBatchAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
-        if (cursorAdvance == PeerCursorAdvance.WhenContiguous && outcome is ApplyRemoteBatchResult { AppliedEntries.Count: > 0 })
+        if (cursorAdvance == PeerCursorAdvance.WhenContiguous && outcome is ApplyRemoteBatchResult { AppliedEntries.Count: > 0 } applied)
         {
-            _latency.RecordPushed(entries);
+            _latency.RecordPushed(applied.AppliedEntries);
         }
 
         return outcome switch
@@ -637,6 +638,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             }
 
             var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
+            NotePlatformProgress(databases[i].DatabaseKey, peer.Node, converged);
             if (string.Equals(databases[i].DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 _discovery.RecordSystemSyncFinished(peer.Node);
@@ -675,11 +677,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     private ReplicationStatusResponse Observed(PeerDescriptor peer, PeerStatusRead read)
     {
-        if (read.PeerClockMs is { } peerClockMs)
-        {
-            _latency.RecordPeerTime(peer.Node, peerClockMs);
-        }
-
+        _latency.RecordPeerStatus(peer.Node, read.PeerClockMs, read.AnsweredAtMs, read.RoundTripMs);
         return read.Status;
     }
 

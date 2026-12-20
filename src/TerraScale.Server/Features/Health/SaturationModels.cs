@@ -1,4 +1,6 @@
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure.Mail;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Health;
 
@@ -24,7 +26,14 @@ public sealed record ProcessSaturation(
     long GcHeapBytes,
     int ThreadPoolThreads,
     long ThreadPoolPendingWorkItems,
-    double UptimeSeconds);
+    double UptimeSeconds)
+{
+    public long? AnonymousBytes { get; init; }
+
+    public long? MappedFileBytes { get; init; }
+
+    public long GcCommittedBytes { get; init; }
+}
 
 public sealed record DiskSaturation(long AvailableBytes, long TotalBytes, long MinFreeBytes);
 
@@ -60,11 +69,21 @@ public sealed record ReplicationSaturation(
     int ActiveDatabases,
     long DroppedOutboundBatches,
     long DroppedStaleEpochOps,
-    long RestoreDiscardedWrites);
+    long RestoreDiscardedWrites)
+{
+    public double? BehindMs { get; init; }
+
+    public double? ApplyDelayP95Ms { get; init; }
+
+    public IReadOnlyList<RegionReplicationLag> Regions { get; init; } = [];
+}
 
 public sealed record TieringSaturation(bool Enabled, long PendingS3Tasks);
 
-public sealed record ObjectStorageSaturation(string Status, double? LatencyMs, DateTimeOffset? CheckedAt);
+public sealed record ObjectStorageSaturation(string Status, double? LatencyMs, DateTimeOffset? CheckedAt)
+{
+    public LatencySnapshot? Operations { get; init; }
+}
 
 public sealed record EngineSaturation(int OpenDatabases, long TotalDatabaseBytes, long TotalWalBytes);
 

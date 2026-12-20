@@ -692,16 +692,16 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const fraKeys = arr(fraStatus["databases"], "fra status.databases").map((entry, i) => str(obj(entry, `db[${i}]`)["databaseKey"], "databaseKey"));
     ok(!fraKeys.includes(dbKey), "fra-1 replication status never includes gru_only");
 
-    for (const [client, from, to] of [[h2, "gru", "fra-1"], [h1, "fra", "gru-1"]] as const) {
-      const lag = await eventually(`${to} measures replication lag from ${from}`, 12_000, async () => {
+    for (const [writer, client, from, to] of [[h1, h2, "gru", "fra-1"], [h2, h1, "fra", "gru-1"]] as const) {
+      expectJson(await writer.post(`${projectBase}/databases/main/collections/orders/documents`, { id: `lag_${from}`, region: from }, { token }), 201, `write on ${from} for lag`);
+      const lag = await eventually(`${to} measures replication delay from ${from}`, 12_000, async () => {
         const listed = await client.get("/regions");
         expectStatus(listed, 200, `GET /regions on ${to}`);
-        const regions = arr(listed.body, `${to} regions`).map((entry, i) => obj(entry, `${to} region[${i}]`));
-        const peer = regions.find((entry) => entry["region"] === from);
-        return obj(peer?.["replication"], `${to} replication lag from ${from}`);
+        const replication = obj(arr(listed.body, `${to} regions`).map((entry, i) => obj(entry, `${to} region[${i}]`)).find((entry) => entry["region"] === from)?.["replication"], `${to} replication lag from ${from}`);
+        ok(num(replication["samples"], "samples") >= 1, `${to} measured changes pushed from ${from}`);
+        return replication;
       }, 250);
-      ok(num(lag["samples"], "samples") >= 1, `${to} measured replication heartbeats from ${from}`);
-      ok(num(lag["p95Ms"], "p95Ms") >= num(lag["p50Ms"], "p50Ms"), `${to} reports p95 at or above p50 for ${from}`);
+      ok(num(lag["p95Ms"], "p95Ms") >= num(lag["p50Ms"], "p50Ms") && num(lag["windowSeconds"], "windowSeconds") <= 300 && num(lag["behindMs"], "behindMs") >= 0 && num(obj(lag["transport"], "transport")["roundTripP50Ms"], "roundTripP50Ms") >= 0, `${to} reports delay over the covered window, backlog age, and transport to ${from} apart`);
     }
   });
 

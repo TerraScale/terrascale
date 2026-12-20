@@ -3,6 +3,8 @@ namespace TerraScale.Server.Features.Analytics;
 public sealed record LatencyStats(double P50, double P95, double P99, double Avg)
 {
     public double MaxMs { get; init; }
+
+    public long Samples { get; init; }
 }
 
 public sealed record AnalyticsTotals(
@@ -13,7 +15,10 @@ public sealed record AnalyticsTotals(
     double ErrorRate,
     long BytesIn,
     long BytesOut,
-    LatencyStats LatencyMs);
+    LatencyStats LatencyMs)
+{
+    public long ClientClosed { get; init; }
+}
 
 public sealed record AnalyticsSeriesPoint(
     DateTimeOffset BucketStart,
@@ -23,9 +28,23 @@ public sealed record AnalyticsSeriesPoint(
     long BytesOut,
     double P50Ms,
     double P95Ms,
-    double P99Ms);
+    double P99Ms)
+{
+    public long Status2xx { get; init; }
 
-public sealed record EndpointBreakdownItem(string EndpointGroup, long Requests, long Errors, double P95Ms, long BytesOut);
+    public long Status4xx { get; init; }
+
+    public long Status5xx { get; init; }
+
+    public long ClientClosed { get; init; }
+
+    public long LatencySamples { get; init; }
+}
+
+public sealed record EndpointBreakdownItem(string EndpointGroup, long Requests, long Errors, double P95Ms, long BytesOut)
+{
+    public long LatencySamples { get; init; }
+}
 
 public sealed record StorageBreakdown(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
 
@@ -53,7 +72,12 @@ public sealed record MetricsSummaryResponse(
     long HotDbBytes,
     long ColdDbBytes,
     long BlobBytes,
-    AnalyticsCoverage Coverage);
+    AnalyticsCoverage Coverage)
+{
+    public long ClientClosed { get; init; }
+
+    public long LatencySamples { get; init; }
+}
 
 public readonly record struct AnalyticsInvalidRange(string Range, string Message);
 
@@ -152,6 +176,8 @@ public sealed class MetricTotals
 
     public long MaxLatencyUs { get; set; }
 
+    public long ClientClosed { get; set; }
+
     public long[] Histogram { get; } = new long[HistogramBuckets];
 
     public long Errors => Status4xx + Status5xx;
@@ -169,6 +195,7 @@ public sealed class MetricTotals
         BytesOut += other.BytesOut;
         LatencySumUs += other.LatencySumUs;
         MaxLatencyUs = Math.Max(MaxLatencyUs, other.MaxLatencyUs);
+        ClientClosed += other.ClientClosed;
         for (var i = 0; i < HistogramBuckets; i++)
         {
             Histogram[i] += other.Histogram[i];
@@ -191,6 +218,8 @@ public sealed class MetricTotals
 
 public static class LatencyHistogram
 {
+    public const long MinSamples = 20;
+
     private static readonly double[] UpperBoundsMs = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
     private static readonly long[] UpperBoundsUs = [1_000, 2_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000, 5_000_000, 10_000_000, 30_000_000, 60_000_000];
 
@@ -211,7 +240,9 @@ public static class LatencyHistogram
     internal static (double P50, double P95, double P99, long Timed) Percentiles(MetricTotals totals)
     {
         var cursor = new HistogramCursor(totals.Histogram, totals.MaxLatencyUs);
-        return (cursor.At(0.50), cursor.At(0.95), cursor.At(0.99), cursor.Total);
+        return cursor.Total < MinSamples
+            ? (0, 0, 0, cursor.Total)
+            : (cursor.At(0.50), cursor.At(0.95), cursor.At(0.99), cursor.Total);
     }
 
     public static LatencyStats Stats(MetricTotals totals)
@@ -222,6 +253,7 @@ public static class LatencyHistogram
         return new LatencyStats(p50, p95, p99, avg)
         {
             MaxMs = Round(totals.MaxLatencyUs / 1000.0),
+            Samples = timed,
         };
     }
 

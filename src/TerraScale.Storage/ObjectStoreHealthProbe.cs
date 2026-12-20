@@ -27,6 +27,8 @@ public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvide
 
     public bool IsEnabled => client.IsEnabled;
 
+    public LatencySnapshot? OperationLatency => client.OperationLatency;
+
     public StorageProbeResult? Last
     {
         get

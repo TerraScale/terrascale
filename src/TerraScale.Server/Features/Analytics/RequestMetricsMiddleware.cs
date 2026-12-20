@@ -22,6 +22,12 @@ public sealed class RequestMetricsMiddleware(
     [ThreadStatic]
     private static CountingStream? spareRequestStream;
 
+    private readonly Func<object, Task> _markResponseStarted = state =>
+    {
+        ((ParsedDatabaseRouteFeature)state).ResponseStartedAt = timeProvider.GetTimestamp();
+        return Task.CompletedTask;
+    };
+
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -60,6 +66,7 @@ public sealed class RequestMetricsMiddleware(
     private Task InvokeMetered(HttpContext context, ParsedDatabaseRouteFeature route)
     {
         var started = timeProvider.GetTimestamp();
+        context.Response.OnStarting(_markResponseStarted, route);
         var request = context.Request;
         CountingStream? requestCounter = null;
         Stream? originalRequestBody = null;
@@ -191,7 +198,7 @@ public sealed class RequestMetricsMiddleware(
                 bytesOut = context.Response.ContentLength ?? 0;
             }
 
-            var elapsed = timeProvider.GetElapsedTime(started);
+            var latencyUs = ResponseLatencyUs(route, started, status);
             var rowsRead = route.RowsRead;
             var rowsWritten = route.RowsWritten;
 
@@ -217,7 +224,7 @@ public sealed class RequestMetricsMiddleware(
                 route.EndpointGroup,
                 aggregator.Region,
                 status,
-                (long)elapsed.TotalMicroseconds,
+                latencyUs,
                 bytesIn,
                 bytesOut,
                 status is >= 200 and < 300 ? rowsRead : 0,
@@ -229,6 +236,17 @@ public sealed class RequestMetricsMiddleware(
         {
             OperationAllowance.Get(context, route)?.Release(1);
         }
+    }
+
+    private long ResponseLatencyUs(ParsedDatabaseRouteFeature route, long started, int status)
+    {
+        var responded = route.ResponseStartedAt;
+        if (responded == 0 && status == StatusCodes.Status499ClientClosedRequest)
+        {
+            return -1;
+        }
+
+        return (long)timeProvider.GetElapsedTime(started, responded == 0 ? timeProvider.GetTimestamp() : responded).TotalMicroseconds;
     }
 
     private bool IsConsoleRead(HttpContext context, ParsedDatabaseRouteFeature route) =>

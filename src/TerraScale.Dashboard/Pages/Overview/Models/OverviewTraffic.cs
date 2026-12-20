@@ -48,6 +48,8 @@ public sealed record OverviewTraffic(
 
     public long Errors => Status4xx + Status5xx;
 
+    public long ClientClosed => Totals?.ClientClosed ?? 0L;
+
     public long BytesIn => Totals?.BytesIn ?? 0L;
 
     public long BytesOut => Totals?.BytesOut ?? 0L;
@@ -148,7 +150,8 @@ public sealed record OverviewTraffic(
     {
         { Loaded: false } => "Metrics unavailable",
         { HasTraffic: false } => "No requests to measure",
-        _ => $"{DashboardFormat.Compact(Status4xx)} 4xx · {DashboardFormat.Compact(Status5xx)} 5xx",
+        _ => $"{DashboardFormat.Compact(Status4xx)} 4xx · {DashboardFormat.Compact(Status5xx)} 5xx"
+            + (ClientClosed > 0 ? $" · {DashboardFormat.Compact(ClientClosed)} closed by client" : string.Empty),
     };
 
     public string ErrorTone => this switch
@@ -160,7 +163,7 @@ public sealed record OverviewTraffic(
         _ => DashboardTones.Muted,
     };
 
-    public string SuccessDisplay => HasTraffic ? SuccessPercent(1d - ServerErrorRate) : "—";
+    public string SuccessDisplay => HasTraffic ? AnalyticsCharts.ServedPercent(Requests, Status5xx) : "—";
 
     public string SuccessDetail => this switch
     {
@@ -181,11 +184,11 @@ public sealed record OverviewTraffic(
 
     public string LatencyDetail => Latency is { } latency
         ? $"p50 {AnalyticsRoutes.Milliseconds(latency.P50)} · p99 {AnalyticsRoutes.Milliseconds(latency.P99)}"
-        : Loaded ? "No timed requests" : "Metrics unavailable";
+        : Loaded ? AnalyticsCharts.LatencyGap(Totals?.LatencyMs.Samples) : "Metrics unavailable";
 
     public string LatencyBreakdown => Latency is { } latency
         ? $"p50 {AnalyticsRoutes.Milliseconds(latency.P50)} · p95 {AnalyticsRoutes.Milliseconds(latency.P95)} · p99 {AnalyticsRoutes.Milliseconds(latency.P99)}"
-        : "No timed requests";
+        : AnalyticsCharts.LatencyGap(Totals?.LatencyMs.Samples);
 
     public string StoredDisplay => Storage is { } storage ? DashboardFormat.Bytes(storage.TotalBytes) : "—";
 
@@ -196,14 +199,14 @@ public sealed record OverviewTraffic(
     public string BandwidthSummary => $"In {DashboardFormat.Bytes(BytesIn)} · Out {DashboardFormat.Bytes(BytesOut)}";
 
     public string ErrorsChartSummary => HasTraffic
-        ? $"{DashboardFormat.Count(Errors)} · {SuccessPercent(1d - ErrorRate)} ok"
+        ? $"{DashboardFormat.Count(Errors)} · {AnalyticsCharts.ServedPercent(Requests, Status5xx)} {AnalyticsCharts.ServedSuffix}"
         : "0 errors";
 
     public OverviewCharts? Charts => charts ??= BuildCharts();
 
     private OverviewCharts? BuildCharts() => Analytics is { } analytics
         ? analytics.Series.Count > 0 && AnalyticsCharts.HasAnyData(analytics.Series)
-            ? new OverviewCharts(analytics.Series, Range, LoadedAt, Status5xx > 0, analytics.Totals)
+            ? new OverviewCharts(analytics.Series, Range, LoadedAt)
             : OverviewCharts.ZeroBaseline(Range, LoadedAt)
         : null;
 
@@ -262,11 +265,4 @@ public sealed record OverviewTraffic(
 
     public static double Share(long part, long total) =>
         total > 0 ? Math.Clamp((double)part / total * 100d, 0d, 100d) : 0d;
-
-    private static string SuccessPercent(double ratio) => ratio switch
-    {
-        >= 1d => "100%",
-        >= 0.9999d => "99.99%",
-        _ => (Math.Floor(ratio * 10000d) / 100d).ToString("0.##", CultureInfo.InvariantCulture) + "%",
-    };
 }

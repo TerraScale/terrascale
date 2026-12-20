@@ -310,18 +310,20 @@ public static class RollupValues
 {
     public const int Required = 8;
 
-    public const int Length = Required + MetricTotals.HistogramBuckets;
+    public const int ClientClosedIndex = Required + MetricTotals.HistogramBuckets;
+
+    public const int Length = ClientClosedIndex + 1;
 
     public static long[] FromTotals(MetricTotals totals, bool trim = false)
     {
         ArgumentNullException.ThrowIfNull(totals);
         var count = MetricTotals.HistogramBuckets;
-        if (trim)
+        if (trim && totals.ClientClosed == 0)
         {
             while (count > 0 && totals.Histogram[count - 1] == 0) { count--; }
         }
 
-        var values = new long[Required + count];
+        var values = new long[trim && totals.ClientClosed == 0 ? Required + count : Length];
         values[0] = totals.Requests;
         values[1] = totals.Status2xx;
         values[2] = totals.Status4xx;
@@ -331,6 +333,11 @@ public static class RollupValues
         values[6] = totals.LatencySumUs;
         values[7] = totals.MaxLatencyUs;
         Array.Copy(totals.Histogram, 0, values, Required, count);
+        if (values.Length > ClientClosedIndex)
+        {
+            values[ClientClosedIndex] = totals.ClientClosed;
+        }
+
         return values;
     }
 
@@ -352,7 +359,11 @@ public static class RollupValues
             LatencySumUs = values[6],
             MaxLatencyUs = values[7],
         };
-        values[Required..Math.Min(Length, values.Length)].CopyTo(totals.Histogram);
+        values[Required..Math.Min(ClientClosedIndex, values.Length)].CopyTo(totals.Histogram);
+        if (values.Length > ClientClosedIndex)
+        {
+            totals.ClientClosed = values[ClientClosedIndex];
+        }
 
         return totals;
     }

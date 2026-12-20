@@ -13,6 +13,8 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
     public const int MaxBatchDeleteKeys = 1000;
 
     private readonly S3HttpTransport _transport;
+
+    public LatencySnapshot? OperationLatency => _transport.Latency.Snapshot();
     private readonly S3MultipartTransfer _multipart;
     private readonly StorageConfig _config;
     private readonly TimeProvider _timeProvider;

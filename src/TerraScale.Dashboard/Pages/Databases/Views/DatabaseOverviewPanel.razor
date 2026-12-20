@@ -32,7 +32,7 @@
             <div class="ts-metric-item" id="database-kpi-latency">
                 <span class="stat-label">@UiIcons.Svg("Activity", 14)<span>p95 latency</span></span>
                 <strong class="stat-value tabular-nums">@(HasLatency ? AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95) : "—")</strong>
-                <span class="stat-sub tabular-nums">@(HasLatency ? $"p50 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P50)} · p99 {AnalyticsRoutes.Milliseconds(Totals.LatencyMs.P99)}" : "No timed requests yet")</span>
+                <span class="stat-sub tabular-nums">@(HasLatency ? $"p50 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P50)} · p99 {AnalyticsRoutes.Milliseconds(Totals.LatencyMs.P99)}" : AnalyticsCharts.LatencyGap(Totals?.LatencyMs.Samples))</span>
             </div>
             <div class="ts-metric-item" id="database-kpi-storage">
                 <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage</span></span>
@@ -52,7 +52,7 @@
                           Height="196"
                           Labels="@charts.Labels"
                           Times="@charts.Times"
-                          Series="@RequestSeries(charts)"
+                          Series="@charts.Requests"
                           ZeroSeriesMessage="No requests in this range">
                     <HeaderMeta>
                         @if (charts.PeakRequests > 0)
@@ -276,19 +276,6 @@
         { RawBytes: > 0 } hot => $"Snapshot {DashboardFormat.Bytes(hot.CompressedBytes)} compressed",
         { } => "Active storage",
     };
-
-    private static IReadOnlyList<ChartSeries> RequestSeries(AnalyticsCharts charts)
-    {
-        var requests = charts.Requests[0].Values;
-        var errors = charts.Errors[0].Values;
-        var ok = new double[requests.Count];
-        for (var i = 0; i < ok.Length; i++)
-        {
-            ok[i] = Math.Max(0d, requests[i] - errors[i]);
-        }
-
-        return [new ChartSeries("Succeeded", ok, DashboardTones.Accent), new ChartSeries("Failed", errors, DashboardTones.Danger)];
-    }
 
     private static IReadOnlyList<BreakdownBarItem> StorageBreakdown(DatabaseStorageStatus storage)
     {

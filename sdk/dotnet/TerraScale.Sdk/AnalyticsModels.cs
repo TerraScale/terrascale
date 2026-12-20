@@ -13,7 +13,12 @@ public readonly record struct AnalyticsRange(string Value)
     public override string ToString() => Value;
 }
 
-public sealed record LatencySummary(double P50, double P95, double P99, double Avg);
+public sealed record LatencySummary(double P50, double P95, double P99, double Avg)
+{
+    public double? MaxMs { get; init; }
+
+    public long? Samples { get; init; }
+}
 
 public sealed record AnalyticsTotals(
     long Requests,
@@ -23,7 +28,10 @@ public sealed record AnalyticsTotals(
     double ErrorRate,
     long BytesIn,
     long BytesOut,
-    LatencySummary LatencyMs);
+    LatencySummary LatencyMs)
+{
+    public long? ClientClosed { get; init; }
+}
 
 public sealed record AnalyticsBucket(
     DateTimeOffset BucketStart,
@@ -33,14 +41,28 @@ public sealed record AnalyticsBucket(
     long BytesOut,
     double P50Ms,
     double P95Ms,
-    double P99Ms);
+    double P99Ms)
+{
+    public long? Status2xx { get; init; }
+
+    public long? Status4xx { get; init; }
+
+    public long? Status5xx { get; init; }
+
+    public long? ClientClosed { get; init; }
+
+    public long? LatencySamples { get; init; }
+}
 
 public sealed record AnalyticsEndpointStat(
     string EndpointGroup,
     long Requests,
     long Errors,
     double P95Ms,
-    long BytesOut);
+    long BytesOut)
+{
+    public long? LatencySamples { get; init; }
+}
 
 public sealed record AnalyticsStorage(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
 
@@ -81,4 +103,8 @@ public sealed record MetricsSummary(
     long BlobBytes)
 {
     public AnalyticsCoverage? Coverage { get; init; }
+
+    public long? ClientClosed { get; init; }
+
+    public long? LatencySamples { get; init; }
 }

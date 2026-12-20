@@ -91,7 +91,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)
     {
-        var timed = key.EndpointGroup != EndpointGroups.Realtime;
+        var timed = latencyUs >= 0 && key.EndpointGroup != EndpointGroups.Realtime;
         var elapsed = Math.Max(0, latencyUs);
         var shardIndex = CurrentShard();
         while (Resolve(key) is { } bucket)
@@ -109,6 +109,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             {
                 Interlocked.Add(ref shard.Requests, requests);
                 if (statusCode is >= 200 and < 300 or StatusCodes.Status304NotModified) { Interlocked.Add(ref shard.Status2xx, requests); }
+                else if (statusCode == StatusCodes.Status499ClientClosedRequest) { Interlocked.Add(ref shard.ClientClosed, requests); }
                 else if (statusCode is >= 400 and < 500) { Interlocked.Add(ref shard.Status4xx, requests); }
                 else if (statusCode >= 500) { Interlocked.Add(ref shard.Status5xx, requests); }
                 if (bytesIn > 0) { Interlocked.Add(ref shard.BytesIn, bytesIn); }
@@ -168,6 +169,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
                 if (totals.Status2xx != 0) { Interlocked.Add(ref shard.Status2xx, totals.Status2xx); }
                 if (totals.Status4xx != 0) { Interlocked.Add(ref shard.Status4xx, totals.Status4xx); }
                 if (totals.Status5xx != 0) { Interlocked.Add(ref shard.Status5xx, totals.Status5xx); }
+                if (totals.ClientClosed != 0) { Interlocked.Add(ref shard.ClientClosed, totals.ClientClosed); }
                 if (totals.BytesIn != 0) { Interlocked.Add(ref shard.BytesIn, totals.BytesIn); }
                 if (totals.BytesOut != 0) { Interlocked.Add(ref shard.BytesOut, totals.BytesOut); }
                 if (totals.LatencySumUs != 0) { Interlocked.Add(ref shard.LatencySumUs, totals.LatencySumUs); }
@@ -597,6 +599,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         [FieldOffset(48)] public long LatencySumUs;
         [FieldOffset(56)] public long MaxLatencyUs;
         [FieldOffset(64)] public int InFlight;
+        [FieldOffset(72)] public long ClientClosed;
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 64)]
@@ -672,7 +675,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
         private MetricTotals? CollectTotals(bool drain)
         {
-            long req = 0, s2 = 0, s4 = 0, s5 = 0, bin = 0, bout = 0, lat = 0, max = 0;
+            long req = 0, s2 = 0, s4 = 0, s5 = 0, closed = 0, bin = 0, bout = 0, lat = 0, max = 0;
             var hasHist = false;
             Span<long> hist = stackalloc long[MetricTotals.HistogramBuckets];
             for (var s = 0; s < Shards.Length; s++)
@@ -682,6 +685,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
                 s2 += drain ? Interlocked.Exchange(ref shard.Status2xx, 0) : Volatile.Read(ref shard.Status2xx);
                 s4 += drain ? Interlocked.Exchange(ref shard.Status4xx, 0) : Volatile.Read(ref shard.Status4xx);
                 s5 += drain ? Interlocked.Exchange(ref shard.Status5xx, 0) : Volatile.Read(ref shard.Status5xx);
+                closed += drain ? Interlocked.Exchange(ref shard.ClientClosed, 0) : Volatile.Read(ref shard.ClientClosed);
                 bin += drain ? Interlocked.Exchange(ref shard.BytesIn, 0) : Volatile.Read(ref shard.BytesIn);
                 bout += drain ? Interlocked.Exchange(ref shard.BytesOut, 0) : Volatile.Read(ref shard.BytesOut);
                 lat += drain ? Interlocked.Exchange(ref shard.LatencySumUs, 0) : Volatile.Read(ref shard.LatencySumUs);
@@ -706,6 +710,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
                 Status2xx = s2,
                 Status4xx = s4,
                 Status5xx = s5,
+                ClientClosed = closed,
                 BytesIn = bin,
                 BytesOut = bout,
                 LatencySumUs = lat,

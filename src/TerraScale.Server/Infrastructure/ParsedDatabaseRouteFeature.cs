@@ -22,6 +22,7 @@ internal sealed class ParsedDatabaseRouteFeature
     private string? _accessProjectId;
     private ProjectAccessOutcome _accessOutcome;
     private bool _hasAccessOutcome;
+    private long _responseStartedAt;
 
     private ParsedDatabaseRouteFeature(
         string pathValue,
@@ -108,6 +109,12 @@ internal sealed class ParsedDatabaseRouteFeature
     public long RowsRead { get; set; }
 
     public long RowsWritten { get; set; }
+
+    public long ResponseStartedAt
+    {
+        get => Volatile.Read(ref _responseStartedAt);
+        set => Volatile.Write(ref _responseStartedAt, value);
+    }
 
     public bool HasDocumentWork { get; set; }
 
