@@ -18,14 +18,22 @@ public sealed record AppLogin(AppUser User, string Token)
     public override string ToString() => nameof(AppLogin);
 }
 
+public sealed record AppSession(AppUser User, string Account, string SessionId, DateTimeOffset AuthTime)
+{
+    public override string ToString() => nameof(AppSession);
+}
+
+public readonly record struct AppSignedOut;
+
 public readonly union AppLoginResult(AppLogin, HostingError);
 public readonly union AppUserResult(AppUser, HostingError);
+public readonly union AppSessionResult(AppSession, AppSignedOut, HostingError);
 
 public delegate void AppUserSignedIn(AppKey key, AppUser user);
 
 public delegate ValueTask<TransactionOperation?> AppRegistrationJob(AppKey key, AppUser user, CancellationToken cancellationToken);
 
-public sealed class AppIdentity(
+public sealed partial class AppIdentity(
     DocumentEngine engine,
     HostingDatabase database,
     PasswordHasher hasher,
@@ -42,7 +50,8 @@ public sealed class AppIdentity(
         "abcdefghijklmnopqrstuvwxyz0123456789.!#$%&'*+/=?^_`{|}~-");
 
     private sealed record Session(byte[] Digest, DateTimeOffset ExpiresAt);
-    private sealed record Account(string Id, AppUser User, string PasswordHash, Session[] Sessions, DateTimeOffset UpdatedAt)
+    private sealed record Account(
+        string Id, AppUser User, string PasswordHash, Session[] Sessions, DateTimeOffset UpdatedAt, DateTimeOffset CreatedAt, DateTimeOffset? DisabledAt)
     {
         public override string ToString() => nameof(Account);
     }
@@ -94,6 +103,22 @@ public sealed class AppIdentity(
     public ValueTask<AppUserResult> ResolveAsync(AppKey key, string token, CancellationToken ct) =>
         SessionAsync(key, token, revoke: false, ct);
 
+    public async ValueTask<AppSessionResult> ResolveSessionAsync(AppKey key, string token, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!ValidKey(key) || !ValidToken(token))
+        {
+            return new AppSignedOut();
+        }
+
+        return await ReadAsync(key, token[..64], ct) switch
+        {
+            Account account => FindSession(account, Digest(token)),
+            NoAccount => new AppSignedOut(),
+            HostingError error => error,
+        };
+    }
+
     public async ValueTask<HostingResult> LogoutAsync(AppKey key, string token, CancellationToken ct) =>
         await SessionAsync(key, token, revoke: true, ct) switch
         {
@@ -139,7 +164,7 @@ public sealed class AppIdentity(
     private async ValueTask<AppLoginResult> VerifyAsync(AppKey key, Account? account, string password, CancellationToken ct) =>
         await hasher.VerifyAsync(account?.PasswordHash ?? string.Empty, password, ct) switch
         {
-            true when account is not null => await SignInAsync(key, account, ct),
+            true when account is { DisabledAt: null } => await SignInAsync(key, account, ct),
             bool => Rejected,
             HostingError error => error,
         };
@@ -177,8 +202,7 @@ public sealed class AppIdentity(
             return HostingError.Invalid("Invalid application key.");
         }
 
-        if (token is not { Length: 129 } || token[64] != '.'
-            || token.AsSpan(0, 64).ContainsAnyExcept(Hex) || token.AsSpan(65).ContainsAnyExcept(Hex))
+        if (!ValidToken(token))
         {
             return Anonymous;
         }
@@ -200,6 +224,7 @@ public sealed class AppIdentity(
             matched |= CryptographicOperations.FixedTimeEquals(item.Digest, digest) && item.ExpiresAt > now;
         }
 
+        matched &= account.DisabledAt is null;
         if (!matched || !revoke)
         {
             return matched ? account.User : Anonymous;
@@ -262,13 +287,41 @@ public sealed class AppIdentity(
                 return HostingError.Storage();
             }
 
-            return new Account(document.Id, new AppUser(userId, email), hash, sessions, document.UpdatedAt);
+            DateTimeOffset? disabledAt = Text(data, "disabled_at") is { } disabled
+                ? DateTimeOffset.TryParse(disabled, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : DateTimeOffset.MinValue
+                : null;
+            return new Account(document.Id, new AppUser(userId, email), hash, sessions, document.UpdatedAt, document.CreatedAt, disabledAt);
         }
         catch (JsonException)
         {
             return HostingError.Storage();
         }
     }
+
+    private static bool ValidToken(string? token) =>
+        token is { Length: 129 } && token[64] == '.'
+        && !token.AsSpan(0, 64).ContainsAnyExcept(Hex) && !token.AsSpan(65).ContainsAnyExcept(Hex);
+
+    private AppSessionResult FindSession(Account account, byte[] digest)
+    {
+        var now = time.GetUtcNow();
+        if (account.DisabledAt is not null)
+        {
+            return new AppSignedOut();
+        }
+
+        foreach (var item in account.Sessions)
+        {
+            if (CryptographicOperations.FixedTimeEquals(item.Digest, digest) && item.ExpiresAt > now)
+            {
+                return new AppSession(account.User, account.Id, SessionId(item), item.ExpiresAt.AddDays(-LifetimeDays));
+            }
+        }
+
+        return new AppSignedOut();
+    }
+
+    private static string SessionId(Session session) => Convert.ToHexStringLower(session.Digest.AsSpan(0, 16));
 
     private static string? Text(IReadOnlyDictionary<string, JsonElement> data, string field) =>
         data.TryGetValue(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

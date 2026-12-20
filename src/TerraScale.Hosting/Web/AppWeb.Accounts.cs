@@ -39,8 +39,9 @@ public sealed partial class AppWeb
             url = "/";
         }
 
+        var target = request.PathBase.HasValue || mode == "logout" ? null : await auth.FormActionAsync(key, url, ct);
         context.Response.Headers.ContentSecurityPolicy =
-            "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+            $"default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https:; frame-ancestors 'none'; form-action 'self'{(target is null ? "" : " " + target)}; base-uri 'none'";
         var app = await apps.GetAsync(key, ct);
         await (app switch
         {

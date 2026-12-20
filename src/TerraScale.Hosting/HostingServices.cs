@@ -19,6 +19,11 @@ public static class HostingServices
         services.AddSingleton<AppDocumentStore>();
         services.AddSingleton<PasswordHasher>();
         services.AddSingleton<AppIdentity>();
+        services.TryAddSingleton(new AppAuthSecret(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
+        services.AddSingleton<AppAuthKeys>();
+        services.AddSingleton<AppAuthClients>();
+        services.AddSingleton<AppAuthGrants>();
+        services.AddSingleton<AppAuth>();
         services.AddSingleton<WasmRuntime>();
         services.AddSingleton<AppRuntime>();
         services.AddSingleton<AppChanges>();

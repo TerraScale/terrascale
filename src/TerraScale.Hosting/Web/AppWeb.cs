@@ -16,6 +16,7 @@ public sealed partial class AppWeb(
     TimeProvider time,
     AppFiles files,
     AppPayments payments,
+    AppAuth auth,
     ResolveAuthBranding? branding = null,
     AppRouteCurrent? routeCurrent = null)
 {
@@ -60,7 +61,10 @@ public sealed partial class AppWeb(
 
         if (input.Path.StartsWithSegments("/_auth", StringComparison.Ordinal))
         {
-            await AccountAsync(context, key, token, ct);
+            if (!await ProtocolAsync(context, key, token, ct))
+            {
+                await AccountAsync(context, key, token, ct);
+            }
             return;
         }
 

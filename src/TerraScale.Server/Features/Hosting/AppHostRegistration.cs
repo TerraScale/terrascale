@@ -75,7 +75,9 @@ internal static class AppHostRegistration
             sp.GetService<AppRoutes>(),
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(new AppAuthSecret(System.Security.Cryptography.HMACSHA256.HashData(config.MasterKey, "terrascale:app-auth:v1"u8)));
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
+        services.AddHostedService<AppAuthSweeper>();
         services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);
         services.AddSingleton<ResolveAppDatabase>(static provider =>
         {
@@ -176,7 +178,8 @@ internal static class AppHostRegistration
                 request.Path = new PathString(path.Length == 0 ? "/" : path);
             }
 
-            var account = request.Path.StartsWithSegments("/_auth") && HttpMethods.IsPost(request.Method);
+            var account = request.Path.StartsWithSegments("/_auth") && HttpMethods.IsPost(request.Method)
+                && request.Path.Value is not ("/_auth/token" or "/_auth/revoke" or "/_auth/introspect" or "/_auth/userinfo");
             var client = LocalRateLimiter.ClientKey(context.Connection.RemoteIpAddress);
             var decision = account ? limiter.Acquire("app-auth:" + client, limiter.Limit)
                 : limiter.Acquire("apps:" + client, RequestsPerClient) switch
