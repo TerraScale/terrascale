@@ -85,6 +85,22 @@ public sealed partial class AppIdentity
         };
     }
 
+    public async ValueTask<AppSessionResult> CheckAccountAsync(AppKey key, string account, string userId, string sessionId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!ValidKey(key) || account is not { Length: 64 } || account.AsSpan().ContainsAnyExcept(Hex))
+        {
+            return new AppSignedOut();
+        }
+
+        return await ReadAsync(key, account, ct) switch
+        {
+            Account found when found.User.Id == userId && found.DisabledAt is null => new AppSession(found.User, found.Id, sessionId, default),
+            Account or NoAccount => new AppSignedOut(),
+            HostingError error => error,
+        };
+    }
+
     private static readonly HostingError MissingUser = new(404, "app_user_not_found", "The application user was not found.");
 
     private AppSessionResult MatchSession(Account account, string sessionId)

@@ -76,7 +76,7 @@ public sealed partial class AppAuth(
             ["scopes_supported"] = AppAuthClients.SupportedScopes,
             ["response_types_supported"] = new[] { "code" },
             ["response_modes_supported"] = new[] { "query" },
-            ["grant_types_supported"] = new[] { "authorization_code" },
+            ["grant_types_supported"] = new[] { "authorization_code", "refresh_token" },
             ["subject_types_supported"] = new[] { "public" },
             ["id_token_signing_alg_values_supported"] = new[] { AppAuthKeys.Algorithm },
             ["token_endpoint_auth_methods_supported"] = new[] { "client_secret_basic", "client_secret_post" },

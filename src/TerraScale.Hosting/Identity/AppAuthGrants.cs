@@ -13,7 +13,11 @@ internal sealed record AuthGrantData(
     string RedirectUri,
     string Challenge,
     long AuthTime,
-    string Code);
+    string Code,
+    int Generation = 0,
+    long RefreshUntil = 0,
+    int RefreshIdle = 0,
+    bool Offline = false);
 
 internal sealed record AuthGrant(
     string Id,
@@ -77,6 +81,7 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
         {
             ["state"] = state,
             ["expires_at"] = expiresAt,
+            ["grant"] = grant.Data,
         }, HostingJson.Options);
         return await engine.UpdateDocumentConditionalAsync(
             database.DatabaseKey,
@@ -101,6 +106,34 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
             StoredDocument or DocumentNotFound => new HostingSuccess(),
             ForeignKeyFailure or UniqueConstraintFailure or CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
         };
+    }
+
+    internal async ValueTask<HostingResult> RevokeSessionAsync(AppKey key, string userId, string sessionId, CancellationToken ct)
+    {
+        var where = new FilterNode(FilterOperator.And, Children: [Eq("app_id", key.Id), Eq("user_id", userId), Eq("state", ActiveState)]);
+        string? cursor = null;
+        do
+        {
+            var outcome = await engine.QueryAsync(database.DatabaseKey, HostingSchema.AuthGrants,
+                new QueryRequest(Where: where, Limit: SweepBatch, Cursor: cursor, IncludeTotal: false), ct);
+            if (outcome is not QueryResponse page)
+            {
+                return HostingError.Storage();
+            }
+
+            foreach (var item in page.Items)
+            {
+                if (Read(key, item) is AuthGrant grant && grant.Data.Session == sessionId && await RevokeAsync(grant.Id, ct) is HostingError failure)
+                {
+                    return failure;
+                }
+            }
+
+            cursor = page.NextCursor;
+        }
+        while (cursor is not null);
+
+        return new HostingSuccess();
     }
 
     public async ValueTask<HostingResult> DeleteForUserAsync(AppKey key, string userId, CancellationToken ct)

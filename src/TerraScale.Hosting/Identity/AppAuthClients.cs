@@ -17,7 +17,9 @@ public sealed record AppAuthClient(
     IReadOnlyList<string> Scopes,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    DateTimeOffset? PreviousSecretExpiresAt);
+    DateTimeOffset? PreviousSecretExpiresAt,
+    int RefreshTokenLifetimeSeconds,
+    int RefreshTokenIdleSeconds);
 
 public sealed record AppAuthClientSecret(AppAuthClient Client, string ClientSecret)
 {
@@ -25,8 +27,19 @@ public sealed record AppAuthClientSecret(AppAuthClient Client, string ClientSecr
 }
 
 public sealed record AppAuthClientList(IReadOnlyList<AppAuthClient> Items);
-public sealed record CreateAppAuthClientRequest(string Name, IReadOnlyList<string> RedirectUris, IReadOnlyList<string>? Scopes = null);
-public sealed record UpdateAppAuthClientRequest(string? Name = null, IReadOnlyList<string>? RedirectUris = null, IReadOnlyList<string>? Scopes = null);
+public sealed record CreateAppAuthClientRequest(
+    string Name,
+    IReadOnlyList<string> RedirectUris,
+    IReadOnlyList<string>? Scopes = null,
+    int? RefreshTokenLifetimeSeconds = null,
+    int? RefreshTokenIdleSeconds = null);
+
+public sealed record UpdateAppAuthClientRequest(
+    string? Name = null,
+    IReadOnlyList<string>? RedirectUris = null,
+    IReadOnlyList<string>? Scopes = null,
+    int? RefreshTokenLifetimeSeconds = null,
+    int? RefreshTokenIdleSeconds = null);
 public sealed record RotateAppAuthClientRequest(int? GraceSeconds = null);
 
 public readonly union AppAuthClientResult(AppAuthClient, HostingError);
@@ -38,7 +51,7 @@ internal sealed record StoredAuthClient(
 
 internal sealed record AuthClientSecret(string Digest, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt);
 
-internal sealed record AuthClientData(string[] RedirectUris, string[] Scopes, AuthClientSecret[] Secrets);
+internal sealed record AuthClientData(string[] RedirectUris, string[] Scopes, AuthClientSecret[] Secrets, int? RefreshLifetime = null, int? RefreshIdle = null);
 
 internal readonly union StoredAuthClientResult(StoredAuthClient, HostingError);
 
@@ -47,7 +60,14 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
     public const int MaxClients = 20;
     public const int MaxRedirectUris = 10;
     public const int MaxGraceSeconds = 7 * 24 * 3600;
-    public static readonly IReadOnlyList<string> SupportedScopes = ["openid", "profile", "email"];
+    public const string OfflineScope = "offline_access";
+    public const int DefaultRefreshLifetime = 30 * 24 * 3600;
+    public const int DefaultRefreshIdle = 7 * 24 * 3600;
+    public const int MinRefreshLifetime = 3600;
+    public const int MaxRefreshLifetime = 365 * 24 * 3600;
+    public const int MinRefreshIdle = 300;
+    public static readonly IReadOnlyList<string> SupportedScopes = ["openid", "profile", "email", OfflineScope];
+    public static readonly IReadOnlyList<string> DefaultScopes = ["openid", "profile", "email"];
     private static readonly HostingError MissingClient = new(404, "auth_client_not_found", "The sign-in client was not found.");
 
     public string Issuer(AppKey key) => origins.Url(key) + "/_auth";
@@ -76,7 +96,9 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(request);
-        if (Validate(request.Name, request.RedirectUris, request.Scopes ?? SupportedScopes) is { } invalid)
+        var lifetime = request.RefreshTokenLifetimeSeconds ?? DefaultRefreshLifetime;
+        var idle = request.RefreshTokenIdleSeconds ?? Math.Min(DefaultRefreshIdle, lifetime);
+        if ((Validate(request.Name, request.RedirectUris, request.Scopes ?? DefaultScopes) ?? ValidateRefresh(lifetime, idle)) is { } invalid)
         {
             return invalid;
         }
@@ -95,7 +117,7 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         var now = time.GetUtcNow();
         var id = "tsc_" + RandomNumberGenerator.GetHexString(24, lowercase: true);
         var secret = NewSecret(out var digest);
-        var data = new AuthClientData([.. request.RedirectUris], [.. Scopes(request.Scopes ?? SupportedScopes)], [new AuthClientSecret(digest, now, null)]);
+        var data = new AuthClientData([.. request.RedirectUris], [.. Scopes(request.Scopes ?? DefaultScopes)], [new AuthClientSecret(digest, now, null)], lifetime, idle);
         var payload = JsonSerializer.SerializeToElement(new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["project_id"] = key.ProjectId,
@@ -132,12 +154,14 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         var name = request.Name ?? stored.Client.Name;
         var redirects = request.RedirectUris ?? stored.Client.RedirectUris;
         var scopes = request.Scopes ?? stored.Client.Scopes;
-        if (Validate(name, redirects, scopes) is { } invalid)
+        var lifetime = request.RefreshTokenLifetimeSeconds ?? stored.Client.RefreshTokenLifetimeSeconds;
+        var idle = request.RefreshTokenIdleSeconds ?? Math.Min(stored.Client.RefreshTokenIdleSeconds, lifetime);
+        if ((Validate(name, redirects, scopes) ?? ValidateRefresh(lifetime, idle)) is { } invalid)
         {
             return invalid;
         }
 
-        var data = new AuthClientData([.. redirects], [.. Scopes(scopes)], stored.Secrets);
+        var data = new AuthClientData([.. redirects], [.. Scopes(scopes)], stored.Secrets, lifetime, idle);
         return await SaveAsync(key, stored, name.Trim(), data, ct) switch
         {
             StoredAuthClient saved => saved.Client,
@@ -168,7 +192,8 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         AuthClientSecret[] secrets = request.GraceSeconds is > 0 and var grace && Current(stored.Secrets, now) is { } previous
             ? [new AuthClientSecret(digest, now, null), previous with { ExpiresAt = now.AddSeconds(grace) }]
             : [new AuthClientSecret(digest, now, null)];
-        var data = new AuthClientData([.. stored.Client.RedirectUris], [.. stored.Client.Scopes], secrets);
+        var data = new AuthClientData([.. stored.Client.RedirectUris], [.. stored.Client.Scopes], secrets,
+            stored.Client.RefreshTokenLifetimeSeconds, stored.Client.RefreshTokenIdleSeconds);
         return await SaveAsync(key, stored, stored.Client.Name, data, ct) switch
         {
             StoredAuthClient saved => new AppAuthClientSecret(saved.Client, secret),
@@ -289,7 +314,9 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
 
             var now = time.GetUtcNow();
             var previous = client.Secrets.Where(item => item.ExpiresAt is { } expires && expires > now).Select(item => item.ExpiresAt).Max();
-            var info = new AppAuthClient(document.Id, label, Issuer(key), client.RedirectUris, client.Scopes, document.CreatedAt, document.UpdatedAt, previous);
+            var lifetime = client.RefreshLifetime ?? DefaultRefreshLifetime;
+            var info = new AppAuthClient(document.Id, label, Issuer(key), client.RedirectUris, client.Scopes, document.CreatedAt, document.UpdatedAt, previous,
+                lifetime, client.RefreshIdle ?? Math.Min(DefaultRefreshIdle, lifetime));
             return new StoredAuthClient(info, key.ProjectId, client.Secrets, document.UpdatedAt);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
@@ -336,11 +363,18 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         if (scopes is not { Count: >= 1 } || !scopes.Contains("openid", StringComparer.Ordinal)
             || !scopes.All(scope => SupportedScopes.Contains(scope, StringComparer.Ordinal)))
         {
-            return HostingError.Invalid("Allow openid plus any of profile and email.");
+            return HostingError.Invalid("Allow openid plus any of profile, email and offline_access.");
         }
 
         return null;
     }
+
+    private static HostingError? ValidateRefresh(int lifetime, int idle) =>
+        lifetime is < MinRefreshLifetime or > MaxRefreshLifetime
+            ? HostingError.Invalid($"Set refreshTokenLifetimeSeconds from {MinRefreshLifetime} to {MaxRefreshLifetime}.")
+            : idle < MinRefreshIdle || idle > lifetime
+                ? HostingError.Invalid($"Set refreshTokenIdleSeconds from {MinRefreshIdle} up to the refresh token lifetime.")
+                : null;
 
     private static bool ValidRedirect(string? value)
     {

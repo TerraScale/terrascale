@@ -11,7 +11,9 @@ public sealed record AppAuthClientInfo(
     IReadOnlyList<string> Scopes,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    DateTimeOffset? PreviousSecretExpiresAt = null);
+    DateTimeOffset? PreviousSecretExpiresAt = null,
+    int RefreshTokenLifetimeSeconds = 0,
+    int RefreshTokenIdleSeconds = 0);
 
 public sealed record AppAuthClientCredentials(AppAuthClientInfo Client, string ClientSecret)
 {
@@ -19,9 +21,19 @@ public sealed record AppAuthClientCredentials(AppAuthClientInfo Client, string C
         builder, (nameof(Client), Client), (nameof(ClientSecret), SdkRedaction.Secret(ClientSecret)));
 }
 
-public sealed record CreateAppAuthClientRequest(string Name, IReadOnlyList<string> RedirectUris, IReadOnlyList<string>? Scopes = null);
+public sealed record CreateAppAuthClientRequest(
+    string Name,
+    IReadOnlyList<string> RedirectUris,
+    IReadOnlyList<string>? Scopes = null,
+    int? RefreshTokenLifetimeSeconds = null,
+    int? RefreshTokenIdleSeconds = null);
 
-public sealed record UpdateAppAuthClientRequest(string? Name = null, IReadOnlyList<string>? RedirectUris = null, IReadOnlyList<string>? Scopes = null);
+public sealed record UpdateAppAuthClientRequest(
+    string? Name = null,
+    IReadOnlyList<string>? RedirectUris = null,
+    IReadOnlyList<string>? Scopes = null,
+    int? RefreshTokenLifetimeSeconds = null,
+    int? RefreshTokenIdleSeconds = null);
 
 public sealed record RotateAppAuthClientSecretRequest(int? GraceSeconds = null);
 
@@ -56,7 +68,9 @@ public sealed record AppAuthTokens(
     [property: JsonPropertyName("token_type")] string TokenType,
     [property: JsonPropertyName("expires_in")] long ExpiresIn,
     [property: JsonPropertyName("id_token")] string IdToken,
-    [property: JsonPropertyName("scope")] string Scope)
+    [property: JsonPropertyName("scope")] string Scope,
+    [property: JsonPropertyName("refresh_token")] string? RefreshToken = null,
+    [property: JsonPropertyName("refresh_token_expires_in")] long? RefreshTokenExpiresIn = null)
 {
     private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
         builder,
@@ -64,7 +78,9 @@ public sealed record AppAuthTokens(
         (nameof(TokenType), TokenType),
         (nameof(ExpiresIn), ExpiresIn),
         (nameof(IdToken), SdkRedaction.Secret(IdToken)),
-        (nameof(Scope), Scope));
+        (nameof(Scope), Scope),
+        (nameof(RefreshToken), SdkRedaction.Secret(RefreshToken)),
+        (nameof(RefreshTokenExpiresIn), RefreshTokenExpiresIn));
 }
 
 public sealed record AppAuthUserInfo(

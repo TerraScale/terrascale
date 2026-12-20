@@ -140,6 +140,7 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     equal(discovery["code_challenge_methods_supported"], ["S256"], "only S256");
     equal(discovery["id_token_signing_alg_values_supported"], ["ES256"], "ES256 tokens");
     ok(arr(discovery["prompt_values_supported"], "prompts").includes("login"), "prompt=login advertised");
+    ok(arr(discovery["grant_types_supported"], "grant types").includes("refresh_token") && arr(discovery["scopes_supported"], "scopes").includes("offline_access"), "refresh tokens and offline_access are advertised");
     const jwks = arr(json(await idp.send("GET", "/_auth/jwks"), 200, "jwks")["keys"], "keys").map((key) => obj(key, "jwk"));
     const otherJwks = arr(json(await other.send("GET", "/_auth/jwks"), 200, "other jwks")["keys"], "keys").map((key) => obj(key, "jwk"));
     ok(jwks[0]?.["kid"] !== otherJwks[0]?.["kid"] && jwks[0]?.["x"] !== otherJwks[0]?.["x"], "each app signs with its own key");
@@ -266,6 +267,85 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     const graceFlow = flow(clientId);
     json(await exchange(graceFlow, await code(graceFlow), basic(clientId, secret)), 200, "previous secret works during the grace period");
     secret = str(graced["clientSecret"], "graced secret");
+
+    const refresh = (value: string, headers: Record<string, string> = basic(), extra: Record<string, string> = {}) =>
+      idp.form("/_auth/token", { grant_type: "refresh_token", refresh_token: value, ...extra }, headers);
+    const refreshed = async (value: string, label: string, headers: Record<string, string> = basic()): Promise<JsonObject> => json(await refresh(value, headers), 200, label);
+    const failsRefresh = async (value: string, label: string, headers: Record<string, string> = basic()): Promise<void> =>
+      equal(json(await refresh(value, headers), 400, label)["error"], "invalid_grant", label);
+    const grantOf = async (extra: Record<string, string> = {}, id = clientId, value = secret): Promise<{ access: string; refresh: string; expiresIn: number }> => {
+      const f = flow(id, extra);
+      const issued = json(await exchange(f, await code(f), basic(id, value)), 200, "grant with refresh token");
+      return { access: str(issued["access_token"], "access"), refresh: str(issued["refresh_token"], "refresh"), expiresIn: num(issued["refresh_token_expires_in"], "refresh expiry") };
+    };
+
+    equal(await errorOf(flow(clientId, { scope: "openid offline_access" })), "invalid_scope", "offline_access needs a client that allows it");
+    const family = await grantOf();
+    const turn = await refreshed(family.refresh, "rotate refresh token");
+    const rotatedAccess = str(turn["access_token"], "refreshed access");
+    ok(str(turn["refresh_token"], "rotated refresh") !== family.refresh && rotatedAccess !== family.access, "refresh rotates both tokens");
+    equal(claimsOf(str(turn["id_token"], "refreshed id token")).payload["sub"], subject, "refreshed id token keeps the subject");
+    equal(json(await userinfo(rotatedAccess), 200, "refreshed userinfo")["sub"], subject, "refreshed access tokens work");
+    const narrowed = json(await refresh(str(turn["refresh_token"], "rotated refresh"), basic(), { scope: "openid" }), 200, "narrow scope");
+    equal(narrowed["scope"], "openid", "refresh can narrow the scope");
+    const latest = str(narrowed["refresh_token"], "latest refresh");
+    equal(json(await refresh(latest, basic(), { scope: "openid admin" }), 400, "widen scope")["error"], "invalid_scope", "refresh cannot widen the scope");
+    await failsRefresh(family.refresh, "reusing a rotated refresh token fails");
+    await failsRefresh(latest, "reuse revokes the whole token family");
+    equal((await userinfo(str(narrowed["access_token"], "narrowed access"))).status, 401, "reuse revokes the family's access tokens");
+
+    equal(expectJson(await http.post(`${app}/auth/clients`, { name: "Short", redirectUris: [callback], refreshTokenLifetimeSeconds: 60 }, { token }), 400, "lifetime bounds")["code"], "invalid_app", "refresh lifetimes are bounded");
+    const offlineCreated = expectJson(await http.post(`${app}/auth/clients`, {
+      name: "Offline", redirectUris: [callback], scopes: ["openid", "email", "offline_access"], refreshTokenLifetimeSeconds: 86400, refreshTokenIdleSeconds: 3600,
+    }, { token }), 201, "offline client");
+    const offlineClient = obj(offlineCreated["client"], "offline client");
+    equal([offlineClient["refreshTokenLifetimeSeconds"], offlineClient["refreshTokenIdleSeconds"]], [86400, 3600], "refresh lifetimes are stored");
+    const offlineId = str(offlineClient["id"], "offline client id");
+    const offlineSecret = str(offlineCreated["clientSecret"], "offline secret");
+    const offlineAuth = basic(offlineId, offlineSecret);
+    const offlineScope = { scope: "openid email offline_access" };
+
+    const stolen = await grantOf();
+    await failsRefresh(stolen.refresh, "another client cannot use a refresh token", offlineAuth);
+    await failsRefresh(stolen.refresh, "presenting it to another client revokes the family");
+
+    const online = await grantOf();
+    const offline = await grantOf(offlineScope, offlineId, offlineSecret);
+    equal(offline.expiresIn, 3600, "refresh expiry reports the idle timeout");
+    for (let index = 0; index < 5; index++) {
+      session = (await idp.account("login", email)).cookie;
+    }
+    await failsRefresh(online.refresh, "session-bound refresh tokens end with the hosted session");
+    let kept = str((await refreshed(offline.refresh, "offline_access outlives the hosted session", offlineAuth))["refresh_token"], "kept refresh");
+
+    const loggedOut = await grantOf(offlineScope, offlineId, offlineSecret);
+    const logout = await idp.form("/_auth/logout", {}, { Cookie: session, Origin: idp.origin.origin });
+    ok(logout.status === 303 || logout.status === 302, `logout: ${logout.status}`);
+    await failsRefresh(loggedOut.refresh, "logout ends refresh tokens from that session", offlineAuth);
+    kept = str((await refreshed(kept, "logout leaves other sessions alone", offlineAuth))["refresh_token"], "kept refresh");
+    session = (await idp.account("login", email)).cookie;
+
+    const byRefresh = await grantOf(offlineScope, offlineId, offlineSecret);
+    equal(json(await idp.form("/_auth/revoke", { token: byRefresh.refresh, token_type_hint: "refresh_token" }, offlineAuth), 200, "revoke refresh"), {}, "refresh tokens can be revoked");
+    await failsRefresh(byRefresh.refresh, "a revoked refresh token fails", offlineAuth);
+    equal((await userinfo(byRefresh.access)).status, 401, "revoking the refresh token revokes its access tokens");
+    const byAccess = await grantOf(offlineScope, offlineId, offlineSecret);
+    json(await idp.form("/_auth/revoke", { token: byAccess.access }, offlineAuth), 200, "revoke access");
+    await failsRefresh(byAccess.refresh, "revoking an access token ends its refresh token", offlineAuth);
+
+    const beforeDisable = await grantOf(offlineScope, offlineId, offlineSecret);
+    expectJson(await http.post(`${app}/users/${subject}/disable`, {}, { token }), 200, "disable for refresh");
+    await failsRefresh(beforeDisable.refresh, "disabling the user ends refresh tokens", offlineAuth);
+    await failsRefresh(kept, "disabling the user ends offline refresh tokens from every session", offlineAuth);
+    expectJson(await http.post(`${app}/users/${subject}/enable`, {}, { token }), 200, "enable for refresh");
+    session = (await idp.account("login", email)).cookie;
+    const beforeRevoke = await grantOf(offlineScope, offlineId, offlineSecret);
+    expectJson(await http.post(`${app}/users/${subject}/revoke-sessions`, {}, { token }), 200, "revoke sessions for refresh");
+    await failsRefresh(beforeRevoke.refresh, "revoking sessions ends refresh tokens", offlineAuth);
+    session = (await idp.account("login", email)).cookie;
+    const beforeDelete = await grantOf(offlineScope, offlineId, offlineSecret);
+    expectStatus(await http.delete(`${app}/auth/clients/${offlineId}`, { token }), 200, "delete offline client");
+    equal(json(await refresh(beforeDelete.refresh, offlineAuth), 401, "refresh after client deletion")["error"], "invalid_client", "deleting the client ends its refresh tokens");
 
     expectStatus(await http.delete(`${app}/auth/clients/${clientId}`, { token }), 200, "delete client");
     equal((await idp.send("GET", "/_auth/.well-known/openid-configuration")).status, 404, "deleting the last client turns the issuer off");

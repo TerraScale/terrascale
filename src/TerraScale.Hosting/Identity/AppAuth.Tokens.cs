@@ -9,7 +9,7 @@ namespace TerraScale.Hosting;
 
 public sealed record AuthProtocolError(int Status, string Error, string Description);
 public sealed record AuthClaims(Dictionary<string, object> Values);
-public readonly record struct AuthenticatedClient(string Id);
+public readonly record struct AuthenticatedClient(string Id, int RefreshLifetime, int RefreshIdle);
 
 public readonly union AuthClaimsOutcome(AuthClaims, AuthProtocolError);
 public readonly union AuthClientOutcome(AuthenticatedClient, AuthProtocolError);
@@ -29,7 +29,7 @@ public sealed partial class AppAuth
     public async ValueTask<AuthClientOutcome> AuthenticateClientAsync(AppKey key, string clientId, string secret, CancellationToken ct) =>
         await clients.AuthenticateAsync(key, clientId, secret, ct) switch
         {
-            StoredAuthClient stored => new AuthenticatedClient(stored.Client.Id),
+            StoredAuthClient stored => new AuthenticatedClient(stored.Client.Id, stored.Client.RefreshTokenLifetimeSeconds, stored.Client.RefreshTokenIdleSeconds),
             HostingError { Status: 404 } => new AuthProtocolError(401, "invalid_client", "Client authentication failed."),
             HostingError => Unavailable,
         };
@@ -42,9 +42,14 @@ public sealed partial class AppAuth
             return new AuthProtocolError(400, "invalid_request", "Send each parameter once.");
         }
 
+        if (form["grant_type"] == "refresh_token")
+        {
+            return await RefreshAsync(key, client, form, ct);
+        }
+
         if (form["grant_type"] != "authorization_code")
         {
-            return new AuthProtocolError(400, "unsupported_grant_type", "Use grant_type=authorization_code.");
+            return new AuthProtocolError(400, "unsupported_grant_type", "Use grant_type=authorization_code or refresh_token.");
         }
 
         var code = form["code"].ToString();
@@ -87,7 +92,17 @@ public sealed partial class AppAuth
             return InvalidGrant;
         }
 
-        var moved = await grants.MoveAsync(grant, AppAuthGrants.ActiveState, now + AccessSeconds, ct);
+        var active = grant with
+        {
+            Data = grant.Data with
+            {
+                Generation = 1,
+                RefreshUntil = now + client.RefreshLifetime,
+                RefreshIdle = client.RefreshIdle,
+                Offline = grant.Data.Scope.Split(' ').Contains(AppAuthClients.OfflineScope),
+            },
+        };
+        var moved = await grants.MoveAsync(active, AppAuthGrants.ActiveState, Expiry(now, active.Data), ct);
         if (moved is HostingError movedError)
         {
             return movedError.Code == "app_conflict" ? await RevokedAsync(grant.Id, ct) : Unavailable;
@@ -95,7 +110,7 @@ public sealed partial class AppAuth
 
         return await identity.CheckSessionAsync(key, grant.Data.Account, grant.UserId, grant.Data.Session, ct) switch
         {
-            AppSession session => Issue(key, grant, session.User, now),
+            AppSession session => Issue(key, active, session.User, now, active.Data.Scope),
             AppSignedOut => await RevokedAsync(grant.Id, ct),
             HostingError => Unavailable,
         };
@@ -140,6 +155,16 @@ public sealed partial class AppAuth
 
     public async ValueTask<HostingResult> RevokeAsync(AppKey key, AuthenticatedClient client, string? token, CancellationToken ct)
     {
+        if (ReadRefresh(key, token) is { } refresh)
+        {
+            return await grants.GetAsync(key, refresh.GrantId, ct) switch
+            {
+                AuthGrant grant when grant.ClientId == client.Id => await grants.RevokeAsync(grant.Id, ct),
+                AuthGrant or NoAuthGrant => new HostingSuccess(),
+                HostingError error => error,
+            };
+        }
+
         if (ReadAccess(key, token, ignoreExpiry: true) is not { } claims || claims.ClientId != client.Id)
         {
             return new HostingSuccess();
@@ -196,7 +221,7 @@ public sealed partial class AppAuth
             return InvalidToken;
         }
 
-        return await identity.CheckSessionAsync(key, grant.Data.Account, grant.UserId, grant.Data.Session, ct) switch
+        return await AliveAsync(key, grant, ct) switch
         {
             AppSession session => new AuthClaims(new Dictionary<string, object>(StringComparer.Ordinal)
             {
@@ -232,7 +257,7 @@ public sealed partial class AppAuth
         return new AccessClaims(sub, client, jti, scope, iat, exp, authTime);
     }
 
-    private AuthClaims Issue(AppKey key, AuthGrant grant, AppUser user, long now)
+    private AuthClaims Issue(AppKey key, AuthGrant grant, AppUser user, long now, string scope)
     {
         var issuer = Issuer(key);
         var access = keys.Sign(key, AccessTokenType, new Dictionary<string, object>(StringComparer.Ordinal)
@@ -241,7 +266,7 @@ public sealed partial class AppAuth
             ["aud"] = issuer,
             ["sub"] = user.Id,
             ["client_id"] = grant.ClientId,
-            ["scope"] = grant.Data.Scope,
+            ["scope"] = scope,
             ["jti"] = grant.Id,
             ["iat"] = now,
             ["exp"] = now + AccessSeconds,
@@ -258,20 +283,27 @@ public sealed partial class AppAuth
             ["nonce"] = grant.Data.Nonce,
             ["at_hash"] = Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(access)).AsSpan(0, 16)),
         };
-        if (grant.Data.Scope.Split(' ').Contains("email"))
+        if (scope.Split(' ').Contains("email"))
         {
             identityClaims["email"] = user.Email;
             identityClaims["email_verified"] = false;
         }
 
-        return new AuthClaims(new Dictionary<string, object>(StringComparer.Ordinal)
+        var response = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["access_token"] = access,
             ["token_type"] = "Bearer",
             ["expires_in"] = AccessSeconds,
             ["id_token"] = keys.Sign(key, IdTokenType, identityClaims),
-            ["scope"] = grant.Data.Scope,
-        });
+            ["scope"] = scope,
+        };
+        if (grant.Data.Generation > 0)
+        {
+            response["refresh_token"] = RefreshToken(key, grant.Id, grant.Data.Generation);
+            response["refresh_token_expires_in"] = Math.Max(0, Math.Min(grant.Data.RefreshUntil, now + grant.Data.RefreshIdle) - now);
+        }
+
+        return new AuthClaims(response);
     }
 
     private async ValueTask<AuthClaimsOutcome> RevokedAsync(string grantId, CancellationToken ct) =>

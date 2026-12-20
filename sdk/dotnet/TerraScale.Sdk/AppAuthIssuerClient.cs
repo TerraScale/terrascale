@@ -101,6 +101,20 @@ public sealed class AppAuthIssuerClient : IDisposable
         return failure is { } error ? error : value!;
     }
 
+    public async Task<AppAuthTokenOutcome> RefreshAsync(string refreshToken, string? scope = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(refreshToken);
+        List<KeyValuePair<string, string>> fields = [new("grant_type", "refresh_token"), new("refresh_token", refreshToken)];
+        if (scope is { Length: > 0 })
+        {
+            fields.Add(new("scope", scope));
+        }
+
+        using var request = ClientRequest("token", [.. fields]);
+        var (value, failure) = await SendAsync(request, SdkWireJsonContext.Default.AppAuthTokens, cancellationToken).ConfigureAwait(false);
+        return failure is { } error ? error : value!;
+    }
+
     public async Task<AppAuthUserInfoOutcome> GetUserInfoAsync(string accessToken, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(accessToken);

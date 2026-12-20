@@ -81,7 +81,7 @@ public sealed partial class AppWeb
         };
         if (mode == "logout")
         {
-            var loggedOut = await identity.LogoutAsync(key, token, ct);
+            var loggedOut = await auth.LogoutAsync(key, token, ct);
             await (loggedOut switch
             {
                 HostingSuccess => SetCookieAsync(context, cookie, null, url),
