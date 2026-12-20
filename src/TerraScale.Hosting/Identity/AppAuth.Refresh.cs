@@ -21,9 +21,21 @@ public sealed partial class AppAuth
             return failure;
         }
 
-        if (session is AppSession current && await grants.RevokeSessionAsync(key, current.User.Id, current.SessionId, ct) is HostingError revokeFailure)
+        if (session is AppSession current)
         {
-            return revokeFailure;
+            var ended = await grants.RevokeSessionAsync(key, current.User.Id, current.SessionId, ct);
+            if (ended is HostingError revokeFailure)
+            {
+                return revokeFailure;
+            }
+
+            var loggedOut = await identity.LogoutAsync(key, token, ct);
+            if (loggedOut is HostingSuccess && ended is EndedGrants list)
+            {
+                await NotifyAsync(key, current.User.Id, list.Items, ct);
+            }
+
+            return loggedOut;
         }
 
         return await identity.LogoutAsync(key, token, ct);

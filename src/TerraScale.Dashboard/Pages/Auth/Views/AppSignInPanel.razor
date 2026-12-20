@@ -38,6 +38,9 @@ else
                     <FormField Label="Offline access" For="auth-app-sign-in-offline" Hint="Refresh tokens rotate on every use. Without offline_access they end with the hosted session; with it they last up to 30 days and still end on logout, disable or revocation.">
                         <label class="checkbox-row"><input id="auth-app-sign-in-offline" type="checkbox" name="offline" value="1" /> Allow offline_access</label>
                     </FormField>
+                    <FormField Label="Back-channel logout URI" For="auth-app-sign-in-logout" Hint="Optional. Receives a signed logout token with sub and sid when a hosted session ends.">
+                        <input id="auth-app-sign-in-logout" class="ts-input input mono" name="backchannelLogoutUri" type="url" placeholder="https:&#47;&#47;admin.example.com/signout-backchannel" autocomplete="off" />
+                    </FormField>
                 </SlideOverForm>
             }
         </header>
@@ -102,6 +105,10 @@ else
                                             </div>
                                             <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>
                                             <span class="muted">Refresh tokens: @AppSignInModel.Lifetime(client.RefreshTokenLifetimeSeconds) max, @AppSignInModel.Lifetime(client.RefreshTokenIdleSeconds) idle</span>
+                                            @if (client.BackchannelLogoutUri is { Length: > 0 } logout)
+                                            {
+                                                <span class="muted ts-break">Back-channel logout: <code>@logout</code></span>
+                                            }
                                             @if (client.PreviousSecretExpiresAt is { } previous)
                                             {
                                                 <span class="muted">Previous secret works until @DashboardFormat.Date(previous)</span>
@@ -171,6 +178,9 @@ else
                                 <textarea id="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
                             </FormField>
                             <label class="checkbox-row"><input type="checkbox" name="offline" value="1" checked="@client.Scopes.Contains(AppSignInModel.OfflineScope)" /> Allow offline_access</label>
+                            <FormField Label="Back-channel logout URI" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" Hint="Leave empty to stop logout notifications.">
+                                <input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" class="ts-input input mono" name="backchannelLogoutUri" type="url" value="@client.BackchannelLogoutUri" autocomplete="off" />
+                            </FormField>
                         </SlideOverForm>
                     }
                 </div>

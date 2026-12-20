@@ -19,7 +19,8 @@ public sealed record AppAuthClient(
     DateTimeOffset UpdatedAt,
     DateTimeOffset? PreviousSecretExpiresAt,
     int RefreshTokenLifetimeSeconds,
-    int RefreshTokenIdleSeconds);
+    int RefreshTokenIdleSeconds,
+    string? BackchannelLogoutUri = null);
 
 public sealed record AppAuthClientSecret(AppAuthClient Client, string ClientSecret)
 {
@@ -32,14 +33,16 @@ public sealed record CreateAppAuthClientRequest(
     IReadOnlyList<string> RedirectUris,
     IReadOnlyList<string>? Scopes = null,
     int? RefreshTokenLifetimeSeconds = null,
-    int? RefreshTokenIdleSeconds = null);
+    int? RefreshTokenIdleSeconds = null,
+    string? BackchannelLogoutUri = null);
 
 public sealed record UpdateAppAuthClientRequest(
     string? Name = null,
     IReadOnlyList<string>? RedirectUris = null,
     IReadOnlyList<string>? Scopes = null,
     int? RefreshTokenLifetimeSeconds = null,
-    int? RefreshTokenIdleSeconds = null);
+    int? RefreshTokenIdleSeconds = null,
+    string? BackchannelLogoutUri = null);
 public sealed record RotateAppAuthClientRequest(int? GraceSeconds = null);
 
 public readonly union AppAuthClientResult(AppAuthClient, HostingError);
@@ -51,7 +54,8 @@ internal sealed record StoredAuthClient(
 
 internal sealed record AuthClientSecret(string Digest, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt);
 
-internal sealed record AuthClientData(string[] RedirectUris, string[] Scopes, AuthClientSecret[] Secrets, int? RefreshLifetime = null, int? RefreshIdle = null);
+internal sealed record AuthClientData(
+    string[] RedirectUris, string[] Scopes, AuthClientSecret[] Secrets, int? RefreshLifetime = null, int? RefreshIdle = null, string? BackchannelLogoutUri = null);
 
 internal readonly union StoredAuthClientResult(StoredAuthClient, HostingError);
 
@@ -98,7 +102,8 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         ArgumentNullException.ThrowIfNull(request);
         var lifetime = request.RefreshTokenLifetimeSeconds ?? DefaultRefreshLifetime;
         var idle = request.RefreshTokenIdleSeconds ?? Math.Min(DefaultRefreshIdle, lifetime);
-        if ((Validate(request.Name, request.RedirectUris, request.Scopes ?? DefaultScopes) ?? ValidateRefresh(lifetime, idle)) is { } invalid)
+        var logout = request.BackchannelLogoutUri is { Length: > 0 } uri ? uri : null;
+        if ((Validate(request.Name, request.RedirectUris, request.Scopes ?? DefaultScopes) ?? ValidateRefresh(lifetime, idle) ?? ValidateLogout(logout)) is { } invalid)
         {
             return invalid;
         }
@@ -117,7 +122,7 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         var now = time.GetUtcNow();
         var id = "tsc_" + RandomNumberGenerator.GetHexString(24, lowercase: true);
         var secret = NewSecret(out var digest);
-        var data = new AuthClientData([.. request.RedirectUris], [.. Scopes(request.Scopes ?? DefaultScopes)], [new AuthClientSecret(digest, now, null)], lifetime, idle);
+        var data = new AuthClientData([.. request.RedirectUris], [.. Scopes(request.Scopes ?? DefaultScopes)], [new AuthClientSecret(digest, now, null)], lifetime, idle, logout);
         var payload = JsonSerializer.SerializeToElement(new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["project_id"] = key.ProjectId,
@@ -156,12 +161,18 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
         var scopes = request.Scopes ?? stored.Client.Scopes;
         var lifetime = request.RefreshTokenLifetimeSeconds ?? stored.Client.RefreshTokenLifetimeSeconds;
         var idle = request.RefreshTokenIdleSeconds ?? Math.Min(stored.Client.RefreshTokenIdleSeconds, lifetime);
-        if ((Validate(name, redirects, scopes) ?? ValidateRefresh(lifetime, idle)) is { } invalid)
+        var logout = request.BackchannelLogoutUri switch
+        {
+            null => stored.Client.BackchannelLogoutUri,
+            { Length: 0 } => null,
+            var uri => uri,
+        };
+        if ((Validate(name, redirects, scopes) ?? ValidateRefresh(lifetime, idle) ?? ValidateLogout(logout)) is { } invalid)
         {
             return invalid;
         }
 
-        var data = new AuthClientData([.. redirects], [.. Scopes(scopes)], stored.Secrets, lifetime, idle);
+        var data = new AuthClientData([.. redirects], [.. Scopes(scopes)], stored.Secrets, lifetime, idle, logout);
         return await SaveAsync(key, stored, name.Trim(), data, ct) switch
         {
             StoredAuthClient saved => saved.Client,
@@ -193,7 +204,7 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
             ? [new AuthClientSecret(digest, now, null), previous with { ExpiresAt = now.AddSeconds(grace) }]
             : [new AuthClientSecret(digest, now, null)];
         var data = new AuthClientData([.. stored.Client.RedirectUris], [.. stored.Client.Scopes], secrets,
-            stored.Client.RefreshTokenLifetimeSeconds, stored.Client.RefreshTokenIdleSeconds);
+            stored.Client.RefreshTokenLifetimeSeconds, stored.Client.RefreshTokenIdleSeconds, stored.Client.BackchannelLogoutUri);
         return await SaveAsync(key, stored, stored.Client.Name, data, ct) switch
         {
             StoredAuthClient saved => new AppAuthClientSecret(saved.Client, secret),
@@ -316,7 +327,7 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
             var previous = client.Secrets.Where(item => item.ExpiresAt is { } expires && expires > now).Select(item => item.ExpiresAt).Max();
             var lifetime = client.RefreshLifetime ?? DefaultRefreshLifetime;
             var info = new AppAuthClient(document.Id, label, Issuer(key), client.RedirectUris, client.Scopes, document.CreatedAt, document.UpdatedAt, previous,
-                lifetime, client.RefreshIdle ?? Math.Min(DefaultRefreshIdle, lifetime));
+                lifetime, client.RefreshIdle ?? Math.Min(DefaultRefreshIdle, lifetime), client.BackchannelLogoutUri);
             return new StoredAuthClient(info, key.ProjectId, client.Secrets, document.UpdatedAt);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
@@ -368,6 +379,11 @@ public sealed class AppAuthClients(DocumentEngine engine, HostingDatabase databa
 
         return null;
     }
+
+    private static HostingError? ValidateLogout(string? uri) =>
+        uri is null || ValidRedirect(uri)
+            ? null
+            : HostingError.Invalid("Use an absolute backchannelLogoutUri without a fragment. Use https, or http only on a loopback host for development.");
 
     private static HostingError? ValidateRefresh(int lifetime, int idle) =>
         lifetime is < MinRefreshLifetime or > MaxRefreshLifetime

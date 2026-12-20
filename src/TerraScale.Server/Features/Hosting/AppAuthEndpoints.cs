@@ -61,7 +61,7 @@ public sealed class ListAppAuthClientsEndpoint(RequestAuth auth, AppService? app
         AuthenticateInHandler();
         Tags("Apps");
         Summary("List app sign-in clients");
-        Description("Lists the OpenID Connect clients registered against the app's user directory." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Lists the OpenID Connect clients registered against the app's user directory." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -86,7 +86,7 @@ public sealed class CreateAppAuthClientEndpoint(RequestAuth auth, AuditStore aud
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Create app sign-in client");
-        Description("Registers a confidential OpenID Connect client with exact redirect URIs and returns its secret once." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Registers a confidential OpenID Connect client with exact redirect URIs and returns its secret once." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -113,7 +113,7 @@ public sealed class GetAppAuthClientEndpoint(RequestAuth auth, AppService? apps 
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Get app sign-in client");
-        Description("Returns a client's redirect URIs, scopes and issuer, never its secret." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Returns a client's redirect URIs, scopes and issuer, never its secret." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -139,7 +139,7 @@ public sealed class UpdateAppAuthClientEndpoint(RequestAuth auth, AuditStore aud
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Update app sign-in client");
-        Description("Replaces a client's name, redirect URIs or allowed scopes." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Replaces a client's name, redirect URIs or allowed scopes." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -167,7 +167,7 @@ public sealed class RotateAppAuthClientSecretEndpoint(RequestAuth auth, AuditSto
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Rotate app sign-in client secret");
-        Description("Issues a new client secret. The previous secret stops working at once, or after graceSeconds (up to 7 days)." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Issues a new client secret. The previous secret stops working at once, or after graceSeconds (up to 7 days)." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -195,7 +195,7 @@ public sealed class DeleteAppAuthClientEndpoint(RequestAuth auth, AuditStore aud
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Delete app sign-in client");
-        Description("Deletes the client and revokes every code and token issued to it." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Deletes the client and revokes every code and token issued to it." + " Requires auth:clients:manage, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);

@@ -92,14 +92,15 @@ public sealed partial class AppAuth
             return InvalidGrant;
         }
 
+        var offline = grant.Data.Scope.Split(' ').Contains(AppAuthClients.OfflineScope);
         var active = grant with
         {
             Data = grant.Data with
             {
                 Generation = 1,
-                RefreshUntil = now + client.RefreshLifetime,
+                RefreshUntil = offline ? now + client.RefreshLifetime : Math.Min(now + client.RefreshLifetime, grant.Data.AuthTime + SessionSeconds),
                 RefreshIdle = client.RefreshIdle,
-                Offline = grant.Data.Scope.Split(' ').Contains(AppAuthClients.OfflineScope),
+                Offline = offline,
             },
         };
         var moved = await grants.MoveAsync(active, AppAuthGrants.ActiveState, Expiry(now, active.Data), ct);
@@ -149,6 +150,7 @@ public sealed partial class AppAuth
                 ["iat"] = claims.Values["iat"],
                 ["exp"] = claims.Values["exp"],
                 ["auth_time"] = claims.Values["auth_time"],
+                ["sid"] = claims.Values["sid"],
             }),
             AuthProtocolError => new AuthClaims(new Dictionary<string, object>(StringComparer.Ordinal) { ["active"] = false }),
         };
@@ -192,11 +194,17 @@ public sealed partial class AppAuth
         {
             AppUserInfo user => await grants.DeleteForUserAsync(key, user.Id, ct) switch
             {
-                HostingSuccess => user,
+                EndedGrants ended => await NotifiedAsync(key, user, ended, ct),
                 HostingError error => error,
             },
             HostingError error => error,
         };
+
+    private async ValueTask<AppUserInfo> NotifiedAsync(AppKey key, AppUserInfo user, EndedGrants ended, CancellationToken ct)
+    {
+        await NotifyAsync(key, user.Id, ended.Items, ct);
+        return user;
+    }
 
     private async ValueTask<AuthClaimsOutcome> CheckAccessAsync(AppKey key, string? token, string? clientId, CancellationToken ct)
     {
@@ -231,6 +239,7 @@ public sealed partial class AppAuth
                 ["iat"] = claims.IssuedAt,
                 ["exp"] = claims.Expires,
                 ["auth_time"] = claims.AuthTime,
+                ["sid"] = grant.Data.Session,
             }),
             AppSignedOut => InvalidToken,
             HostingError => Unavailable,
@@ -271,6 +280,7 @@ public sealed partial class AppAuth
             ["iat"] = now,
             ["exp"] = now + AccessSeconds,
             ["auth_time"] = grant.Data.AuthTime,
+            ["sid"] = grant.Data.Session,
         });
         var identityClaims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
@@ -281,6 +291,7 @@ public sealed partial class AppAuth
             ["exp"] = now + AccessSeconds,
             ["auth_time"] = grant.Data.AuthTime,
             ["nonce"] = grant.Data.Nonce,
+            ["sid"] = grant.Data.Session,
             ["at_hash"] = Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(access)).AsSpan(0, 16)),
         };
         if (scope.Split(' ').Contains("email"))

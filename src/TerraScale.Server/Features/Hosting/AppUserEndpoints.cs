@@ -16,7 +16,7 @@ public sealed class ListAppUsersEndpoint(RequestAuth auth, AppService? apps = nu
         AuthenticateInHandler();
         Tags("Apps");
         Summary("List app users");
-        Description("Lists accounts in the app's user directory, ordered by user ID. Pass limit (1-100, default 50) and the previous page's nextCursor." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Lists accounts in the app's user directory, ordered by user ID. Pass limit (1-100, default 50) and the previous page's nextCursor." + " Requires auth:users:read, auth:users:write, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -53,7 +53,7 @@ public sealed class GetAppUserEndpoint(RequestAuth auth, AppService? apps = null
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Get app user");
-        Description("Returns one app user by the stable user ID used as the sign-in subject." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Returns one app user by the stable user ID used as the sign-in subject." + " Requires auth:users:read, auth:users:write, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -79,7 +79,7 @@ public sealed class DisableAppUserEndpoint(RequestAuth auth, AuditStore audit, A
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Disable app user");
-        Description("Blocks sign-in, ends every session and revokes every code and token issued for the user." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Blocks sign-in, ends every session and revokes every code and token issued for the user." + " Requires auth:users:write, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -107,7 +107,7 @@ public sealed class EnableAppUserEndpoint(RequestAuth auth, AuditStore audit, Ap
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Enable app user");
-        Description("Lets a disabled user sign in again. Earlier sessions and tokens stay revoked." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Lets a disabled user sign in again. Earlier sessions and tokens stay revoked." + " Requires auth:users:write, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
@@ -135,7 +135,7 @@ public sealed class RevokeAppUserSessionsEndpoint(RequestAuth auth, AuditStore a
         AuthenticateInHandler();
         Tags("Apps");
         Summary("Revoke app user sessions");
-        Description("Ends every session of the user and revokes every code and token issued to sign-in clients." + " Requires the admin scope (or fn:deploy) for API keys.");
+        Description("Ends every session of the user and revokes every code and token issued to sign-in clients." + " Requires auth:users:write, fn:deploy or admin for API keys.");
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);

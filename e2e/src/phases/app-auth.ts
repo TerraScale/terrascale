@@ -1,5 +1,6 @@
 import { createHash, randomBytes, webcrypto } from "node:crypto";
-import { request, type IncomingMessage } from "node:http";
+import { createServer, request, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
@@ -77,6 +78,21 @@ class Directory {
     ok(reply.status === 303, `app ${mode}: ${reply.status} ${reply.body.slice(0, 200)}`);
     return { cookie: cookieOf(reply), location: str(reply.headers["location"], `${mode} location`) };
   }
+}
+
+async function logoutReceiver(): Promise<{ url: string; tokens: string[]; close: () => Promise<void> }> {
+  const tokens: string[] = [];
+  const server = createServer(async (req, res) => {
+    const body = new URLSearchParams(await text(req));
+    const value = body.get("logout_token");
+    if (req.method === "POST" && req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded") && value !== null) {
+      tokens.push(value);
+    }
+    res.writeHead(200).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}/logout`, tokens, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
 
 type Flow = { verifier: string; nonce: string; state: string; query: URLSearchParams };
@@ -309,7 +325,9 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     await failsRefresh(stolen.refresh, "another client cannot use a refresh token", offlineAuth);
     await failsRefresh(stolen.refresh, "presenting it to another client revokes the family");
 
+    expectJson(await http.send("PATCH", `${app}/auth/clients/${clientId}`, { json: { refreshTokenIdleSeconds: 2592000 }, token }), 200, "long idle window");
     const online = await grantOf();
+    ok(online.expiresIn <= 604800 && online.expiresIn > 604800 - 3600, `session-bound refresh expiry is capped at the hosted session's end: ${online.expiresIn}`);
     const offline = await grantOf(offlineScope, offlineId, offlineSecret);
     equal(offline.expiresIn, 3600, "refresh expiry reports the idle timeout");
     for (let index = 0; index < 5; index++) {
@@ -369,6 +387,61 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     await denied(403, "clients:manage cannot deploy", http.post(`${app}/deploy`, { component: "AA==" }, { token: clientManager }));
     expectJson(await http.get(`${app}/users`, { token: deployer }), 200, "fn:deploy keeps user access");
     expectJson(await http.get(`${app}/auth/clients`, { token: deployer }), 200, "fn:deploy keeps client access");
+
+    ok(discovery["backchannel_logout_supported"] === true && discovery["backchannel_logout_session_supported"] === true && arr(discovery["claims_supported"], "claims").includes("sid"), "back-channel logout and sid are advertised");
+    const receiver = await logoutReceiver();
+    try {
+      equal(expectJson(await http.send("PATCH", `${app}/auth/clients/${clientId}`, { json: { backchannelLogoutUri: "http://noe.example/logout" }, token }), 400, "plain http logout uri")["code"], "invalid_app", "logout URIs follow the redirect rules");
+      equal(expectJson(await http.send("PATCH", `${app}/auth/clients/${clientId}`, { json: { backchannelLogoutUri: receiver.url }, token }), 200, "register logout uri")["backchannelLogoutUri"], receiver.url, "client stores the back-channel logout URI");
+      const sidOf = async (): Promise<string> => {
+        const issued = await tokens(flow(clientId));
+        const sid = str(claimsOf(str(issued["id_token"], "id token")).payload["sid"], "sid");
+        equal(claimsOf(str(issued["access_token"], "access")).payload["sid"], sid, "access tokens carry the same sid");
+        equal(json(await introspect(str(issued["access_token"], "access")), 200, "introspect sid")["sid"], sid, "introspection reports the sid");
+        return sid;
+      };
+      const loggedOutWith = async (sid: string, label: string): Promise<void> => {
+        const deadline = Date.now() + 10_000;
+        let found: string | undefined;
+        while (found === undefined && Date.now() < deadline) {
+          found = receiver.tokens.find((value) => claimsOf(value).payload["sid"] === sid);
+          if (found === undefined) await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const value = str(found, `${label}: logout token for the session`);
+        const { header: head, payload: claims } = claimsOf(value);
+        equal([head["alg"], head["typ"], head["kid"]], ["ES256", "logout+jwt", jwks[0]?.["kid"]], `${label}: logout token header`);
+        ok(await verifySignature(value, jwks[0]!), `${label}: logout token verifies against the app JWKS`);
+        equal([claims["iss"], claims["aud"], claims["sub"], claims["sid"], claims["nonce"]], [idp.issuer, clientId, subject, sid, undefined], `${label}: logout token claims`);
+        ok(obj(claims["events"], "events")["http://schemas.openid.net/event/backchannel-logout"] !== undefined && num(claims["exp"], "exp") > num(claims["iat"], "iat"), `${label}: logout event`);
+      };
+      const status = async (sid: string): Promise<JsonObject> => expectJson(await http.get(`${app}/users/${subject}/sessions/${sid}`, { token: usersReader }), 200, "session status");
+
+      session = (await idp.account("login", email)).cookie;
+      const signedOut = await sidOf();
+      const sessions = arr(expectJson(await http.get(`${app}/users/${subject}/sessions`, { token: usersReader }), 200, "list sessions")["items"], "sessions").map((item) => obj(item, "session"));
+      ok(sessions.some((item) => item["sid"] === signedOut && item["active"] === true), "users:read lists live sessions by sid");
+      equal((await status(signedOut))["active"], true, "session lookup sees the live session");
+      await denied(403, "clients:manage cannot read sessions", http.get(`${app}/users/${subject}/sessions`, { token: clientManager }));
+      const out = await idp.form("/_auth/logout", {}, { Cookie: session, Origin: idp.origin.origin });
+      ok(out.status === 303 || out.status === 302, `logout: ${out.status}`);
+      await loggedOutWith(signedOut, "logout");
+      equal((await status(signedOut))["active"], false, "session lookup reports a logged-out sid as inactive");
+      equal(expectJson(await http.get(`${app}/users/${subject}/sessions/not-a-sid`, { token: usersReader }), 400, "malformed sid")["code"], "invalid_app", "malformed sids are refused");
+
+      session = (await idp.account("login", email)).cookie;
+      const revokedSid = await sidOf();
+      expectJson(await http.post(`${app}/users/${subject}/revoke-sessions`, {}, { token: usersWriter }), 200, "revoke sessions for logout");
+      await loggedOutWith(revokedSid, "revoke-sessions");
+      equal((await status(revokedSid))["active"], false, "revoked sessions are inactive");
+
+      session = (await idp.account("login", email)).cookie;
+      const disabledSid = await sidOf();
+      expectJson(await http.post(`${app}/users/${subject}/disable`, {}, { token: usersWriter }), 200, "disable for logout");
+      await loggedOutWith(disabledSid, "disable");
+      expectJson(await http.post(`${app}/users/${subject}/enable`, {}, { token: usersWriter }), 200, "enable after logout");
+    } finally {
+      await receiver.close();
+    }
 
     expectStatus(await http.delete(`${app}/auth/clients/${clientId}`, { token }), 200, "delete client");
     equal((await idp.send("GET", "/_auth/.well-known/openid-configuration")).status, 404, "deleting the last client turns the issuer off");

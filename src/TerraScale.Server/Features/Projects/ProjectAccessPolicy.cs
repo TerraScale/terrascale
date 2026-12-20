@@ -90,6 +90,8 @@ public static class ProjectAccessPolicy
         new(Post, App + "/auth/clients/{clientId}/rotate-secret", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
         new(Get, App + "/users", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
         new(Get, App + "/users/{userId}", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/users/{userId}/sessions", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/users/{userId}/sessions/{sid}", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
         new(Post, App + "/users/{userId}/disable", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
         new(Post, App + "/users/{userId}/enable", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
         new(Post, App + "/users/{userId}/revoke-sessions", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),

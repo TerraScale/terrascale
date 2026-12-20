@@ -76,6 +76,9 @@ internal static class AppHostRegistration
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton(new AppAuthSecret(System.Security.Cryptography.HMACSHA256.HashData(config.MasterKey, "terrascale:app-auth:v1"u8)));
+        services.AddSingleton<AppAuthBackchannel>();
+        services.AddSingleton<IAppAuthLogoutSink>(static provider => provider.GetRequiredService<AppAuthBackchannel>());
+        services.AddHostedService(static provider => provider.GetRequiredService<AppAuthBackchannel>());
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
         services.AddHostedService<AppAuthSweeper>();
         services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);

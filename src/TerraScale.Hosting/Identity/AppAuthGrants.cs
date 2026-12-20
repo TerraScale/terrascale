@@ -32,6 +32,12 @@ internal readonly record struct NoAuthGrant;
 
 internal readonly union AuthGrantResult(AuthGrant, NoAuthGrant, HostingError);
 
+internal sealed record EndedGrant(string ClientId, string Session);
+
+internal sealed record EndedGrants(IReadOnlyList<EndedGrant> Items);
+
+internal readonly union EndedGrantsResult(EndedGrants, HostingError);
+
 public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase database, TimeProvider time)
 {
     internal const string CodeState = "code";
@@ -108,9 +114,10 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
         };
     }
 
-    internal async ValueTask<HostingResult> RevokeSessionAsync(AppKey key, string userId, string sessionId, CancellationToken ct)
+    internal async ValueTask<EndedGrantsResult> RevokeSessionAsync(AppKey key, string userId, string sessionId, CancellationToken ct)
     {
         var where = new FilterNode(FilterOperator.And, Children: [Eq("app_id", key.Id), Eq("user_id", userId), Eq("state", ActiveState)]);
+        var ended = new List<EndedGrant>();
         string? cursor = null;
         do
         {
@@ -123,23 +130,31 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
 
             foreach (var item in page.Items)
             {
-                if (Read(key, item) is AuthGrant grant && grant.Data.Session == sessionId && await RevokeAsync(grant.Id, ct) is HostingError failure)
+                if (Read(key, item) is not AuthGrant grant || grant.Data.Session != sessionId)
+                {
+                    continue;
+                }
+
+                if (await RevokeAsync(grant.Id, ct) is HostingError failure)
                 {
                     return failure;
                 }
+
+                ended.Add(new EndedGrant(grant.ClientId, grant.Data.Session));
             }
 
             cursor = page.NextCursor;
         }
         while (cursor is not null);
 
-        return new HostingSuccess();
+        return new EndedGrants(ended);
     }
 
-    public async ValueTask<HostingResult> DeleteForUserAsync(AppKey key, string userId, CancellationToken ct)
+    internal async ValueTask<EndedGrantsResult> DeleteForUserAsync(AppKey key, string userId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(key);
         var where = new FilterNode(FilterOperator.And, Children: [Eq("app_id", key.Id), Eq("user_id", userId)]);
+        var ended = new List<EndedGrant>();
         while (true)
         {
             var outcome = await engine.QueryAsync(database.DatabaseKey, HostingSchema.AuthGrants,
@@ -149,6 +164,14 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
                 return HostingError.Storage();
             }
 
+            foreach (var item in page.Items)
+            {
+                if (Read(key, item) is AuthGrant { State: ActiveState } grant)
+                {
+                    ended.Add(new EndedGrant(grant.ClientId, grant.Data.Session));
+                }
+            }
+
             if (await DeleteAllAsync(page.Items, ct) is HostingError failure)
             {
                 return failure;
@@ -156,7 +179,7 @@ public sealed class AppAuthGrants(DocumentEngine engine, HostingDatabase databas
 
             if (page.Items.Count < SweepBatch)
             {
-                return new HostingSuccess();
+                return new EndedGrants(ended);
             }
         }
     }

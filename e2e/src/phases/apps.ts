@@ -315,7 +315,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
     expectFeatureDisabled(await deploy(component), "deploy starter after the default is restored");
   });
 
-  await step("app auth directory acts as an OpenID Connect issuer: per-app discovery and ES256 keys, PKCE S256 code flow, single-use codes, userinfo, introspection, revocation, step-up with prompt=login and max_age, rotating refresh tokens with reuse detection and offline_access, cross-app and console isolation, user disable and session revocation, narrow auth:users and auth:clients API key scopes, and client secret rotation", () => appAuthStep(ctx, starter));
+  await step("app auth directory acts as an OpenID Connect issuer: per-app discovery and ES256 keys, PKCE S256 code flow, single-use codes, userinfo, introspection, revocation, step-up with prompt=login and max_age, rotating refresh tokens with reuse detection and offline_access, sid claims with back-channel logout tokens and per-session status lookup, cross-app and console isolation, user disable and session revocation, narrow auth:users and auth:clients API key scopes, and client secret rotation", () => appAuthStep(ctx, starter));
 
   await step("hosted app payments: multi-provider /_pay picker, currency filtering, provider switching, InfinitePay Pix /payment_check and Mercado Pago HMAC webhook", async () => {
     const result = await starter;

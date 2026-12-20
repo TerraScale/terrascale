@@ -69,6 +69,14 @@ public sealed class AppAuthAdminClient
     public Task<AppUserOutcome> RevokeUserSessionsAsync(string userId, CancellationToken cancellationToken = default) =>
         UserActionAsync(userId, "revoke-sessions", cancellationToken);
 
+    public Task<AppUserSessionListOutcome> ListUserSessionsAsync(string userId, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<AppUserSessionList, AppUserSessionListOutcome>(
+            $"{UserPath(userId)}/sessions", SdkWireJsonContext.Default.AppUserSessionList, static body => body, cancellationToken);
+
+    public Task<AppUserSessionOutcome> GetUserSessionAsync(string userId, string sid, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<AppUserSession, AppUserSessionOutcome>(
+            $"{UserPath(userId)}/sessions/{SdkPath.Segment(sid)}", SdkWireJsonContext.Default.AppUserSession, static body => body, cancellationToken);
+
     private Task<AppUserOutcome> UserActionAsync(string userId, string action, CancellationToken cancellationToken) =>
         _transport.PostEmptyAsync<AppUserRecord, AppUserOutcome>(
             $"{UserPath(userId)}/{action}", SdkWireJsonContext.Default.AppUserRecord, static body => body, cancellationToken);

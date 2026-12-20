@@ -23,6 +23,7 @@ public static class HostingServices
         services.AddSingleton<AppAuthKeys>();
         services.AddSingleton<AppAuthClients>();
         services.AddSingleton<AppAuthGrants>();
+        services.TryAddSingleton<IAppAuthLogoutSink, DiscardedAppAuthLogouts>();
         services.AddSingleton<AppAuth>();
         services.AddSingleton<WasmRuntime>();
         services.AddSingleton<AppRuntime>();

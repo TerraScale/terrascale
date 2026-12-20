@@ -18,11 +18,13 @@ public sealed partial class AppAuth(
     AppAuthGrants grants,
     AppAuthKeys keys,
     AppIdentity identity,
+    IAppAuthLogoutSink logouts,
     TimeProvider time)
 {
     public const string AuthorizePath = "/_auth/authorize";
     public const int CodeSeconds = 60;
     public const int AccessSeconds = 600;
+    private const long SessionSeconds = AppIdentity.LifetimeDays * 86400L;
     private const int MarkerSeconds = 900;
     private const int MaxState = 1500;
     private const int MaxAgeLimit = 10 * 366 * 24 * 3600;
@@ -84,7 +86,9 @@ public sealed partial class AppAuth(
             ["introspection_endpoint_auth_methods_supported"] = new[] { "client_secret_basic", "client_secret_post" },
             ["code_challenge_methods_supported"] = new[] { "S256" },
             ["prompt_values_supported"] = Prompts,
-            ["claims_supported"] = new[] { "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "email", "email_verified" },
+            ["backchannel_logout_supported"] = true,
+            ["backchannel_logout_session_supported"] = true,
+            ["claims_supported"] = new[] { "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "email", "email_verified" },
             ["ui_locales_supported"] = new[] { "en", "pt-BR" },
             ["authorization_response_iss_parameter_supported"] = true,
             ["claims_parameter_supported"] = false,

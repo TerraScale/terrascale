@@ -195,6 +195,10 @@ internal static class AuthAndBillingSnippets
         var page = await apps.ListUsersAsync(limit: 50);
         var disabled = await apps.DisableUserAsync(userId);
         var signedOut = await apps.RevokeUserSessionsAsync(userId);
+        if (await apps.GetUserSessionAsync(userId, sid) is AppUserSession { Active: false })
+        {
+            Console.WriteLine("The hosted session ended; sign the person out locally.");
+        }
 
         var issuer = new AppAuthIssuerClient(new Uri("https://shop-0a1b2c3d.example.app/_auth"), clientId, clientSecret);
         var userInfo = await issuer.GetUserInfoAsync(accessToken);

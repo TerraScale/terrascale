@@ -20,7 +20,13 @@ public sealed record AppUserInfo(
 
 public sealed record AppUserList(IReadOnlyList<AppUserInfo> Items, string? NextCursor);
 
+public sealed record AppUserSession(string Sid, bool Active, DateTimeOffset? AuthTime, DateTimeOffset? ExpiresAt);
+
+public sealed record AppUserSessionList(string UserId, IReadOnlyList<AppUserSession> Items);
+
 public readonly union AppUserInfoResult(AppUserInfo, HostingError);
+public readonly union AppUserSessionResult(AppUserSession, HostingError);
+public readonly union AppUserSessionListResult(AppUserSessionList, HostingError);
 public readonly union AppUserListResult(AppUserList, HostingError);
 
 public sealed partial class AppIdentity
@@ -59,6 +65,31 @@ public sealed partial class AppIdentity
             NoAccount => MissingUser,
             HostingError error => error,
         };
+
+    public async ValueTask<AppUserSessionListResult> ListSessionsAsync(AppKey key, string userId, CancellationToken ct) =>
+        await FindUserAsync(key, userId, ct) switch
+        {
+            Account account => new AppUserSessionList(account.User.Id, [.. LiveSessions(account).Select(Status)]),
+            NoAccount => MissingUser,
+            HostingError error => error,
+        };
+
+    public async ValueTask<AppUserSessionResult> GetSessionAsync(AppKey key, string userId, string sid, CancellationToken ct)
+    {
+        if (sid is not { Length: 32 } || sid.AsSpan().ContainsAnyExcept(Hex))
+        {
+            return HostingError.Invalid("Use the 32-character sid from an ID token.");
+        }
+
+        return await FindUserAsync(key, userId, ct) switch
+        {
+            Account account => LiveSessions(account).FirstOrDefault(item => SessionId(item) == sid) is { } live
+                ? Status(live)
+                : new AppUserSession(sid, false, null, null),
+            NoAccount => MissingUser,
+            HostingError error => error,
+        };
+    }
 
     public ValueTask<AppUserInfoResult> DisableUserAsync(AppKey key, string userId, CancellationToken ct) =>
         ChangeUserAsync(key, userId, Change.Disable, ct);
@@ -100,6 +131,15 @@ public sealed partial class AppIdentity
             HostingError error => error,
         };
     }
+
+    private Session[] LiveSessions(Account account)
+    {
+        var now = time.GetUtcNow();
+        return account.DisabledAt is null ? [.. account.Sessions.Where(item => item.ExpiresAt > now)] : [];
+    }
+
+    private static AppUserSession Status(Session session) =>
+        new(SessionId(session), true, session.ExpiresAt.AddDays(-LifetimeDays), session.ExpiresAt);
 
     private static readonly HostingError MissingUser = new(404, "app_user_not_found", "The application user was not found.");
 

@@ -50,7 +50,7 @@ internal static class AppSignInViewModel
             return problem;
         }
 
-        return await sdk.AppAuth(projectId, app).CreateClientAsync(new CreateAppAuthClientRequest(name, redirects, Scopes(form)), cancellationToken) switch
+        return await sdk.AppAuth(projectId, app).CreateClientAsync(new CreateAppAuthClientRequest(name, redirects, Scopes(form), BackchannelLogoutUri: form["backchannelLogoutUri"].Trim()), cancellationToken) switch
         {
             AppAuthClientCredentials created => new ConsoleRevealed(
                 Reveal($"Client '{created.Client.Name}' created", created),
@@ -78,7 +78,7 @@ internal static class AppSignInViewModel
             return problem;
         }
 
-        return await sdk.AppAuth(projectId, app).UpdateClientAsync(clientId, new UpdateAppAuthClientRequest(name, redirects, Scopes(form)), cancellationToken) switch
+        return await sdk.AppAuth(projectId, app).UpdateClientAsync(clientId, new UpdateAppAuthClientRequest(name, redirects, Scopes(form), BackchannelLogoutUri: form["backchannelLogoutUri"].Trim()), cancellationToken) switch
         {
             AppAuthClientInfo updated => new ConsoleApplied(
                 null,

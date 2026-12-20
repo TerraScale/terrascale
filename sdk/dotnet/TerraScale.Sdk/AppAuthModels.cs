@@ -13,7 +13,8 @@ public sealed record AppAuthClientInfo(
     DateTimeOffset UpdatedAt,
     DateTimeOffset? PreviousSecretExpiresAt = null,
     int RefreshTokenLifetimeSeconds = 0,
-    int RefreshTokenIdleSeconds = 0);
+    int RefreshTokenIdleSeconds = 0,
+    string? BackchannelLogoutUri = null);
 
 public sealed record AppAuthClientCredentials(AppAuthClientInfo Client, string ClientSecret)
 {
@@ -26,14 +27,16 @@ public sealed record CreateAppAuthClientRequest(
     IReadOnlyList<string> RedirectUris,
     IReadOnlyList<string>? Scopes = null,
     int? RefreshTokenLifetimeSeconds = null,
-    int? RefreshTokenIdleSeconds = null);
+    int? RefreshTokenIdleSeconds = null,
+    string? BackchannelLogoutUri = null);
 
 public sealed record UpdateAppAuthClientRequest(
     string? Name = null,
     IReadOnlyList<string>? RedirectUris = null,
     IReadOnlyList<string>? Scopes = null,
     int? RefreshTokenLifetimeSeconds = null,
-    int? RefreshTokenIdleSeconds = null);
+    int? RefreshTokenIdleSeconds = null,
+    string? BackchannelLogoutUri = null);
 
 public sealed record RotateAppAuthClientSecretRequest(int? GraceSeconds = null);
 
@@ -50,6 +53,10 @@ public sealed record AppUserRecord(
     int ActiveSessions);
 
 public sealed record AppUserPage(IReadOnlyList<AppUserRecord> Items, string? NextCursor = null);
+
+public sealed record AppUserSession(string Sid, bool Active, DateTimeOffset? AuthTime = null, DateTimeOffset? ExpiresAt = null);
+
+public sealed record AppUserSessionList(string UserId, IReadOnlyList<AppUserSession> Items);
 
 public sealed record AppAuthDiscovery(
     [property: JsonPropertyName("issuer")] string Issuer,
@@ -95,7 +102,8 @@ public sealed record AppAuthIntrospection(
     [property: JsonPropertyName("scope")] string? Scope = null,
     [property: JsonPropertyName("exp")] long? ExpiresAt = null,
     [property: JsonPropertyName("iat")] long? IssuedAt = null,
-    [property: JsonPropertyName("auth_time")] long? AuthTime = null);
+    [property: JsonPropertyName("auth_time")] long? AuthTime = null,
+    [property: JsonPropertyName("sid")] string? SessionId = null);
 
 public sealed record AppAuthRevoked;
 
@@ -137,6 +145,16 @@ public readonly union AppUserPageOutcome(AppUserPage, ApiFailure) : ISdkOutcome<
 public readonly union AppUserOutcome(AppUserRecord, ApiFailure) : ISdkOutcome<AppUserOutcome>
 {
     static AppUserOutcome ISdkOutcome<AppUserOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union AppUserSessionListOutcome(AppUserSessionList, ApiFailure) : ISdkOutcome<AppUserSessionListOutcome>
+{
+    static AppUserSessionListOutcome ISdkOutcome<AppUserSessionListOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union AppUserSessionOutcome(AppUserSession, ApiFailure) : ISdkOutcome<AppUserSessionOutcome>
+{
+    static AppUserSessionOutcome ISdkOutcome<AppUserSessionOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union AppAuthDiscoveryOutcome(AppAuthDiscovery, ApiFailure);
