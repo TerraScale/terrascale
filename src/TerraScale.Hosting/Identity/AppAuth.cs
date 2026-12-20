@@ -24,6 +24,7 @@ public sealed partial class AppAuth(
     public const int CodeSeconds = 60;
     public const int AccessSeconds = 600;
     private const int MarkerSeconds = 900;
+    private const int MaxState = 1500;
     private const int MaxAgeLimit = 10 * 366 * 24 * 3600;
     private static readonly SearchValues<char> UrlSafe = SearchValues.Create(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
@@ -217,7 +218,7 @@ public sealed partial class AppAuth(
             return InvalidClient("The redirect_uri does not exactly match a registered redirect URI.");
         }
 
-        var state = Single(query, "state") is { Length: >= 1 and <= 512 } candidate && !candidate.Any(char.IsControl) ? candidate : null;
+        var state = Single(query, "state") is { Length: >= 1 and <= MaxState } candidate && !candidate.Any(char.IsControl) ? candidate : null;
         AuthorizeError Reject(string error, string description) => new(redirect, state, error, description);
         if (query.Any(static pair => pair.Value.Count != 1))
         {
@@ -247,7 +248,7 @@ public sealed partial class AppAuth(
 
         if (state is null)
         {
-            return Reject("invalid_request", "Supply a state of 1 to 512 characters.");
+            return Reject("invalid_request", "Supply a state of 1 to 1500 characters.");
         }
 
         if (Single(query, "nonce") is not { Length: >= 1 and <= 256 } nonce || nonce.Any(char.IsControl))

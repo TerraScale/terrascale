@@ -151,6 +151,14 @@ public sealed class TerraScaleClient : IDisposable
         return new DatabaseClient(_transport, database.ProjectId, database.Name);
     }
 
+    public AppAuthAdminClient AppAuth(string projectId, string app)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ArgumentException.ThrowIfNullOrEmpty(app);
+        ThrowIfDisposed();
+        return new AppAuthAdminClient(_transport, projectId, app);
+    }
+
     public TenancyClient Tenancy(string projectId)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
