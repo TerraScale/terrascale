@@ -130,9 +130,13 @@ public enum ApiKeyScopes : ulong
     TenancyManage = 1UL << 13,
     MetricsRead = 1UL << 14,
     AuditRead = 1UL << 15,
+    AuthUsersRead = 1UL << 16,
+    AuthUsersWrite = 1UL << 17,
+    AuthClientsManage = 1UL << 18,
     Read = DbRead | AppsRead | FilesRead | LiveRead | MetricsRead,
     Write = DbWrite | FilesWrite,
-    Admin = DbAdmin | Backups | AppsInvoke | AppsDeploy | AppsLogs | FilesAdmin | WebhooksManage | TenancyManage | AuditRead,
+    Admin = DbAdmin | Backups | AppsInvoke | AppsDeploy | AppsLogs | FilesAdmin | WebhooksManage | TenancyManage | AuditRead
+        | AuthUsersRead | AuthUsersWrite | AuthClientsManage,
     All = Read | Write | Admin,
 }
 

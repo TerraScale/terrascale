@@ -198,6 +198,7 @@ internal static class AuthAndBillingSnippets
 
         var issuer = new AppAuthIssuerClient(new Uri("https://shop-0a1b2c3d.example.app/_auth"), clientId, clientSecret);
         var userInfo = await issuer.GetUserInfoAsync(accessToken);
+        var renewed = await issuer.RefreshAsync(refreshToken);
         var revoked = await issuer.RevokeAsync(accessToken);
         """;
 }

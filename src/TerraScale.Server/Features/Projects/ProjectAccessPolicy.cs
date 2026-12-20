@@ -5,9 +5,13 @@ using TerraScale.Server.Features.Projects.Members;
 
 namespace TerraScale.Server;
 
-public readonly record struct ProjectAccessRule(string Method, string Route, ProjectRole MinimumRole, ApiKeyScopes KeyScope)
+public readonly record struct ProjectAccessRule(
+    string Method, string Route, ProjectRole MinimumRole, ApiKeyScopes KeyScope, ApiKeyScopes Alternatives = ApiKeyScopes.None)
 {
     public bool SessionOnly => KeyScope == ApiKeyScopes.None;
+
+    public bool Allows(ApiKeyScopes granted) =>
+        (granted & KeyScope) == KeyScope || (granted & Alternatives) != ApiKeyScopes.None;
 }
 
 public static class ProjectAccessPolicy
@@ -78,17 +82,17 @@ public static class ProjectAccessPolicy
         new(Get, App + "/logs", Admin, ApiKeyScopes.AppsLogs),
         new(Post, App + "/rollback", Admin, ApiKeyScopes.AppsDeploy),
         new(Delete, App, Admin, ApiKeyScopes.AppsDeploy),
-        new(Get, App + "/auth/clients", Admin, ApiKeyScopes.AppsDeploy),
-        new(Post, App + "/auth/clients", Admin, ApiKeyScopes.AppsDeploy),
-        new(Get, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AppsDeploy),
-        new(Patch, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AppsDeploy),
-        new(Delete, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AppsDeploy),
-        new(Post, App + "/auth/clients/{clientId}/rotate-secret", Admin, ApiKeyScopes.AppsDeploy),
-        new(Get, App + "/users", Admin, ApiKeyScopes.AppsDeploy),
-        new(Get, App + "/users/{userId}", Admin, ApiKeyScopes.AppsDeploy),
-        new(Post, App + "/users/{userId}/disable", Admin, ApiKeyScopes.AppsDeploy),
-        new(Post, App + "/users/{userId}/enable", Admin, ApiKeyScopes.AppsDeploy),
-        new(Post, App + "/users/{userId}/revoke-sessions", Admin, ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/auth/clients", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Post, App + "/auth/clients", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Patch, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Delete, App + "/auth/clients/{clientId}", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Post, App + "/auth/clients/{clientId}/rotate-secret", Admin, ApiKeyScopes.AuthClientsManage, ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/users", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
+        new(Get, App + "/users/{userId}", Admin, ApiKeyScopes.AuthUsersRead, ApiKeyScopes.AuthUsersWrite | ApiKeyScopes.AppsDeploy),
+        new(Post, App + "/users/{userId}/disable", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
+        new(Post, App + "/users/{userId}/enable", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
+        new(Post, App + "/users/{userId}/revoke-sessions", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
         new(Get, "/app-domains", Owner, SessionOnly),
         new(Post, "/app-domains", Owner, SessionOnly),
         new(Post, "/app-domains/{id}/verify", Owner, SessionOnly),

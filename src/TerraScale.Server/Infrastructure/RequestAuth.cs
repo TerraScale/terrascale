@@ -198,7 +198,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     }
 
     private static ApiKeyScopes? MissingScope(ProjectAccessRule rule, AuthenticatedApiKey key) =>
-        (key.Scopes & rule.KeyScope) == rule.KeyScope ? null : rule.KeyScope;
+        rule.Allows(key.Scopes) ? null : rule.KeyScope;
 
     private static AccessDenied InsufficientScope(ApiKeyScopes missing, string? requestId = null) =>
         new(

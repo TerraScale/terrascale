@@ -17,6 +17,7 @@ public sealed record AppSignInModel(string ProjectId, IReadOnlyList<AppSignInApp
     public const string RotateAction = "app-sign-in/rotate-secret";
     public const string DeleteAction = "app-sign-in/delete";
     public const int MaxName = 80;
+    public const string OfflineScope = "offline_access";
 
     public int ClientCount => Apps.Sum(static app => app.Clients.Count);
 
@@ -24,6 +25,9 @@ public sealed record AppSignInModel(string ProjectId, IReadOnlyList<AppSignInApp
 
     public string Busy(string action, string app, string clientId) =>
         DashboardBusy.Signal(AuthSections.Tab, ProjectId, action, $"{app}-{clientId}");
+
+    public static string Lifetime(int seconds) =>
+        seconds % 86400 == 0 ? $"{seconds / 86400} d" : seconds % 3600 == 0 ? $"{seconds / 3600} h" : $"{seconds / 60} min";
 
     public static string EditFormId(string app, string clientId) => $"auth-app-sign-in-edit-{app}-{clientId}";
 }

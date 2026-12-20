@@ -35,6 +35,9 @@ else
                     <FormField Label="Redirect URIs" For="auth-app-sign-in-redirects" Required="true" Hint="1–10 exact HTTPS URLs (HTTP allowed for localhost), one per line.">
                         <textarea id="auth-app-sign-in-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;admin.example.com/signin-oidc" required></textarea>
                     </FormField>
+                    <FormField Label="Offline access" For="auth-app-sign-in-offline" Hint="Refresh tokens rotate on every use. Without offline_access they end with the hosted session; with it they last up to 30 days and still end on logout, disable or revocation.">
+                        <label class="checkbox-row"><input id="auth-app-sign-in-offline" type="checkbox" name="offline" value="1" /> Allow offline_access</label>
+                    </FormField>
                 </SlideOverForm>
             }
         </header>
@@ -98,6 +101,7 @@ else
                                                 <NewBadge CreatedAt="@client.CreatedAt" />
                                             </div>
                                             <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>
+                                            <span class="muted">Refresh tokens: @AppSignInModel.Lifetime(client.RefreshTokenLifetimeSeconds) max, @AppSignInModel.Lifetime(client.RefreshTokenIdleSeconds) idle</span>
                                             @if (client.PreviousSecretExpiresAt is { } previous)
                                             {
                                                 <span class="muted">Previous secret works until @DashboardFormat.Date(previous)</span>
@@ -166,6 +170,7 @@ else
                             <FormField Label="Redirect URIs" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" Required="true" Hint="One redirect URI per line.">
                                 <textarea id="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
                             </FormField>
+                            <label class="checkbox-row"><input type="checkbox" name="offline" value="1" checked="@client.Scopes.Contains(AppSignInModel.OfflineScope)" /> Allow offline_access</label>
                         </SlideOverForm>
                     }
                 </div>

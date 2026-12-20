@@ -50,7 +50,7 @@ internal static class AppSignInViewModel
             return problem;
         }
 
-        return await sdk.AppAuth(projectId, app).CreateClientAsync(new CreateAppAuthClientRequest(name, redirects), cancellationToken) switch
+        return await sdk.AppAuth(projectId, app).CreateClientAsync(new CreateAppAuthClientRequest(name, redirects, Scopes(form)), cancellationToken) switch
         {
             AppAuthClientCredentials created => new ConsoleRevealed(
                 Reveal($"Client '{created.Client.Name}' created", created),
@@ -78,7 +78,7 @@ internal static class AppSignInViewModel
             return problem;
         }
 
-        return await sdk.AppAuth(projectId, app).UpdateClientAsync(clientId, new UpdateAppAuthClientRequest(name, redirects), cancellationToken) switch
+        return await sdk.AppAuth(projectId, app).UpdateClientAsync(clientId, new UpdateAppAuthClientRequest(name, redirects, Scopes(form)), cancellationToken) switch
         {
             AppAuthClientInfo updated => new ConsoleApplied(
                 null,
@@ -133,6 +133,9 @@ internal static class AppSignInViewModel
             IReadOnlyList<AppAuthClientInfo> clients => new AppSignInApp(app, [.. clients.OrderByDescending(static client => client.CreatedAt)], null),
             ApiFailure failure => new AppSignInApp(app, [], DashboardErrorMapper.Map(failure)),
         };
+
+    private static string[] Scopes(DashboardForm form) =>
+        form["offline"] == "1" ? ["openid", "profile", "email", AppSignInModel.OfflineScope] : ["openid", "profile", "email"];
 
     private static (string App, string ClientId)? Target(DashboardForm form) =>
         form["app"] is { Length: > 0 } app && form["clientId"] is { Length: > 0 } clientId ? (app, clientId) : null;

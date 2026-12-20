@@ -58,7 +58,7 @@ public static class KeysRoutes
         "{read:['db:read','fn:read','files:read','live:subscribe','metrics:read'],"
         + "write:['db:write','files:write'],"
         + "admin:['db:admin','backups:manage','fn:invoke','fn:deploy','fn:logs',"
-        + "'files:admin','webhooks:manage','tenancy:manage','audit:read']}";
+        + "'files:admin','webhooks:manage','tenancy:manage','audit:read','auth:users:read','auth:users:write','auth:clients:manage']}";
 
     public static readonly IReadOnlyList<string> GranularApiKeyScopes =
     [
@@ -78,6 +78,9 @@ public static class KeysRoutes
         ApiKeyScopes.TenancyManage,
         ApiKeyScopes.MetricsRead,
         ApiKeyScopes.AuditRead,
+        ApiKeyScopes.AuthUsersRead,
+        ApiKeyScopes.AuthUsersWrite,
+        ApiKeyScopes.AuthClientsManage,
     ];
 
     public static readonly IReadOnlyList<string> ApiKeyScopeOptions =
@@ -144,6 +147,15 @@ public static class KeysRoutes
                 new(ApiKeyScopes.TenancyManage, "Tenants & schemas", "amber", Danger: true),
                 new(ApiKeyScopes.MetricsRead, "Metrics", "teal"),
                 new(ApiKeyScopes.AuditRead, "Audit log", "amber", Danger: true),
+            ]),
+        new(
+            "app-auth",
+            "App sign-in",
+            "Fingerprint",
+            [
+                new(ApiKeyScopes.AuthUsersRead, "Read users", "teal"),
+                new(ApiKeyScopes.AuthUsersWrite, "Disable & sign out users", "amber", Danger: true),
+                new(ApiKeyScopes.AuthClientsManage, "Sign-in clients", "amber", Danger: true),
             ]),
     ];
 
@@ -363,6 +375,9 @@ public static class KeysRoutes
         ApiKeyScopes.WebhooksManage,
         ApiKeyScopes.TenancyManage,
         ApiKeyScopes.AuditRead,
+        ApiKeyScopes.AuthUsersRead,
+        ApiKeyScopes.AuthUsersWrite,
+        ApiKeyScopes.AuthClientsManage,
     ];
 
     private static readonly HashSet<string> DangerScopes = new(
@@ -375,6 +390,8 @@ public static class KeysRoutes
             ApiKeyScopes.WebhooksManage,
             ApiKeyScopes.TenancyManage,
             ApiKeyScopes.AuditRead,
+            ApiKeyScopes.AuthUsersWrite,
+            ApiKeyScopes.AuthClientsManage,
         ],
         StringComparer.OrdinalIgnoreCase);
 

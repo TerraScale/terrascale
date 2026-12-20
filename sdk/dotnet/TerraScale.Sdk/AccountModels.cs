@@ -131,6 +131,12 @@ public static class ApiKeyScopes
     public const string MetricsRead = "metrics:read";
 
     public const string AuditRead = "audit:read";
+
+    public const string AuthUsersRead = "auth:users:read";
+
+    public const string AuthUsersWrite = "auth:users:write";
+
+    public const string AuthClientsManage = "auth:clients:manage";
 }
 
 public sealed record UpdateProjectRequest(string Name);

@@ -27,12 +27,16 @@ public static class ApiKeyScopePolicy
     public const string TenancyManageScope = "tenancy:manage";
     public const string MetricsReadScope = "metrics:read";
     public const string AuditReadScope = "audit:read";
+    public const string AuthUsersReadScope = "auth:users:read";
+    public const string AuthUsersWriteScope = "auth:users:write";
+    public const string AuthClientsManageScope = "auth:clients:manage";
 
     private const int MaxRequestedScopes = 32;
 
     private const string ValidScopeNames =
         "read, write, admin, db:read, db:write, db:admin, backups:manage, fn:read, fn:invoke, fn:deploy, fn:logs, "
-        + "files:read, files:write, files:admin, live:subscribe, webhooks:manage, tenancy:manage, metrics:read, audit:read";
+        + "files:read, files:write, files:admin, live:subscribe, webhooks:manage, tenancy:manage, metrics:read, audit:read, "
+        + "auth:users:read, auth:users:write, auth:clients:manage";
 
     private static readonly (ApiKeyScopes Scope, string Name)[] GranularScopes =
     [
@@ -52,6 +56,9 @@ public static class ApiKeyScopePolicy
         (ApiKeyScopes.TenancyManage, TenancyManageScope),
         (ApiKeyScopes.MetricsRead, MetricsReadScope),
         (ApiKeyScopes.AuditRead, AuditReadScope),
+        (ApiKeyScopes.AuthUsersRead, AuthUsersReadScope),
+        (ApiKeyScopes.AuthUsersWrite, AuthUsersWriteScope),
+        (ApiKeyScopes.AuthClientsManage, AuthClientsManageScope),
     ];
 
     private static readonly string[] ProjectInferredRoots = ["databases", "buckets", "webhooks", "events", "analytics", "metrics", "usage", "audit",
@@ -187,6 +194,9 @@ public static class ApiKeyScopePolicy
         TenancyManageScope => ApiKeyScopes.TenancyManage,
         MetricsReadScope => ApiKeyScopes.MetricsRead,
         AuditReadScope => ApiKeyScopes.AuditRead,
+        AuthUsersReadScope => ApiKeyScopes.AuthUsersRead,
+        AuthUsersWriteScope => ApiKeyScopes.AuthUsersWrite,
+        AuthClientsManageScope => ApiKeyScopes.AuthClientsManage,
         _ => ApiKeyScopes.None,
     };
 }

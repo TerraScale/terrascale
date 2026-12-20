@@ -347,6 +347,29 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     expectStatus(await http.delete(`${app}/auth/clients/${offlineId}`, { token }), 200, "delete offline client");
     equal(json(await refresh(beforeDelete.refresh, offlineAuth), 401, "refresh after client deletion")["error"], "invalid_client", "deleting the client ends its refresh tokens");
 
+    const keyOf = async (scopes: string[]): Promise<string> =>
+      str(expectJson(await http.post(`/projects/${a.id}/keys`, { name: `idp-${scopes.join("-").replaceAll(":", "_")}`, scopes }, { token }), 201, `create ${scopes.join(" ")} key`)["secret"], "key secret");
+    const usersWriter = await keyOf(["auth:users:write"]);
+    const usersReader = await keyOf(["auth:users:read"]);
+    const clientManager = await keyOf(["auth:clients:manage"]);
+    const deployer = await keyOf(["fn:deploy"]);
+    const denied = async (status: number, label: string, reply: Promise<{ status: number; text: string }>): Promise<void> =>
+      equal((await reply).status, status, label);
+    expectJson(await http.get(`${app}/users`, { token: usersWriter }), 200, "users:write lists users");
+    expectJson(await http.post(`${app}/users/${subject}/revoke-sessions`, {}, { token: usersWriter }), 200, "users:write revokes sessions");
+    expectJson(await http.post(`${app}/users/${subject}/disable`, {}, { token: usersWriter }), 200, "users:write disables");
+    expectJson(await http.post(`${app}/users/${subject}/enable`, {}, { token: usersWriter }), 200, "users:write enables");
+    await denied(403, "users:write cannot deploy", http.post(`${app}/deploy`, { component: "AA==" }, { token: usersWriter }));
+    await denied(403, "users:write cannot manage clients", http.get(`${app}/auth/clients`, { token: usersWriter }));
+    await denied(403, "users:write cannot create clients", http.post(`${app}/auth/clients`, { name: "Sneaky", redirectUris: [callback] }, { token: usersWriter }));
+    expectJson(await http.get(`${app}/users/${subject}`, { token: usersReader }), 200, "users:read reads a user");
+    await denied(403, "users:read cannot disable", http.post(`${app}/users/${subject}/disable`, {}, { token: usersReader }));
+    expectJson(await http.get(`${app}/auth/clients`, { token: clientManager }), 200, "clients:manage lists clients");
+    await denied(403, "clients:manage cannot read users", http.get(`${app}/users`, { token: clientManager }));
+    await denied(403, "clients:manage cannot deploy", http.post(`${app}/deploy`, { component: "AA==" }, { token: clientManager }));
+    expectJson(await http.get(`${app}/users`, { token: deployer }), 200, "fn:deploy keeps user access");
+    expectJson(await http.get(`${app}/auth/clients`, { token: deployer }), 200, "fn:deploy keeps client access");
+
     expectStatus(await http.delete(`${app}/auth/clients/${clientId}`, { token }), 200, "delete client");
     equal((await idp.send("GET", "/_auth/.well-known/openid-configuration")).status, 404, "deleting the last client turns the issuer off");
   } finally {
