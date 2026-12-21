@@ -357,7 +357,7 @@ jobs:
             ${{ runner.temp }}/release/npm/*.tgz
             sdk/rust/target/package/terrascale-sdk-*.crate
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
       - name: Sign in to NuGet with trusted publishing
         id: login

@@ -54,6 +54,9 @@ run_regions() {
 
 run_regions verify_region
 if [[ "$operation" != stage ]]; then
+  previous=$(oras resolve "${regions[0]}.ocir.io/$namespace/terrascale/terrascale:main" 2>/dev/null || true)
+  [[ $previous =~ ^sha256:[0-9a-f]{64}$ ]] || previous=
+  echo "previous=$previous" >> "${GITHUB_OUTPUT:-/dev/null}"
   run_regions promote_region
 fi
 echo "Verified $revision at $digest in ${regions[*]} in ${SECONDS}s" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -58,6 +58,8 @@ if [[ "$deploy_status" != '200' && "$deploy_status" != '202' ]]; then
 fi
 
 rollout_id=$(jq -er '.id' "$deploy_body")
+previous=$(jq -r '.previousImage // ""' "$deploy_body" | grep -oE 'sha256:[0-9a-f]{64}$' || true)
+echo "previous=$previous" >> "${GITHUB_OUTPUT:-/dev/null}"
 last_phase=$(jq -r '.phase // "unknown"' "$deploy_body")
 echo "Started rollout ${rollout_id} for ${service} (${image}): phase=${last_phase}"
 

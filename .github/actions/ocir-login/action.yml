@@ -13,6 +13,10 @@ inputs:
   client-secret:
     description: The token-exchange app's client secret, secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET.
     required: true
+  api-session-dir:
+    description: Optional directory that keeps the UPST and its signing key for OCI REST calls later in the job.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -22,6 +26,7 @@ runs:
         DOMAIN_URL: ${{ inputs.domain-url }}
         CLIENT_ID: ${{ inputs.client-id }}
         CLIENT_SECRET: ${{ inputs.client-secret }}
+        API_SESSION_DIR: ${{ inputs.api-session-dir }}
       run: |
         set -euo pipefail
         client_credentials="$CLIENT_ID:$CLIENT_SECRET"
@@ -64,6 +69,11 @@ runs:
         fi
         upst=$(jq -er '.token' "$work/upst.json")
         echo "::add-mask::$upst"
+        if [[ -n "$API_SESSION_DIR" ]]; then
+          install -d -m 700 "$API_SESSION_DIR"
+          install -m 600 "$work/key.pem" "$API_SESSION_DIR/key.pem"
+          (umask 077 && printf '%s' "$upst" > "$API_SESSION_DIR/upst")
+        fi
         login_region() {
           local host="$1.ocir.io" date signature ocir_status token payload_b64 sub
           date=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')

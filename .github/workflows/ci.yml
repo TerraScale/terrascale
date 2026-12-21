@@ -238,6 +238,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      replaced: ${{ steps.promote.outputs.previous }}
+      rollback: ${{ steps.deploy.outputs.previous }}
     steps:
       - name: Require OCIR deploy configuration
         env:
@@ -274,14 +277,54 @@ jobs:
           client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
 
       - name: Verify every regional revision and promote the proven digest
+        id: promote
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
           PROVEN: ${{ needs.image.outputs.digest }}
         run: bash .github/scripts/publish-ocir.sh promote "$PROVEN"
 
       - name: Deploy through ts-orch
+        id: deploy
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.publish_only }}
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
           ARM64: ${{ needs.image.outputs.digest }}
         run: bash .github/scripts/deploy-ts-orch.sh terrascale "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${ARM64}"
+
+  prune-ocir:
+    needs: [image, deploy-server]
+    if: github.ref == 'refs/heads/main' && needs.deploy-server.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: terrascale-prune-ocir
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
+        with:
+          version: 1.3.6
+
+      - name: Authenticate to OCIR with GitHub OIDC
+        uses: ./.github/actions/ocir-login
+        with:
+          regions: sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1
+          domain-url: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
+          client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
+          client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
+          api-session-dir: ${{ runner.temp }}/oci-api
+
+      - name: Keep the newest revisions, the live digest and its rollback targets
+        env:
+          OCI_API_SESSION: ${{ runner.temp }}/oci-api
+          OCIR_COMPARTMENTS: ${{ vars.OCIR_COMPARTMENTS }}
+          LIVE: ${{ needs.image.outputs.digest }}
+          REPLACED: ${{ needs.deploy-server.outputs.replaced }}
+          ROLLBACK: ${{ needs.deploy-server.outputs.rollback }}
+        run: bash .github/scripts/prune-ocir.sh "$LIVE" "$REPLACED" "$ROLLBACK"
