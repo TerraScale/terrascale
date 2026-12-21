@@ -67,6 +67,7 @@ public static class PlatformIdentity
         "mfa_challenges",
         "plans",
         "subscriptions",
+        Features.Billing.BillingStore.ProjectPlanOverridesCol,
         "billing_events",
         "invoice_reviews",
         "stripe_usage",

@@ -1,6 +1,6 @@
 <section class="ts-flat-section" id="admin-audit" aria-labelledby="admin-audit-heading">
     <header class="ts-flat-head">
-        <h2 class="ts-flat-title" id="admin-audit-heading">Recent gate changes</h2>
+        <h2 class="ts-flat-title" id="admin-audit-heading">Recent admin changes</h2>
         <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.AuditUrl" data-on:click="@DashboardNav.Page">
             <span>View audit log</span>
             @UiIcons.Svg("ChevronRight", 13)
@@ -16,7 +16,7 @@
             <Header>
                 <th>Time</th>
                 <th>Change</th>
-                <th>Gate</th>
+                <th>Target</th>
                 <th>Actor</th>
             </Header>
             <Row Context="entry">
@@ -46,6 +46,17 @@
 
     private static string Describe(AuditLogEntry entry)
     {
+        if (string.Equals(entry.Action, "project_plan.set", StringComparison.Ordinal))
+        {
+            var plan = entry.Metadata is { } meta && meta.TryGetValue("plan_slug", out var slug) && slug.Length > 0 ? slug : "custom";
+            return $"Plan → {plan}";
+        }
+
+        if (string.Equals(entry.Action, "project_plan.cleared", StringComparison.Ordinal))
+        {
+            return "Plan override removed";
+        }
+
         var owner = entry.Metadata is { } metadata && metadata.TryGetValue("tenant_id", out var tenant) && tenant.Length > 0 ? tenant : null;
         var enabled = entry.Metadata is { } values && values.TryGetValue("enabled", out var state) && bool.TryParse(state, out var parsed) ? parsed : (bool?)null;
         var deleted = entry.Action.EndsWith("deleted", StringComparison.Ordinal);

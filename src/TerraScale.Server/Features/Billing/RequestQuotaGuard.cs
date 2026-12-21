@@ -82,13 +82,13 @@ public sealed class RequestQuotaGuard(
         var rejection = PlanQuotaHttp.QuotaDenial(quota, project.Id, logger);
         if (rejection is null && IsStorageWriteRequest(context.Request, route))
         {
-            if (store.TryGetCachedStorageQuota(project.OwnerId, out var cachedStorage))
+            if (store.TryGetCachedStorageQuota(project.OwnerId, project.Id, out var cachedStorage))
             {
                 rejection = PlanQuotaHttp.QuotaDenial(cachedStorage, project.Id, logger);
             }
             else
             {
-                var storageTask = store.CheckStorageQuotaCachedAsync(project.OwnerId, context.RequestAborted);
+                var storageTask = store.CheckStorageQuotaCachedAsync(project.OwnerId, project.Id, context.RequestAborted);
                 if (!storageTask.IsCompletedSuccessfully)
                 {
                     return EnforceQuotaAfterStorageAsync(context, route, project, quota, storageTask);

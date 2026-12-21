@@ -1,7 +1,7 @@
 <ConsolePage data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
     @{
         var recommendedSlug = EffectiveRecommendedSlug;
-        var defaultRailProvider = !Model.HasLiveSubscription && Model.Providers.Count > 0 ? Model.Providers[0] : null;
+        var defaultRailProvider = !Model.IsPlatformOwnerAccount && !Model.HasLiveSubscription && Model.Providers.Count > 0 ? Model.Providers[0] : null;
         var tableHint = PlanTableHint;
     }
     <PageHeader Title="Billing" Id="billing-header" />
@@ -25,7 +25,7 @@
         <header class="ts-flat-head">
             <div class="ts-row">
                 <h2 class="ts-flat-title">Plans</h2>
-                @if (Model.Providers.Count > 1 && !Model.HasLiveSubscription)
+                @if (!Model.IsPlatformOwnerAccount && Model.Providers.Count > 1 && !Model.HasLiveSubscription)
                 {
                     <div class="ts-bu-rail-bar" role="group" aria-label="Payment rail">
                         @for (var i = 0; i < Model.Providers.Count; i++)
@@ -218,7 +218,11 @@
                                 <td class="tabular-nums">Custom / dedicated</td>
                                 <td class="ts-num">
                                     <div class="ts-bu-plan-actions">
-                                        @if (enterpriseCurrent)
+                                        @if (Model.IsPlatformOwnerAccount)
+                                        {
+                                            <span class="muted">Included</span>
+                                        }
+                                        else if (enterpriseCurrent)
                                         {
                                             <span class="muted">Current plan</span>
                                         }
@@ -262,10 +266,14 @@
                                       Label="View invoices & payment"
                                       Id="billing-portal-invoices"
                                       NoCustomerText="No billing profile yet"
-                                      UnavailableText="@(Model.IsPrepaidPass ? "No external portal" : null)" />
+                                      UnavailableText="@(Model.IsPlatformOwnerAccount ? "No billing required" : Model.IsPrepaidPass ? "No external portal" : null)" />
             </SettingsSectionRow>
             <SettingsSectionRow Id="billing-manage-plan" Title="Subscription & cancellation" Description="@PlanRowDescription">
-                @if (Model.HasLiveSubscription && Model.SupportsPortal)
+                @if (Model.IsPlatformOwnerAccount)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@BillingTabModel.AdminUrl" data-on:click="@DashboardNav.Page">Manage project plans</a>
+                }
+                else if (Model.HasLiveSubscription && Model.SupportsPortal)
                 {
                     <BillingPortalControl Model="@Model" Key="plan" Label="@($"Change or cancel in {Model.ProviderName}")" Id="billing-portal-plan" />
                 }
@@ -291,7 +299,10 @@
         </div>
     </section>
 
-    <BillingUpgradeDialog Model="@Model" />
+    @if (!Model.IsPlatformOwnerAccount)
+    {
+        <BillingUpgradeDialog Model="@Model" />
+    }
 </ConsolePage>
 
 @code {
@@ -340,14 +351,18 @@
         : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in {Model.ProviderName}.";
 
     private string InvoicesDescription =>
-        Model.IsPrepaidPass
+        Model.IsPlatformOwnerAccount
+            ? "The platform owner account is exempt from billing and does not use a payment provider."
+        : Model.IsPrepaidPass
             ? $"Receipts are issued directly by {Model.ProviderName} when your 30-day pass settles."
         : !Model.CanOpenPortal && !Model.HasLiveSubscription
             ? "Cards, billing email, and receipts appear after your first checkout."
         : $"Download invoices and receipts, update your payment method, or pay an open invoice in {Model.ProviderName}.";
 
     private string PlanRowDescription =>
-        Model.HasLiveSubscription && Model.IsPrepaidPass
+        Model.IsPlatformOwnerAccount
+            ? "Your account has unrestricted access. Use Admin to assign or clear per-project plan limits without billing."
+        : Model.HasLiveSubscription && Model.IsPrepaidPass
             ? $"Active 30-day prepaid pass via {Model.ProviderName}. No automatic renewal."
         : Model.HasLiveSubscription
             ? "Upgrades invoice immediately; downgrades and cancellations apply at period end."
@@ -374,6 +389,11 @@
             if (string.Equals(Model.EffectiveSlug, "pro", StringComparison.Ordinal))
             {
                 return $"Hard monthly limits apply on {Model.ProviderName} (optional overage caps require recurring Stripe billing).";
+            }
+
+            if (string.Equals(Model.EffectiveSlug, BillingRoutes.PlatformSlug, StringComparison.Ordinal))
+            {
+                return "Platform owner access — unlimited account access with no billing.";
             }
 
             if (string.Equals(Model.EffectiveSlug, "enterprise", StringComparison.Ordinal))

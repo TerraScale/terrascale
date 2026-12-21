@@ -59,6 +59,11 @@ public sealed record BillingTabModel(
 
     public string ActiveProvider => Subscription?.Provider is { Length: > 0 } provider ? provider : "stripe";
 
+    public bool IsPlatformOwnerAccount =>
+        string.Equals(EffectiveSlug, BillingRoutes.PlatformSlug, StringComparison.Ordinal)
+        || string.Equals(SubscribedSlug, BillingRoutes.PlatformSlug, StringComparison.Ordinal)
+        || string.Equals(ActiveProvider, BillingRoutes.PlatformSlug, StringComparison.Ordinal);
+
     public string ProviderName => ProviderDisplayName(ActiveProvider);
 
     public bool IsPrepaidPass => ActiveProvider is "infinitepay" or "mercadopago";
@@ -68,7 +73,7 @@ public sealed record BillingTabModel(
             ? ProviderPriceLabel(provider, SubscribedSlug)
             : null;
 
-    public bool SupportsPortal => Subscription?.SupportsPortal ?? !IsPrepaidPass;
+    public bool SupportsPortal => !IsPlatformOwnerAccount && (Subscription?.SupportsPortal ?? !IsPrepaidPass);
 
     public bool SupportsGuardrails =>
         Account is { EffectivePlanSlug: "pro" } pro && (pro.RequestBudget is not null || pro.StorageBudget is not null);
@@ -84,6 +89,7 @@ public sealed record BillingTabModel(
             "polar" => "Polar",
             "infinitepay" => "InfinitePay (Pix)",
             "mercadopago" => "Mercado Pago",
+            "platform" => "Platform owner",
             _ => "Stripe",
         };
 
@@ -180,7 +186,7 @@ public sealed record BillingTabModel(
     {
         get
         {
-            if (HasLiveSubscription)
+            if (IsPlatformOwnerAccount || HasLiveSubscription)
             {
                 return null;
             }
@@ -210,7 +216,7 @@ public sealed record BillingTabModel(
     private bool SharedCustomer => Subscription?.CheckoutBlockedReason == BillingFailures.SharedCustomerCode;
 
     public BillingPortalState PortalState =>
-        !AnyProviderEnabled || !SupportsPortal ? new PortalUnavailable()
+        IsPlatformOwnerAccount || !AnyProviderEnabled || !SupportsPortal ? new PortalUnavailable()
         : SubscriptionError is not null ? new PortalUnknown()
         : SharedCustomer ? new PortalSharedCustomer()
         : !HasPortalCustomer ? new PortalNoCustomer()
@@ -218,6 +224,7 @@ public sealed record BillingTabModel(
 
     public string? PortalBlocked => PortalState switch
     {
+        PortalUnavailable when IsPlatformOwnerAccount => "The platform owner account has unrestricted access without billing or an external payment provider.",
         PortalUnavailable when IsPrepaidPass => $"{ProviderName} passes are prepaid for 30 days, never auto-renew, and do not use an external billing portal.",
         PortalUnavailable => BillingRoutes.StripeMissing,
         PortalUnknown => "Your subscription details couldn’t be loaded. Retry to manage billing.",
@@ -228,6 +235,7 @@ public sealed record BillingTabModel(
 
     public string BillingAccountText => PortalState switch
     {
+        PortalUnavailable when IsPlatformOwnerAccount => "No billing required",
         PortalUnavailable when IsPrepaidPass => $"Prepaid via {ProviderName}",
         PortalUnavailable => "Unavailable",
         PortalUnknown => "Couldn’t load",
@@ -252,6 +260,8 @@ public sealed record BillingTabModel(
 
     public string AccountUrl => DashboardTabs.PageUrl(BillingRoutes.AccountKey, ProjectId);
 
+    public static string AdminUrl => DashboardTabs.PageUrl(DashboardTabs.AdminKey, null);
+
     public string UsageUrl => DashboardTabs.PageUrl(BillingRoutes.UsageKey, ProjectId);
 
     public string UsageBudgetUrl => ConsoleActions.Url(BillingRoutes.UsageKey, "request-budget", ProjectId);
@@ -269,6 +279,11 @@ public sealed record BillingTabModel(
     public BillingPlanCard Card(BillingPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        if (IsPlatformOwnerAccount)
+        {
+            return new BillingPlanCard(plan, null, DashboardTones.Muted, BillingPlanAction.None, "Included", null);
+        }
+
         var subscribed = string.Equals(plan.Slug, SubscribedSlug, StringComparison.Ordinal);
         var effective = string.Equals(plan.Slug, EffectiveSlug, StringComparison.Ordinal);
         var (badge, tone) = (subscribed, effective) switch

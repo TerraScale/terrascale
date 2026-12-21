@@ -51,6 +51,10 @@ public sealed class CreatePortalEndpoint(
         var billing = await billingStore.GetAccountBillingAsync(userId, provision: true, cancellationToken);
         return billing switch
         {
+            AccountBilling { IsPlatformOwner: true } => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "portal_not_supported",
+                "The platform owner account has unrestricted access without an external billing provider."),
             AccountBilling { SharedCustomer: true } => CheckoutGate.SharedCustomerError(),
             AccountBilling { Subscription: { Provider: PaymentProviderIds.Polar } sub } =>
                 await CreatePolarSessionAsync(sub.StripeCustomerId, userId, cancellationToken),

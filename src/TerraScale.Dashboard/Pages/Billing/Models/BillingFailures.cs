@@ -14,8 +14,8 @@ public static class BillingFailures
         return error.Code switch
         {
             "portal_not_supported" => new BillingUnavailable(
-                "No billing portal for prepaid passes",
-                "Prepaid Pix and Mercado Pago passes do not auto-renew and have no external billing portal."),
+                "No external billing portal",
+                error.Message),
             ApiErrorCodes.NoBillingCustomer => new BillingUnavailable(
                 "No billing account yet",
                 "Invoices, receipts and payment methods appear after your first subscription checkout. Choose a plan under Plans to start one."),
@@ -46,6 +46,9 @@ public static class BillingFailures
         ArgumentNullException.ThrowIfNull(error);
         return error.Code switch
         {
+            "platform_owner" => new BillingUnavailable(
+                "No billing required",
+                "The platform owner account already has unrestricted access without billing."),
             ApiErrorCodes.BillingNotConfigured => new BillingUnavailable(
                 "Checkout is unavailable",
                 $"Checkout can’t be opened right now. {Unchanged} Try again later or contact support."),

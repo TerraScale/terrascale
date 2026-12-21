@@ -100,6 +100,23 @@ public static class BillingForecastCalculator
 
         var dailyOpsRate = (long)Math.Round(account.MonthlyRequests / daysElapsed);
         var projectedOps = Math.Max(account.MonthlyRequests, dailyOpsRate * daysInMonth);
+        if (model.IsPlatformOwnerAccount)
+        {
+            return new BillingForecast(
+                daysElapsed,
+                daysInMonth,
+                dailyOpsRate,
+                projectedOps,
+                null,
+                null,
+                null,
+                false,
+                false,
+                null,
+                "Unlimited platform access",
+                "Your platform owner account has unrestricted access without billing. Assign plan overrides to individual projects in Admin.");
+        }
+
         var opsLimit = BillingUsage.OperationLimit(account);
         var storageLimit = BillingUsage.StorageLimit(account);
         var opsMetered = BillingUsage.OperationsMetered(account);
@@ -223,6 +240,7 @@ public static class BillingForecastCalculator
         "pro" => 2,
         "scale" => 2,
         "enterprise" => 3,
+        "platform" => 4,
         _ => 0,
     };
 

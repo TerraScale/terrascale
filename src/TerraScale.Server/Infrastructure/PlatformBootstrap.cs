@@ -98,6 +98,7 @@ public sealed partial class PlatformBootstrap(
     private string? RecordOwner(string ownerUserId)
     {
         Volatile.Write(ref _ownerUserId, ownerUserId);
+        systemStore.RecordVerifiedPlatformOwner(ownerUserId);
         personalTenants.ConsoleWorkspaceProvisioned(ownerUserId);
         return null;
     }

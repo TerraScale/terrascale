@@ -30,9 +30,9 @@ public static class PlatformGates
     [
         new(Signups, "Signups", "Accounts", "UserPlus", "New console accounts. Applies to everyone, so it has no owner overrides.", EnabledWhenMissing: true),
         new(Checkout, "Checkout", "Billing", "CreditCard", "Starting paid plan checkout and plan changes.", EnabledWhenMissing: true),
-        new(Projects, "Create projects", "Resources", "FolderKanban", "Creating new projects.", EnabledWhenMissing: true),
-        new(Databases, "Create databases", "Resources", "Database", "Creating new databases in a project.", EnabledWhenMissing: true),
-        new(Webhooks, "Create webhooks", "Resources", "Webhook", "Creating new webhook endpoints.", EnabledWhenMissing: true),
+        new(Projects, "Create projects", "Resources", "FolderKanban", "Creating new projects.", EnabledWhenMissing: true, OwnerRetains: true),
+        new(Databases, "Create databases", "Resources", "Database", "Creating new databases in a project.", EnabledWhenMissing: true, OwnerRetains: true),
+        new(Webhooks, "Create webhooks", "Resources", "Webhook", "Creating new webhook endpoints.", EnabledWhenMissing: true, OwnerRetains: true),
         new(Apps, "Apps", "Hosting", "Layers", "Hosting and deploying apps.", EnabledWhenMissing: false, OwnerRetains: true),
         new(Containers, "Containers", "Hosting", "Server", "Managing container releases and viewing usage.", EnabledWhenMissing: false, OwnerRetains: true),
         new(Registry, "Registry", "Hosting", "Archive", "Pushing and pulling private images. Requires Containers.", EnabledWhenMissing: false, OwnerRetains: true, Requires: Containers),

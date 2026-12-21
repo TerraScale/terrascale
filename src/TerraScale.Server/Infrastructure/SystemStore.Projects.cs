@@ -206,20 +206,47 @@ public sealed partial class SystemStore
         };
     }
 
-    internal async ValueTask<bool> IsVerifiedPlatformOwnerAsync(string userId, CancellationToken cancellationToken)
+    private string? _verifiedPlatformOwnerId;
+
+    internal bool TryIsKnownPlatformOwner(string? userId) =>
+        userId is { Length: > 0 } id
+        && config.PlatformOwnerEmail.Length > 0
+        && Volatile.Read(ref _verifiedPlatformOwnerId) is { Length: > 0 } ownerId
+        && string.Equals(id, ownerId, StringComparison.Ordinal);
+
+    internal void RecordVerifiedPlatformOwner(string ownerUserId)
     {
-        if (config.PlatformOwnerEmail.Length == 0)
+        if (config.PlatformOwnerEmail.Length > 0 && ownerUserId.Length > 0)
         {
-            return false;
+            Volatile.Write(ref _verifiedPlatformOwnerId, ownerUserId);
+        }
+    }
+
+    internal ValueTask<bool> IsVerifiedPlatformOwnerAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (config.PlatformOwnerEmail.Length == 0 || userId.Length == 0)
+        {
+            return ValueTask.FromResult(false);
         }
 
-        var owner = await FindUserByEmailAsync(config.PlatformOwnerEmail, cancellationToken);
-        return owner switch
+        if (Volatile.Read(ref _verifiedPlatformOwnerId) is { Length: > 0 } cached)
         {
-            UserInfo user => user.EmailVerified && user.Id == userId,
-            UserNotFound => false,
-            SystemStorageError => false,
-        };
+            return ValueTask.FromResult(string.Equals(cached, userId, StringComparison.Ordinal));
+        }
+
+        return IsVerifiedPlatformOwnerSlowAsync(userId, cancellationToken);
+    }
+
+    private async ValueTask<bool> IsVerifiedPlatformOwnerSlowAsync(string userId, CancellationToken cancellationToken)
+    {
+        var owner = await FindUserByEmailAsync(config.PlatformOwnerEmail, cancellationToken);
+        if (owner is UserInfo { EmailVerified: true } verified)
+        {
+            RecordVerifiedPlatformOwner(verified.Id);
+            return string.Equals(verified.Id, userId, StringComparison.Ordinal);
+        }
+
+        return false;
     }
 
     public bool TryGetCachedProject(string projectId, [NotNullWhen(true)] out ProjectInfo? project)

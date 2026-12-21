@@ -211,6 +211,12 @@ public sealed partial class BillingStore
 
     public void InvalidateOwnerStorageQuota(string ownerId) => _cache.InvalidateStorageQuota(ownerId);
 
+    public void InvalidateProjectStorageQuota(string ownerId, string projectId)
+    {
+        _cache.InvalidateStorageQuota(ownerId);
+        _cache.InvalidateProjectStorageQuota(projectId);
+    }
+
     private readonly union StorageSumOutcome(StorageBreakdownBytes, BillingStorageError);
 
     private readonly union GroupedTotalsOutcome(Dictionary<string, long>, BillingStorageError);
@@ -228,6 +234,10 @@ public sealed partial class BillingStore
         private readonly Lock _plansGate = new();
         private CachedPlans? _plans;
         private long _plansEpoch;
+
+        private readonly Lock _projectPlansGate = new();
+        private FrozenDictionary<string, ProjectPlanOverrideRecord>? _projectPlanOverrides;
+        private long _projectPlanOverridesEpoch;
 
         private readonly OwnerLoadTracker _ownerStorageTracker = new();
         private readonly ConcurrentDictionary<string, CachedOwnerStorage> _ownerStorage = new(StringComparer.Ordinal);
@@ -295,6 +305,56 @@ public sealed partial class BillingStore
                 Interlocked.Increment(ref _plansEpoch);
                 Volatile.Write(ref _plans, null);
             }
+        }
+
+        public FrozenDictionary<string, ProjectPlanOverrideRecord>? FindProjectPlanOverrides(out long epoch)
+        {
+            epoch = Volatile.Read(ref _projectPlanOverridesEpoch);
+            return Volatile.Read(ref _projectPlanOverrides);
+        }
+
+        public bool TryGetCachedProjectPlanOverride(string projectId, out ProjectPlanOverrideRecord? grant)
+        {
+            if (Volatile.Read(ref _projectPlanOverrides) is { } loaded)
+            {
+                loaded.TryGetValue(projectId, out grant);
+                return true;
+            }
+
+            grant = null;
+            return false;
+        }
+
+        public FrozenDictionary<string, ProjectPlanOverrideRecord> RememberProjectPlanOverrides(
+            FrozenDictionary<string, ProjectPlanOverrideRecord> overrides,
+            long epoch)
+        {
+            lock (_projectPlansGate)
+            {
+                if (epoch == Volatile.Read(ref _projectPlanOverridesEpoch))
+                {
+                    Volatile.Write(ref _projectPlanOverrides, overrides);
+                }
+            }
+
+            return overrides;
+        }
+
+        private void ClearProjectPlanOverridesOnly()
+        {
+            lock (_projectPlansGate)
+            {
+                Interlocked.Increment(ref _projectPlanOverridesEpoch);
+                Volatile.Write(ref _projectPlanOverrides, null);
+            }
+        }
+
+        public void InvalidateProjectPlanOverrides()
+        {
+            ClearProjectPlanOverridesOnly();
+            ClearRequestQuotas();
+            ClearOwnerStorage();
+            ClearStorageQuotas();
         }
 
         public OwnerLoadTracker.LoadTicket BeginOwnerStorageLoad(string ownerId) =>
@@ -458,6 +518,41 @@ public sealed partial class BillingStore
             return false;
         }
 
+        private bool TryExtractProjectIdFromDbKey(string databaseKey, out string projectId)
+        {
+            if (databaseKey.Length > 3 && databaseKey[0] == 'p' && databaseKey[1] == '_')
+            {
+                var rest = databaseKey.AsSpan(2);
+                if (!_projectStorageQuota.IsEmpty)
+                {
+                    var sep = rest.IndexOf('_');
+                    if (sep > 0)
+                    {
+                        var prefix = rest[..sep];
+                        if (_projectStorageQuota.GetAlternateLookup<ReadOnlySpan<char>>().ContainsKey(prefix))
+                        {
+                            projectId = prefix.ToString();
+                            return true;
+                        }
+                    }
+
+                    foreach (var key in _projectStorageQuota.Keys)
+                    {
+                        if (rest.Length > key.Length + 1
+                            && rest.StartsWith(key, StringComparison.Ordinal)
+                            && rest[key.Length] == '_')
+                        {
+                            projectId = key;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            projectId = string.Empty;
+            return false;
+        }
+
         public void Dispose()
         {
             _borrow.Dispose();
@@ -483,7 +578,7 @@ public sealed partial class BillingStore
         var ticket = _cache.BeginOwnerStorageLoad(ownerId);
         try
         {
-            var projects = await ListCustomerProjectIdsAsync(ownerId, cancellationToken);
+            var projects = await ListUnoverriddenCustomerProjectIdsAsync(ownerId, cancellationToken);
             return projects switch
             {
                 string[] { Length: 0 } => CacheEmptyOwnerStorage(ticket),

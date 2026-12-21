@@ -7,6 +7,7 @@ public static class BillingRoutes
     public const string Key = "billing";
     public const string UsageKey = "usage";
     public const string FreeSlug = "free";
+    public const string PlatformSlug = "platform";
     public const string CheckoutQuery = "checkout";
     public const string CheckoutSuccess = "success";
     public const string CheckoutCanceled = "canceled";
@@ -19,6 +20,7 @@ public static class BillingRoutes
     {
         "subscriptions",
         "plans",
+        "project_plan_overrides",
         "projects",
         "databases",
         "buckets",

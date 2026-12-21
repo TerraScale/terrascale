@@ -43,50 +43,61 @@ public sealed partial class BillingStore
 
         if (delta.Requests > 0 && !PlatformIdentity.IsPlatformProject(projectId))
         {
-            var owner = await ResolveProjectOwnerAsync(projectId, ct);
-            if (owner is BillingStorageError error)
+            var overrides = await LoadProjectPlanOverridesAsync(ct);
+            if (overrides is BillingStorageError overrideError)
             {
-                return error;
+                return overrideError;
             }
-            if (owner is ProjectOwner project)
+
+            var hasOverride = overrides is System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> overrideMap
+                && overrideMap.ContainsKey(projectId);
+            if (!hasOverride)
             {
-                List<TransactionOperation> operations =
-                [
-                    new(bucket is null ? TransactionOpKind.Create : TransactionOpKind.Update, UsageRequestsCol, bucketId, payload),
-                    AccountMeter(project.OwnerId, period, engine.NodeId, bucketId, payload.GetProperty("requests_count").GetInt64(), batch),
-                ];
-                if (config.AutomaticUsageBilling || config.PreviewUsageBilling)
+                var owner = await ResolveProjectOwnerAsync(projectId, ct);
+                if (owner is BillingStorageError error)
                 {
-                    var account = await ReadAccountBillingAsync(project.OwnerId, ct);
-                    if (account is BillingStorageError failure)
-                    {
-                        return failure;
-                    }
-                    if (account is AccountBilling { Effective.Slug: "enterprise", Subscription.StripeSubscriptionId: { } subscription } billing
-                        && PaymentProviderIds.IsStripeSubscription(subscription)
-                        && (EligibleUsage(billing) || MeterableEnterprise(billing)))
-                    {
-                        var id = UsageKey(subscription, period, bucketId);
-                        var prior = await ReadMeterAsync(id, ct);
-                        if (prior is BillingStorageError readError)
-                        {
-                            return readError;
-                        }
-
-                        var count = prior is StoredDocument doc ? RequiredLong(doc.Data, "quantity") : 0;
-                        var meter = BuildObject(writer =>
-                        {
-                            MeterFields(writer, subscription, period, "requests", count + delta.Requests);
-                            writer.WriteString("user_id", project.OwnerId);
-                            writer.WriteString("customer_id", billing.Subscription.StripeCustomerId);
-                        });
-                        operations.Add(new(TransactionOpKind.Upsert, StripeUsage, id, meter));
-                    }
+                    return error;
                 }
+                if (owner is ProjectOwner project)
+                {
+                    List<TransactionOperation> operations =
+                    [
+                        new(bucket is null ? TransactionOpKind.Create : TransactionOpKind.Update, UsageRequestsCol, bucketId, payload),
+                        AccountMeter(project.OwnerId, period, engine.NodeId, bucketId, payload.GetProperty("requests_count").GetInt64(), batch),
+                    ];
+                    if (config.AutomaticUsageBilling || config.PreviewUsageBilling)
+                    {
+                        var account = await ReadAccountBillingAsync(project.OwnerId, ct);
+                        if (account is BillingStorageError failure)
+                        {
+                            return failure;
+                        }
+                        if (account is AccountBilling { IsPlatformOwner: false, Effective.Slug: "enterprise", Subscription.StripeSubscriptionId: { } subscription } billing
+                            && PaymentProviderIds.IsStripeSubscription(subscription)
+                            && (EligibleUsage(billing) || MeterableEnterprise(billing)))
+                        {
+                            var id = UsageKey(subscription, period, bucketId);
+                            var prior = await ReadMeterAsync(id, ct);
+                            if (prior is BillingStorageError readError)
+                            {
+                                return readError;
+                            }
 
-                return await CommitTrafficAsync(projectId, period, operations, ct);
+                            var count = prior is StoredDocument doc ? RequiredLong(doc.Data, "quantity") : 0;
+                            var meter = BuildObject(writer =>
+                            {
+                                MeterFields(writer, subscription, period, "requests", count + delta.Requests);
+                                writer.WriteString("user_id", project.OwnerId);
+                                writer.WriteString("customer_id", billing.Subscription.StripeCustomerId);
+                            });
+                            operations.Add(new(TransactionOpKind.Upsert, StripeUsage, id, meter));
+                        }
+                    }
+
+                    return await CommitTrafficAsync(projectId, period, operations, ct);
+                }
+                return new RequestsProjectGone(projectId);
             }
-            return new RequestsProjectGone(projectId);
         }
 
         var write = bucket is null
@@ -136,7 +147,7 @@ public sealed partial class BillingStore
         {
             return error;
         }
-        var projects = await ListCustomerProjectIdsAsync(sub.UserId, ct);
+        var projects = await ListUnoverriddenCustomerProjectIdsAsync(sub.UserId, ct);
         return projects switch
         {
             string[] ids => await storageMeter.MeasureAsync(ids, (config.Region, primary), ct) switch

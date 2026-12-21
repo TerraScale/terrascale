@@ -121,6 +121,10 @@ public sealed class CreateCheckoutEndpoint(
         var billing = await billingStore.GetAccountBillingAsync(user.UserId, provision: true, cancellationToken);
         return billing switch
         {
+            AccountBilling { IsPlatformOwner: true } => RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                CheckoutGate.PlatformOwner,
+                "The platform owner account already has unrestricted access without billing."),
             AccountBilling { SharedCustomer: true } => CheckoutGate.SharedCustomerError(),
             AccountBilling account when CheckoutGate.SubscriptionBlocks(account) => ExistingSubscription(),
             AccountBilling account when provider == PaymentProviderIds.Stripe =>

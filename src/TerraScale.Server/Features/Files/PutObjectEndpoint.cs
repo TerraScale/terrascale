@@ -113,6 +113,7 @@ public sealed class PutObjectEndpoint(
         var declared = HttpContext.Request.ContentLength;
         var reserved = await billingStore.ReserveUploadStorageAsync(
             target.Project.OwnerId,
+            target.Project.Id,
             declared,
             security.MaxObjectBytes,
             QuotaReservingStream.SliceBytes,
@@ -184,6 +185,7 @@ public sealed class PutObjectEndpoint(
                 abortStream,
                 billingStore,
                 target.Project.OwnerId,
+                target.Project.Id,
                 security.MaxObjectBytes,
                 reservation,
                 leaveOpen: true);

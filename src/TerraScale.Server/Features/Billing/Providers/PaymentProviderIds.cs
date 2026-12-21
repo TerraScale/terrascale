@@ -8,6 +8,7 @@ public static class PaymentProviderIds
     public const string Polar = "polar";
     public const string InfinitePay = "infinitepay";
     public const string MercadoPago = "mercadopago";
+    public const string Platform = "platform";
     public const string Local = "local";
 
     public const string PolarPrefix = "polar:";
@@ -82,6 +83,7 @@ public static class PaymentProviderIds
             Polar => "Polar",
             InfinitePay => "InfinitePay (Pix)",
             MercadoPago => "Mercado Pago",
+            Platform => "Platform owner",
             Local => "Local test",
             _ => "Stripe",
         };

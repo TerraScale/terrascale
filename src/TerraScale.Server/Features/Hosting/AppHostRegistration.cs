@@ -114,7 +114,7 @@ internal static class AppHostRegistration
             var billing = provider.GetRequiredService<BillingStore>();
             return async (projectId, growth, ct) => await store.GetProjectAsync(projectId, ct) switch
             {
-                ProjectInfo project => await billing.ReserveStorageAsync(project.OwnerId, growth, 0, ct) switch
+                ProjectInfo project => await billing.ReserveStorageAsync(project.OwnerId, project.Id, growth, 0, ct) switch
                 {
                     StorageReservation reservation => new AppReservation(reservation),
                     PlanLimitExceeded => new HostingError(402, "plan_limit_exceeded", "Application storage limit reached."),

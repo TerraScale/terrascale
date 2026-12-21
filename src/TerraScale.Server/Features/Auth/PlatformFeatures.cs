@@ -23,6 +23,12 @@ public static class PlatformFeatures
     public static async ValueTask<PlatformFeatureOutcome> CheckAsync(
         FeatureGateStore features, string key, string? ownerId, CancellationToken cancellationToken)
     {
+        if (ownerId is { Length: > 0 } && !string.Equals(key, Signups, StringComparison.Ordinal)
+            && await features.IsPlatformOwnerAsync(ownerId, cancellationToken))
+        {
+            return new PlatformFeatureEnabled();
+        }
+
         var result = await features.EvaluateAsync(PlatformIdentity.ProjectId, key, ownerId, cancellationToken);
         return result switch
         {

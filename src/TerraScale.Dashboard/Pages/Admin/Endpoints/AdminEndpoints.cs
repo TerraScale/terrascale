@@ -84,3 +84,49 @@ public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, Dashbo
             await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);
         });
 }
+
+public sealed class ChangeProjectPlanEndpoint(DashboardTabScopes scopes, DashboardOptions options) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => AdminTabModel.Tab;
+
+    protected override string ActionPath => AdminTabModel.ProjectPlanAction;
+
+    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        var adminScope = scope with { ProjectId = options.PlatformProjectId };
+        var outcome = await AdminTabViewModel.ChangeProjectPlanAsync(adminScope, options.PlatformProjectId, form, cancellationToken);
+        return outcome switch
+        {
+            ConsoleRevealed revealed => Applied(adminScope, view, revealed.Reveal, revealed.ResetFormId, revealed.Tone, revealed.Message, revealed.Title),
+            ConsoleApplied applied => Applied(adminScope, view, null, applied.ResetFormId, applied.Tone, applied.Message, applied.Title),
+            ConsoleInvalid invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),
+            ConsoleApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
+            ConsoleRedirected redirected => DatastarResults.Redirect(redirected.Url),
+        };
+    }
+
+    private DatastarResponse Applied(
+        DashboardTabScope scope,
+        WorkspaceView view,
+        SecretReveal? reveal,
+        string? resetFormId,
+        string tone,
+        string message,
+        string title) =>
+        DatastarResults.Stream(async (writer, cancellationToken) =>
+        {
+            await AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
+            if (reveal is not null)
+            {
+                await reveal.PatchAsync(writer, cancellationToken);
+            }
+
+            if (resetFormId is { Length: > 0 })
+            {
+                await DashboardResponses.ResetFormAsync(writer, resetFormId, cancellationToken);
+            }
+
+            await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);
+        });
+}

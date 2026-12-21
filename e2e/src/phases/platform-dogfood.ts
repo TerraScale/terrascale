@@ -11,7 +11,7 @@ const projectId = "00000000000000000000000001";
 const databaseId = "00000000000000000000000002";
 const project = `/projects/${projectId}`;
 const system = `${project}/databases/system`;
-const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans", "auth_features", "auth_pages"];
+const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans", "auth_features", "auth_pages", "project_plan_overrides"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -208,6 +208,99 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await apps(), 403, "the negative override wins");
     expectStatus(await change("reset"), 200, "reset Apps through Admin");
     expectStatus(await apps(), 403, "reset removes the override and restores the restricted default");
+  });
+
+  await step("platform owner has unrestricted access without billing and assigns per-project plan limits", async () => {
+    const sub = expectJson(await http.get("/billing/subscription", { token }), 200, "platform owner subscription");
+    equal([sub["planSlug"], sub["planName"], sub["status"], sub["provider"]], ["platform", "Platform", "active", "platform"], "platform owner subscription fields");
+    equal([sub["supportsPortal"], sub["supportsMeteredUsage"], sub["checkoutBlocked"], sub["checkoutBlockedReason"]], [false, false, true, "platform_owner"], "platform owner billing disabled");
+    const subLimits = obj(sub["limits"], "platform owner limits");
+    equal([subLimits["maxProjects"], subLimits["maxDatabasesPerProject"], subLimits["maxBucketsPerProject"], subLimits["maxStorageBytes"], subLimits["maxMonthlyRequests"], subLimits["maxRegionsPerDatabase"] ?? null], [-1, -1, -1, -1, -1, null], "platform owner unlimited limits");
+
+    const accountUsage = expectJson(await http.get("/billing/usage", { token }), 200, "platform owner billing usage");
+    equal([accountUsage["planSlug"], accountUsage["effectivePlanSlug"], accountUsage["estimatedMonthlyCostCents"] ?? null], ["platform", "platform", null], "platform owner billing usage");
+    equal(expectJson(await http.post("/billing/checkout", { planSlug: "hobby", successUrl: `${http.baseUrl}/app/billing`, cancelUrl: `${http.baseUrl}/app/billing` }, { token }), 409, "platform owner checkout blocked")["code"], "platform_owner", "checkout blocked for platform owner");
+    equal(expectJson(await http.post("/billing/portal", { returnUrl: `${http.baseUrl}/app/billing` }, { token }), 409, "platform owner portal blocked")["code"], "portal_not_supported", "portal blocked for platform owner");
+
+    const ownerCookie = `ts_session=${token}`;
+    const ownerTabHeaders = { cookie: ownerCookie, "datastar-request": "true" };
+    const billingPage = await http.get("/app/_/tabs/billing", { headers: ownerTabHeaders });
+    expectStatus(billingPage, 200, "owner /app/_/tabs/billing");
+    ok(billingPage.text.includes('data-plan="platform"') && billingPage.text.includes("No billing required") && billingPage.text.includes("Manage project plans"), "owner billing page shows unrestricted platform access");
+    const usagePage = await http.get("/app/_/tabs/usage", { headers: ownerTabHeaders });
+    expectStatus(usagePage, 200, "owner /app/_/tabs/usage");
+    ok(usagePage.text.includes('data-plan="platform"') && usagePage.text.includes('id="usage-platform-owner"'), "owner usage page shows platform owner status");
+
+    equal(expectJson(await http.send("PUT", `/billing/project-plans/${projectId}`, { token, json: { planSlug: "free" } }), 409, "platform project rejects override")["code"], "platform_project_unlimited", "platform project cannot be capped");
+    const platformUsage = expectJson(await http.get(`${project}/usage`, { token }), 200, "platform project usage");
+    equal([platformUsage["effectivePlanSlug"], platformUsage["planOverride"]], ["platform", false], "platform project stays unlimited");
+
+    const createGate = `${project}/auth/features/create-projects`;
+    expectStatus(await http.send("PUT", createGate, { token, json: { enabled: false } }), 204, "disable create-projects gate");
+    const pCap = str(expectJson(await http.post("/projects", { name: "owner_capped" }, { token }), 201, "owner creates first project despite gate")["id"], "pCap id");
+    const pFree = str(expectJson(await http.post("/projects", { name: "owner_unrestricted" }, { token }), 201, "owner creates second project with no cap")["id"], "pFree id");
+    expectStatus(await http.delete(createGate, { token }), 204, "restore create-projects gate");
+
+    const customer = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    expectStatus(await http.get("/billing/project-plans", { token: customer.token }), 403, "customer cannot list overrides");
+    expectStatus(await http.send("PUT", `/billing/project-plans/${pCap}`, { token: customer.token, json: { planSlug: "free" } }), 403, "customer cannot set override");
+    expectStatus(await http.delete(`/billing/project-plans/${pCap}`, { token: customer.token }), 403, "customer cannot delete override");
+    expectStatus(await http.form("/app/_/admin/project-plans/change", { operation: "set", projectId: pCap, planSlug: "free" }, { headers: { cookie: `ts_session=${customer.token}`, origin: http.baseUrl, "datastar-request": "true" } }), 404, "customer cannot submit admin project plan form");
+
+    const assignedFree = expectJson(await http.send("PUT", `/billing/project-plans/${pCap}`, { token, json: { planSlug: "free", note: "e2e cap" } }), 200, "assign free to pCap");
+    equal([assignedFree["projectId"], assignedFree["planSlug"], assignedFree["planName"], assignedFree["note"]], [pCap, "free", "Free", "e2e cap"], "free override saved");
+    const overrides = items(expectJson(await http.get("/billing/project-plans", { token }), 200, "list overrides"), "project-plans");
+    ok(overrides.some((entry) => entry["projectId"] === pCap && entry["planSlug"] === "free"), "override listed");
+    const capUsage = expectJson(await http.get(`/projects/${pCap}/usage`, { token }), 200, "pCap usage on free");
+    equal([capUsage["effectivePlanSlug"], capUsage["planOverride"], obj(capUsage["limits"], "pCap limits")["maxBucketsPerProject"]], ["free", true, 5], "pCap enforces free limits");
+
+    for (let i = 1; i <= 5; i += 1) {
+      expectJson(await http.post(`/projects/${pCap}/buckets`, { name: `cap_b_${i}` }, { token }), 201, `pCap bucket ${i}`);
+    }
+    equal(expectJson(await http.post(`/projects/${pCap}/buckets`, { name: "cap_b_6" }, { token }), 402, "pCap 6th bucket blocked")["code"], "plan_limit_exceeded", "pCap enforces 5-bucket free cap");
+    for (let i = 1; i <= 6; i += 1) {
+      expectJson(await http.post(`/projects/${pFree}/buckets`, { name: `free_b_${i}` }, { token }), 201, `pFree bucket ${i}`);
+    }
+
+    const assignedHobby = expectJson(await http.send("PUT", `/billing/project-plans/${pCap}`, { token, json: { planSlug: "hobby", note: "e2e hobby" } }), 200, "assign hobby to pCap");
+    equal([assignedHobby["planSlug"], assignedHobby["planName"]], ["hobby", "Hobby"], "hobby override saved");
+    const hobbyUsage = expectJson(await http.get(`/projects/${pCap}/usage`, { token }), 200, "pCap usage on hobby");
+    equal([hobbyUsage["effectivePlanSlug"], hobbyUsage["planOverride"], obj(hobbyUsage["limits"], "pCap hobby limits")["maxBucketsPerProject"]], ["hobby", true, 10], "pCap enforces hobby limits");
+    expectJson(await http.post(`/projects/${pCap}/buckets`, { name: "cap_b_6" }, { token }), 201, "pCap 6th bucket allowed on hobby");
+
+    const adminHeaders = { cookie: ownerCookie, origin: http.baseUrl, "datastar-request": "true" };
+    const setViaAdmin = await http.form("/app/_/admin/project-plans/change", { operation: "set", projectId: a.id, planSlug: "free", note: "e2e customer cap" }, { headers: adminHeaders });
+    expectStatus(setViaAdmin, 200, "assign free to customer project via Admin");
+    ok(setViaAdmin.text.includes("admin-project-plans") && setViaAdmin.text.includes(a.id), "Admin renders updated project plan overrides");
+    const adminPage = await http.get("/app/admin", { headers: { cookie: ownerCookie } });
+    expectStatus(adminPage, 200, "GET /app/admin with override");
+    ok(adminPage.text.includes(`data-project-plan="${a.id}"`), "Admin lists customer project override");
+    const customerUsage = expectJson(await http.get(`/projects/${a.id}/usage`, { token: customer.token }), 200, "customer project usage on free override");
+    equal([customerUsage["effectivePlanSlug"], customerUsage["planOverride"]], ["free", true], "customer project enforces free override");
+    for (let i = 1; i <= 5; i += 1) {
+      expectJson(await http.post(`/projects/${a.id}/buckets`, { name: `pro_ov_${i}` }, { token: customer.token }), 201, `customer capped bucket ${i}`);
+    }
+    equal(expectJson(await http.post(`/projects/${a.id}/buckets`, { name: "pro_ov_6" }, { token: customer.token }), 402, "customer 6th bucket blocked by free override")["code"], "plan_limit_exceeded", "customer project enforces free override bucket cap");
+    expectStatus(await http.form("/app/_/admin/project-plans/change", { operation: "clear", projectId: a.id }, { headers: adminHeaders }), 200, "clear customer override via Admin");
+    const customerRestored = expectJson(await http.get(`/projects/${a.id}/usage`, { token: customer.token }), 200, "customer project restored");
+    equal([customerRestored["effectivePlanSlug"], customerRestored["planOverride"]], ["pro", false], "customer project returns to account plan");
+    expectJson(await http.post(`/projects/${a.id}/buckets`, { name: "pro_ov_6" }, { token: customer.token }), 201, "customer 6th bucket allowed after clearing override");
+    for (let i = 1; i <= 6; i += 1) {
+      expectStatus(await http.delete(`/projects/${a.id}/buckets/pro_ov_${i}`, { token: customer.token }), 200, `delete customer bucket ${i}`);
+    }
+
+    expectStatus(await http.delete(`/billing/project-plans/${pCap}`, { token }), 204, "clear pCap override");
+    expectStatus(await http.get(`/billing/project-plans/${pCap}`, { token }), 404, "cleared pCap override returns 404");
+    const pCapRestored = expectJson(await http.get(`/projects/${pCap}/usage`, { token }), 200, "pCap restored to platform");
+    equal([pCapRestored["effectivePlanSlug"], pCapRestored["planOverride"]], ["platform", false], "pCap returns to unlimited platform plan");
+
+    for (let i = 1; i <= 6; i += 1) {
+      expectStatus(await http.delete(`/projects/${pCap}/buckets/cap_b_${i}`, { token }), 200, `delete pCap bucket ${i}`);
+      expectStatus(await http.delete(`/projects/${pFree}/buckets/free_b_${i}`, { token }), 200, `delete pFree bucket ${i}`);
+    }
+    expectStatus(await http.delete(`/projects/${pCap}`, { token }), 200, "delete pCap");
+    expectStatus(await http.delete(`/projects/${pFree}`, { token }), 200, "delete pFree");
   });
 
   await step("outsiders and delegation are denied and platform resources are protected", async () => {

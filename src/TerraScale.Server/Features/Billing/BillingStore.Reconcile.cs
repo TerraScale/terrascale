@@ -51,6 +51,11 @@ public sealed partial class BillingStore
 
     public async ValueTask<ReconcileOwnerOutcome> PlanReconcileAsync(string userId, CancellationToken cancellationToken)
     {
+        if (await systemStore.IsVerifiedPlatformOwnerAsync(userId, cancellationToken))
+        {
+            return new ReconcileOwner(userId, null, [], []);
+        }
+
         var account = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return account switch
         {

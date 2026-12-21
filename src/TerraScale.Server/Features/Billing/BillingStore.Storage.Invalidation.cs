@@ -31,6 +31,11 @@ public sealed partial class BillingStore
                 return;
             }
 
+            if (TryExtractProjectIdFromDbKey(restored.DatabaseKey, out var restoredProjectId))
+            {
+                InvalidateProjectStorageQuota(restoredProjectId);
+            }
+
             if (TryResolveOwnerByDbKey(restored.DatabaseKey, out var ownerId))
             {
                 InvalidateOwnerStorage(ownerId);
@@ -50,6 +55,11 @@ public sealed partial class BillingStore
                 return;
             }
 
+            if (TryExtractProjectIdFromDbKey(deleted.DatabaseKey, out var deletedProjectId))
+            {
+                InvalidateProjectStorageQuota(deletedProjectId);
+            }
+
             if (TryResolveOwnerByDbKey(deleted.DatabaseKey, out var ownerId))
             {
                 InvalidateOwnerStorage(ownerId);
@@ -64,6 +74,7 @@ public sealed partial class BillingStore
         private void ClearAll()
         {
             ClearPlans();
+            ClearProjectPlanOverridesOnly();
             ClearAccounts();
             ClearKnownEvents();
             BumpUnextractedEpoch();
@@ -84,22 +95,31 @@ public sealed partial class BillingStore
         {
             if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
             {
-                if (TryResolveOwnerByDbKey(batch.DatabaseKey, out var ownerId))
+                var hasProjectQuota = TryExtractProjectIdFromDbKey(batch.DatabaseKey, out var projectId);
+                var hasOwner = TryResolveOwnerByDbKey(batch.DatabaseKey, out var ownerId);
+                if (hasProjectQuota || hasOwner)
                 {
-                    InvalidateOwnerStorage(ownerId);
                     var batchBytes = EstimateBatchBytes(batch, out var hasIndexCreate);
-                    if (!hasIndexCreate && TryConsumeStorageQuota(ownerId, batchBytes))
+                    if (hasProjectQuota && (hasIndexCreate || !TryConsumeProjectStorageQuota(projectId, batchBytes)))
                     {
-                        return;
+                        InvalidateProjectStorageQuota(projectId);
                     }
 
-                    InvalidateStorageQuota(ownerId);
+                    if (hasOwner)
+                    {
+                        InvalidateOwnerStorage(ownerId);
+                        if (hasIndexCreate || !TryConsumeStorageQuota(ownerId, batchBytes))
+                        {
+                            InvalidateStorageQuota(ownerId);
+                        }
+                    }
                 }
 
                 return;
             }
 
             var clearPlans = false;
+            var clearProjectPlanOverrides = false;
             var clearAllAccounts = false;
             var clearAllRequestQuotas = false;
             var clearAllStorageQuotas = false;
@@ -109,12 +129,14 @@ public sealed partial class BillingStore
             var clearStorage = false;
             var markInFlightStorageDirty = false;
             HashSet<string>? dirtyStorageOwners = null;
+            HashSet<string>? dirtyStorageProjects = null;
             HashSet<string>? dirtyRequestQuotaOwners = null;
             HashSet<string>? dirtyStorageLimitOwners = null;
             HashSet<string>? invalidatedAccountUsers = null;
             if (batch.SeqsChangingOtherRows.Count > 0)
             {
                 clearPlans = true;
+                clearProjectPlanOverrides = true;
                 clearAllAccounts = true;
                 clearAllRequestQuotas = true;
                 clearAllStorageQuotas = true;
@@ -144,10 +166,18 @@ public sealed partial class BillingStore
                     if (string.Equals(collection, PlansCol, StringComparison.Ordinal))
                     {
                         clearPlans = true;
+                        clearProjectPlanOverrides = true;
                         clearAllAccounts = true;
                         clearAllRequestQuotas = true;
                         clearAllStorageQuotas = true;
                         clearAllStorageLimits = true;
+                    }
+                    else if (string.Equals(collection, ProjectPlanOverridesCol, StringComparison.Ordinal))
+                    {
+                        clearProjectPlanOverrides = true;
+                        clearAllRequestQuotas = true;
+                        clearAllStorageQuotas = true;
+                        clearStorage = true;
                     }
                     else if (string.Equals(collection, RequestBudgets, StringComparison.Ordinal))
                     {
@@ -181,6 +211,15 @@ public sealed partial class BillingStore
                     }
                     else if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
                     {
+                        if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal))
+                        {
+                            clearProjectPlanOverrides = true;
+                            if (entry.DocId is { Length: > 0 } deletedProjectId)
+                            {
+                                (dirtyStorageProjects ??= new HashSet<string>(StringComparer.Ordinal)).Add(deletedProjectId);
+                            }
+                        }
+
                         if (!clearStorage)
                         {
                             ClassifyProjectStorageEntry(entry, ref clearStorage, ref markInFlightStorageDirty, ref dirtyStorageOwners);
@@ -193,6 +232,12 @@ public sealed partial class BillingStore
                         || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
                         || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal))
                     {
+                        if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var touchedProjectId)
+                            && !PlatformIdentity.IsPlatformProject(touchedProjectId))
+                        {
+                            (dirtyStorageProjects ??= new HashSet<string>(StringComparer.Ordinal)).Add(touchedProjectId);
+                        }
+
                         if (!clearStorage)
                         {
                             ClassifyProjectScopedStorageEntry(entry, ref clearStorage, ref markInFlightStorageDirty, ref dirtyStorageOwners);
@@ -213,6 +258,11 @@ public sealed partial class BillingStore
             if (clearPlans)
             {
                 ClearPlans();
+            }
+
+            if (clearProjectPlanOverrides)
+            {
+                ClearProjectPlanOverridesOnly();
             }
 
             if (clearKnownEvents)
@@ -305,12 +355,21 @@ public sealed partial class BillingStore
                     }
                 }
 
+                if (dirtyStorageProjects is not null && !clearAllStorageQuotas)
+                {
+                    foreach (var dirtyProject in dirtyStorageProjects)
+                    {
+                        InvalidateProjectStorageQuota(dirtyProject);
+                    }
+                }
+
                 if (markInFlightStorageDirty)
                 {
                     _ownerStorageTracker.MarkAllInFlightDirty();
                     if (!clearAllStorageQuotas)
                     {
                         _storageQuotaTracker.MarkAllInFlightDirty();
+                        _projectStorageQuotaTracker.MarkAllInFlightDirty();
                     }
                 }
             }

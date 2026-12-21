@@ -77,11 +77,13 @@ public sealed record SubscriptionInfo(
 {
     public IReadOnlyList<long> StorageBreaks { get; init; } = [];
 
-    public string Provider => StripeSubscriptionId is { Length: > 0 } sub
-        ? PaymentProviderIds.ProviderOfSubscription(sub)
-        : StripeCustomerId is { Length: > 0 } cust
-            ? PaymentProviderIds.ProviderOfCustomer(cust)
-            : PaymentProviderIds.Stripe;
+    public string Provider => string.Equals(PlanSlug, BillingStore.PlatformPlanSlug, StringComparison.Ordinal)
+        ? PaymentProviderIds.Platform
+        : StripeSubscriptionId is { Length: > 0 } sub
+            ? PaymentProviderIds.ProviderOfSubscription(sub)
+            : StripeCustomerId is { Length: > 0 } cust
+                ? PaymentProviderIds.ProviderOfCustomer(cust)
+                : PaymentProviderIds.Stripe;
 
     public bool SupportsPortal => PaymentProviderIds.SupportsPortal(Provider);
 
@@ -156,7 +158,23 @@ public sealed record ProjectUsageResponse(
     public long MonthlyFrames { get; init; }
     public long MonthlyBytesIn { get; init; }
     public long MonthlyBytesOut { get; init; }
+    public bool PlanOverride { get; init; }
 }
+
+public sealed record SetProjectPlanRequest(string PlanSlug, string? Note = null);
+
+public sealed record ProjectPlanOverrideInfo(
+    string ProjectId,
+    string? ProjectName,
+    string? OwnerId,
+    string PlanSlug,
+    string PlanName,
+    PlanLimits Limits,
+    string GrantedBy,
+    DateTimeOffset UpdatedAt,
+    string? Note = null);
+
+public sealed record ProjectPlanOverrideListResponse(IReadOnlyList<ProjectPlanOverrideInfo> Items);
 
 public sealed record AccountUsageResponse(
     string UserId,

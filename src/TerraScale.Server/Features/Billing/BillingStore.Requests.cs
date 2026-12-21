@@ -58,16 +58,59 @@ public sealed partial class BillingStore
             return true;
         }
 
-        if (_cache.TryGetAccountRequestQuota(ownerId, out outcome))
+        if (_cache.HasProjectRequestQuotas && _cache.TryGetProjectRequestQuota((ownerId, projectId), out outcome))
         {
             return true;
         }
 
-        return _cache.HasProjectRequestQuotas && _cache.TryGetProjectRequestQuota((ownerId, projectId), out outcome);
+        if (!_cache.TryGetCachedProjectPlanOverride(projectId, out var overrideGrant) || overrideGrant is not null)
+        {
+            outcome = default;
+            return false;
+        }
+
+        if (systemStore.TryIsKnownPlatformOwner(ownerId))
+        {
+            outcome = PlatformExempt(MonthlyRequestsResource);
+            return true;
+        }
+
+        return _cache.TryGetAccountRequestQuota(ownerId, out outcome);
     }
 
-    public bool TryGetCachedStorageQuota(string ownerId, out QuotaCheckOutcome outcome) =>
-        _cache.TryGetStorageQuota(ownerId, out outcome);
+    public bool TryGetCachedStorageQuota(string ownerId, string projectId, out QuotaCheckOutcome outcome)
+    {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            outcome = PlatformExempt(StorageResource);
+            return true;
+        }
+
+        if (!_cache.TryGetCachedProjectPlanOverride(projectId, out var overrideGrant))
+        {
+            outcome = default;
+            return false;
+        }
+
+        if (overrideGrant is not null)
+        {
+            if (string.Equals(overrideGrant.PlanSlug, PlatformPlanSlug, StringComparison.Ordinal))
+            {
+                outcome = PlatformExempt(StorageResource);
+                return true;
+            }
+
+            return _cache.TryGetProjectStorageQuota(projectId, out outcome);
+        }
+
+        if (systemStore.TryIsKnownPlatformOwner(ownerId))
+        {
+            outcome = PlatformExempt(StorageResource);
+            return true;
+        }
+
+        return _cache.TryGetStorageQuota(ownerId, out outcome);
+    }
 
     public ValueTask<ProjectOwnerOutcome> ResolveProjectOwnerAsync(string projectId, CancellationToken cancellationToken)
     {
@@ -125,25 +168,39 @@ public sealed partial class BillingStore
             try
             {
                 var now = timeProvider.GetUtcNow();
-                var account = await ReadAccountBillingAsync(ownerId, cancellationToken);
                 var period = PeriodFor(now);
-                RequestTotalsOutcome totals = account switch
+                var resolvedOutcome = await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken);
+                RequestTotalsOutcome totals = resolvedOutcome switch
                 {
-                    AccountBilling { Effective.Slug: "enterprise" } or BillingNotFound or BillingStorageError => default(RequestTotals),
-                    AccountBilling { Effective.Slug: "scale" } => await SumProjectTotalsAsync([projectId], period, cancellationToken),
-                    AccountBilling => await SumAccountTotalsAsync(ownerId, period, cancellationToken),
+                    BillingStorageError => default(RequestTotals),
+                    EffectiveProjectPlan { IsPlatformExempt: true } => default(RequestTotals),
+                    EffectiveProjectPlan { Plan.Slug: "enterprise" } => default(RequestTotals),
+                    EffectiveProjectPlan { Plan.Limits.MaxMonthlyRequests: <= 0 } => default(RequestTotals),
+                    EffectiveProjectPlan { IsProjectOverride: true } or EffectiveProjectPlan { Plan.Slug: "scale" } =>
+                        await SumProjectTotalsAsync([projectId], period, cancellationToken),
+                    EffectiveProjectPlan => await SumAccountTotalsAsync(ownerId, period, cancellationToken),
                 };
-                QuotaCheckOutcome outcome = (account, totals) switch
+                QuotaCheckOutcome outcome = (resolvedOutcome, totals) switch
                 {
-                    (BillingNotFound nf, _) => new BillingStorageError(nf.Message),
                     (BillingStorageError error, _) => error,
-                    (AccountBilling, BillingStorageError error) => error,
-                    (AccountBilling { Effective.Slug: "enterprise" }, RequestTotals) => new QuotaAvailable(MonthlyRequestsResource, "enterprise", long.MaxValue, 0),
-                    (AccountBilling billing, RequestTotals counts) => await AccountQuotaAsync(billing, ownerId, period, counts.Total, cancellationToken),
+                    (EffectiveProjectPlan, BillingStorageError error) => error,
+                    (EffectiveProjectPlan { IsPlatformExempt: true } p, RequestTotals) =>
+                        new QuotaAvailable(MonthlyRequestsResource, p.Plan.Slug, long.MaxValue, 0),
+                    (EffectiveProjectPlan { Plan.Slug: "enterprise" } p, RequestTotals) =>
+                        new QuotaAvailable(MonthlyRequestsResource, p.Plan.Slug, long.MaxValue, 0),
+                    (EffectiveProjectPlan { Plan.Limits.MaxMonthlyRequests: <= 0 } p, RequestTotals) =>
+                        new QuotaAvailable(MonthlyRequestsResource, p.Plan.Slug, long.MaxValue, 0),
+                    (EffectiveProjectPlan { IsProjectOverride: false, OwnerBilling: { } billing }, RequestTotals counts) =>
+                        await AccountQuotaAsync(billing, ownerId, period, counts.Total, cancellationToken),
+                    (EffectiveProjectPlan p, RequestTotals counts) =>
+                        Evaluate(MonthlyRequestsResource, p.Plan, p.Plan.Limits.MaxMonthlyRequests, counts.Total),
                 };
+
                 var localPersisted = totals is RequestTotals usage ? usage.Local : 0L;
                 var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
-                var scopeProject = account is AccountBilling { Effective.Slug: "scale" } ? projectId : null;
+                var scopeProject = resolvedOutcome is EffectiveProjectPlan { IsProjectOverride: true } or EffectiveProjectPlan { Plan.Slug: "scale" }
+                    ? projectId
+                    : null;
                 QuotaCheckOutcome? current = outcome switch
                 {
                     QuotaAvailable available => _cache.SetRequestQuota(ticket, scopeProject, available, localPersisted, nextMonth),
@@ -167,22 +224,61 @@ public sealed partial class BillingStore
 
     public ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(
         string ownerId,
+        string projectId,
         CancellationToken cancellationToken)
     {
-        if (_cache.TryGetStorageQuota(ownerId, out var cached))
+        if (TryGetCachedStorageQuota(ownerId, projectId, out var cached))
         {
             return ValueTask.FromResult(cached);
         }
 
-        return CheckStorageQuotaSlowAsync(ownerId, cancellationToken);
+        return CheckStorageQuotaSlowAsync(ownerId, projectId, cancellationToken);
     }
 
     private async ValueTask<QuotaCheckOutcome> CheckStorageQuotaSlowAsync(
         string ownerId,
+        string projectId,
         CancellationToken cancellationToken)
     {
+        var overrides = await LoadProjectPlanOverridesAsync(cancellationToken);
+        if (overrides is BillingStorageError overrideError)
+        {
+            return overrideError;
+        }
+
+        var map = overrides switch
+        {
+            System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> loaded => loaded,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        if (map.ContainsKey(projectId))
+        {
+            await using var projectLease = await _storageQuotaMissGates.AcquireAsync("project:" + projectId, cancellationToken);
+            if (_cache.TryGetProjectStorageQuota(projectId, out var refreshedProject))
+            {
+                return refreshedProject;
+            }
+
+            var projectTicket = _cache.BeginProjectStorageQuotaLoad(projectId);
+            try
+            {
+                var now = timeProvider.GetUtcNow();
+                var outcome = await CheckStorageQuotaAsync(ownerId, projectId, cancellationToken);
+                if (IsCacheableQuota(outcome))
+                {
+                    _cache.SetProjectStorageQuota(projectTicket, outcome, now);
+                }
+
+                return outcome;
+            }
+            finally
+            {
+                _cache.EndProjectStorageQuotaLoad(projectTicket);
+            }
+        }
+
         await using var lease = await _storageQuotaMissGates.AcquireAsync(ownerId, cancellationToken);
-        if (_cache.TryGetStorageQuota(ownerId, out var refreshed))
+        if (TryGetCachedStorageQuota(ownerId, projectId, out var refreshed))
         {
             return refreshed;
         }
@@ -191,7 +287,7 @@ public sealed partial class BillingStore
         try
         {
             var now = timeProvider.GetUtcNow();
-            var outcome = await CheckStorageQuotaAsync(ownerId, cancellationToken);
+            var outcome = await CheckStorageQuotaAsync(ownerId, projectId, cancellationToken);
             if (IsCacheableQuota(outcome))
             {
                 _cache.SetStorageQuota(ticket, outcome, now);
@@ -246,13 +342,64 @@ public sealed partial class BillingStore
 
     private async ValueTask<RequestTotalsOutcome> SumAccountTotalsAsync(string ownerId, string period, CancellationToken ct)
     {
+        var overrides = await LoadProjectPlanOverridesAsync(ct);
+        if (overrides is BillingStorageError overrideError)
+        {
+            return overrideError;
+        }
+
+        var map = overrides switch
+        {
+            System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> loaded => loaded,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        if (map.Count > 0)
+        {
+            var ids = await ListCustomerProjectIdsAsync(ownerId, ct);
+            if (ids is BillingStorageError idsError)
+            {
+                return idsError;
+            }
+
+            var owned = ids switch
+            {
+                string[] list => list,
+                BillingStorageError => throw new InvalidOperationException(),
+            };
+            var hasOverride = false;
+            for (var i = 0; i < owned.Length; i++)
+            {
+                if (map.ContainsKey(owned[i]))
+                {
+                    hasOverride = true;
+                    break;
+                }
+            }
+
+            if (hasOverride)
+            {
+                var unoverridden = new List<string>(owned.Length);
+                for (var i = 0; i < owned.Length; i++)
+                {
+                    if (!map.ContainsKey(owned[i]))
+                    {
+                        unoverridden.Add(owned[i]);
+                    }
+                }
+
+                return unoverridden.Count == 0
+                    ? default(RequestTotals)
+                    : await SumProjectTotalsAsync(unoverridden.ToArray(), period, ct);
+            }
+        }
+
         if (_cache.IsLegacyUsageAbsent)
         {
             return await SumProjectTotalsAsync([], period, ct, ownerId);
         }
 
-        var ids = await ListCustomerProjectIdsAsync(ownerId, ct);
-        return ids switch
+        var legacyIds = await ListCustomerProjectIdsAsync(ownerId, ct);
+        return legacyIds switch
         {
             string[] projects => await SumProjectTotalsAsync(projects, period, ct, ownerId),
             BillingStorageError failure => failure,

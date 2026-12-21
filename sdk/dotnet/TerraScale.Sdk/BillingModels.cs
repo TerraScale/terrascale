@@ -102,6 +102,8 @@ public sealed record ProjectUsage(
     public long DatabaseBytes { get; init; }
 
     public long BackupBytes { get; init; }
+
+    public bool PlanOverride { get; init; }
 }
 
 public sealed record AccountUsage(
@@ -157,3 +159,18 @@ public sealed record StorageBudget(
     int MaxMonthlyCents);
 
 public sealed record SetStorageBudget(string PlanSlug, int RateCentsPerGiBMonth, int ExtraGiB);
+
+public sealed record SetProjectPlanRequest(string PlanSlug, string? Note = null);
+
+public sealed record ProjectPlanOverrideInfo(
+    string ProjectId,
+    string? ProjectName,
+    string? OwnerId,
+    string PlanSlug,
+    string PlanName,
+    PlanLimits Limits,
+    string GrantedBy,
+    DateTimeOffset UpdatedAt,
+    string? Note = null);
+
+public readonly record struct ProjectPlanCleared;

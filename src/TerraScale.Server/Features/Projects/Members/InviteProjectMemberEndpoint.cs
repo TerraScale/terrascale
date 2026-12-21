@@ -105,7 +105,7 @@ public sealed class InviteProjectMemberEndpoint(
         }
 
         await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(granted.Project.OwnerId, cancellationToken);
-        var quota = await billingStore.CheckTeamAccessAsync(granted.Project.OwnerId, cancellationToken);
+        var quota = await billingStore.CheckTeamAccessAsync(granted.Project.OwnerId, granted.Project.Id, cancellationToken);
         return quota switch
         {
             QuotaAvailable => await CreateAsync(granted, request, role, cancellationToken),

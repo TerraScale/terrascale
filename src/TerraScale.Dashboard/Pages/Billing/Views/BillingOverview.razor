@@ -12,18 +12,21 @@
     var (priceAmount, priceUnit) = ActivePriceParts();
     var showPrepaidEstimate = Model.HasLiveSubscription && Model.IsPrepaidPass;
     var meteredEstimateCents = !showPrepaidEstimate ? Model.Account?.EstimatedMonthlyCostCents : null;
-    var showPortalAction = !Model.Suspended && !Model.IsPastDue && Model.CanOpenPortal;
-    var canCheckoutUpgrade = !Model.Suspended
+    var showPortalAction = !Model.IsPlatformOwnerAccount && !Model.Suspended && !Model.IsPastDue && Model.CanOpenPortal;
+    var canCheckoutUpgrade = !Model.IsPlatformOwnerAccount
+        && !Model.Suspended
         && !Model.IsPastDue
         && !Model.HasLiveSubscription
         && Model.UpgradePlan is { } nextUpgrade
         && Model.Card(nextUpgrade) is { Action: BillingPlanAction.Checkout, Hint: null }
         && Model.ProvidersFor(nextUpgrade.Slug).Count > 0;
     var showOverviewUpgrade = !forecast.ShouldRecommendUpgrade && canCheckoutUpgrade;
-    var showCompareLink = !Model.Suspended
+    var showCompareLink = !Model.IsPlatformOwnerAccount
+        && !Model.Suspended
         && !Model.IsPastDue
         && (!showPortalAction || !Model.HasLiveSubscription);
-    var hasRailActions = showPortalAction || showOverviewUpgrade || showCompareLink;
+    var showAdminPlansLink = Model.IsPlatformOwnerAccount;
+    var hasRailActions = showPortalAction || showOverviewUpgrade || showCompareLink || showAdminPlansLink;
     var isOver = Model.Account is not null && BillingUsage.IsOver(Model.Account);
     var showEarlyNote = Model.Account is not null
         && forecast.IsEarlyEstimate
@@ -142,6 +145,10 @@
                                             data-plan="@(Model.UpgradePlan?.Slug ?? "pro")"
                                             id="billing-overview-upgrade">Upgrade plan</button>
                                 }
+                                @if (showAdminPlansLink)
+                                {
+                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@BillingTabModel.AdminUrl" data-on:click="@DashboardNav.Page" id="billing-admin-project-plans">Manage project plans</a>
+                                }
                                 @if (showCompareLink)
                                 {
                                     <a class="@(showOverviewUpgrade ? "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm")" href="#billing-plans">Compare plans</a>
@@ -207,24 +214,28 @@
     private static readonly string PortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal");
 
     private bool EmailVerificationBlocking =>
-        Model.AnyProviderEnabled
+        !Model.IsPlatformOwnerAccount
+        && Model.AnyProviderEnabled
         && !Model.HasLiveSubscription
         && Model.SubscriptionError is null
         && (!Model.EmailVerified || Model.Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
 
     private string StatusText => Model.SubscriptionError is not null ? "Status unavailable"
+        : Model.IsPlatformOwnerAccount ? "Unrestricted"
         : Model.Suspended ? BillingRoutes.StatusText(Model.Status)
         : Model.HasLiveSubscription ? BillingRoutes.StatusText(Model.Status)
         : "No subscription";
 
     private string StatusTone => Model.SubscriptionError is not null ? DashboardTones.Muted
+        : Model.IsPlatformOwnerAccount ? DashboardTones.Info
         : Model.Paused ? DashboardTones.Warn
         : Model.Suspended ? DashboardTones.Danger
         : Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status)
         : DashboardTones.Muted;
 
     private string RailCadenceText =>
-        Model.PaymentPending ? "Waiting for first payment"
+        Model.IsPlatformOwnerAccount ? "Platform owner · unrestricted access"
+        : Model.PaymentPending ? "Waiting for first payment"
         : string.Equals(Model.Status, "unpaid", StringComparison.Ordinal) ? "Payment overdue · limits reduced"
         : Model.Paused ? "Subscription paused"
         : !Model.HasLiveSubscription ? "Free tier · no payment method required"
@@ -248,7 +259,9 @@
         : "ts-bu-cycle-fill";
 
     private string EstimateNote =>
-        !Model.IsPrepaidPass && Model.Account?.EstimatedMonthlyCostCents is not null
+        Model.IsPlatformOwnerAccount
+            ? "Unrestricted platform access without billing. Assign per-project plan limits in Admin."
+        : !Model.IsPrepaidPass && Model.Account?.EstimatedMonthlyCostCents is not null
             ? $"Includes base fee and authorized usage; {Model.ProviderName} settles metered usage after UTC month close."
         : Model.AccountError is not null || Model.SubscriptionError is not null
             ? "Unavailable until usage and subscription load."
@@ -288,6 +301,11 @@
 
     private string PriceAmount(string slug)
     {
+        if (Model.IsPlatformOwnerAccount)
+        {
+            return "$0";
+        }
+
         if (Model.PlanOf(slug) is not { } plan)
         {
             return "Unavailable";
@@ -301,9 +319,11 @@
     }
 
     private string? PriceSuffix(string slug) =>
-        Model.PlanOf(slug) is { MonthlyPriceCents: > 0 }
-            ? (Model.IsPrepaidPass ? "/ 30d" : "/ mo")
-            : null;
+        Model.IsPlatformOwnerAccount
+            ? null
+            : Model.PlanOf(slug) is { MonthlyPriceCents: > 0 }
+                ? (Model.IsPrepaidPass ? "/ 30d" : "/ mo")
+                : null;
 
     private static string FormatEstimate(long cents) =>
         DashboardFormat.MonthlyPrice(cents, "usd").Replace("/mo", string.Empty, StringComparison.Ordinal);

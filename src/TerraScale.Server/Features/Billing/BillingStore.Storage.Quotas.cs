@@ -66,6 +66,10 @@ public sealed partial class BillingStore
         private readonly ConcurrentDictionary<string, StorageQuotaEntry> _storageQuota = new(StringComparer.Ordinal);
         private int _storageQuotaCount;
 
+        private readonly OwnerLoadTracker _projectStorageQuotaTracker = new();
+        private readonly ConcurrentDictionary<string, StorageQuotaEntry> _projectStorageQuota = new(StringComparer.Ordinal);
+        private int _projectStorageQuotaCount;
+
         private readonly Lock _membershipGate = new();
         private readonly Dictionary<string, long> _members = new(StringComparer.Ordinal);
         private DateTimeOffset _membershipEnd;
@@ -379,6 +383,94 @@ public sealed partial class BillingStore
             {
                 _storageQuota.Clear();
                 _storageQuotaCount = 0;
+            });
+            ClearProjectStorageQuotas();
+        }
+
+        public OwnerLoadTracker.LoadTicket BeginProjectStorageQuotaLoad(string projectId) =>
+            _projectStorageQuotaTracker.BeginLoad(projectId);
+
+        public void EndProjectStorageQuotaLoad(OwnerLoadTracker.LoadTicket ticket) =>
+            _projectStorageQuotaTracker.EndLoad(ticket);
+
+        public bool TryGetProjectStorageQuota(string projectId, out QuotaCheckOutcome outcome)
+        {
+            if (_projectStorageQuota.TryGetValue(projectId, out var cached)
+                && !IsExpired(cached.ExpiresAtMs, cached.ExpiresAtUtc)
+                && (cached.Outcome is not QuotaAvailable || cached.HasBudget))
+            {
+                outcome = cached.Outcome;
+                return true;
+            }
+
+            outcome = default;
+            return false;
+        }
+
+        public bool TryConsumeProjectStorageQuota(string projectId, long bytes) =>
+            _projectStorageQuota.TryGetValue(projectId, out var cached)
+            && cached.Outcome is QuotaAvailable
+            && !IsExpired(cached.ExpiresAtMs, cached.ExpiresAtUtc)
+            && cached.TryConsume(bytes);
+
+        public void SetProjectStorageQuota(OwnerLoadTracker.LoadTicket ticket, QuotaCheckOutcome outcome, DateTimeOffset now)
+        {
+            var remainingBudget = outcome switch
+            {
+                QuotaAvailable avail => Math.Min(
+                    MaxStorageQuotaHeadroomBudgetBytes,
+                    (avail.Limit > avail.Used ? avail.Limit - avail.Used : 0L) / 2),
+                PlanLimitExceeded => 0L,
+                BillingStorageError => 0L,
+            };
+            var expiresUtc = now + RequestQuotaCacheTtl;
+            var expiresAtMs = _useTickCount64 ? Environment.TickCount64 + (long)RequestQuotaCacheTtl.TotalMilliseconds : 0L;
+            var projectId = ticket.OwnerId;
+            var entry = new StorageQuotaEntry(outcome, expiresAtMs, expiresUtc, remainingBudget);
+            _projectStorageQuotaTracker.TryCommitLoad(ticket, () =>
+            {
+                if (!_projectStorageQuota.ContainsKey(projectId) && _projectStorageQuotaCount >= MaxCachedQuotaEntries)
+                {
+                    _projectStorageQuota.Clear();
+                    _projectStorageQuotaCount = 0;
+                }
+
+                if (_projectStorageQuota.TryAdd(projectId, entry))
+                {
+                    _projectStorageQuotaCount++;
+                }
+                else
+                {
+                    _projectStorageQuota[projectId] = entry;
+                }
+            });
+        }
+
+        public void InvalidateProjectStorageQuota(string projectId)
+        {
+            _projectStorageQuotaTracker.InvalidateOwner(projectId, () =>
+            {
+                if (_projectStorageQuota.TryRemove(projectId, out _))
+                {
+                    _projectStorageQuotaCount = Math.Max(0, _projectStorageQuotaCount - 1);
+                }
+            });
+        }
+
+        public void InvalidateProjectStorageQuotaIfExceeded(string projectId)
+        {
+            if (_projectStorageQuota.TryGetValue(projectId, out var cached) && cached.Outcome is PlanLimitExceeded)
+            {
+                InvalidateProjectStorageQuota(projectId);
+            }
+        }
+
+        private void ClearProjectStorageQuotas()
+        {
+            _projectStorageQuotaTracker.InvalidateAll(() =>
+            {
+                _projectStorageQuota.Clear();
+                _projectStorageQuotaCount = 0;
             });
         }
     }

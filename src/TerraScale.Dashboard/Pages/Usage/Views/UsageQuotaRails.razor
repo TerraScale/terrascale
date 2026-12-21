@@ -48,7 +48,7 @@
                 </div>
                 <div class="ts-bu-rail-stats" title="@($"{account.MonthlyRequests:N0} database operations")">
                     <strong>@($"{Compact(account.MonthlyRequests)} / {(OperationLimitText(account) ?? "Unlimited")}")</strong>
-                    <span class="@(opsRatio is not null ? $"is-{opsTone}" : null)">@(opsRatio is { } pct ? PercentLabel(pct) : "Metered")</span>
+                    <span class="@(opsRatio is not null ? $"is-{opsTone}" : null)">@(opsRatio is { } pct ? PercentLabel(pct) : Model.Billing.IsPlatformOwnerAccount ? "Unlimited" : "Metered")</span>
                 </div>
             </div>
 
@@ -181,21 +181,37 @@
     var dbTone = ToneFor(dbRatio);
     var bucketRatio = Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject);
     var bucketTone = ToneFor(bucketRatio);
-    var projectOpsRatio = usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null;
+    var hasProjectOpsCap = usage.PlanOverride || usage.EffectivePlanSlug == "scale";
+    var projectOpsRatio = hasProjectOpsCap ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null;
     var projectOpsTone = ToneFor(projectOpsRatio);
-    var projectStorageCap = project.Owned && Model.Billing.Account is { } owner ? StorageLimit(owner) : usage.Limits.MaxStorageBytes;
+    var projectStorageCap = usage.PlanOverride
+        ? usage.Limits.MaxStorageBytes
+        : project.Owned && Model.Billing.Account is { } owner
+            ? StorageLimit(owner)
+            : usage.Limits.MaxStorageBytes;
     var projectStorageRatio = Ratio(usage.StorageBytes, projectStorageCap);
     var projectStorageTone = ToneFor(projectStorageRatio);
     var (pDbPct, pFilesPct, pBackupsPct) = StorageSegments(usage.DatabaseBytes, usage.ObjectBytes, usage.BackupBytes, usage.StorageBytes, projectStorageCap);
     var pDbFallbackBytes = usage.DatabaseBytes == 0 && usage.ObjectBytes == 0 && usage.BackupBytes == 0 ? usage.StorageBytes : usage.DatabaseBytes;
-    var projectStorageSummary = ProjectStorageSummary(usage.StorageBytes, projectStorageCap, project.Owned ? Model.Billing.Account : null);
+    var projectStorageSummary = ProjectStorageSummary(usage.StorageBytes, projectStorageCap, project.Owned && !usage.PlanOverride ? Model.Billing.Account : null);
     <section class="ts-flat-section" id="usage-project-panel" data-bu-usage-panel="project" hidden="@(!isProjectScope)">
         <header class="ts-flat-head">
             <h2 class="ts-flat-title">Selected project quotas</h2>
             <code class="mono muted">@usage.ProjectId</code>
         </header>
         <ErrorBanner Error="@Model.Billing.ProjectError" Id="usage-project-error" />
-        @if (!project.Owned)
+        @if (usage.PlanOverride)
+        {
+            <div class="ts-bu-advisory is-info" role="note" id="usage-project-override">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail ts-row">
+                        @UiIcons.Svg("Info", 15)
+                        <span>This project enforces an assigned @Model.Billing.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug) plan override without billing. Its limits are measured against this project only.</span>
+                    </p>
+                </div>
+            </div>
+        }
+        else if (!project.Owned)
         {
             <div class="ts-bu-advisory is-info" role="note" id="usage-shared-project">
                 <div class="ts-bu-advisory-copy">
@@ -239,8 +255,8 @@
                     <div class="ts-bu-rail-meter"></div>
                 }
                 <div class="ts-bu-rail-stats" title="@($"{usage.MonthlyRequests:N0} database operations")">
-                    <strong>@(usage.EffectivePlanSlug == "scale" ? $"{Compact(usage.MonthlyRequests)} / {Compact(usage.Limits.MaxMonthlyRequests)}" : Compact(usage.MonthlyRequests))</strong>
-                    <span class="@(projectOpsRatio is not null ? $"is-{projectOpsTone}" : null)">@(projectOpsRatio is { } pOpsPct ? PercentLabel(pOpsPct) : "This cycle")</span>
+                    <strong>@(hasProjectOpsCap && usage.Limits.MaxMonthlyRequests > 0 ? $"{Compact(usage.MonthlyRequests)} / {Compact(usage.Limits.MaxMonthlyRequests)}" : Compact(usage.MonthlyRequests))</strong>
+                    <span class="@(projectOpsRatio is not null ? $"is-{projectOpsTone}" : null)">@(projectOpsRatio is { } pOpsPct ? PercentLabel(pOpsPct) : usage.PlanOverride ? "Unlimited" : "This cycle")</span>
                 </div>
             </div>
 
@@ -305,7 +321,7 @@
             <div class="ts-bu-rail-row" id="usage-project-storage">
                 <div class="ts-bu-rail-info">
                     <strong class="ts-row">@UiIcons.Svg("HardDrive", 15)<span>Storage</span></strong>
-                    <span>@(projectStorageCap > 0 ? $"Shared account cap {Bytes(projectStorageCap)}" : "Storage breakdown · Unlimited")</span>
+                    <span>@(projectStorageCap > 0 ? (usage.PlanOverride ? $"Per-project cap {Bytes(projectStorageCap)}" : $"Shared account cap {Bytes(projectStorageCap)}") : "Storage breakdown · Unlimited")</span>
                 </div>
                 <div class="ts-bu-rail-meter">
                     @if (projectStorageRatio is { } psr)

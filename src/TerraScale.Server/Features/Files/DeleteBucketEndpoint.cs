@@ -51,7 +51,7 @@ public sealed class DeleteBucketEndpoint(
 
     private async ValueTask<IResult> RecordAndRespondAsync(ProjectInfo project, DeletedBucketResult deleted)
     {
-        billingStore.InvalidateOwnerStorageQuota(project.OwnerId);
+        billingStore.InvalidateProjectStorageQuota(project.OwnerId, project.Id);
         files.SignalJobs();
         return await audit.RecordedAsync(
             HttpContext,

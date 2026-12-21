@@ -125,6 +125,7 @@ internal sealed class QuotaReservingStream : Stream
     private readonly Stream _inner;
     private readonly BillingStore _billingStore;
     private readonly string _ownerId;
+    private readonly string _projectId;
     private readonly long _maxObjectBytes;
     private readonly bool _leaveOpen;
     private readonly List<StorageReservation> _reservations;
@@ -136,6 +137,7 @@ internal sealed class QuotaReservingStream : Stream
         Stream inner,
         BillingStore billingStore,
         string ownerId,
+        string projectId,
         long maxObjectBytes,
         StorageReservation initialReservation,
         bool leaveOpen = true)
@@ -143,11 +145,13 @@ internal sealed class QuotaReservingStream : Stream
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(billingStore);
         ArgumentException.ThrowIfNullOrEmpty(ownerId);
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
         ArgumentOutOfRangeException.ThrowIfNegative(maxObjectBytes);
         ArgumentNullException.ThrowIfNull(initialReservation);
         _inner = inner;
         _billingStore = billingStore;
         _ownerId = ownerId;
+        _projectId = projectId;
         _maxObjectBytes = maxObjectBytes;
         _leaveOpen = leaveOpen;
         _reservations = [initialReservation];
@@ -257,7 +261,7 @@ internal sealed class QuotaReservingStream : Stream
             var deficit = target - _reservedBytes;
             var remainingCap = _maxObjectBytes - _reservedBytes;
             var sliceBytes = Math.Min(remainingCap, Math.Max(SliceBytes, deficit));
-            var outcome = await _billingStore.ReserveStorageAsync(_ownerId, sliceBytes, 0L, cancellationToken)
+            var outcome = await _billingStore.ReserveStorageAsync(_ownerId, _projectId, sliceBytes, 0L, cancellationToken)
                 .ConfigureAwait(false);
             switch (outcome)
             {
@@ -269,7 +273,7 @@ internal sealed class QuotaReservingStream : Stream
                     var available = exceeded.Limit - exceeded.Used;
                     if (sliceBytes > deficit && available >= deficit)
                     {
-                        var fallback = await _billingStore.ReserveStorageAsync(_ownerId, available, 0L, cancellationToken)
+                        var fallback = await _billingStore.ReserveStorageAsync(_ownerId, _projectId, available, 0L, cancellationToken)
                             .ConfigureAwait(false);
                         switch (fallback)
                         {

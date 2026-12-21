@@ -33,8 +33,6 @@ public sealed partial class BillingStore
     public const string PersonalDashboardDatabasesResource = "personal_dashboard_databases";
     public const int PersonalDashboardDatabaseLimit = 4;
 
-    private const string PlatformPlanSlug = "platform";
-
     private readonly union CountOutcome(long, BillingStorageError);
 
     private readonly union IdListOutcome(string[], BillingStorageError);
@@ -54,6 +52,7 @@ public sealed partial class BillingStore
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
+            PlanInfo { Limits.MaxProjects: < 0 } info => new QuotaAvailable(ProjectsResource, info.Slug, long.MaxValue, 0),
             PlanInfo info => Evaluate(
                 ProjectsResource,
                 info,
@@ -75,11 +74,11 @@ public sealed partial class BillingStore
             return await BuildDatabaseCapacityAsync(projectId, limit: null, includeBreakdown, cancellationToken);
         }
 
-        return await ResolveEffectivePlanAsync(ownerId, cancellationToken) switch
+        return await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken) switch
         {
-            PlanInfo { Limits.MaxDatabasesPerProject: < 0 } => await BuildDatabaseCapacityAsync(projectId, limit: null, includeBreakdown, cancellationToken),
-            PlanInfo info => await BuildDatabaseCapacityAsync(projectId, info.Limits.MaxDatabasesPerProject, includeBreakdown, cancellationToken),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
+            EffectiveProjectPlan { IsPlatformExempt: true } => await BuildDatabaseCapacityAsync(projectId, limit: null, includeBreakdown, cancellationToken),
+            EffectiveProjectPlan { Plan.Limits.MaxDatabasesPerProject: < 0 } => await BuildDatabaseCapacityAsync(projectId, limit: null, includeBreakdown, cancellationToken),
+            EffectiveProjectPlan resolved => await BuildDatabaseCapacityAsync(projectId, resolved.Plan.Limits.MaxDatabasesPerProject, includeBreakdown, cancellationToken),
             BillingStorageError s => s,
         };
     }
@@ -114,16 +113,15 @@ public sealed partial class BillingStore
             return PlatformExempt(DatabasesResource);
         }
 
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        return plan switch
+        return await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken) switch
         {
-            PlanInfo { Limits.MaxDatabasesPerProject: < 0 } info => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
-            PlanInfo info => Evaluate(
+            EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(DatabasesResource),
+            EffectiveProjectPlan { Plan: { Limits.MaxDatabasesPerProject: < 0 } info } => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
+            EffectiveProjectPlan resolved => Evaluate(
                 DatabasesResource,
-                info,
-                info.Limits.MaxDatabasesPerProject,
+                resolved.Plan,
+                resolved.Plan.Limits.MaxDatabasesPerProject,
                 ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken))),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
     }
@@ -151,17 +149,16 @@ public sealed partial class BillingStore
                 : PlatformExempt(DatabasesResource);
         }
 
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        return plan switch
+        return await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken) switch
         {
-            PlanInfo { Limits.MaxDatabasesPerProject: < 0 } info => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
-            PlanInfo info => EvaluateAdding(
+            EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(DatabasesResource),
+            EffectiveProjectPlan { Plan: { Limits.MaxDatabasesPerProject: < 0 } info } => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
+            EffectiveProjectPlan resolved => EvaluateAdding(
                 DatabasesResource,
-                info.Slug,
-                info.Limits.MaxDatabasesPerProject,
+                resolved.Plan.Slug,
+                resolved.Plan.Limits.MaxDatabasesPerProject,
                 ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken)),
                 adding),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
     }
@@ -173,37 +170,56 @@ public sealed partial class BillingStore
             return PlatformExempt(BucketsResource);
         }
 
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        return plan switch
+        return await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken) switch
         {
-            PlanInfo info => Evaluate(
+            EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(BucketsResource),
+            EffectiveProjectPlan { Plan: { Limits.MaxBucketsPerProject: < 0 } info } => new QuotaAvailable(BucketsResource, info.Slug, long.MaxValue, 0),
+            EffectiveProjectPlan resolved => Evaluate(
                 BucketsResource,
-                info,
-                info.Limits.MaxBucketsPerProject,
+                resolved.Plan,
+                resolved.Plan.Limits.MaxBucketsPerProject,
                 await CountBucketsAsync(projectId, cancellationToken)),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
     }
 
-    public async ValueTask<QuotaCheckOutcome> CheckTeamAccessAsync(string ownerId, CancellationToken cancellationToken) =>
-        await ResolveEffectivePlanAsync(ownerId, cancellationToken) switch
+    public async ValueTask<QuotaCheckOutcome> CheckTeamAccessAsync(string ownerId, string projectId, CancellationToken cancellationToken) =>
+        await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken) switch
         {
-            PlanInfo { Limits.MaxProjects: > 1 } info => new QuotaAvailable(ProjectsResource, info.Slug, info.Limits.MaxProjects, 0),
-            PlanInfo info => new PlanLimitExceeded(ProjectsResource, info.Slug, info.Limits.MaxProjects, 1),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
+            EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(ProjectsResource),
+            EffectiveProjectPlan { Plan: { Limits.MaxProjects: < 0 } info } => new QuotaAvailable(ProjectsResource, info.Slug, long.MaxValue, 0),
+            EffectiveProjectPlan { Plan: { Limits.MaxProjects: > 1 } info } => new QuotaAvailable(ProjectsResource, info.Slug, info.Limits.MaxProjects, 0),
+            EffectiveProjectPlan resolved => new PlanLimitExceeded(ProjectsResource, resolved.Plan.Slug, resolved.Plan.Limits.MaxProjects, 1),
             BillingStorageError s => s,
         };
 
-    public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaAsync(string ownerId, CancellationToken cancellationToken)
+    public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaAsync(string ownerId, string projectId, CancellationToken cancellationToken)
     {
-        var billing = await ReadAccountBillingAsync(ownerId, cancellationToken);
-        if (billing is not AccountBilling account)
+        var resolvedOutcome = await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken);
+        if (resolvedOutcome is BillingStorageError resolveError)
         {
-            return billing is BillingNotFound nf ? new BillingStorageError(nf.Message)
-                : billing is BillingStorageError s ? s : new BillingStorageError("Account billing unavailable.");
+            return resolveError;
         }
 
+        var resolved = resolvedOutcome switch
+        {
+            EffectiveProjectPlan value => value,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        if (resolved.IsPlatformExempt || resolved.Plan.Limits.MaxStorageBytes <= 0)
+        {
+            return PlatformExempt(StorageResource);
+        }
+
+        if (resolved.IsProjectOverride)
+        {
+            return await WithMeasuredProjectStorageAsync(
+                projectId,
+                (storage, reserved) => EvaluateStorage(resolved.Plan, resolved.Plan.Limits.MaxStorageBytes, storage, reserved),
+                cancellationToken);
+        }
+
+        var account = resolved.OwnerBilling!;
         var limit = await StorageLimitAsync(ownerId, account.Effective, account.Subscription, EligibleUsage(account), cancellationToken);
         return await WithMeasuredStorageAsync(
             ownerId,

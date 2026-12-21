@@ -79,7 +79,7 @@ public sealed class DeleteObjectEndpoint(
 
     private IResult CompleteDelete(ProjectInfo project, string bucketName, string key)
     {
-        billingStore.InvalidateOwnerStorageQuota(project.OwnerId);
+        billingStore.InvalidateProjectStorageQuota(project.OwnerId, project.Id);
         files.SignalJobs();
         events.Publish(new FileDeletedEvent(project.Id, bucketName, key, timeProvider.GetUtcNow()));
         return Results.Json(new DeletedResponse(key), ServerJson.Options);

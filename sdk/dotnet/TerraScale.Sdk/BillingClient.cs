@@ -110,4 +110,51 @@ public sealed class BillingClient
             SdkWireJsonContext.Default.ProjectUsage,
             static body => body,
             cancellationToken);
+
+    public Task<ListProjectPlanOverridesOutcome> ListProjectPlanOverridesAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<ItemsResponse<ProjectPlanOverrideInfo>, ListProjectPlanOverridesOutcome>(
+            "billing/project-plans",
+            SdkWireJsonContext.Default.ItemsResponseProjectPlanOverrideInfo,
+            static body => body.Items,
+            cancellationToken);
+
+    public Task<GetProjectPlanOverrideOutcome> GetProjectPlanOverrideAsync(string projectId, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<ProjectPlanOverrideInfo, GetProjectPlanOverrideOutcome>(
+            $"billing/project-plans/{SdkPath.Segment(projectId)}",
+            SdkWireJsonContext.Default.ProjectPlanOverrideInfo,
+            static body => body,
+            cancellationToken);
+
+    public Task<SetProjectPlanOverrideOutcome> SetProjectPlanOverrideAsync(
+        string projectId,
+        SetProjectPlanRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<SetProjectPlanRequest, ProjectPlanOverrideInfo, SetProjectPlanOverrideOutcome>(
+            HttpMethod.Put,
+            $"billing/project-plans/{SdkPath.Segment(projectId)}",
+            request,
+            SdkWireJsonContext.Default.SetProjectPlanRequest,
+            SdkWireJsonContext.Default.ProjectPlanOverrideInfo,
+            static body => body,
+            cancellationToken);
+    }
+
+    public Task<ClearProjectPlanOverrideOutcome> ClearProjectPlanOverrideAsync(
+        string projectId,
+        CancellationToken cancellationToken = default) =>
+        _transport.SendRawJsonAsync<ClearProjectPlanOverrideOutcome>(
+            HttpMethod.Delete,
+            $"billing/project-plans/{SdkPath.Segment(projectId)}",
+            null,
+            static (_, response) =>
+                response.StatusCode == System.Net.HttpStatusCode.NoContent
+                    ? new ProjectPlanCleared()
+                    : (ApiFailure)new UnexpectedResponse(
+                        (int)response.StatusCode,
+                        "unexpected_status",
+                        "Expected HTTP 204 when removing a project plan override.",
+                        SdkTransport.RequestIdOf(response)),
+            cancellationToken);
 }

@@ -92,5 +92,7 @@
                         ? $"{summary.PlanName} plan: subscription paused. Open billing."
                         : upgradeable
                             ? $"{summary.PlanName} plan. Upgrade in Billing."
-                            : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
+                            : string.Equals(summary.PlanSlug, "platform", StringComparison.OrdinalIgnoreCase)
+                                ? "Platform owner account · unrestricted access without billing."
+                                : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
 }

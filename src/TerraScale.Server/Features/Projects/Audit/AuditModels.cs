@@ -50,6 +50,8 @@ public static class AuditActions
     public const string MemberRemoved = "member.removed";
     public const string InviteRevoked = "invite.revoked";
     public const string ProjectUpdated = "project.updated";
+    public const string ProjectPlanSet = "project_plan.set";
+    public const string ProjectPlanCleared = "project_plan.cleared";
     public const string FeatureSet = "feature.set";
     public const string FeatureDeleted = "feature.deleted";
     public const string AuthPageUpdated = "auth_page.updated";

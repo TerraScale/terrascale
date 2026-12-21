@@ -140,6 +140,26 @@ public readonly union GetProjectUsageOutcome(ProjectUsage, ApiFailure) : ISdkOut
     static GetProjectUsageOutcome ISdkOutcome<GetProjectUsageOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union ListProjectPlanOverridesOutcome(IReadOnlyList<ProjectPlanOverrideInfo>, ApiFailure) : ISdkOutcome<ListProjectPlanOverridesOutcome>
+{
+    static ListProjectPlanOverridesOutcome ISdkOutcome<ListProjectPlanOverridesOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union GetProjectPlanOverrideOutcome(ProjectPlanOverrideInfo, ApiFailure) : ISdkOutcome<GetProjectPlanOverrideOutcome>
+{
+    static GetProjectPlanOverrideOutcome ISdkOutcome<GetProjectPlanOverrideOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union SetProjectPlanOverrideOutcome(ProjectPlanOverrideInfo, ApiFailure) : ISdkOutcome<SetProjectPlanOverrideOutcome>
+{
+    static SetProjectPlanOverrideOutcome ISdkOutcome<SetProjectPlanOverrideOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union ClearProjectPlanOverrideOutcome(ProjectPlanCleared, ApiFailure) : ISdkOutcome<ClearProjectPlanOverrideOutcome>
+{
+    static ClearProjectPlanOverrideOutcome ISdkOutcome<ClearProjectPlanOverrideOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union GetAnalyticsOutcome(ProjectAnalytics, ApiFailure) : ISdkOutcome<GetAnalyticsOutcome>
 {
     static GetAnalyticsOutcome ISdkOutcome<GetAnalyticsOutcome>.FromFailure(ApiFailure failure) => failure;

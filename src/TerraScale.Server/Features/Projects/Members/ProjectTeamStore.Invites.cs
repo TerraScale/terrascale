@@ -136,7 +136,7 @@ public sealed partial class ProjectTeamStore
     public async ValueTask<InvitePreviewOutcome> PreviewInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken) =>
         await ResolveInviteAsync(user, token, cancellationToken) switch
         {
-            ResolvedInvite resolved => await billingStore.CheckTeamAccessAsync(resolved.OwnerId, cancellationToken) switch
+            ResolvedInvite resolved => await billingStore.CheckTeamAccessAsync(resolved.OwnerId, resolved.Invite.ProjectId, cancellationToken) switch
             {
                 QuotaAvailable => await GetMembershipAsync(resolved.Invite.ProjectId, user.UserId, cancellationToken) switch
                 {
@@ -225,7 +225,7 @@ public sealed partial class ProjectTeamStore
         CancellationToken cancellationToken)
     {
         await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
-        var quota = await billingStore.CheckTeamAccessAsync(ownerId, cancellationToken);
+        var quota = await billingStore.CheckTeamAccessAsync(ownerId, invite.ProjectId, cancellationToken);
         InviteAcceptOutcome? blocked = quota switch
         {
             QuotaAvailable => null,

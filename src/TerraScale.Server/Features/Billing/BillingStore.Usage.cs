@@ -18,15 +18,59 @@ public sealed partial class BillingStore
         string ownerId,
         CancellationToken cancellationToken)
     {
-        var plan = await ReadAccountPlanAsync(ownerId, cancellationToken);
-        return plan switch
+        var resolved = await ResolveProjectPlanAsync(ownerId, projectId, cancellationToken);
+        if (resolved is BillingStorageError resolveError)
         {
-            AccountPlan account => await BuildProjectUsagesAsync([projectId], account, CurrentPeriod(), cancellationToken) switch
-            {
-                List<ProjectUsageResponse> { Count: 1 } usages => usages[0],
-                List<ProjectUsageResponse> => new BillingStorageError($"Usage for project '{projectId}' was not measured."),
-                BillingStorageError s => s,
-            },
+            return resolveError;
+        }
+
+        var effective = resolved switch
+        {
+            EffectiveProjectPlan value => value,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        var accountPlan = effective.IsProjectOverride || effective.OwnerBilling is null
+            ? new AccountPlan(
+                new SubscriptionInfo(
+                    effective.Plan.Id,
+                    ownerId,
+                    effective.Plan.Slug,
+                    effective.Plan.Name,
+                    ActiveStatus,
+                    null,
+                    null,
+                    null,
+                    false,
+                    effective.Plan.Limits),
+                effective.Plan,
+                false)
+            : new AccountPlan(effective.OwnerBilling.Subscription, effective.OwnerBilling.Effective, EligibleUsage(effective.OwnerBilling));
+        var overridesOutcome = await LoadProjectPlanOverridesAsync(cancellationToken);
+        if (overridesOutcome is BillingStorageError overrideError)
+        {
+            return overrideError;
+        }
+
+        var plansOutcome = await LoadCachedPlansAsync(cancellationToken);
+        if (plansOutcome is BillingStorageError planError)
+        {
+            return planError;
+        }
+
+        var overrides = overridesOutcome switch
+        {
+            System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> loaded => loaded,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        var plans = plansOutcome switch
+        {
+            CachedPlans loaded => loaded,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        return await BuildProjectUsagesAsync([projectId], accountPlan, CurrentPeriod(), overrides, plans, cancellationToken) switch
+        {
+            List<ProjectUsageResponse> { Count: 1 } usages => usages[0],
+            List<ProjectUsageResponse> => new BillingStorageError($"Usage for project '{projectId}' was not measured."),
             BillingStorageError s => s,
         };
     }
@@ -61,6 +105,28 @@ public sealed partial class BillingStore
     {
         var month = timeProvider.GetUtcNow();
         var period = PeriodFor(month);
+        var overridesOutcome = await LoadProjectPlanOverridesAsync(cancellationToken);
+        if (overridesOutcome is BillingStorageError overrideError)
+        {
+            return overrideError;
+        }
+
+        var plansOutcome = await LoadCachedPlansAsync(cancellationToken);
+        if (plansOutcome is BillingStorageError planError)
+        {
+            return planError;
+        }
+
+        var overrides = overridesOutcome switch
+        {
+            System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> loaded => loaded,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
+        var plans = plansOutcome switch
+        {
+            CachedPlans loaded => loaded,
+            BillingStorageError => throw new InvalidOperationException(),
+        };
         var idsOutcome = await ListCustomerProjectIdsAsync(userId, cancellationToken);
         Task<ProjectStorageOutcome>? storageMeasureTask = idsOutcome is string[] { Length: > 0 } projectIds
             ? storageMeter.MeasureAsync(projectIds, cancellationToken).AsTask()
@@ -212,7 +278,7 @@ public sealed partial class BillingStore
                     : new BillingStorageError("Usage measurement failed.");
             }
 
-            items = AssembleProjectUsages(resolvedIds, account, period, measured, keyCounts, byProject);
+            items = AssembleProjectUsages(resolvedIds, account, period, measured, keyCounts, byProject, overrides, plans);
         }
 
         if (budget is not { } budgetVal)
@@ -250,6 +316,8 @@ public sealed partial class BillingStore
         var frames = 0L;
         var bytesIn = 0L;
         var bytesOut = 0L;
+        var isPlatformAccount = string.Equals(account.Effective.Slug, PlatformPlanSlug, StringComparison.Ordinal);
+        var accountStored = 0L;
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
@@ -261,6 +329,10 @@ public sealed partial class BillingStore
             databaseBytes += item.DatabaseBytes;
             backupBytes += item.BackupBytes;
             stored += item.StorageBytes;
+            if (isPlatformAccount || !item.PlanOverride)
+            {
+                accountStored += item.StorageBytes;
+            }
             rowsRead += item.MonthlyRowsRead;
             rowsWritten += item.MonthlyRowsWritten;
             frames += item.MonthlyFrames;
@@ -268,7 +340,8 @@ public sealed partial class BillingStore
             bytesOut += item.MonthlyBytesOut;
         }
 
-        var reserved = ReservedBytes(userId);
+        var effectiveRequests = isPlatformAccount ? items.Sum(static item => item.MonthlyRequests) : requests;
+        var reserved = isPlatformAccount ? 0L : ReservedBytes(userId);
         var storageCharge = StorageExactCents(billedHours.RatedByteHours, month);
         var pro = state.Cap > 0 || storage.ExtraGiB > 0 || storageCharge > 0;
         return new AccountUsageResponse(
@@ -285,8 +358,8 @@ public sealed partial class BillingStore
             objectBytes,
             databaseBytes,
             backupBytes,
-            stored + reserved,
-            requests,
+            accountStored + reserved,
+            effectiveRequests,
             account.Effective.Limits,
             items)
         {
@@ -295,13 +368,15 @@ public sealed partial class BillingStore
             MonthlyFrames = frames,
             MonthlyBytesIn = bytesIn,
             MonthlyBytesOut = bytesOut,
-            RequestAlertPercent = AlertPercent(account.Effective, requests),
-            RequestBudget = state.Estimate(requests),
-            StorageBudget = storage.Rate > 0 ? BuildStorageBudget(account.Effective, storage, stored, reserved, billedHours, month) : null,
-            EstimatedMonthlyCostCents = pro
-                ? account.Effective.MonthlyPriceCents
-                    + (long)decimal.Round(state.Exact(requests) + storageCharge, 0, MidpointRounding.AwayFromZero)
-                : metered ?? EstimateMonthlyCost(account.Effective, items),
+            RequestAlertPercent = AlertPercent(account.Effective, effectiveRequests),
+            RequestBudget = state.Estimate(effectiveRequests),
+            StorageBudget = storage.Rate > 0 ? BuildStorageBudget(account.Effective, storage, accountStored, reserved, billedHours, month) : null,
+            EstimatedMonthlyCostCents = isPlatformAccount
+                ? null
+                : pro
+                    ? account.Effective.MonthlyPriceCents
+                        + (long)decimal.Round(state.Exact(effectiveRequests) + storageCharge, 0, MidpointRounding.AwayFromZero)
+                    : metered ?? EstimateMonthlyCost(account.Effective, items),
         };
     }
 
@@ -327,6 +402,8 @@ public sealed partial class BillingStore
         string[] projectIds,
         AccountPlan account,
         string period,
+        System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> overrides,
+        CachedPlans plans,
         CancellationToken cancellationToken)
     {
         if (projectIds.Length == 0)
@@ -360,7 +437,7 @@ public sealed partial class BillingStore
             return trafficVal is BillingStorageError errorResult ? errorResult : new BillingStorageError("Usage measurement failed.");
         }
 
-        return AssembleProjectUsages(projectIds, account, period, measured, keyCounts, byProject);
+        return AssembleProjectUsages(projectIds, account, period, measured, keyCounts, byProject, overrides, plans);
     }
 
     private static List<ProjectUsageResponse> AssembleProjectUsages(
@@ -369,7 +446,9 @@ public sealed partial class BillingStore
         string period,
         IReadOnlyDictionary<string, ProjectStorage> measured,
         Dictionary<string, long> keyCounts,
-        Dictionary<string, OriginUsage> byProject)
+        Dictionary<string, OriginUsage> byProject,
+        System.Collections.Frozen.FrozenDictionary<string, ProjectPlanOverrideRecord> overrides,
+        CachedPlans plans)
     {
         var items = new List<ProjectUsageResponse>(projectIds.Length);
         for (var i = 0; i < projectIds.Length; i++)
@@ -377,19 +456,27 @@ public sealed partial class BillingStore
             var projectId = projectIds[i];
             var project = measured[projectId];
             var usage = byProject.GetValueOrDefault(projectId);
+            var overridePlan = overrides.TryGetValue(projectId, out var grant)
+                ? ResolveOverridePlanInfo(grant.PlanSlug, plans)
+                : null;
+            var isOverride = overridePlan is not null;
+            var planSlug = overridePlan?.Slug ?? account.Subscription.PlanSlug;
+            var effectiveSlug = overridePlan?.Slug ?? account.Effective.Slug;
+            var limits = overridePlan?.Limits ?? account.Effective.Limits;
+            var status = isOverride ? ActiveStatus : account.Subscription.Status;
             items.Add(new ProjectUsageResponse(
                 projectId,
                 period,
-                account.Subscription.PlanSlug,
+                planSlug,
                 ToInt(project.Databases.DatabaseCount),
                 ToInt(project.Files.BucketCount),
                 ToInt(project.Files.ObjectCount),
                 project.TotalBytes,
                 ToInt(keyCounts.GetValueOrDefault(projectId)),
                 usage.Requests,
-                account.Effective.Limits,
-                account.Subscription.Status,
-                account.Effective.Slug,
+                limits,
+                status,
+                effectiveSlug,
                 project.Files.TotalBytes,
                 project.Databases.DatabaseBytes,
                 project.Databases.BackupBytes)
@@ -399,6 +486,7 @@ public sealed partial class BillingStore
                 MonthlyFrames = usage.Frames,
                 MonthlyBytesIn = usage.BytesIn,
                 MonthlyBytesOut = usage.BytesOut,
+                PlanOverride = isOverride,
             });
         }
 

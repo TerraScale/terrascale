@@ -166,6 +166,18 @@
                 </div>
             </div>
         }
+        else if (string.Equals(account.EffectivePlanSlug, BillingRoutes.PlatformSlug, StringComparison.Ordinal))
+        {
+            <div class="ts-bu-advisory" id="usage-platform-owner">
+                <div class="ts-bu-advisory-copy">
+                    <p class="ts-bu-advisory-detail">Platform owner access — your account is unrestricted without billing. Projects with an assigned plan override follow that plan's limits.</p>
+                </div>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@BillingTabModel.AdminUrl" data-on:click="@DashboardNav.Page">
+                    <span>Manage project plans</span>
+                    @UiIcons.Svg("ArrowUpRight", 13)
+                </a>
+            </div>
+        }
         else if (string.Equals(account.EffectivePlanSlug, "enterprise", StringComparison.Ordinal))
         {
             var enterprisePlan = Model.Billing.PlanOf("enterprise");

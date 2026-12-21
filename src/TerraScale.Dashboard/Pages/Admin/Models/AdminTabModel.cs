@@ -21,11 +21,28 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public const string OwnerQuery = "owner";
     public const string AuditQuery = "audit";
     public const string Action = "gates/change";
+    public const string ProjectPlanAction = "project-plans/change";
     public const string OverrideForm = "feature-override";
+    public const string ProjectPlanForm = "admin-project-plan-form";
     public const int AuditCount = 8;
     public const int FullAuditCount = 100;
 
+    public static IReadOnlyList<(string Slug, string Label)> AssignablePlans { get; } =
+    [
+        ("free", "Free ($0 limits)"),
+        ("hobby", "Hobby ($3 limits)"),
+        ("pro", "Pro ($29 limits)"),
+        ("enterprise", "Enterprise (high limits)"),
+        ("platform", "Platform (unlimited)"),
+    ];
+
     public IReadOnlyList<AdminGate> Gates { get; init; } = [];
+
+    public IReadOnlyList<ProjectPlanOverrideInfo> ProjectPlans { get; init; } = [];
+
+    public DashboardError? ProjectPlansError { get; init; }
+
+    public IReadOnlyList<ProjectInfo> OwnerProjects { get; init; } = [];
 
     public int OtherGateCount { get; init; }
 
@@ -60,7 +77,11 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public string AuditFilter { get; } = DashboardBusy.Signal("admin-audit-filter", ProjectId);
 
+    public string ProjectPlanFilter { get; } = DashboardBusy.Signal("admin-project-plan-filter", ProjectId);
+
     public string ChangeUrl => ConsoleActions.Url(Tab, Action, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
+
+    public string ProjectPlanChangeUrl => ConsoleActions.Url(Tab, ProjectPlanAction, null, (GateQuery, SelectedKey), (OwnerQuery, LookupOwner));
 
     public string AuditUrl => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Tab, null), (AuditQuery, "1"), (OwnerQuery, LookupOwner));
 

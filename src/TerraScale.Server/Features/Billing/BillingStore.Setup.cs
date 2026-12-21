@@ -65,6 +65,17 @@ public sealed partial class BillingStore : IServerInitializer
         await EnsureIndexAsync(SubscriptionsCol, new CreateIndexRequest("subscriptions_stripe_subscription", ["stripe_subscription_id"]), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
+            ProjectPlanOverridesCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("project_id", FieldType.Ref, Required: true, Unique: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("plan_slug", FieldType.Text, Required: true, AllowedValues: AllowedOverridePlanSlugs),
+                new FieldDefinition("granted_by", FieldType.Text, Required: true),
+                new FieldDefinition("note", FieldType.Text),
+                new FieldDefinition("updated_at", FieldType.DateTime, Required: true),
+            ]), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
             BillingEventsCol,
             CollectionMode.Schema,
             [

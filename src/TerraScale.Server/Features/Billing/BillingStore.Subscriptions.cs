@@ -11,7 +11,8 @@ public sealed record AccountBilling(
     PlanInfo Effective,
     bool BlocksCheckout,
     IReadOnlyList<LiveSubscription> LiveSubscriptions,
-    bool SharedCustomer = false);
+    bool SharedCustomer = false,
+    bool IsPlatformOwner = false);
 
 public readonly union AccountBillingOutcome(AccountBilling, BillingNotFound, BillingStorageError);
 
@@ -58,6 +59,11 @@ public sealed partial class BillingStore
 
     public ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken)
     {
+        if (systemStore.TryIsKnownPlatformOwner(userId))
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(PlatformOwnerAccountBilling(userId));
+        }
+
         if (_cache.FindAccount(userId) is { } cached && cached.Subscription.Id.Length > 0 && IsFreshCachedAccount(cached))
         {
             return ValueTask.FromResult<AccountBillingOutcome>(cached);
@@ -68,6 +74,11 @@ public sealed partial class BillingStore
 
     public ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken)
     {
+        if (systemStore.TryIsKnownPlatformOwner(userId))
+        {
+            return ValueTask.FromResult<AccountBillingOutcome>(PlatformOwnerAccountBilling(userId));
+        }
+
         if (_cache.FindAccount(userId) is { } cached && IsFreshCachedAccount(cached))
         {
             return ValueTask.FromResult<AccountBillingOutcome>(cached);
@@ -83,6 +94,11 @@ public sealed partial class BillingStore
 
     private async ValueTask<AccountBillingOutcome> LoadAccountBillingAsync(string userId, MissingSubscription missing, CancellationToken cancellationToken)
     {
+        if (await systemStore.IsVerifiedPlatformOwnerAsync(userId, cancellationToken))
+        {
+            return PlatformOwnerAccountBilling(userId);
+        }
+
         var ticket = _cache.BeginAccountLoad(userId);
         try
         {

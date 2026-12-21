@@ -41,7 +41,7 @@
                 <div class="@KpiItemClass(opsRatio)" id="usage-kpi-ops">
                     <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Operations this cycle</span></span>
                     <strong class="stat-value ts-stat-value mono tabular-nums" title="@($"{account.MonthlyRequests:N0} database operations")">@Compact(account.MonthlyRequests)</strong>
-                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(opsLimitText is { Length: > 0 } opsCap ? $"/ {opsCap}" : "Metered")</span>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(opsLimitText is { Length: > 0 } opsCap ? $"/ {opsCap}" : Billing.IsPlatformOwnerAccount ? "/ Unlimited" : "Metered")</span>
                 </div>
                 <div class="@KpiItemClass(forecast.ProjectedOpsRatio)" id="usage-kpi-pace">
                     <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Daily pace</span></span>
@@ -65,26 +65,33 @@
     @if (Billing.Project is { } scopedProject)
     {
         var scopedUsage = scopedProject.Usage;
-        var scopedOpsRatio = scopedUsage.EffectivePlanSlug == "scale"
+        var hasScopedOpsCap = scopedUsage.PlanOverride || scopedUsage.EffectivePlanSlug == "scale";
+        var scopedOpsRatio = hasScopedOpsCap
             ? Ratio(scopedUsage.MonthlyRequests, scopedUsage.Limits.MaxMonthlyRequests)
             : null;
-        var scopedOpsSub = scopedUsage.EffectivePlanSlug == "scale" && scopedUsage.Limits.MaxMonthlyRequests > 0
+        var scopedOpsSub = hasScopedOpsCap && scopedUsage.Limits.MaxMonthlyRequests > 0
             ? $"/ {Compact(scopedUsage.Limits.MaxMonthlyRequests)}"
-            : "This cycle";
-        var scopedStorageCap = scopedProject.Owned && Billing.Account is { } ownerAccount
-            ? StorageLimit(ownerAccount)
-            : scopedUsage.Limits.MaxStorageBytes;
+            : scopedUsage.PlanOverride
+                ? "/ Unlimited"
+                : "This cycle";
+        var scopedStorageCap = scopedUsage.PlanOverride
+            ? scopedUsage.Limits.MaxStorageBytes
+            : scopedProject.Owned && Billing.Account is { } ownerAccount
+                ? StorageLimit(ownerAccount)
+                : scopedUsage.Limits.MaxStorageBytes;
         var scopedStorageRatio = Ratio(scopedUsage.StorageBytes, scopedStorageCap);
         var scopedPlanName = Billing.NameOf(scopedUsage.EffectivePlanSlug ?? scopedUsage.PlanSlug);
-        var showOpsShare = scopedProject.Owned && Billing.Account is not null;
+        var showOpsShare = scopedProject.Owned && Billing.Account is not null && !scopedUsage.PlanOverride;
         var scopedShareValue = showOpsShare
             ? PercentText(scopedUsage.MonthlyRequests, Billing.Account!.MonthlyRequests)
             : scopedPlanName;
-        var scopedShareSub = showOpsShare
-            ? $"{scopedPlanName} plan · {Count(scopedUsage.DatabasesCount)} DBs"
-            : scopedProject.Owned
-                ? $"{Count(scopedUsage.DatabasesCount)} DBs · {Count(scopedUsage.BucketsCount)} buckets"
-                : "Owner plan · shared project";
+        var scopedShareSub = scopedUsage.PlanOverride
+            ? $"Assigned plan · {Count(scopedUsage.DatabasesCount)} DBs"
+            : showOpsShare
+                ? $"{scopedPlanName} plan · {Count(scopedUsage.DatabasesCount)} DBs"
+                : scopedProject.Owned
+                    ? $"{Count(scopedUsage.DatabasesCount)} DBs · {Count(scopedUsage.BucketsCount)} buckets"
+                    : "Owner plan · shared project";
 
         <div data-bu-usage-panel="project" hidden="@(!IsProjectScope)">
             <MetricSummaryBar Id="usage-kpis-project" Class="ts-bu-kpis" AriaLabel="Project usage summary">
@@ -194,6 +201,10 @@
                             <td>
                                 <div class="ts-row">
                                     <a class="mono" href="@ProjectScopeUrl(item.ProjectId)" data-on:click="@DashboardNav.Page">@item.ProjectId</a>
+                                    @if (item.PlanOverride)
+                                    {
+                                        <Badge Tone="@DashboardTones.Info" Text="@($"{Billing.NameOf(item.EffectivePlanSlug ?? item.PlanSlug)} override")" />
+                                    }
                                     @if (string.Equals(item.ProjectId, Model.ProjectId, StringComparison.Ordinal))
                                     {
                                         <Badge Tone="@DashboardTones.Accent" Text="Selected" />
@@ -289,6 +300,11 @@
 
     private CycleBillingDisplay CycleBillingSummary(AccountUsage account)
     {
+        if (string.Equals(account.EffectivePlanSlug, BillingRoutes.PlatformSlug, StringComparison.Ordinal))
+        {
+            return new CycleBillingDisplay("$0", "Platform owner · no billing");
+        }
+
         if (string.Equals(account.EffectivePlanSlug, "enterprise", StringComparison.Ordinal))
         {
             return account.EstimatedMonthlyCostCents is { } entEst

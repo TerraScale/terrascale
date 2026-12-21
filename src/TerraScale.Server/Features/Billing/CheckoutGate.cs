@@ -15,6 +15,7 @@ public sealed class CheckoutGate(AuthStore authStore, MailOutbox mailOutbox, Ser
     public const string SubscriptionExists = "subscription_exists";
     public const string EmailUnverified = "email_unverified";
     public const string CustomerShared = "billing_customer_shared";
+    public const string PlatformOwner = "platform_owner";
 
     public static IResult SharedCustomerError() =>
         RequestAuth.ErrorResult(
@@ -42,7 +43,8 @@ public sealed class CheckoutGate(AuthStore authStore, MailOutbox mailOutbox, Ser
     public static bool SubscriptionBlocks(AccountBilling billing) => billing.BlocksCheckout;
 
     public static string? BlockedReason(bool emailVerified, AccountBilling billing) =>
-        !emailVerified ? EmailUnverified
+        billing.IsPlatformOwner ? PlatformOwner
+        : !emailVerified ? EmailUnverified
         : billing.SharedCustomer ? CustomerShared
         : SubscriptionBlocks(billing) ? SubscriptionExists
         : null;

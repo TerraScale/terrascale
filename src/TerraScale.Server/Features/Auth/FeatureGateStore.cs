@@ -10,8 +10,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
+public sealed class FeatureGateStore(DocumentEngine engine, SystemStore systemStore) : IDisposable
 {
+    internal ValueTask<bool> IsPlatformOwnerAsync(string userId, CancellationToken cancellationToken) =>
+        systemStore.IsVerifiedPlatformOwnerAsync(userId, cancellationToken);
     internal const string Collection = "auth_features";
     private const int MaxSettings = 500;
     private const string DefaultScope = "";
