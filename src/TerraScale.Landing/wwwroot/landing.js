@@ -17,6 +17,7 @@
   const places={
     gru:{name:'São Paulo',coords:[-46.6,-23.5]},
     sjc:{name:'San Francisco Bay Area',coords:[-121.9,37.4]},
+    iad:{name:'Ashburn, Virginia',coords:[-77.5,39.0]},
     fra:{name:'Frankfurt',coords:[8.7,50.1]}
   }
   const regions=Object.keys(places)
@@ -131,9 +132,11 @@
       else old.forEach(el=>el.animate([{opacity:getComputedStyle(el).opacity},{opacity:0}],{duration:200,easing:'linear',fill:'forwards'}).finished.then(()=>el.remove(),()=>el.remove()))
     }
     const others=regions.filter(r=>r!==origin)
-    const quiet=pathEl(greatCircle(...others),'arc quiet')
-    $('#routes').append(quiet)
-    if(duration)anim(quiet,[{opacity:0},{opacity:.52}],{duration:400,delay:delay+duration*.6,easing:E.out,fill:'backwards'})
+    others.forEach((a,i)=>others.slice(i+1).forEach(b=>{
+      const quiet=pathEl(greatCircle(a,b),'arc quiet')
+      $('#routes').append(quiet)
+      if(duration)anim(quiet,[{opacity:0},{opacity:.52}],{duration:400,delay:delay+duration*.6,easing:E.out,fill:'backwards'})
+    }))
     others.forEach((r,i)=>{
       const d=greatCircle(origin,r)
       paths[r]=d
@@ -328,7 +331,7 @@
     live()
     await wait(380)
     swap($('#replication'),'Simulated · all regions consistent','')
-    $('#notice').textContent='Simulated order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. Both replicas consistent. Live query updated. Webhook delivered.'
+    $('#notice').textContent='Simulated order committed in '+places[from].name+'. Bookmark '+from+':'+seq+'. All replicas consistent. Live query updated. Webhook delivered.'
     pickers.forEach(b=>b.disabled=false)
     busy=false
     if(queued){queued=false;await wait(260);write()}

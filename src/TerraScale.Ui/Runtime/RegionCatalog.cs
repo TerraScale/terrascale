@@ -27,7 +27,7 @@ public static class RegionCatalog
         ["fra"] = new("fra", "Frankfurt", "Germany", "assets/flags/de.svg", 62.5, 15.59),
         ["sjc"] = new("sjc", "San Francisco Bay Area", "United States", "assets/flags/us.svg", 17.5, 20.6),
         ["sfo"] = new("sfo", "San Francisco", "United States", "assets/flags/us.svg", 16.0, 24.2),
-        ["iad"] = new("iad", "Virginia", "United States", "assets/flags/us.svg", 27.8, 24.0),
+        ["iad"] = new("iad", "Ashburn, Virginia", "United States", "assets/flags/us.svg", 27.8, 24.0),
         ["ewr"] = new("ewr", "New York", "United States", "assets/flags/us.svg", 29.5, 22.8),
         ["lhr"] = new("lhr", "London", "United Kingdom", null, 55.2, 18.2),
         ["sin"] = new("sin", "Singapore", "Singapore", null, 93.0, 35.5),
@@ -39,6 +39,7 @@ public static class RegionCatalog
         Known["gru"],
         Known["fra"],
         Known["sjc"],
+        Known["iad"],
     ];
 
     public static RegionMeta Resolve(string? code)

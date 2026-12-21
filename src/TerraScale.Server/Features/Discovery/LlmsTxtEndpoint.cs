@@ -42,7 +42,7 @@ public sealed class LlmsTxtEndpoint(ServerConfig config) : EndpointWithoutReques
         var builder = new StringBuilder(4096);
         builder.AppendLine("# TerraScale");
         builder.AppendLine();
-        builder.AppendLine("> Multi-region document database with built-in auth, isolated database files, snapshots, WAL, live queries, files, webhooks, and free repeat reads across GRU (São Paulo), FRA (Frankfurt), and SJC (San Jose).");
+        builder.AppendLine("> Multi-region document database with built-in auth, isolated database files, snapshots, WAL, live queries, files, webhooks, and free repeat reads across GRU (São Paulo), FRA (Frankfurt), SJC (San Jose), and IAD (Ashburn, Virginia).");
         builder.AppendLine();
         builder.AppendLine("TerraScale provides typed and schemaless collections with real foreign keys, parameterized queries, full-text and filtered vector search, Server-Sent Events live queries, project file buckets, HMAC-signed webhooks, and first-party SDKs for .NET, TypeScript, Go, and Rust.");
         builder.AppendLine();

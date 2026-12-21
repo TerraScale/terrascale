@@ -4,7 +4,7 @@
         <div class="desk grid">
             <div class="pitch">
                 <span class="status" id="replication" data-mode="">Simulated replication</span>
-                <h1 id="title"><span class="line"><span>One database,</span></span> <span class="line"><span>three regions</span></span></h1>
+                <h1 id="title"><span class="line"><span>One database,</span></span> <span class="line"><span>four regions</span></span></h1>
                 <p>TerraScale is a multi-region document database with built-in auth. Write an order in São Paulo and read it back in Frankfurt.</p>
                 <div class="row hero-actions">
                     <a class="btn primary" href="@Model.PrimaryHref">@(Model.SignedIn ? Model.PrimaryLabel : "Start free")</a>
@@ -30,12 +30,14 @@
                 </svg>
                 <button class="node" data-region="gru" aria-pressed="true" aria-label="Simulate a write from São Paulo, GRU"><i></i><span class="ring"></span><span class="label"><code>GRU</code><span>São Paulo</span></span></button>
                 <button class="node" data-region="sjc" aria-pressed="false" aria-label="Simulate a write from San Francisco Bay Area, SJC"><i></i><span class="ring"></span><span class="label"><code>SJC</code><span>Bay Area</span></span></button>
+                <button class="node" data-region="iad" aria-pressed="false" aria-label="Simulate a write from Ashburn, Virginia, IAD"><i></i><span class="ring"></span><span class="label"><code>IAD</code><span>Virginia</span></span></button>
                 <button class="node" data-region="fra" aria-pressed="false" aria-label="Simulate a write from Frankfurt, FRA"><i></i><span class="ring"></span><span class="label"><code>FRA</code><span>Frankfurt</span></span></button>
             </div>
             <div class="access">
                 <ul id="stations" aria-label="Simulated write results by region">
                     <li class="station"><img src="@StaticAssets["assets/flags/br.svg"]" alt="" /><span>São Paulo<time data-clock="America/Sao_Paulo"></time></span><i class="state" id="gru" data-mode="source">Committed</i></li>
                     <li class="station"><img src="@StaticAssets["assets/flags/us.svg"]" alt="" /><span>Bay Area<time data-clock="America/Los_Angeles"></time></span><i class="state" id="sjc">Consistent</i></li>
+                    <li class="station"><img src="@StaticAssets["assets/flags/us.svg"]" alt="" /><span>Virginia<time data-clock="America/New_York"></time></span><i class="state" id="iad">Consistent</i></li>
                     <li class="station"><img src="@StaticAssets["assets/flags/de.svg"]" alt="" /><span>Frankfurt<time data-clock="Europe/Berlin"></time></span><i class="state" id="fra">Consistent</i></li>
                 </ul>
                 <button class="btn" id="send"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v11L13 8Z" fill="currentColor"/></svg><span>Simulate a write</span></button>

@@ -42,6 +42,8 @@
 
   .ts-region-pin[value="gru"] .ts-region-label { top: calc(50% + 14px); left: 50%; transform: translateX(-50%); }
 
+  .ts-region-pin[value="iad"] .ts-region-label { top: 50%; left: calc(50% + 12px); transform: translateY(-50%); }
+
   .ts-region-tooltip {
     position: absolute;
     z-index: 4;

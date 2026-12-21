@@ -120,7 +120,7 @@ public static class DocsCatalog
             "Architecture",
             "Multi-Region Architecture & Edge CDN — TerraScale Docs",
             "Architecture",
-            "Choose database regions across GRU, FRA and SJC, enforce read-your-writes with causal bookmarks, isolate database files and accelerate reads at the edge.",
+            "Choose database regions across GRU, FRA, SJC and IAD, enforce read-your-writes with causal bookmarks, isolate database files and accelerate reads at the edge.",
             typeof(ArchitecturePage)),
     ];
 

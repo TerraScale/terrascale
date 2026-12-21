@@ -42,7 +42,7 @@ public sealed record AuthBranding(
         "Sign in to TerraScale",
         "Welcome back. Sign in to continue.",
         "Keep your data close to your users.",
-        "Deploy your database in São Paulo, Frankfurt, or the San Francisco Bay Area.",
+        "Deploy your database in São Paulo, Frankfurt, the San Francisco Bay Area, or Ashburn, Virginia.",
         string.Empty,
         string.Empty);
 

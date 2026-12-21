@@ -12,7 +12,7 @@ public sealed class EndpointOptions
 
         [![.NET](/assets/language-icons/dotnet.svg) .NET SDK `C# 15`](/docs/sdk-dotnet) [![TypeScript](/assets/language-icons/typescript.svg) TypeScript SDK `React`](/docs/sdk-typescript) [![Go](/assets/language-icons/go.svg) Go SDK `iter.Seq2`](/docs/sdk-go) [![Rust](/assets/language-icons/rust.svg) Rust SDK `Tokio`](/docs/sdk-rust)
 
-        [![São Paulo](/assets/flags/br.svg) `GRU` São Paulo](/docs/architecture#selectable-database-regions) [![Frankfurt](/assets/flags/de.svg) `FRA` Frankfurt](/docs/architecture#selectable-database-regions) [![San Francisco Bay Area](/assets/flags/us.svg) `SJC` Bay Area](/docs/architecture#selectable-database-regions)
+        [![São Paulo](/assets/flags/br.svg) `GRU` São Paulo](/docs/architecture#selectable-database-regions) [![Frankfurt](/assets/flags/de.svg) `FRA` Frankfurt](/docs/architecture#selectable-database-regions) [![San Francisco Bay Area](/assets/flags/us.svg) `SJC` Bay Area](/docs/architecture#selectable-database-regions) [![Ashburn, Virginia](/assets/flags/us.svg) `IAD` Virginia](/docs/architecture#selectable-database-regions)
 
         ## Authentication
 

@@ -22,12 +22,12 @@
 
   const rw=document.querySelector('[data-rw]')
   if(rw){
-    const NAMES={gru:'São Paulo',sjc:'Bay Area',fra:'Frankfurt'}
-    const COORDS={gru:[-46.6,-23.5],sjc:[-121.9,37.4],fra:[8.7,50.1]}
+    const NAMES={gru:'São Paulo',sjc:'Bay Area',iad:'Virginia',fra:'Frankfurt'}
+    const COORDS={gru:[-46.6,-23.5],sjc:[-121.9,37.4],iad:[-77.5,39.0],fra:[8.7,50.1]}
     const project=([lon,lat])=>[400+(lon+57)*3.9,345-lat*4.15]
     const stage=rw.querySelector('.rw-stage'),trail=rw.querySelector('.rw-trail'),codeEl=rw.querySelector('[data-rw-code]')
     const card=r=>rw.querySelector('[data-rw-region="'+r+'"]')
-    const ids=['gru','sjc','fra']
+    const ids=['gru','sjc','iad','fra']
     let src='gru',seq=48221,reader='fra',busy=false,armed=false,tick=0
     const order=()=>'ord_'+seq,mark=()=>src+':'+seq
     const land=document.getElementById('land'),grat=document.getElementById('graticule')

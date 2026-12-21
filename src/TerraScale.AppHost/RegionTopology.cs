@@ -20,6 +20,7 @@ internal static class RegionTopology
         new("gru-1", "gru", "São Paulo"),
         new("fra-1", "fra", "Frankfurt"),
         new("sjc-1", "sjc", "San Jose"),
+        new("iad-1", "iad", "Ashburn"),
     ];
 
     public static readonly TimeSpan Jitter = TimeSpan.FromMilliseconds(4);
@@ -29,6 +30,9 @@ internal static class RegionTopology
         ("gru", "fra") or ("fra", "gru") => TimeSpan.FromMilliseconds(90),
         ("gru", "sjc") or ("sjc", "gru") => TimeSpan.FromMilliseconds(82),
         ("fra", "sjc") or ("sjc", "fra") => TimeSpan.FromMilliseconds(70),
+        ("gru", "iad") or ("iad", "gru") => TimeSpan.FromMilliseconds(60),
+        ("fra", "iad") or ("iad", "fra") => TimeSpan.FromMilliseconds(45),
+        ("sjc", "iad") or ("iad", "sjc") => TimeSpan.FromMilliseconds(33),
         _ => TimeSpan.Zero,
     };
 }
