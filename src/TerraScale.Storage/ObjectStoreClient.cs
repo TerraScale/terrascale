@@ -6,15 +6,17 @@ public sealed class ObjectStoreClient : IDisposable
 {
     private readonly StorageConfig _config;
     private readonly ObjectBackend? _backend;
+    private readonly ObjectUploadBudget? _uploads;
 
-    public ObjectStoreClient(StorageConfig config, TimeProvider timeProvider)
+    public ObjectStoreClient(StorageConfig config, TimeProvider timeProvider, ObjectUploadBudget? uploads = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(timeProvider);
         _config = config;
+        _uploads = uploads;
         _backend = config.Mode switch
         {
-            StorageBackendMode.RemoteS3 => new RemoteS3Backend(config, timeProvider),
+            StorageBackendMode.RemoteS3 => new RemoteS3Backend(config, timeProvider, uploads),
             StorageBackendMode.LocalDisk => new LocalDiskBackend(config, timeProvider),
             StorageBackendMode.Disabled => null,
             _ => throw new ArgumentOutOfRangeException(nameof(config), config.Mode, "Unsupported storage backend mode."),
@@ -28,6 +30,29 @@ public sealed class ObjectStoreClient : IDisposable
     public LatencySnapshot? OperationLatency => _backend is RemoteS3Backend remote ? remote.OperationLatency : null;
 
     public StorageConfig Config => _config;
+
+    public ObjectUploadUsage? Uploads => _uploads?.Usage;
+
+    public StorageError? RefuseBackgroundUpload(long expectedBytes)
+    {
+        if (_config.Mode != StorageBackendMode.RemoteS3 || _uploads is not { } uploads)
+        {
+            return null;
+        }
+
+        var admission = uploads.Admit(ObjectUploadClass.Background, expectedBytes);
+        return admission switch
+        {
+            ObjectUploadLease lease => Unused(lease),
+            StorageError refused => refused,
+        };
+
+        static StorageError? Unused(ObjectUploadLease lease)
+        {
+            lease.Dispose();
+            return null;
+        }
+    }
 
     public bool TryGetLocalPath(string key, out string localPath)
     {

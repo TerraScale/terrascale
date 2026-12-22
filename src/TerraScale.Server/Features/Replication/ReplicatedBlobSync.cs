@@ -216,6 +216,11 @@ public sealed partial class ReplicatedBlobSync(
         IReadOnlyList<string>? preferredNodes,
         CancellationToken cancellationToken)
     {
+        if (files.RefuseReplicatedBlob(item.SizeBytes) is not null)
+        {
+            return false;
+        }
+
         var tried = new HashSet<string>(StringComparer.Ordinal);
         if (preferredNodes is { Count: > 0 })
         {

@@ -112,7 +112,7 @@ public sealed partial class ReplicatedBlobSync
             return true;
         }
 
-        var rescheduled = await fileCatalog.RescheduleJobAsync(job, "No reachable peer returned the blob.", cancellationToken);
+        var rescheduled = await fileCatalog.RescheduleJobAsync(job, "No reachable peer returned the blob, or background uploads are held.", cancellationToken);
         return rescheduled switch
         {
             bool => true,

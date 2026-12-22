@@ -46,7 +46,10 @@ public sealed partial class BackupSchedulerWorker(
             using var timer = new PeriodicTimer(config.ScheduleInterval, timeProvider);
             do
             {
-                await RunTickAsync(stoppingToken);
+                while (await RunTickAsync(stoppingToken) == TickResult.UploadsHeld)
+                {
+                    await Task.Delay(DegradedRetryInterval, timeProvider, stoppingToken);
+                }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken));
         }
@@ -81,21 +84,28 @@ public sealed partial class BackupSchedulerWorker(
 
             lastScheduledRun = nextRun;
             var windowEnd = nextRun + DegradedRetryWindow;
-            var deferred = await RunTickAsync(stoppingToken);
-            while (deferred && timeProvider.GetUtcNow() + DegradedRetryInterval <= windowEnd)
+            var tick = await RunTickAsync(stoppingToken);
+            while (tick == TickResult.UploadsHeld || tick == TickResult.RetryNeeded && timeProvider.GetUtcNow() + DegradedRetryInterval <= windowEnd)
             {
                 await Task.Delay(DegradedRetryInterval, timeProvider, stoppingToken);
-                deferred = await RunTickAsync(stoppingToken);
+                tick = await RunTickAsync(stoppingToken);
             }
 
-            if (deferred)
+            if (tick != TickResult.Settled)
             {
                 LogWindowIncomplete(logger, nextRun);
             }
         }
     }
 
-    private async ValueTask<bool> RunTickAsync(CancellationToken stoppingToken)
+    private enum TickResult
+    {
+        Settled,
+        RetryNeeded,
+        UploadsHeld,
+    }
+
+    private async ValueTask<TickResult> RunTickAsync(CancellationToken stoppingToken)
     {
         var retryNeeded = false;
         try
@@ -103,6 +113,11 @@ public sealed partial class BackupSchedulerWorker(
             var result = await backups.RunScheduledBackupsAsync(
                 target => EvaluateTarget(target, ref retryNeeded),
                 stoppingToken);
+            if (result.UploadsRefused)
+            {
+                return TickResult.UploadsHeld;
+            }
+
             retryNeeded |= result.Failed > 0;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -111,7 +126,7 @@ public sealed partial class BackupSchedulerWorker(
             retryNeeded = true;
         }
 
-        return retryNeeded;
+        return retryNeeded ? TickResult.RetryNeeded : TickResult.Settled;
     }
 
     private bool EvaluateTarget(ScheduledBackupTarget target, ref bool retryNeeded)

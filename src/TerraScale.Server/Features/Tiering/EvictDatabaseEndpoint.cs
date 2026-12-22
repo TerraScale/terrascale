@@ -2,6 +2,7 @@ using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Tiering;
 
@@ -15,7 +16,7 @@ public readonly union EvictDatabaseResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audit, TieredStorageService? tiering = null)
+public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audit, TimeProvider timeProvider, TieredStorageService? tiering = null)
     : EndpointWithoutRequest<EvictDatabaseResult>
 {
     public override void Configure()
@@ -73,6 +74,8 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audi
             TierEvictConflict conflict => new ApiConflict(conflict.Message, "eviction_conflict"),
             TierInvalidDatabase invalid => new ApiBadRequest(invalid.Message, "invalid_database"),
             TierDisabled disabled => new ApiBadRequest(disabled.Message, "tiering_disabled"),
+            TierUploadRefused refused => new ApiServiceUnavailable(
+                ObjectUploads.RefusedMessage, StorageError.UploadBudgetExhaustedCode, ObjectUploads.RetryAfter(refused.RetryAt, timeProvider)),
             TierStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
         };
     }

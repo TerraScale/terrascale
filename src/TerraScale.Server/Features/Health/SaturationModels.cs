@@ -19,7 +19,8 @@ public sealed record SaturationReport(
     EngineSaturation Engine,
     MailSaturation? Mail,
     StreamSaturation Streams,
-    AuthGuessSaturation? AuthGuesses);
+    AuthGuessSaturation? AuthGuesses,
+    ObjectUploadSaturation ObjectUploads);
 
 public sealed record ProcessSaturation(
     long WorkingSetBytes,
@@ -85,7 +86,19 @@ public sealed record TieringSaturation(bool Enabled, long PendingS3Tasks);
 public sealed record ObjectStorageSaturation(string Status, double? LatencyMs, DateTimeOffset? CheckedAt)
 {
     public LatencySnapshot? Operations { get; init; }
+
+    public long CustomerUploadBytes { get; init; }
+
+    public long CustomerUploadPuts { get; init; }
 }
+
+public sealed record ObjectUploadSaturation(
+    long WindowBytes,
+    long BudgetBytes,
+    long WindowPuts,
+    long BudgetPuts,
+    bool Exhausted,
+    long RefusedTotal);
 
 public sealed record EngineSaturation(int OpenDatabases, long TotalDatabaseBytes, long TotalWalBytes);
 

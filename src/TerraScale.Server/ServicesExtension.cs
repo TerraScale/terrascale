@@ -344,7 +344,7 @@ public static class ServicesExtension
         {
             ArgumentNullException.ThrowIfNull(config);
             services.AddSingleton(config);
-            services.AddSingleton(static sp => new ObjectStoreClient(sp.GetRequiredService<StorageConfig>(), sp.GetRequiredService<TimeProvider>()));
+            services.AddMeteredObjectStore();
             services.AddSingleton<SnapshotStreamCodec>();
             services.AddSingleton<ObjectStoreHealthProbe>();
             return services;

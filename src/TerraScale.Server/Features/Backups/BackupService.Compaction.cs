@@ -33,6 +33,11 @@ public sealed partial class BackupService
             return null;
         }
 
+        if (_storage.Client.RefuseBackgroundUpload(children.Max(static child => child.RawBytes)) is { } refused)
+        {
+            return new BackupStorageFailure($"Dependent backups cannot be rewritten yet, so the backup stays: {refused.Detail}");
+        }
+
         await _snapshotSlot.WaitAsync(cancellationToken);
         try
         {

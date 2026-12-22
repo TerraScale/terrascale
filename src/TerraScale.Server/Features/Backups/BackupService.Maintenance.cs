@@ -10,7 +10,10 @@ namespace TerraScale.Server.Features.Backups;
 
 public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName, IReadOnlyList<string> Regions);
 
-public readonly record struct BackupScheduleResult(int Created, int Skipped, int Failed, int Pruned);
+public readonly record struct BackupScheduleResult(int Created, int Skipped, int Failed, int Pruned)
+{
+    public bool UploadsRefused { get; init; }
+}
 
 public sealed partial class BackupService
 {
@@ -42,6 +45,7 @@ public sealed partial class BackupService
         var skipped = 0;
         var failed = 0;
         var pruned = 0;
+        var uploadsRefused = false;
         var now = _timeProvider.GetUtcNow();
         var freshness = _config.ScheduleInterval * 0.9;
         await foreach (var target in EnumerateScheduleTargetsAsync(() => failed++, cancellationToken))
@@ -88,8 +92,14 @@ public sealed partial class BackupService
                     BackupConflict conflict => CreationFailed(conflict.Message),
                     BackupInvalid invalid => CreationFailed(invalid.Message),
                     BackupTooLarge tooLarge => CreationFailed(tooLarge.Message),
+                    BackupUploadRefused => UploadsHeld(),
                     BackupStorageFailure storage => CreationFailed(storage.Message),
                 };
+                if (uploadsRefused)
+                {
+                    break;
+                }
+
                 if (!completed)
                 {
                     continue;
@@ -103,6 +113,12 @@ public sealed partial class BackupService
             bool Skipped()
             {
                 skipped++;
+                return false;
+            }
+
+            bool UploadsHeld()
+            {
+                uploadsRefused = true;
                 return false;
             }
 
@@ -121,7 +137,7 @@ public sealed partial class BackupService
         }
 
         LogScheduleCompleted(_logger, created, skipped, failed, pruned);
-        return new BackupScheduleResult(created, skipped, failed, pruned);
+        return new BackupScheduleResult(created, skipped, failed, pruned) { UploadsRefused = uploadsRefused };
     }
 
     private async ValueTask<bool> IsUnchangedColdBackupAsync(BackupInfo latest, DateTimeOffset now, CancellationToken cancellationToken)

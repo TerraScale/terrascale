@@ -111,7 +111,7 @@ public sealed partial class FileStorageWorker(
 
     private async ValueTask ReimportLegacyAsync(CancellationToken cancellationToken)
     {
-        if (!catalog.TakeLegacyReimport())
+        if (files.BlobClient.Uploads is { Exhausted: true } || !catalog.TakeLegacyReimport())
         {
             return;
         }

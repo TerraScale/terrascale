@@ -133,11 +133,13 @@ public readonly record struct BackupTooLarge(string Message);
 
 public readonly record struct BackupStorageFailure(string Message);
 
+public readonly record struct BackupUploadRefused(DateTimeOffset RetryAt);
+
 public readonly record struct BackupRemoved(string Id);
 
 public readonly record struct BackupRestoreApplied(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc);
 
-public readonly union BackupCreateOutcome(BackupInfo, BackupInvalid, BackupConflict, BackupTooLarge, BackupStorageFailure);
+public readonly union BackupCreateOutcome(BackupInfo, BackupInvalid, BackupConflict, BackupTooLarge, BackupUploadRefused, BackupStorageFailure);
 
 public readonly union BackupListOutcome(BackupListResponse, BackupStorageFailure);
 

@@ -77,6 +77,8 @@ public sealed partial class BackupService
                                 return new BackupStorageFailure($"Building the incremental snapshot failed: {codecError.Reason}");
                             case StorageError { Code: StorageError.TooLargeCode }:
                                 return new BackupTooLarge($"Compressed backup exceeds TS_BACKUPS_MAX_BYTES ({_config.MaxBytes}).");
+                            case StorageError { Code: StorageError.UploadBudgetExhaustedCode }:
+                                return UploadRefused();
                             case StorageError storageError:
                                 return await RecordUploadFailureAsync(
                                     target,
@@ -162,6 +164,7 @@ public sealed partial class BackupService
             SnapshotCodecError error => new BackupStorageFailure($"Compressing the snapshot failed: {error.Reason}"),
             StorageError { Code: StorageError.TooLargeCode } =>
                 new BackupTooLarge($"Compressed backup exceeds TS_BACKUPS_MAX_BYTES ({_config.MaxBytes})."),
+            StorageError { Code: StorageError.UploadBudgetExhaustedCode } => UploadRefused(),
             StorageError error => await RecordUploadFailureAsync(
                 target,
                 snapshot,

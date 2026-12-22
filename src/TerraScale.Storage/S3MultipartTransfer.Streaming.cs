@@ -13,6 +13,7 @@ internal sealed partial class S3MultipartTransfer
         string objectKey,
         Stream content,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -55,7 +56,7 @@ internal sealed partial class S3MultipartTransfer
                     return StorageError.Io("Source stream ended before its declared length.");
                 }
 
-                return await PutDigestedBufferAsync(key, objectKey, first.AsMemory(0, firstFill.BytesRead), digest, options, cancellationToken)
+                return await PutDigestedBufferAsync(key, objectKey, first.AsMemory(0, firstFill.BytesRead), digest, options, lease, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -67,7 +68,7 @@ internal sealed partial class S3MultipartTransfer
             var producer = new StreamPartProducer(source, partSize, options.MaxBytes, digest, first, firstFill.BytesRead, second!, secondPeek);
             first = null;
             second = null;
-            return await UploadMultipartAsync(key, objectKey, options, digest, producer.ProduceAsync, producer.Release, cancellationToken)
+            return await UploadMultipartAsync(key, objectKey, options, lease, digest, producer.ProduceAsync, producer.Release, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -89,6 +90,7 @@ internal sealed partial class S3MultipartTransfer
         string objectKey,
         string filePath,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(filePath);
@@ -131,7 +133,7 @@ internal sealed partial class S3MultipartTransfer
                     }
 
                     digest.Append(buffer.AsSpan(0, read));
-                    return await PutDigestedBufferAsync(key, objectKey, buffer.AsMemory(0, read), digest, options, cancellationToken)
+                    return await PutDigestedBufferAsync(key, objectKey, buffer.AsMemory(0, read), digest, options, lease, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 finally
@@ -141,7 +143,7 @@ internal sealed partial class S3MultipartTransfer
             }
 
             var producer = new FilePartProducer(handle, fileLength, partSize, digest);
-            return await UploadMultipartAsync(key, objectKey, options, digest, producer.ProduceAsync, static () => { }, cancellationToken)
+            return await UploadMultipartAsync(key, objectKey, options, lease, digest, producer.ProduceAsync, static () => { }, cancellationToken)
                 .ConfigureAwait(false);
         }
     }
@@ -164,6 +166,7 @@ internal sealed partial class S3MultipartTransfer
         ReadOnlyMemory<byte> payload,
         RunningDigest digest,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         var shaHex = digest.ShaHex();
@@ -174,7 +177,7 @@ internal sealed partial class S3MultipartTransfer
 
         return await _transport.WithDeadlineAsync(
             _config.TransferTimeout,
-            token => PutSingleBufferAsync(key, objectKey, payload, shaHex, digest.Crc, options, token),
+            token => PutSingleBufferAsync(key, objectKey, payload, shaHex, digest.Crc, options, lease, token),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -182,6 +185,7 @@ internal sealed partial class S3MultipartTransfer
         string key,
         string objectKey,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         RunningDigest digest,
         Func<ChannelWriter<PooledPart>, CancellationToken, ValueTask<ProducedParts>> produce,
         Action releaseProducer,
@@ -192,7 +196,7 @@ internal sealed partial class S3MultipartTransfer
         {
             started = await _transport.WithDeadlineAsync(
                 _config.RequestTimeout,
-                token => CreateMultipartUploadAsync(objectKey, options, token),
+                token => CreateMultipartUploadAsync(objectKey, options, lease, token),
                 cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -227,7 +231,7 @@ internal sealed partial class S3MultipartTransfer
             });
             using var uploadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var state = new PartUploadState(uploadCts);
-            var workers = StartWorkers(objectKey, uploadId, channel.Reader, state, uploadCts.Token);
+            var workers = StartWorkers(objectKey, uploadId, lease, channel.Reader, state, uploadCts.Token);
             ProducedParts produced;
             var stopWorkers = true;
             try
@@ -285,7 +289,7 @@ internal sealed partial class S3MultipartTransfer
 
             var finished = await _transport.WithDeadlineAsync(
                 _config.TransferTimeout,
-                token => CompleteMultipartUploadAsync(objectKey, uploadId, parts, produced.TotalBytes, shaHex, options, token),
+                token => CompleteMultipartUploadAsync(objectKey, uploadId, parts, produced.TotalBytes, shaHex, options, lease, token),
                 cancellationToken).ConfigureAwait(false);
             completed = finished switch
             {
@@ -310,6 +314,7 @@ internal sealed partial class S3MultipartTransfer
     private Task[] StartWorkers(
         string objectKey,
         string uploadId,
+        ObjectUploadLease lease,
         ChannelReader<PooledPart> reader,
         PartUploadState state,
         CancellationToken cancellationToken)
@@ -329,7 +334,7 @@ internal sealed partial class S3MultipartTransfer
                             {
                                 uploaded = await _transport.WithDeadlineAsync(
                                     _config.TransferTimeout,
-                                    token => UploadPartAsync(objectKey, uploadId, part.PartNumber, part.Buffer.AsMemory(0, part.Length), token),
+                                    token => UploadPartAsync(objectKey, uploadId, part.PartNumber, part.Buffer.AsMemory(0, part.Length), lease, token),
                                     cancellationToken).ConfigureAwait(false);
                             }
                             finally

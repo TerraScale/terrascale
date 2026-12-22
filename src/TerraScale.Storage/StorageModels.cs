@@ -82,7 +82,9 @@ public sealed record ObjectPutOptions(
     string? ExpectedSha256 = null,
     IReadOnlyDictionary<string, string>? Metadata = null,
     bool ComputeCrc32C = false,
-    bool SkipSidecar = false)
+    bool SkipSidecar = false,
+    ObjectUploadClass Upload = ObjectUploadClass.Background,
+    long ExpectedBytes = 0)
 {
     public static ObjectPutOptions Default { get; } = new();
 }
@@ -190,6 +192,10 @@ public readonly record struct StorageError(int StatusCode, string Code, string D
     public const string MalformedResponseCode = "malformed_response";
 
     public const string ChecksumMismatchCode = "checksum_mismatch";
+
+    public const string UploadBudgetExhaustedCode = "upload_budget_exhausted";
+
+    public static StorageError UploadBudgetExhausted(string detail) => new(0, UploadBudgetExhaustedCode, detail);
 
     public static StorageError Disabled() => new(0, DisabledCode, "Object storage is disabled.");
 

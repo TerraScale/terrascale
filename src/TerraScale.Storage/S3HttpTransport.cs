@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -149,13 +150,41 @@ internal sealed class S3HttpTransport : IDisposable
     public async ValueTask<S3Exchange> SendWithRetryAsync(
         Func<HttpRequestMessage> createRequest,
         string payloadHash,
+        CancellationToken cancellationToken)
+    {
+        var sent = await SendAsync(createRequest, payloadHash, null, retryAfterSend: true, cancellationToken).ConfigureAwait(false);
+        return sent switch
+        {
+            S3Exchange exchange => exchange,
+            StorageError => throw new UnreachableException("Only uploads are metered."),
+        };
+    }
+
+    public ValueTask<S3SendOutcome> UploadWithRetryAsync(
+        Func<HttpRequestMessage> createRequest,
+        string payloadHash,
+        UploadCharge charge,
         CancellationToken cancellationToken,
-        bool retryAfterSend = true)
+        bool retryAfterSend = true) =>
+        SendAsync(createRequest, payloadHash, charge, retryAfterSend, cancellationToken);
+
+    private async ValueTask<S3SendOutcome> SendAsync(
+        Func<HttpRequestMessage> createRequest,
+        string payloadHash,
+        UploadCharge? charge,
+        bool retryAfterSend,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(createRequest);
         var previousDelay = RetryBaseDelay;
         for (var attempt = 1; ; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (charge is { } metered && metered.Lease.Charge(metered.Bytes, metered.Finalizing) is { } refused)
+            {
+                return refused;
+            }
+
             var request = createRequest();
             HttpResponseMessage response;
             try
@@ -172,13 +201,15 @@ internal sealed class S3HttpTransport : IDisposable
                 && !cancellationToken.IsCancellationRequested)
             {
                 request.Dispose();
+                RefundUnsent(charge, ex);
                 previousDelay = NextDecorrelatedDelay(previousDelay);
                 await Task.Delay(previousDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
                 continue;
             }
-            catch
+            catch (Exception ex)
             {
                 request.Dispose();
+                RefundUnsent(charge, ex);
                 throw;
             }
 
@@ -208,6 +239,14 @@ internal sealed class S3HttpTransport : IDisposable
             previousDelay = delay;
             exchange.Dispose();
             await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static void RefundUnsent(UploadCharge? charge, Exception exception)
+    {
+        if (charge is { } metered && NeverSent(exception))
+        {
+            metered.Lease.Refund(metered.Bytes);
         }
     }
 
@@ -311,6 +350,10 @@ internal sealed class S3HttpTransport : IDisposable
 
         return header?.Date is { } date ? date - _timeProvider.GetUtcNow() : null;
     }
+
+    public readonly record struct UploadCharge(ObjectUploadLease Lease, long Bytes, bool Finalizing = false);
+
+    public readonly union S3SendOutcome(S3Exchange, StorageError);
 
     public sealed class S3Exchange(HttpRequestMessage request, HttpResponseMessage response) : IDisposable
     {

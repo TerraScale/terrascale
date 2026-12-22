@@ -193,13 +193,15 @@ public sealed partial class TieredStorageService
 
         var budget = _config.MaxEvictionsPerPass;
         var hasMore = false;
+        var uploadsRefused = false;
         if (idleBatch.Count > 0)
         {
             var take = Math.Min(idleBatch.Count, budget);
             hasMore |= idleBatch.Count > take;
             var idleResults = await ExecuteIdleBatchAsync(idleBatch, take, cancellationToken);
-            for (var i = 0; i < idleResults.Length; i++)
+            for (var i = 0; i < idleResults.Count; i++)
             {
+                uploadsRefused |= idleResults[i].Outcome is TierUploadRefused;
                 RecordPassOutcome(idleResults[i].Candidate, idleResults[i].Outcome, idle: true, evicted, ref hotBytes, ref failed, ref deferred);
             }
 
@@ -208,7 +210,7 @@ public sealed partial class TieredStorageService
 
         for (var i = 0; i < budgetOnly.Count; i++)
         {
-            if (hotBytes <= _config.HotMaxBytes)
+            if (uploadsRefused || hotBytes <= _config.HotMaxBytes)
             {
                 break;
             }
@@ -221,6 +223,7 @@ public sealed partial class TieredStorageService
 
             var candidate = budgetOnly[i];
             var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, automatic: true, cancellationToken);
+            uploadsRefused = outcome is TierUploadRefused;
             RecordPassOutcome(candidate, outcome, idle: false, evicted, ref hotBytes, ref failed, ref deferred);
             budget--;
         }
@@ -228,29 +231,31 @@ public sealed partial class TieredStorageService
         return new TierEvictionPassResult(scanned, evicted.Count, failed, hotBefore, hotBytes, evicted)
         {
             Deferred = deferred,
-            HasMore = hasMore,
+            HasMore = hasMore && !uploadsRefused,
         };
     }
 
     private readonly record struct CandidateEvictResult(EvictionCandidate Candidate, TierEvictOutcome Outcome);
 
-    private async ValueTask<CandidateEvictResult[]> ExecuteIdleBatchAsync(
+    private async ValueTask<IReadOnlyList<CandidateEvictResult>> ExecuteIdleBatchAsync(
         List<EvictionCandidate> idleBatch,
         int take,
         CancellationToken cancellationToken)
     {
-        var results = new CandidateEvictResult[take];
+        var results = new ConcurrentQueue<CandidateEvictResult>();
+        var refused = 0;
         var concurrency = Math.Min(_config.EvictionConcurrency, take);
         if (concurrency <= 1)
         {
-            for (var i = 0; i < take; i++)
+            for (var i = 0; i < take && refused == 0; i++)
             {
                 var candidate = idleBatch[i];
                 var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, automatic: true, cancellationToken);
-                results[i] = new CandidateEvictResult(candidate, outcome);
+                refused = outcome is TierUploadRefused ? 1 : 0;
+                results.Enqueue(new CandidateEvictResult(candidate, outcome));
             }
 
-            return results;
+            return [.. results];
         }
 
         var nextIndex = -1;
@@ -259,7 +264,7 @@ public sealed partial class TieredStorageService
         {
             workers[w] = Task.Run(async () =>
             {
-                while (true)
+                while (Volatile.Read(ref refused) == 0)
                 {
                     var index = Interlocked.Increment(ref nextIndex);
                     if (index >= take)
@@ -269,13 +274,18 @@ public sealed partial class TieredStorageService
 
                     var candidate = idleBatch[index];
                     var outcome = await EvictKeyAsync(candidate.DatabaseKey, candidate.ProjectId, candidate.DatabaseName, automatic: true, cancellationToken);
-                    results[index] = new CandidateEvictResult(candidate, outcome);
+                    if (outcome is TierUploadRefused)
+                    {
+                        Volatile.Write(ref refused, 1);
+                    }
+
+                    results.Enqueue(new CandidateEvictResult(candidate, outcome));
                 }
             }, cancellationToken);
         }
 
         await Task.WhenAll(workers);
-        return results;
+        return [.. results];
     }
 
     private void RecordPassOutcome(
@@ -294,6 +304,7 @@ public sealed partial class TieredStorageService
             TierEvictConflict => false,
             TierInvalidDatabase => false,
             TierDisabled => false,
+            TierUploadRefused => false,
             TierStorageFailure => false,
         };
         if (succeeded)
@@ -306,6 +317,11 @@ public sealed partial class TieredStorageService
         else if (outcome is TierEvictConflict or TierNotFound)
         {
             RecordCooldown(candidate.DatabaseKey, isConflict: true);
+            deferred++;
+        }
+        else if (outcome is TierUploadRefused)
+        {
+            RecordCooldown(candidate.DatabaseKey, isConflict: false);
             deferred++;
         }
         else
@@ -389,6 +405,7 @@ public sealed partial class TieredStorageService
         TierEvictConflict conflict => conflict.Message,
         TierInvalidDatabase invalid => invalid.Message,
         TierDisabled disabled => disabled.Message,
+        TierUploadRefused => ObjectUploads.RefusedMessage,
         TierStorageFailure failure => failure.Message,
     };
 
@@ -485,6 +502,7 @@ public sealed partial class TieredStorageService
                     TierEvictConflict => null,
                     TierInvalidDatabase => null,
                     TierDisabled => null,
+                    TierUploadRefused => null,
                     TierStorageFailure => null,
                 };
                 if (ok is not null)

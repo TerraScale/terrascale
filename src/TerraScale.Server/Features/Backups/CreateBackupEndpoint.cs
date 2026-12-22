@@ -3,6 +3,7 @@ using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
@@ -17,7 +18,7 @@ public readonly union CreateBackupResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit, BackupService? backups = null)
+public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit, TimeProvider timeProvider, BackupService? backups = null)
     : Endpoint<CreateBackupRequest, CreateBackupResult>
 {
     public override void Configure()
@@ -71,6 +72,8 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit
             BackupInvalid invalid => new ApiBadRequest(invalid.Message, "validation_error"),
             BackupConflict conflict => new ApiConflict(conflict.Message, "backup_conflict"),
             BackupTooLarge tooLarge => new ApiPayloadTooLarge(tooLarge.Message, "backup_too_large"),
+            BackupUploadRefused refused => new ApiServiceUnavailable(
+                ObjectUploads.RefusedMessage, StorageError.UploadBudgetExhaustedCode, ObjectUploads.RetryAfter(refused.RetryAt, timeProvider)),
             BackupStorageFailure failure => new ApiInternalError(failure.Message, "storage_error"),
         };
     }

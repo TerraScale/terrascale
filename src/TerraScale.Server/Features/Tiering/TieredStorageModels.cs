@@ -104,6 +104,8 @@ public readonly record struct TierTombstoned(string DatabaseKey, long TombstoneH
 
 public readonly record struct TierStorageFailure(string Message);
 
+public readonly record struct TierUploadRefused(string DatabaseKey, DateTimeOffset RetryAt);
+
 public readonly record struct TierHydrated(
     string DatabaseKey,
     string Path,
@@ -128,6 +130,7 @@ public readonly union TierEvictOutcome(
     TierEvictConflict,
     TierInvalidDatabase,
     TierDisabled,
+    TierUploadRefused,
     TierStorageFailure);
 
 public readonly union TierHydrateOutcome(

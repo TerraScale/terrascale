@@ -307,7 +307,8 @@ public sealed partial class FileObjectService : IDisposable
             maxBytes,
             Metadata: null,
             ComputeCrc32C: IsRemoteEnabled,
-            SkipSidecar: true);
+            SkipSidecar: true,
+            Upload: ObjectUploadClass.Customer);
 
         ObjectPutOutcome uploaded;
         try
@@ -387,6 +388,8 @@ public sealed partial class FileObjectService : IDisposable
             FileCatalogStorageError err => new FileBlobIoFailure(err.Message),
         };
     }
+
+    public string? RefuseReplicatedBlob(long sizeBytes) => _blobClient.RefuseBackgroundUpload(sizeBytes)?.Detail;
 
     public async ValueTask<FileStoreWriteOutcome> StoreReplicatedBlobAsync(
         string storageKey,

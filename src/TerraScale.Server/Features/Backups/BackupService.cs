@@ -191,6 +191,11 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return capped;
         }
 
+        if (_storage.Client.RefuseBackgroundUpload(await EstimateUploadBytesAsync(databaseKey, cancellationToken)) is not null)
+        {
+            return UploadRefused();
+        }
+
         var local = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
         BackupCreateOutcome? unavailable = local switch
         {
@@ -235,6 +240,25 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         {
             StorageStreams.DeleteQuietly(rawPath);
         }
+    }
+
+    private BackupUploadRefused UploadRefused() => new(_storage.Client.Uploads?.RetryAt ?? _timeProvider.GetUtcNow());
+
+    private async ValueTask<long> EstimateUploadBytesAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (new FileInfo(_engine.ResolveDatabasePath(databaseKey)) is { Exists: true } local)
+        {
+            return local.Length;
+        }
+
+        return _tiering is null
+            ? 0
+            : await _tiering.GetStateAsync(databaseKey, cancellationToken) switch
+            {
+                DatabaseStorageState cold => cold.RawBytes,
+                TierStateMissing => 0,
+                TierStorageFailure => 0,
+            };
     }
 
     public async ValueTask<BackupDownloadOutcome> OpenBackupDownloadAsync(

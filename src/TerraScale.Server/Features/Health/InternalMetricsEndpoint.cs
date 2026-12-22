@@ -44,6 +44,7 @@ public sealed class InternalMetricsEndpoint(
             await objectStorage.CheckAsync(cancellationToken);
         }
 
+        var uploads = services.GetRequiredService<ObjectUploadBudget>().Usage;
         var report = new SaturationReport(
             config.Region,
             config.Node,
@@ -57,11 +58,18 @@ public sealed class InternalMetricsEndpoint(
             AnalyticsStats(),
             ReplicationStats(),
             await TieringStatsAsync(cancellationToken),
-            ObjectStorageStats(),
+            ObjectStorageStats() with { CustomerUploadBytes = uploads.CustomerBytes, CustomerUploadPuts = uploads.CustomerPuts },
             EngineStats(),
             MailStats(),
             StreamStats(),
-            AuthGuessStats());
+            AuthGuessStats(),
+            new ObjectUploadSaturation(
+                uploads.WindowBytes,
+                uploads.BudgetBytes,
+                uploads.WindowPuts,
+                uploads.BudgetPuts,
+                uploads.Exhausted,
+                uploads.RefusedTotal));
         return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }
 

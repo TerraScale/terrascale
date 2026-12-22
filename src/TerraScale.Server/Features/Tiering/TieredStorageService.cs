@@ -350,6 +350,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
                 evictedAt,
                 cancellationToken),
             SnapshotCodecError error => new TierStorageFailure($"Snapshot compression failed: {error.Reason}"),
+            StorageError { Code: StorageError.UploadBudgetExhaustedCode } =>
+                new TierUploadRefused(databaseKey, _s3.Uploads?.RetryAt ?? _timeProvider.GetUtcNow()),
             StorageError putError => new TierStorageFailure($"Uploading {snapshotKey} failed: {putError.Code} {putError.Detail}"),
         };
     }
@@ -470,7 +472,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var manifestPut = await _s3.PutBytesAsync(
             ManifestKey(databaseKey),
             manifestBytes,
-            new ObjectPutOptions(ContentType: ManifestContentType, SkipSidecar: true),
+            new ObjectPutOptions(ContentType: ManifestContentType, SkipSidecar: true, Upload: ObjectUploadClass.Finalizing),
             cancellationToken);
         var manifestFailure = manifestPut switch
         {

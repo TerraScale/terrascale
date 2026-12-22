@@ -107,7 +107,7 @@ public sealed partial class SnapshotStreamCodec
                 .ConfigureAwait(false);
         }
 
-        var putOptions = (options ?? ObjectPutOptions.Default) with { ContentLength = null };
+        var putOptions = (options ?? ObjectPutOptions.Default) with { ContentLength = null, ExpectedBytes = info.Length };
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var pipe = new Pipe(new PipeOptions(
             pauseWriterThreshold: PipePauseBytes,

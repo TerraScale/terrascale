@@ -4,6 +4,7 @@ import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { uploadBudgetStep } from "./upload-budget.ts";
 
 export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<void> {
   const { http } = ctx;
@@ -95,4 +96,6 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     equal(await snapshot(), before, "restored document bodies");
     expectStatus(await http.get(`${base}/collections/ledger/documents/led_extra`, { token }), 404, "led_extra gone after restore");
   });
+
+  await uploadBudgetStep(step);
 }

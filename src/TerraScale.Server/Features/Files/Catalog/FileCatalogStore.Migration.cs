@@ -152,6 +152,11 @@ public sealed partial class FileCatalogStore
                 {
                     if (copied is StorageError putError)
                     {
+                        if (putError.Code == StorageError.UploadBudgetExhaustedCode)
+                        {
+                            RequeueLegacyReimport();
+                        }
+
                         LogLegacyCopyFailed(_logger, normalizedKey, $"Failed to migrate legacy object '{normalizedKey}': {putError.Code}: {putError.Detail}");
                     }
                     else

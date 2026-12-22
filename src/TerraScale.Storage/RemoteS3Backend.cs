@@ -18,13 +18,15 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
     private readonly S3MultipartTransfer _multipart;
     private readonly StorageConfig _config;
     private readonly TimeProvider _timeProvider;
+    private readonly ObjectUploadBudget? _uploads;
 
-    public RemoteS3Backend(StorageConfig config, TimeProvider timeProvider, HttpClient? httpClient = null)
+    public RemoteS3Backend(StorageConfig config, TimeProvider timeProvider, ObjectUploadBudget? uploads = null, HttpClient? httpClient = null)
     {
         _transport = new S3HttpTransport(config, timeProvider, httpClient);
         _multipart = new S3MultipartTransfer(_transport);
         _config = config;
         _timeProvider = timeProvider;
+        _uploads = uploads;
     }
 
     public override ValueTask<ObjectPutOutcome> PutStreamAsync(
@@ -33,9 +35,10 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
         Stream content,
         ObjectPutOptions options,
         CancellationToken cancellationToken) =>
-        RunAsync<ObjectPutOutcome>(
-            token => _multipart.PutStreamAsync(key, objectKey, content, options, token),
-            static error => error,
+        UploadAsync(
+            options.Upload,
+            options.ContentLength ?? options.ExpectedBytes,
+            (lease, token) => _multipart.PutStreamAsync(key, objectKey, content, options, lease, token),
             cancellationToken);
 
     public override ValueTask<ObjectPutOutcome> PutFileAsync(
@@ -44,9 +47,10 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
         string filePath,
         ObjectPutOptions options,
         CancellationToken cancellationToken) =>
-        RunAsync<ObjectPutOutcome>(
-            token => _multipart.PutFileAsync(key, objectKey, filePath, options, token),
-            static error => error,
+        UploadAsync(
+            options.Upload,
+            new FileInfo(filePath) is { Exists: true } file ? file.Length : 0,
+            (lease, token) => _multipart.PutFileAsync(key, objectKey, filePath, options, lease, token),
             cancellationToken);
 
     public override ValueTask<ObjectPutOutcome> PutBytesAsync(
@@ -55,9 +59,10 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
         ReadOnlyMemory<byte> payload,
         ObjectPutOptions options,
         CancellationToken cancellationToken) =>
-        RunAsync<ObjectPutOutcome>(
-            token => _multipart.PutMemoryAsync(key, objectKey, payload, options, token),
-            static error => error,
+        UploadAsync(
+            options.Upload,
+            payload.Length,
+            (lease, token) => _multipart.PutMemoryAsync(key, objectKey, payload, options, lease, token),
             cancellationToken);
 
     public override ValueTask<ObjectStreamOutcome> OpenReadAsync(
@@ -139,6 +144,37 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
             cancellationToken);
 
     public void Dispose() => _transport.Dispose();
+
+    private async ValueTask<ObjectPutOutcome> UploadAsync(
+        ObjectUploadClass kind,
+        long expectedBytes,
+        Func<ObjectUploadLease, CancellationToken, ValueTask<ObjectPutOutcome>> upload,
+        CancellationToken cancellationToken)
+    {
+        if (_uploads is not { } uploads)
+        {
+            return StorageError.UploadBudgetExhausted("Uploads need an upload budget, and this client has none.");
+        }
+
+        var admission = uploads.Admit(kind, expectedBytes);
+        return admission switch
+        {
+            ObjectUploadLease lease => await UploadAdmittedAsync(lease, upload, cancellationToken).ConfigureAwait(false),
+            StorageError refused => refused,
+        };
+    }
+
+    private static async ValueTask<ObjectPutOutcome> UploadAdmittedAsync(
+        ObjectUploadLease lease,
+        Func<ObjectUploadLease, CancellationToken, ValueTask<ObjectPutOutcome>> upload,
+        CancellationToken cancellationToken)
+    {
+        using (lease)
+        {
+            return await RunAsync<ObjectPutOutcome>(token => upload(lease, token), static error => error, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
 
     private static async ValueTask<T> RunAsync<T>(
         Func<CancellationToken, ValueTask<T>> operation,

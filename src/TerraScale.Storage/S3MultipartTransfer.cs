@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -30,6 +31,7 @@ internal sealed partial class S3MultipartTransfer
         string objectKey,
         ReadOnlyMemory<byte> payload,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -47,7 +49,7 @@ internal sealed partial class S3MultipartTransfer
         uint? crc32C = TracksCrc(options) ? Crc32C.Compute(payload.Span) : null;
         return await _transport.WithDeadlineAsync(
             _config.RequestTimeout,
-            token => PutSingleBufferAsync(key, objectKey, payload, sha256, crc32C, options, token),
+            token => PutSingleBufferAsync(key, objectKey, payload, sha256, crc32C, options, lease, token),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -89,9 +91,10 @@ internal sealed partial class S3MultipartTransfer
     private async ValueTask<MultipartStartOutcome> CreateMultipartUploadAsync(
         string objectKey,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
-        using var exchange = await _transport.SendWithRetryAsync(
+        var sent = await _transport.UploadWithRetryAsync(
             () =>
             {
                 var request = _transport.CreateRequest(HttpMethod.Post, objectKey, "uploads=");
@@ -106,8 +109,15 @@ internal sealed partial class S3MultipartTransfer
                 return request;
             },
             SigV4Signer.EmptyPayloadSha256,
+            new S3HttpTransport.UploadCharge(lease, 0),
             cancellationToken,
             retryAfterSend: false).ConfigureAwait(false);
+        if (sent is StorageError refused)
+        {
+            return refused;
+        }
+
+        using var exchange = Exchange(sent);
 
         var response = exchange.Response;
         if (!response.IsSuccessStatusCode)
@@ -127,6 +137,7 @@ internal sealed partial class S3MultipartTransfer
         string uploadId,
         int partNumber,
         ReadOnlyMemory<byte> payload,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         var payloadSha256 = SigV4Signer.HexSha256(payload.Span);
@@ -136,7 +147,7 @@ internal sealed partial class S3MultipartTransfer
             CultureInfo.InvariantCulture,
             $"partNumber={partNumber}&uploadId={SigV4Signer.UriEncode(uploadId, keepSlash: false)}");
 
-        using var exchange = await _transport.SendWithRetryAsync(
+        var sent = await _transport.UploadWithRetryAsync(
             () =>
             {
                 var content = new ReadOnlyMemoryContent(payload);
@@ -151,7 +162,14 @@ internal sealed partial class S3MultipartTransfer
                 return request;
             },
             payloadSha256,
+            new S3HttpTransport.UploadCharge(lease, payload.Length),
             cancellationToken).ConfigureAwait(false);
+        if (sent is StorageError refused)
+        {
+            return refused;
+        }
+
+        using var exchange = Exchange(sent);
 
         var response = exchange.Response;
         if (!response.IsSuccessStatusCode)
@@ -173,6 +191,7 @@ internal sealed partial class S3MultipartTransfer
         long expectedSizeBytes,
         string expectedSha256,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         var entries = new (int PartNumber, string ETag, string? Crc32CBase64)[parts.Count];
@@ -186,7 +205,7 @@ internal sealed partial class S3MultipartTransfer
         var payloadHash = SigV4Signer.HexSha256(payload);
         var query = $"uploadId={SigV4Signer.UriEncode(uploadId, keepSlash: false)}";
 
-        using var exchange = await _transport.SendWithRetryAsync(
+        var sent = await _transport.UploadWithRetryAsync(
             () =>
             {
                 var content = new ByteArrayContent(payload);
@@ -196,7 +215,14 @@ internal sealed partial class S3MultipartTransfer
                 return request;
             },
             payloadHash,
+            new S3HttpTransport.UploadCharge(lease, payload.Length, Finalizing: true),
             cancellationToken).ConfigureAwait(false);
+        if (sent is StorageError refused)
+        {
+            return refused;
+        }
+
+        using var exchange = Exchange(sent);
 
         var response = exchange.Response;
         if (!response.IsSuccessStatusCode)
@@ -289,6 +315,12 @@ internal sealed partial class S3MultipartTransfer
             : null;
     }
 
+    private static S3HttpTransport.S3Exchange Exchange(S3HttpTransport.S3SendOutcome sent) => sent switch
+    {
+        S3HttpTransport.S3Exchange exchange => exchange,
+        StorageError refused => throw new UnreachableException(refused.Detail),
+    };
+
     private async ValueTask AbortQuietlyAsync(string objectKey, string uploadId)
     {
         try
@@ -311,10 +343,11 @@ internal sealed partial class S3MultipartTransfer
         string sha256,
         uint? crc32C,
         ObjectPutOptions options,
+        ObjectUploadLease lease,
         CancellationToken cancellationToken)
     {
         var crcBase64 = _config.SendChecksumHeaders && crc32C is { } crcValue ? Crc32C.ToBase64(crcValue) : null;
-        using var exchange = await _transport.SendWithRetryAsync(
+        var sent = await _transport.UploadWithRetryAsync(
             () =>
             {
                 var content = new ReadOnlyMemoryContent(payload);
@@ -331,7 +364,14 @@ internal sealed partial class S3MultipartTransfer
                 return request;
             },
             sha256,
+            new S3HttpTransport.UploadCharge(lease, payload.Length),
             cancellationToken).ConfigureAwait(false);
+        if (sent is StorageError refused)
+        {
+            return refused;
+        }
+
+        using var exchange = Exchange(sent);
 
         var response = exchange.Response;
         if (!response.IsSuccessStatusCode)
