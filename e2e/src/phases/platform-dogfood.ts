@@ -88,6 +88,56 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     equal(expectJson(await http.get(`${customerGate}?tenantId=org%3A1`, read), 200, "removed override")["source"], "missing", "no stale override");
   });
 
+  await step("console create-project panel submits for the platform owner and ordinary owners and explains refusals", async () => {
+    const session = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    const gate = `${project}/auth/features/create-projects`;
+    const decode = (html: string): string => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+    const consoleFor = (sessionToken: string, activeProject: string) => {
+      const headers = { cookie: `ts_session=${sessionToken}`, "datastar-request": "true", origin: http.baseUrl };
+      return {
+        tab: async () => {
+          const response = await http.get(`/app/_/tabs/projects?projectId=${activeProject}`, { headers });
+          expectStatus(response, 200, "projects tab");
+          return decode(response.text);
+        },
+        create: (name: string) => http.form(`/app/_/projects/create?projectId=${activeProject}`, { name }, { headers }),
+      };
+    };
+    const assertSubmittable = (html: string, label: string) => {
+      const bound = [...html.matchAll(/data-attr:disabled="\$(_busy[0-9a-f]+)"/g)].map((match) => match[1] ?? "");
+      ok(bound.length > 0 && html.includes('id="projects-create"'), `${label}: the Create project panel renders`);
+      for (const signal of new Set(bound)) {
+        ok(html.includes(`"${signal}":false`) || html.includes(`data-indicator="${signal}"`), `${label}: submit button signal ${signal} starts false so the button is enabled`);
+      }
+    };
+    const owned = async (sessionToken: string) => items(expectJson(await http.get("/projects", { token: sessionToken }), 200, "GET /projects"), "projects");
+    const owner = consoleFor(token, projectId);
+    const customer = consoleFor(session.token, a.id);
+    assertSubmittable(await owner.tab(), "platform owner");
+    assertSubmittable(await customer.tab(), "ordinary owner");
+
+    expectStatus(await http.send("PUT", gate, { token, json: { enabled: false } }), 204, "turn create-projects off for everyone");
+    const refused = await customer.create("console_refused");
+    expectStatus(refused, 200, "console create refused");
+    ok(refused.text.includes("Creating new projects is turned off for your account"), `ordinary owner is told why: ${refused.text.slice(0, 300)}`);
+    ok(!(await owned(session.token)).some((p) => p["name"] === "console_refused"), "refused console create made no project");
+    const ownerCreated = await owner.create("console_owner");
+    expectStatus(ownerCreated, 200, "owner console create");
+    const ownerProject = (await owned(token)).find((p) => p["name"] === "console_owner");
+    ok(ownerProject !== undefined && ownerCreated.text.includes(str(ownerProject["id"], "owner console project id")), `platform owner creates through the console despite the gate: ${ownerCreated.text.slice(0, 300)}`);
+    expectStatus(await http.delete(gate, { token }), 204, "restore create-projects");
+
+    const customerCreated = await customer.create("console_customer");
+    expectStatus(customerCreated, 200, "customer console create");
+    const customerProject = (await owned(session.token)).find((p) => p["name"] === "console_customer");
+    ok(customerProject !== undefined && customerCreated.text.includes(str(customerProject["id"], "customer console project id")), `ordinary owner still creates through the console: ${customerCreated.text.slice(0, 300)}`);
+    ok(!(await owned(token)).some((p) => p["name"] === "console_customer"), "the owner does not see the customer's new project");
+    ok(!(await owned(session.token)).some((p) => p["name"] === "console_owner"), "the customer does not see the owner's new project");
+    expectStatus(await http.delete(`/projects/${str(customerProject?.["id"], "customer project id")}`, { token: session.token }), 200, "delete customer console project");
+    expectStatus(await http.delete(`/projects/${str(ownerProject?.["id"], "owner project id")}`, { token }), 200, "delete owner console project");
+  });
+
   await step("console login runs on the platform project's hosted sign-in settings", async () => {
     const page = `${project}/auth/page`;
     const heading = `Welcome back e2e ${randomUUID().slice(0, 8)}`;

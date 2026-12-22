@@ -48,9 +48,19 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
                 onboarding ? DashboardTabs.PageUrl("databases", project.Id) + "#databases-create" : ProjectsRoutes.PageUrl(project.Id),
                 project.Id,
                 false),
-            ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => new ProjectFailed(null, CreateRefusal(failure)),
         };
     }
+
+    private static DashboardError CreateRefusal(ApiFailure failure) =>
+        failure is Forbidden { Code: ApiErrorCodes.FeatureDisabled }
+            ? new DashboardError(
+                "Project creation is turned off",
+                "Creating new projects is turned off for your account right now, so this project was not created. Your existing projects still work.",
+                StatusCodes.Status403Forbidden,
+                DashboardTones.Warn,
+                ApiErrorCodes.FeatureDisabled)
+            : DashboardErrorMapper.Map(failure);
 
     public static ValueTask<ProjectCommandOutcome> CreateAsync(
         TerraScaleClient sdk,
