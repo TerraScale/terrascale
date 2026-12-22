@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+arch=${RUNNER_ARCH:?RUNNER_ARCH is required}
 project=src/TerraScale.Server/TerraScale.Server.csproj
 tool="$RUNNER_TEMP/native-cache-tool"
-settings=(-r linux-arm64 -p:Configuration=Release -p:SelfContained=false -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -p:IncludeSourceRevisionInInformationalVersion=false)
+settings=(-r "linux-${arch,,}" -p:Configuration=Release -p:SelfContained=false -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -p:IncludeSourceRevisionInInformationalVersion=false)
 dotnet build .github/scripts/ReadyToRunCache.cs -c Release -o "$tool" &
 tool_pid=$!
 dotnet restore "$project" "${settings[@]}"

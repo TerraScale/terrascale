@@ -4,6 +4,7 @@ set -euo pipefail
 session=${OCI_API_SESSION:?OCI_API_SESSION is required}
 compartments=${OCIR_COMPARTMENTS:?OCIR_COMPARTMENTS is required}
 retain=${OCIR_RETAIN:-20}
+namespace=${OCIR_NAMESPACE:?OCIR_NAMESPACE is required}
 repository=terrascale/terrascale
 regions=(sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1)
 keep=$(printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(test("^sha256:[0-9a-f]{64}$")))')
@@ -28,7 +29,7 @@ request() {
 }
 
 prune_region() {
-  local region=$1 host compartment work page target ids id deleted=0
+  local region=$1 host compartment work page target ids id registry deleted=0
   host="artifacts.$region.oci.oraclecloud.com"
   compartment=$(jq -er --arg region "$region" '.[$region] | select(test("^ocid1[.]compartment[.]"))' <<< "$compartments")
   work=$(mktemp -d)
@@ -47,10 +48,21 @@ prune_region() {
     echo "::error::$region is missing a protected digest from $keep; refusing to prune" >&2
     return 1
   }
-  ids=$(jq -r --argjson keep "$keep" --argjson retain "$retain" '
-    sort_by(.timeCreated) | reverse | .[$retain:][]
-    | select(.version != "main" and (.digest as $d | $keep | index($d) | not))
-    | .id' "$work/images.json")
+  registry="$region.ocir.io/$namespace/$repository"
+  mkdir "$work/manifests"
+  jq -r '[.[].digest] | unique[]' "$work/images.json" |
+    xargs -P 8 -I '{}' bash -c 'oras manifest fetch "$1" > "$2"' _ "$registry@{}" "$work/manifests/{}"
+  jq -n 'reduce inputs as $manifest ({}; .[input_filename | split("/") | last] = [$manifest.manifests[]?.digest])' "$work/manifests"/* > "$work/children.json"
+  ids=$(jq -r --argjson keep "$keep" --argjson retain "$retain" --slurpfile children "$work/children.json" '
+    $children[0] as $children
+    | ([$children[][]] | unique) as $nested
+    | (sort_by(.timeCreated) | reverse) as $images
+    | (reduce ($images[].digest | select(. as $d | $nested | index($d) | not)) as $d ([]; if index($d) then . else . + [$d] end)) as $revisions
+    | ($revisions[:$retain] + [$images[] | select(.version == "main") | .digest] + $keep) as $roots
+    | ($roots + [$roots[] | $children[.][]?]) as $live
+    | [$images[] | select(.digest as $d | $live | index($d) | not)]
+    | sort_by($children[.digest] | length == 0)
+    | .[].id' "$work/images.json")
   for id in $ids; do
     [[ $id =~ ^ocid1[.]containerimage[.] ]] || return 1
     request DELETE "$host" "/20160918/container/images/$id" "$work/delete.json"

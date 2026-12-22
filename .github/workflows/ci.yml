@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       publish_only:
-        description: Publish and mirror linux/arm64 OCIR image without calling orch.terrascale.tech/api/deploy
+        description: Publish and mirror the multi-arch OCIR image without calling orch.terrascale.tech/api/deploy
         type: boolean
         default: false
 
@@ -113,17 +113,26 @@ jobs:
         run: bash scripts/verify.sh --only-sdks
 
   image:
-    runs-on: ubuntu-24.04-arm
+    name: image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     concurrency:
-      group: terrascale-image-${{ github.ref }}-${{ inputs.verify_only || false }}
+      group: terrascale-image-${{ matrix.arch }}-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
     permissions:
       contents: read
       id-token: write
     outputs:
-      digest: ${{ steps.prove.outputs.digest }}
-      staged: ${{ steps.stage.outcome == 'success' }}
+      arm64: ${{ steps.stage.outputs.arm64 }}
+      amd64: ${{ steps.stage.outputs.amd64 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -131,8 +140,9 @@ jobs:
       - uses: ./.github/actions/compile-cache
         id: cache
 
-      - name: Prepare native ARM64 runtime and Podman
+      - name: Prepare native runtime and Podman
         env:
+          ARCH: ${{ matrix.arch }}
           CACHE_HIT: ${{ steps.cache.outputs.published }}
         run: |
           set -euo pipefail
@@ -149,26 +159,27 @@ jobs:
           fi
           base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
           [[ $base =~ @sha256:[0-9a-f]{64}$ ]]
-          podman pull --quiet --platform linux/arm64 "$base" &
+          podman pull --quiet --platform "linux/$ARCH" "$base" &
           base_pid=$!
           if [[ "$CACHE_HIT" != true ]]; then
-            bash .github/scripts/publish-arm64.sh
+            bash .github/scripts/publish-native.sh
           fi
           mkdir "$RUNNER_TEMP/runtime"
           cp -a "$RUNNER_TEMP/publish" "$RUNNER_TEMP/runtime/out"
           bash scripts/prepare-image.sh "$RUNNER_TEMP/runtime"
-          echo "ARM64 publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
+          echo "$ARCH publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
           du -sh "$RUNNER_TEMP/runtime/"{deps,out} >> "$GITHUB_STEP_SUMMARY"
           wait "$base_pid"
 
-      - name: Build linux/arm64 image once
+      - name: Build linux/${{ matrix.arch }} image once
         id: build
         env:
+          ARCH: ${{ matrix.arch }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           podman build \
-            --platform linux/arm64 \
+            --platform "linux/$ARCH" \
             --format oci \
             --timestamp 0 \
             --file ./Dockerfile \
@@ -194,11 +205,12 @@ jobs:
         env:
           IMAGE: ${{ steps.build.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           bash .github/scripts/prove-image.sh "$IMAGE"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
-          echo "proven linux/arm64 image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "proven linux/${ARCH} image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Set up ORAS
         if: github.ref == 'refs/heads/main' && !inputs.verify_only
@@ -220,8 +232,9 @@ jobs:
         if: github.ref == 'refs/heads/main' && !inputs.verify_only
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          ARCH: ${{ matrix.arch }}
           PROVEN: ${{ steps.prove.outputs.digest }}
-        run: bash .github/scripts/publish-ocir.sh stage "$PROVEN" "$RUNNER_TEMP/terrascale-oci"
+        run: bash .github/scripts/publish-ocir.sh stage "$ARCH" "$PROVEN" "$RUNNER_TEMP/terrascale-oci"
 
   deploy-server:
     needs: [verify, e2e, sdks, image]
@@ -229,7 +242,7 @@ jobs:
       !cancelled() && github.ref == 'refs/heads/main' && !inputs.verify_only &&
       needs.verify.result == 'success' && needs.e2e.result == 'success' &&
       needs.sdks.result == 'success' && needs.image.result == 'success' &&
-      needs.image.outputs.staged == 'true'
+      needs.image.outputs.arm64 != '' && needs.image.outputs.amd64 != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     concurrency:
@@ -239,6 +252,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
+      digest: ${{ steps.promote.outputs.digest }}
       replaced: ${{ steps.promote.outputs.previous }}
       rollback: ${{ steps.deploy.outputs.previous }}
     steps:
@@ -276,23 +290,24 @@ jobs:
           client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
           client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
 
-      - name: Verify every regional revision and promote the proven digest
+      - name: Index the proven manifests in every region and promote the index digest
         id: promote
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          PROVEN: ${{ needs.image.outputs.digest }}
-        run: bash .github/scripts/publish-ocir.sh promote "$PROVEN"
+          ARM64: ${{ needs.image.outputs.arm64 }}
+          AMD64: ${{ needs.image.outputs.amd64 }}
+        run: bash .github/scripts/publish-ocir.sh promote "$ARM64" "$AMD64"
 
       - name: Deploy through ts-orch
         id: deploy
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.publish_only }}
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
-          ARM64: ${{ needs.image.outputs.digest }}
-        run: bash .github/scripts/deploy-ts-orch.sh terrascale "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${ARM64}"
+          INDEX: ${{ steps.promote.outputs.digest }}
+        run: bash .github/scripts/deploy-ts-orch.sh terrascale "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${INDEX}"
 
   prune-ocir:
-    needs: [image, deploy-server]
+    needs: deploy-server
     if: github.ref == 'refs/heads/main' && needs.deploy-server.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -324,7 +339,8 @@ jobs:
         env:
           OCI_API_SESSION: ${{ runner.temp }}/oci-api
           OCIR_COMPARTMENTS: ${{ vars.OCIR_COMPARTMENTS }}
-          LIVE: ${{ needs.image.outputs.digest }}
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          LIVE: ${{ needs.deploy-server.outputs.digest }}
           REPLACED: ${{ needs.deploy-server.outputs.replaced }}
           ROLLBACK: ${{ needs.deploy-server.outputs.rollback }}
         run: bash .github/scripts/prune-ocir.sh "$LIVE" "$REPLACED" "$ROLLBACK"

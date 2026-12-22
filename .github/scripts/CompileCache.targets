@@ -54,7 +54,7 @@
     <WriteLinesToFile File="$(_CacheDir)/manifest" Overwrite="true" Lines="$(_SavedSignature)" />
   </Target>
 
-  <Target Name="RestoreCIReadyToRun" BeforeTargets="_CreateR2RImages" Condition="'$(TS_COMPILE_CACHE)' != '' and '$(NativeCacheTool)' != '' and '$(RuntimeIdentifier)' == 'linux-arm64' and '$(PublishReadyToRunComposite)' != 'true' and '$(PublishReadyToRunEmitSymbols)' != 'true' and '@(_ReadyToRunPgoFiles)' == '' and '@(_ReadyToRunCompileList)' != ''">
+  <Target Name="RestoreCIReadyToRun" BeforeTargets="_CreateR2RImages" Condition="'$(TS_COMPILE_CACHE)' != '' and '$(NativeCacheTool)' != '' and ('$(RuntimeIdentifier)' == 'linux-arm64' or '$(RuntimeIdentifier)' == 'linux-x64') and '$(PublishReadyToRunComposite)' != 'true' and '$(PublishReadyToRunEmitSymbols)' != 'true' and '@(_ReadyToRunPgoFiles)' == '' and '@(_ReadyToRunCompileList)' != ''">
     <PropertyGroup>
       <_NativeInputs>$(IntermediateOutputPath)ci-native.inputs</_NativeInputs>
     </PropertyGroup>
