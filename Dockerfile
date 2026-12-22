@@ -13,9 +13,8 @@ COPY src/TerraScale.Ui/TerraScale.Ui.csproj src/TerraScale.Ui/
 COPY src/TerraScale.Dashboard/TerraScale.Dashboard.csproj src/TerraScale.Dashboard/
 COPY src/TerraScale.Docs/TerraScale.Docs.csproj src/TerraScale.Docs/
 COPY src/TerraScale.Landing/TerraScale.Landing.csproj src/TerraScale.Landing/
-COPY sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj sdk/dotnet/TerraScale.Sdk.Core/
-COPY sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj sdk/dotnet/TerraScale.Sdk/
-COPY sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj sdk/dotnet/TerraScale.Sdk.Generators/
+COPY sdk/dotnet/TerraScale/TerraScale.csproj sdk/dotnet/TerraScale/
+COPY sdk/dotnet/TerraScale.Generators/TerraScale.Generators.csproj sdk/dotnet/TerraScale.Generators/
 RUN case "${TARGETARCH:-amd64}" in \
       amd64) rid=linux-x64 ;; \
       arm64) rid=linux-arm64 ;; \
@@ -49,4 +48,4 @@ ENV TS_SENTRY_RELEASE=${TS_SENTRY_RELEASE} \
     TS_DATA_DIR=/data
 EXPOSE 8080
 USER 1654:1654
-ENTRYPOINT ["/app/terrascale"]
+ENTRYPOINT ["/app/TerraScale.Server"]

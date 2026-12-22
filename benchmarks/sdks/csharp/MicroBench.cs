@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScaleBench;
 

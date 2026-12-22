@@ -8,7 +8,7 @@
     <IsPackable>true</IsPackable>
     <ToolCommandName>ts</ToolCommandName>
     <PackageId>TerraScale.Cli</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>
@@ -31,6 +31,7 @@
     <Compile Remove="templates/*.cs" />
     <EmbeddedResource Include="templates/Starter.cs" LogicalName="Starter.cs" />
     <EmbeddedResource Include="../../sdk/apps/*" LogicalName="Sdk.%(Filename)%(Extension)" />
+    <ProjectReference Include="../../sdk/dotnet/TerraScale/TerraScale.csproj" />
     <ProjectReference Include="../../src/TerraScale.Hosting/TerraScale.Hosting.csproj" />
   </ItemGroup>
   <Target Name="TerraScaleTrimToolRuntimes" AfterTargets="ComputeResolvedFilesToPublishList">

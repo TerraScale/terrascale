@@ -119,12 +119,12 @@
 <p>Use <code>DocumentQuery.From("practice").Count()</code> to read <code>Documents.Count</code>. Use <code>Search(text)</code> for searchable fields. Grouped queries such as <code>DocumentQuery.From("practice").GroupBy("coach").CountAs("sessions")</code> return <code>Documents.Groups</code>. A query supports up to three grouping fields and eight metrics.</p>
 
 <DocsHeadingAnchor Level="3" Id="database-typed" Text="Typed documents (opt-in)" />
-<p>The guest uses JSON strings by default. To read and write C# records instead, add the portable <code>TerraScale.Sdk.Core</code> package to the app. For a package matching this checkout, pack it from the repository root.</p>
+<p>The guest uses JSON strings by default. To read and write C# records instead, add the <code>TerraScale</code> package to the app.</p>
 <p>Generated codecs use <code>TerraScaleJsonTime</code> for <code>DateTime</code> and <code>DateTimeOffset</code> in WebAssembly. Use an explicit UTC offset in your documents. A timestamp without an offset is read as UTC in a hosted app.</p>
-<CodeSnippet Title="Pack and add TerraScale.Sdk.Core" Language="Shell" Code="@AppsSnippets.TypedProject" Id="apps-typed-project" />
+<CodeSnippet Title="Add TerraScale" Language="Shell" Code="@AppsSnippets.TypedProject" Id="apps-typed-project" />
 <p>Then opt in from <code>app.csproj</code>. The property adds typed helpers to the build; apps without it compile exactly as before.</p>
 <CodeSnippet Title="app.csproj" Language="XML" Code="@AppsSnippets.TypedProperty" Id="apps-typed-property" />
-<p>Mark each document record with <code>[TerraScaleCollection]</code>; the bundled source generator writes its JSON codec at compile time, with no reflection in the guest. Add <code>using TerraScale.Sdk;</code> to <code>App.cs</code>, replace the earlier <code>/api/mine</code> branch with this one, and put the record at the end of the file. It stores the same fields:</p>
+<p>Mark each document record with <code>[TerraScaleCollection]</code>; the bundled source generator writes its JSON codec at compile time, with no reflection in the guest. Add <code>using TerraScale;</code> to <code>App.cs</code>, replace the earlier <code>/api/mine</code> branch with this one, and put the record at the end of the file. It stores the same fields:</p>
 <CodeSnippet Title="Typed project documents in App.cs" Language="C#" Code="@AppsSnippets.TypedDatabase" Id="apps-typed-database" />
 <p><code>request.Read&lt;T&gt;()</code> returns <code>Documents&lt;T&gt;</code> with typed <code>Rows</code>, plus <code>Undecodable</code> for stored rows that no longer match the record, or null when that collection is not in the current results. <code>request.Find&lt;T&gt;(id)</code> returns a <code>DocumentLookup&lt;T&gt;</code> union of <code>Document&lt;T&gt;</code>, <code>NoDocumentFound</code> and <code>UndecodableDocument</code>. Pass the loaded <code>Document&lt;T&gt;</code> to <code>Replace</code>, <code>Update</code> or <code>Delete</code> so the write keeps the version the user edited.</p>
 

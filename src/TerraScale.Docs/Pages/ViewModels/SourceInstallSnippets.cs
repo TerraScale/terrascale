@@ -6,10 +6,9 @@ internal static class SourceInstallSnippets
 {
     public const string Dotnet = """
         repo="$(cd ../terrascale && pwd -P)"
-        version="0.1.1-source.g$(git -C "$repo" rev-parse --short=12 HEAD)"
-        dotnet pack "$repo/sdk/dotnet/TerraScale.Sdk.Core" -c Release -p:Version="$version" -o ./terrascale-packages
-        dotnet pack "$repo/sdk/dotnet/TerraScale.Sdk" -c Release -p:Version="$version" -o ./terrascale-packages
-        dotnet add package TerraScale.Sdk --version "$version" --source ./terrascale-packages
+        version="0.2.1-source.g$(git -C "$repo" rev-parse --short=12 HEAD)"
+        dotnet pack "$repo/sdk/dotnet/TerraScale" -c Release -p:Version="$version" -o ./terrascale-packages
+        dotnet add package TerraScale --version "$version" --source ./terrascale-packages
         """;
 
     public static readonly DocsCodeTab[] Tabs =

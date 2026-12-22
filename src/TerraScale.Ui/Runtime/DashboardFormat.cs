@@ -40,7 +40,7 @@ public static class DashboardFormat
 
     public static string Percent(double ratio) => ratio.ToString("0.#%", CultureInfo.InvariantCulture);
 
-    public static string UsageRates(TerraScale.Sdk.BillingPlan plan)
+    public static string UsageRates(TerraScale.BillingPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
         return plan switch

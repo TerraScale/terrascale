@@ -1,4 +1,4 @@
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScale.Cli;
 

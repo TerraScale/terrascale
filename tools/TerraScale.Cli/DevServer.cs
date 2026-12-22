@@ -124,7 +124,7 @@ internal static class DevServer
     private static async Task<bool> AvailableAsync(AppService apps, AppKey key, CancellationToken ct) =>
         await apps.GetAsync(key, ct) switch
         {
-            HostedAppInfo => true,
+            Hosting.HostedAppInfo => true,
             HostingError => false,
         };
 
@@ -148,10 +148,10 @@ internal static class DevServer
 
         async Task<Reload> ActivateAsync(AppBuildOutput output)
         {
-            var request = new DeployAppRequest(new Sdk.DeployAppRequest(output.Component).Compressed().Component, Database: "main");
+            var request = new Hosting.DeployAppRequest(new global::TerraScale.DeployAppRequest(output.Component).Compressed().Component, Database: "main");
             return await apps.DeployAsync(key, request, ct) switch
             {
-                HostedAppInfo app => await ReadyAsync(app, directory, output, compiled, Stopwatch.GetElapsedTime(started) - compiled, ct),
+                Hosting.HostedAppInfo app => await ReadyAsync(app, directory, output, compiled, Stopwatch.GetElapsedTime(started) - compiled, ct),
                 HostingError error => Failed(error),
             };
         }
@@ -163,7 +163,7 @@ internal static class DevServer
         return Reload.Failed;
     }
 
-    private static async Task<Reload> ReadyAsync(HostedAppInfo app, string directory, AppBuildOutput output, TimeSpan build, TimeSpan activate, CancellationToken ct)
+    private static async Task<Reload> ReadyAsync(Hosting.HostedAppInfo app, string directory, AppBuildOutput output, TimeSpan build, TimeSpan activate, CancellationToken ct)
     {
         var source = output.Cached ? "unchanged" : $"build {build.TotalSeconds:F1}s";
         Console.WriteLine($"Active {app.Version[..12]}   {source}   activate {activate.TotalMilliseconds:F0}ms");

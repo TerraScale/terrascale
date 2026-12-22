@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScaleFeatureBench;
 

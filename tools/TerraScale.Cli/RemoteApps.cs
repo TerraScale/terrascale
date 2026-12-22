@@ -1,5 +1,5 @@
 using System.Text.Json;
-using TerraScale.Sdk;
+using TerraScale;
 using AppBundles = TerraScale.Hosting.AppBundles;
 using HostingJson = TerraScale.Hosting.HostingJson;
 using HostingLimits = TerraScale.Hosting.HostingLimits;

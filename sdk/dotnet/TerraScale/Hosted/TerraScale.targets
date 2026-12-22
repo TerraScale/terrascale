@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(TerraScaleAppDocuments)' == 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)Hosted/*.cs" Link="TerraScale/Hosted/%(Filename)%(Extension)" Visible="false" />
+  </ItemGroup>
+</Project>

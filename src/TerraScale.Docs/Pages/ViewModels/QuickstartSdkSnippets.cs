@@ -13,7 +13,7 @@ internal static class QuickstartSdkSnippets
     [
         new(".NET · Program.cs", "C#", """
             using System.Text.Json.Nodes;
-            using TerraScale.Sdk;
+            using TerraScale;
 
             using var client = new TerraScaleClient(
                 new Uri(Environment.GetEnvironmentVariable("TS_URL") ?? "https://terrascale.tech"),

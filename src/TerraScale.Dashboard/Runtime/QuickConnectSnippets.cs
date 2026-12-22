@@ -34,7 +34,7 @@ public static class QuickConnectSnippets
     private static IReadOnlyList<DocsCodeTab> QueryTabs(string url, string projectId, string key, string database, string collection) =>
     [
         new DocsCodeTab(".NET", "csharp", $$"""
-            using TerraScale.Sdk;
+            using TerraScale;
 
             using var client = new TerraScaleClient(new Uri("{{url}}"), "{{key}}");
             var collection = client.Database("{{database}}").Collection("{{collection}}");
@@ -103,7 +103,7 @@ public static class QuickConnectSnippets
     private static string Dotnet(string url, string key) =>
         $$"""
         using System.Text.Json.Nodes;
-        using TerraScale.Sdk;
+        using TerraScale;
 
         using var client = new TerraScaleClient(new Uri("{{url}}"), "{{key}}");
 

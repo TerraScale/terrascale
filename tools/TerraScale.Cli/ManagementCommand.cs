@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using TerraScale.Hosting;
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScale.Cli;
 

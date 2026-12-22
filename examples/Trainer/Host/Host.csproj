@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
     <PackageReference Include="Wasmtime" />
-    <ProjectReference Include="../../../sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
+    <ProjectReference Include="../../../sdk/dotnet/TerraScale/TerraScale.csproj" />
     <ProjectReference Include="../../../src/TerraScale.Ui/TerraScale.Ui.csproj" />
-    <ProjectReference Include="../../../sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../../sdk/dotnet/TerraScale.Generators/TerraScale.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

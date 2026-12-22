@@ -1,4 +1,4 @@
-using TerraScale.Sdk;
+using TerraScale;
 using TerraScaleFeatureBench;
 
 var env = BenchEnv.Load();

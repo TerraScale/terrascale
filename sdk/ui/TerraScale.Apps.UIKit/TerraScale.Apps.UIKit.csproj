@@ -4,7 +4,7 @@
     <RootNamespace>TerraScale.Apps.UIKit</RootNamespace>
     <AssemblyName>TerraScale.Apps.UIKit</AssemblyName>
     <PackageId>TerraScale.Apps.UIKit</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>TerraScale</Authors>
     <Company>TerraScale</Company>
     <Product>TerraScale</Product>

@@ -8,7 +8,7 @@ out="$root/tools/TerraScale.Cli/bin/Release/net11.0"
   inputs="$(
     {
       dotnet --version
-      find tools/TerraScale.Cli sdk/apps sdk/dotnet/TerraScale.Sdk{,.Generators} \
+      find tools/TerraScale.Cli sdk/apps sdk/dotnet/TerraScale{,.Generators} \
         src/TerraScale.{Endpoints,Endpoints.Generators,Engine,Hosting,Ui} \
         Directory.Build.props Directory.Packages.props BannedSymbols.txt NuGet.config global.json .editorconfig \
         -type d \( -name bin -o -name obj -o -name node_modules \) -prune -o \

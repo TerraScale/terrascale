@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="TerraScale/TerraScale.csproj" />
+  <Project Path="TerraScale.Generators/TerraScale.Generators.csproj" />
+</Solution>

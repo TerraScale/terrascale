@@ -57,7 +57,7 @@ public static class DocsCatalog
             ".NET SDK",
             ".NET 11 SDK (Native AOT C#) Reference — TerraScale Docs",
             "SDKs",
-            "Build Native AOT-safe .NET 11 apps with TerraScale.Sdk: exhaustive union outcomes, typed collections, vector search, live queries and tenant rollouts.",
+            "Build Native AOT-safe .NET 11 apps with TerraScale: exhaustive union outcomes, typed collections, vector search, live queries and tenant rollouts.",
             typeof(SdkDotnetPage)),
         new(
             "sdk-typescript",

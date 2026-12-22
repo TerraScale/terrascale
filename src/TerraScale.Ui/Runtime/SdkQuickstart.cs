@@ -7,9 +7,7 @@ public static class SdkQuickstart
         new(".NET", "Shell", """
             dotnet new console -o hello-terrascale
             cd hello-terrascale
-            mkdir -p terrascale-packages
-            curl -fsSL https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/TerraScale.Sdk.0.1.0.nupkg -o terrascale-packages/TerraScale.Sdk.0.1.0.nupkg
-            dotnet add package TerraScale.Sdk --version 0.1.0 --source ./terrascale-packages
+            dotnet add package TerraScale
             """),
         new("TypeScript", "Shell", """
             mkdir hello-terrascale

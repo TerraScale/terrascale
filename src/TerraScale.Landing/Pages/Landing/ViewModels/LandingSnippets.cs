@@ -7,7 +7,7 @@ public static class LandingSnippets
     private const string UrlToken = "__TERRASCALE_URL__";
 
     private const string DotnetTemplate = """
-        using TerraScale.Sdk;
+        using TerraScale;
 
         using var client = new TerraScaleClient(
             new Uri(Environment.GetEnvironmentVariable("TS_URL") ?? "__TERRASCALE_URL__"),

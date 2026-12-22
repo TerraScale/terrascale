@@ -42,7 +42,7 @@ public sealed class AuthPreviewEndpoint(DashboardSession session, DashboardSdkFa
         {
             ProjectInfo { IsPlatform: true, Role: ProjectRoles.Owner } project when project.OwnerId == user.Id => Render(),
             ProjectInfo => Results.StatusCode(StatusCodes.Status403Forbidden),
-            ApiFailure failure when failure is TerraScale.Sdk.NotFound or Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+            ApiFailure failure when failure is TerraScale.NotFound or Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
             ApiFailure => Results.StatusCode(StatusCodes.Status503ServiceUnavailable),
         };
     }

@@ -3,20 +3,18 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkDotnetSnippets
 {
     public const string S01 = """
-        mkdir -p terrascale-packages
-        curl -fsSL https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/TerraScale.Sdk.0.1.0.nupkg -o terrascale-packages/TerraScale.Sdk.0.1.0.nupkg
-        dotnet add package TerraScale.Sdk --version 0.1.0 --source ./terrascale-packages
+        dotnet add package TerraScale
         """;
 
     public const string S02 = """
         <ItemGroup>
-          <ProjectReference Include="../terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
-          <ProjectReference Include="../terrascale/sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+          <ProjectReference Include="../terrascale/sdk/dotnet/TerraScale/TerraScale.csproj" />
+          <ProjectReference Include="../terrascale/sdk/dotnet/TerraScale.Generators/TerraScale.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
         </ItemGroup>
         """;
 
     public const string S03 = """
-        using TerraScale.Sdk;
+        using TerraScale;
 
         using var client = new TerraScaleClient(
             new Uri("https://terrascale.tech"),
@@ -137,7 +135,7 @@ internal static partial class SdkDotnetSnippets
 
     public const string S16 = """
         using System.Text.Json.Serialization;
-        using TerraScale.Sdk;
+        using TerraScale;
 
         [TerraScaleCollection("authors")]
         public sealed record Author(string Name, string Email, string? Tier = null);
@@ -187,7 +185,7 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string S20 = """
-        using TerraScale.Sdk;
+        using TerraScale;
 
         [TerraScaleDocument]
         public sealed record AuditEntry(string Actor, string Action, DateTimeOffset At);
@@ -208,7 +206,7 @@ internal static partial class SdkDotnetSnippets
 
     public const string S22 = """
         using System.Text.Json.Serialization;
-        using TerraScale.Sdk;
+        using TerraScale;
 
         [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
         [JsonDerivedType(typeof(Circle), "circle")]

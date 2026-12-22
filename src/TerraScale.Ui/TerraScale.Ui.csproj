@@ -9,7 +9,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
+    <ProjectReference Include="../../sdk/dotnet/TerraScale/TerraScale.csproj" PrivateAssets="compile" />
     <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
   </ItemGroup>
 </Project>

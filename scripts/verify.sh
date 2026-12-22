@@ -179,7 +179,7 @@ for ui_project in "${ui_projects[@]}"; do
   ui_leaks="$(grep -nE 'TerraScale\.(Engine|Server)' "$ui_project" || true)"
   if [[ -n "$ui_leaks" ]]; then
     printf '%s\n' "$ui_leaks" >&2
-    echo "verify: $ui_project must reference TerraScale.Sdk / TerraScale.Ui only, never TerraScale.Engine or TerraScale.Server" >&2
+    echo "verify: $ui_project must reference TerraScale / TerraScale.Ui only, never TerraScale.Engine or TerraScale.Server" >&2
     exit 1
   fi
 done
@@ -269,8 +269,7 @@ build_dotnet() {
 }
 
 dotnet_sdk_packages=(
-  sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj
-  sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj
+  sdk/dotnet/TerraScale/TerraScale.csproj
   sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj
 )
 
@@ -347,7 +346,7 @@ check_dotnet_sdk_package() (
   packages_root="$(dotnet nuget locals global-packages --list | sed -n 's/^global-packages: //p')"
   cleanup_sdk_pack() {
     local id
-    for id in terrascale.sdk terrascale.sdk.core terrascale.apps.uikit; do
+    for id in terrascale terrascale.apps.uikit; do
       if [[ -n "$packages_root" ]]; then
         rm -rf -- "${packages_root%/}/$id/$version"
       fi
@@ -391,16 +390,15 @@ check_dotnet_sdk_package() (
       fi
     done < <(grep -o '<dependency id="TerraScale\.[^"]*"' <<< "$nuspec" | sed 's/<dependency id="\(.*\)"/\1/' | sort -u)
     case "$id" in
-      TerraScale.Sdk|TerraScale.Sdk.Core)
-        local generator=analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll
-        if [[ "$id" == TerraScale.Sdk.Core ]]; then
-          generator=tools/generator/TerraScale.Sdk.Generators.dll
-        fi
-        if ! grep -qF "$generator" <<< "$listing"; then
-          printf '%s\n' "$listing" >&2
-          echo "verify: $id .nupkg is missing $generator" >&2
-          exit 1
-        fi
+      TerraScale)
+        local entry
+        for entry in lib/net10.0/TerraScale.dll lib/net11.0/TerraScale.dll analyzers/dotnet/cs/TerraScale.Generators.dll buildTransitive/TerraScale.targets buildTransitive/Hosted/TypedDocuments.cs; do
+          if ! grep -qF "$entry" <<< "$listing"; then
+            printf '%s\n' "$listing" >&2
+            echo "verify: $id .nupkg is missing $entry" >&2
+            exit 1
+          fi
+        done
         ;;
       TerraScale.Apps.UIKit)
         if ! grep -qF 'nwui-assets/styles/uikit.css' <<< "$listing" || ! grep -qF "buildTransitive/$id.targets" <<< "$listing"; then
@@ -411,58 +409,34 @@ check_dotnet_sdk_package() (
         ;;
     esac
   done
-  if [[ -f "$pack_dir/nupkg/TerraScale.Sdk.Core.$version.nupkg" ]] \
-    && ! unzip -p "$pack_dir/nupkg/TerraScale.Sdk.$version.nupkg" TerraScale.Sdk.nuspec | grep -q '<dependency id="TerraScale.Sdk.Core"'; then
-    echo "verify: TerraScale.Sdk .nupkg must depend on the TerraScale.Sdk.Core package" >&2
-    exit 1
-  fi
 
   local codec_check
   codec_check="$(cat <<'CS'
-if (!TerraScale.Sdk.TerraScaleCodecRegistry.TryGetCodec<VerifyItem>(out _)
-    || !TerraScale.Sdk.TerraScaleCodecRegistry.TryGetCollectionName<VerifyItem>(out var name)
+if (!TerraScale.TerraScaleCodecRegistry.TryGetCodec<VerifyItem>(out _)
+    || !TerraScale.TerraScaleCodecRegistry.TryGetCollectionName<VerifyItem>(out var name)
     || name != "verify_items")
 {
     return 1;
 }
 CS
 )"
-  local -a consumers=(sdk)
+  local -a sdk_packages=(TerraScale)
+  local uikit_check=""
+  if [[ -f "$pack_dir/nupkg/TerraScale.Apps.UIKit.$version.nupkg" ]]; then
+    sdk_packages+=(TerraScale.Apps.UIKit)
+    uikit_check="if (typeof(TerraScale.Apps.UIKit.Draft<VerifyItem>).Name.Length == 0) { return 3; }"
+  fi
   write_sdk_consumer "$pack_dir/sdk" "$pack_dir/nupkg" "$version" "$codec_check
-using var client = new TerraScale.Sdk.TerraScaleClient(new Uri(\"http://127.0.0.1:9\"));
+$uikit_check
+using var client = new TerraScale.TerraScaleClient(new Uri(\"http://127.0.0.1:9\"));
 return client is null ? 2 : 0;
 
-[TerraScale.Sdk.TerraScaleCollection(\"verify_items\")]
-public sealed record VerifyItem(string Name);" TerraScale.Sdk
-  if [[ -f "$pack_dir/nupkg/TerraScale.Sdk.Core.$version.nupkg" ]]; then
-    local -a portable_packages=(TerraScale.Sdk.Core)
-    local uikit_check=""
-    if [[ -f "$pack_dir/nupkg/TerraScale.Apps.UIKit.$version.nupkg" ]]; then
-      portable_packages+=(TerraScale.Apps.UIKit)
-      uikit_check="if (typeof(TerraScale.Apps.UIKit.Draft<VerifyItem>).Name.Length == 0) { return 3; }"
-    fi
-    consumers+=(portable)
-    write_sdk_consumer "$pack_dir/portable" "$pack_dir/nupkg" "$version" "$codec_check
-$uikit_check
-return 0;
-
-[TerraScale.Sdk.TerraScaleCollection(\"verify_items\")]
-public sealed record VerifyItem(string Name);" "${portable_packages[@]}"
-  fi
-  local consumer
-  for consumer in "${consumers[@]}"; do
-    step "sdk/dotnet $consumer package consumer"
-    dotnet build "$pack_dir/$consumer/Consumer.csproj" -c Release -warnaserror -o "$pack_dir/$consumer/out"
-    dotnet "$pack_dir/$consumer/out/Consumer.dll"
-  done
-  if [[ -f "$pack_dir/nupkg/TerraScale.Sdk.Core.$version.nupkg" ]]; then
-    test -s "$pack_dir/sdk/out/TerraScale.Sdk.Core.dll"
-    test -s "$pack_dir/portable/out/TerraScale.Sdk.Core.dll"
-    if [[ -e "$pack_dir/portable/out/TerraScale.Sdk.dll" ]]; then
-      echo "verify: TerraScale.Sdk.Core must not pull in TerraScale.Sdk" >&2
-      exit 1
-    fi
-  fi
+[TerraScale.TerraScaleCollection(\"verify_items\")]
+public sealed record VerifyItem(string Name);" "${sdk_packages[@]}"
+  step "sdk/dotnet sdk package consumer"
+  dotnet build "$pack_dir/sdk/Consumer.csproj" -c Release -warnaserror -o "$pack_dir/sdk/out"
+  dotnet "$pack_dir/sdk/out/Consumer.dll"
+  test -s "$pack_dir/sdk/out/TerraScale.dll"
   echo "ok"
 )
 
@@ -603,7 +577,7 @@ if ((run_dotnet)) && [[ -f e2e/package.json ]] && ((failed == 0)); then
 fi
 if finish_check build_dotnet; then
   if ((run_dotnet)); then
-    if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
+    if [[ -f sdk/dotnet/TerraScale/TerraScale.csproj ]]; then
       start_check check_dotnet_sdk_package
     fi
     if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then

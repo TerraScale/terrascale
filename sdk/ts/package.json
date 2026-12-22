@@ -1,6 +1,6 @@
 {
   "name": "@terrascale/sdk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Typed, zero-dependency TypeScript client for the TerraScale HTTP API.",
   "keywords": [
     "terrascale",

@@ -12,7 +12,7 @@ const e2eRoot = path.resolve(import.meta.dirname, "..");
 const repoRoot = path.resolve(e2eRoot, "..");
 const serverProject = path.join(repoRoot, "src", "TerraScale.Server", "TerraScale.Server.csproj");
 const releaseDir = path.join(repoRoot, "src", "TerraScale.Server", "bin", "Release");
-const binaryName = process.platform === "win32" ? "terrascale.exe" : "terrascale";
+const binaryName = process.platform === "win32" ? "TerraScale.Server.exe" : "TerraScale.Server";
 
 export const cliDll = path.join(repoRoot, "tools", "TerraScale.Cli", "bin", "Release", "net11.0", "ts.dll");
 

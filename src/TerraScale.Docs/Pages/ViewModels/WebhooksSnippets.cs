@@ -99,7 +99,7 @@ internal static class WebhooksSnippets
             }
             """),
         new(".NET", "C#", """
-            using TerraScale.Sdk;
+            using TerraScale;
 
             var verified = WebhookSignature.Verify(
                 secret,

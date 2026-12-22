@@ -1,5 +1,5 @@
 using System.Text.Json.Nodes;
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScaleBench;
 

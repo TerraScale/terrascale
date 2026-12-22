@@ -1,5 +1,5 @@
 using System.Text.Json.Serialization;
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScaleFeatureBench;
 

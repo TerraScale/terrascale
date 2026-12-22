@@ -158,8 +158,7 @@ internal static class AppsSnippets
         """;
 
     public const string TypedProject = """
-        dotnet pack sdk/dotnet/TerraScale.Sdk.Core -c Release -o ../terrascale-packages
-        dotnet add ../practice-club package TerraScale.Sdk.Core --version 0.1.0 --source ../terrascale-packages
+        dotnet add ../practice-club package TerraScale
         """;
 
     public const string TypedProperty = """

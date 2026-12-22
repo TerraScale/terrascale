@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
-using TerraScale.Sdk;
+using TerraScale;
 
 namespace TerraScale.Cli;
 

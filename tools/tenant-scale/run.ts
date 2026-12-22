@@ -8,7 +8,7 @@ import type { BenchConfig, FullBenchReport, ScaleTierReport } from "./src/types.
 
 const toolRoot = path.resolve(import.meta.dirname);
 const repoRoot = path.resolve(toolRoot, "..", "..");
-const defaultServerDll = path.join(repoRoot, "src", "TerraScale.Server", "bin", "Release", "net11.0", "terrascale.dll");
+const defaultServerDll = path.join(repoRoot, "src", "TerraScale.Server", "bin", "Release", "net11.0", "TerraScale.Server.dll");
 
 function parseIntArg(raw: string | undefined, fallback: number, name: string, min: number, max?: number): number {
   if (raw === undefined) {

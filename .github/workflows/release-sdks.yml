@@ -96,13 +96,13 @@ jobs:
         run: |
           set -euo pipefail
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-          csproj=sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj
+          csproj=sdk/dotnet/TerraScale/TerraScale.csproj
           dotnet_version="$(sed -n 's:.*<Version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</Version>.*:\1:p' "$csproj")"
           if ! [[ "$dotnet_version" =~ $semver ]]; then
             echo "::error title=SDK version::$csproj must declare one valid SemVer version."
             exit 1
           fi
-          for project in "$csproj" sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj tools/TerraScale.Cli/TerraScale.Cli.csproj; do
+          for project in "$csproj" sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj tools/TerraScale.Cli/TerraScale.Cli.csproj; do
             if [ "$(grep -c '<Version>' "$project")" != 1 ] || ! grep -qF "<Version>$dotnet_version</Version>" "$project"; then
               echo "::error title=SDK version::$project must declare version $dotnet_version."
               exit 1
@@ -162,28 +162,23 @@ jobs:
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
         run: bash scripts/verify.sh --e2e
 
-      - name: Pack the .NET client, portable codecs and UI kit
+      - name: Pack the .NET client and UI kit
         env:
           NUGET_VERSION: ${{ steps.version.outputs.nuget_version }}
         run: |
           set -euo pipefail
           rm -rf "$NUGET_OUT"
           mkdir -p "$NUGET_OUT"
-          for project in sdk/dotnet/TerraScale.Sdk.Core sdk/dotnet/TerraScale.Sdk sdk/ui/TerraScale.Apps.UIKit; do
+          for project in sdk/dotnet/TerraScale sdk/ui/TerraScale.Apps.UIKit; do
             dotnet pack "$project" -c Release -o "$NUGET_OUT" -p:ContinuousIntegrationBuild=true
           done
-          core="$NUGET_OUT/TerraScale.Sdk.Core.$NUGET_VERSION"
           kit="$NUGET_OUT/TerraScale.Apps.UIKit.$NUGET_VERSION.nupkg"
-          for entry in lib/net10.0/TerraScale.Sdk.Core.dll lib/net11.0/TerraScale.Sdk.Core.dll tools/generator/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.Core.targets buildTransitive/Hosted/TypedDocuments.cs; do
-            unzip -tq "$core.nupkg" "$entry"
-          done
-          unzip -tq "$core.snupkg" lib/net11.0/TerraScale.Sdk.Core.pdb
           unzip -tq "$NUGET_OUT/TerraScale.Apps.UIKit.$NUGET_VERSION.snupkg" lib/net10.0/TerraScale.Apps.UIKit.pdb
           for entry in lib/net10.0/TerraScale.Apps.UIKit.dll nwui-assets/styles/uikit.css buildTransitive/TerraScale.Apps.UIKit.targets; do
             unzip -tq "$kit" "$entry"
           done
-          nupkg="$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.nupkg"
-          snupkg="$NUGET_OUT/TerraScale.Sdk.$NUGET_VERSION.snupkg"
+          nupkg="$NUGET_OUT/TerraScale.$NUGET_VERSION.nupkg"
+          snupkg="$NUGET_OUT/TerraScale.$NUGET_VERSION.snupkg"
           for file in "$nupkg" "$snupkg"; do
             if [ ! -s "$file" ]; then
               ls -la "$NUGET_OUT"
@@ -192,22 +187,21 @@ jobs:
             fi
           done
           listing="$(unzip -l "$nupkg")"
-          for entry in lib/net11.0/TerraScale.Sdk.dll TerraScale.Sdk.nuspec; do
+          for entry in lib/net10.0/TerraScale.dll lib/net11.0/TerraScale.dll TerraScale.nuspec; do
             if ! grep -qF "$entry" <<< "$listing"; then
               printf '%s\n' "$listing"
               echo "::error title=NuGet pack::$(basename "$nupkg") is missing $entry."
               exit 1
             fi
           done
-          unzip -tq "$nupkg" icon.png analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.props
-          unzip -p "$nupkg" TerraScale.Sdk.nuspec | grep -F 'dependency id="TerraScale.Sdk.Core"'
+          unzip -tq "$nupkg" icon.png analyzers/dotnet/cs/TerraScale.Generators.dll buildTransitive/TerraScale.targets buildTransitive/Hosted/TypedDocuments.cs
           symbols="$(unzip -l "$snupkg")"
-          if ! grep -qF 'lib/net11.0/TerraScale.Sdk.pdb' <<< "$symbols"; then
+          if ! grep -qF 'lib/net11.0/TerraScale.pdb' <<< "$symbols"; then
             printf '%s\n' "$symbols"
-            echo "::error title=NuGet pack::$(basename "$snupkg") is missing lib/net11.0/TerraScale.Sdk.pdb."
+            echo "::error title=NuGet pack::$(basename "$snupkg") is missing lib/net11.0/TerraScale.pdb."
             exit 1
           fi
-          nuspec="$(unzip -p "$nupkg" TerraScale.Sdk.nuspec)"
+          nuspec="$(unzip -p "$nupkg" TerraScale.nuspec)"
           if ! grep -qF "<version>$NUGET_VERSION</version>" <<< "$nuspec"; then
             printf '%s\n' "$nuspec"
             echo "::error title=NuGet pack::nuspec version does not match $NUGET_VERSION."
@@ -379,7 +373,7 @@ jobs:
             echo "::error title=Missing secret::Configure NUGET_USER for trusted publishing or provide NUGET_API_KEY."
             exit 1
           fi
-          for package in TerraScale.Sdk.Core TerraScale.Sdk TerraScale.Apps.UIKit; do
+          for package in TerraScale TerraScale.Apps.UIKit; do
             dotnet nuget push "$NUGET_OUT/$package.$NUGET_VERSION.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --no-symbols
             if [ -f "$NUGET_OUT/$package.$NUGET_VERSION.snupkg" ]; then
               dotnet nuget push "$NUGET_OUT/$package.$NUGET_VERSION.snupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
@@ -475,9 +469,9 @@ jobs:
             echo "### TerraScale SDK $SDK_VERSION"
             echo ""
             if [ "$DRY_RUN" = true ]; then
-              echo "Dry run: verified and packed TerraScale.Sdk.Core, TerraScale.Sdk, TerraScale.Apps.UIKit, TerraScale.Cli, @terrascale/sdk and terrascale-sdk without publishing."
+              echo "Dry run: verified and packed TerraScale, TerraScale.Apps.UIKit, TerraScale.Cli, @terrascale/sdk and terrascale-sdk without publishing."
             else
-              echo "- NuGet (SDK, Core and UI kit): ${NUGET_STATUS:-unknown}"
+              echo "- NuGet (TerraScale and UI kit): ${NUGET_STATUS:-unknown}"
               echo "- NuGet (\`TerraScale.Cli\`): ${CLI_STATUS:-unknown}"
               echo "- crates.io (terrascale-sdk): ${RUST_STATUS:-unknown}"
               echo "- Go: verified sdk/go/v$SDK_VERSION and warmed proxy.golang.org"

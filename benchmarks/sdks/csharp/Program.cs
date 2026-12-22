@@ -1,4 +1,4 @@
-using TerraScale.Sdk;
+using TerraScale;
 using TerraScaleBench;
 
 var mode = args.Length > 0 ? args[0] : "bench";

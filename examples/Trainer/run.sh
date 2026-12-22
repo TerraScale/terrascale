@@ -6,7 +6,7 @@ dotnet build ../../src/TerraScale.Server -c Release
 dotnet build Host -c Release
 data="$(mktemp -d)"
 api=http://127.0.0.1:5297
-env -i HOME="$HOME" PATH="$PATH" DOTNET_ROOT="${DOTNET_ROOT:-}" TS_LOCAL_DEV=true TS_PORT=5297 TS_PUBLIC_URL="$api" TS_DATA_DIR="$data" Kestrel__Endpoints__Demo__Url="$api" dotnet ../../src/TerraScale.Server/bin/Release/net11.0/terrascale.dll >"$data/server.log" 2>&1 &
+env -i HOME="$HOME" PATH="$PATH" DOTNET_ROOT="${DOTNET_ROOT:-}" TS_LOCAL_DEV=true TS_PORT=5297 TS_PUBLIC_URL="$api" TS_DATA_DIR="$data" Kestrel__Endpoints__Demo__Url="$api" dotnet ../../src/TerraScale.Server/bin/Release/net11.0/TerraScale.Server.dll >"$data/server.log" 2>&1 &
 server=$!
 cleanup() {
   kill "$server" 2>/dev/null || true

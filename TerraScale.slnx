@@ -16,9 +16,8 @@
     <Project Path="tools/TerraScale.Cli/TerraScale.Cli.csproj" />
   </Folder>
   <Folder Name="/sdk/">
-    <Project Path="sdk/dotnet/TerraScale.Sdk.Core/TerraScale.Sdk.Core.csproj" />
-    <Project Path="sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
-    <Project Path="sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj" />
+    <Project Path="sdk/dotnet/TerraScale/TerraScale.csproj" />
+    <Project Path="sdk/dotnet/TerraScale.Generators/TerraScale.Generators.csproj" />
     <Project Path="sdk/ui/TerraScale.Apps.UIKit/TerraScale.Apps.UIKit.csproj" />
   </Folder>
 </Solution>

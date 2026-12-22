@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework />
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
+    <RootNamespace>TerraScale</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <PackageId>TerraScale</PackageId>
+    <Version>0.2.1</Version>
+    <Authors>TerraScale</Authors>
+    <Company>TerraScale</Company>
+    <Product>TerraScale</Product>
+    <Title>TerraScale .NET SDK</Title>
+    <Copyright>Copyright (c) TerraScale</Copyright>
+    <Description>TerraScale .NET SDK for databases, documents, portable codecs, realtime change streams, files, webhooks, auth, OAuth, and billing. Native AOT and WebAssembly compatible.</Description>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <PackageProjectUrl>https://terrascale.tech/docs/sdk-dotnet</PackageProjectUrl>
+    <PackageReleaseNotes>Changes for every release: https://github.com/TerraScale/terrascale/commits/main/sdk/dotnet</PackageReleaseNotes>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageTags>terrascale;database;baas;sdk;aot;wasm</PackageTags>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TerraScale.Generators\TerraScale.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="Hosted/**" />
+    <None Remove="Hosted/**" />
+    <None Include="icon.png" Pack="true" PackagePath="" />
+    <None Include="Hosted/TerraScale.targets" Pack="true" PackagePath="buildTransitive/" Visible="false" />
+    <None Include="Hosted/*.cs" Pack="true" PackagePath="buildTransitive/Hosted/" Visible="false" />
+    <None Include="..\TerraScale.Generators\bin\$(Configuration)\netstandard2.0\TerraScale.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+</Project>

@@ -67,7 +67,7 @@ internal static class RealtimeSnippets
 
     public const string S06 = """"
         using System.Net;
-        using TerraScale.Sdk;
+        using TerraScale;
 
         public static class OpenTickets
         {
