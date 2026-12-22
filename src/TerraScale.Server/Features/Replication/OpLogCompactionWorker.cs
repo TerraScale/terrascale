@@ -197,7 +197,7 @@ public sealed partial class OpLogCompactionWorker(
 
         var resolution = coordinator.OpLogHolds.Resolve(databaseKey, names, scan.RestoreEpoch, config.PeerHoldBound);
         var scanned = now - scan.LastFullScan >= config.FullRescanEvery ? 0 : scan.ScannedThrough;
-        var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause);
+        var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause);
         var outcome = await engine.CompactOpLogAsync(databaseKey, plan, cancellationToken);
         _ = outcome switch
         {
@@ -304,7 +304,7 @@ public sealed partial class OpLogCompactionWorker(
             OpLogHeldByPeer => now + (PeerHeldRecheck > config.Interval ? PeerHeldRecheck : config.Interval),
             OpLogHeldByConsumer => now + config.Interval,
             OpLogHeldByRetention => Later(pass.OldestRetainedAt is { } oldest ? oldest + config.Retention : now, now + config.Interval),
-            OpLogNotHeld => null,
+            OpLogNotHeld => pass.LastWriteAt + config.DeletedRetention + config.Interval is { } settled && settled > now ? settled : null,
         };
     }
 

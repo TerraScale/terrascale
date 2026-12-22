@@ -6,6 +6,7 @@ public sealed record OpLogCompactionPlan(
     long RestoreEpoch,
     IReadOnlyList<OpLogPeerHold> PeerHolds,
     DateTimeOffset RetentionCutoff,
+    DateTimeOffset DeletedCutoff,
     long ScannedThrough,
     int BatchSize,
     int MaxBatches,
@@ -34,6 +35,7 @@ public sealed record OpLogCompactionPass(
     long CompactedThrough,
     long ScannedThrough,
     DateTimeOffset? OldestRetainedAt,
+    DateTimeOffset? LastWriteAt,
     bool MoreWork,
     int Batches,
     TimeSpan LongestGateHold);

@@ -256,6 +256,24 @@ internal static class ReplicationSchema
               AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node)))
         """;
 
+    public const string CompactionRemovableSql = $"""
+        (({CompactionDominatedSql})
+        OR (o.kind IN (@insert, @update, @upsert) AND EXISTS (
+            SELECT 1 FROM _ts_doc_versions v
+            JOIN _ts_oplog d ON d.origin_node = v.origin_node AND d.hlc = v.hlc
+            WHERE v.collection = o.collection AND v.doc_id = o.doc_id AND v.deleted = 1
+              AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node))
+              AND d.kind = '{OpLogKinds.DocumentDelete}' AND d.superseded = 0
+              AND d.seq <= @horizon AND d.created_at < @deletedCutoff))
+        OR (o.kind IN (@insert, @update, @upsert) AND o.epoch_hlc IS NOT NULL AND EXISTS (
+            SELECT 1 FROM _ts_oplog x
+            WHERE x.collection = o.collection AND x.kind = '{OpLogKinds.CollectionDrop}'
+              AND x.kind IN ('{OpLogKinds.CollectionCreate}', '{OpLogKinds.CollectionDrop}')
+              AND (instr(x.payload, '{OpLogApplier.EpochedMarker}') > 0) = 1
+              AND (x.hlc, x.origin_node) > (o.epoch_hlc, COALESCE(o.epoch_origin, ''))
+              AND x.seq <= @horizon AND x.created_at < @deletedCutoff)))
+        """;
+
     public const string CollectionVersionColumnCountSql = "SELECT COUNT(*) FROM pragma_table_info('_ts_collections') WHERE name = 'hlc';";
 
     public const string AddCollectionVersionColumnsSql =

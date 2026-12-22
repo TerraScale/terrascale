@@ -46,6 +46,7 @@ public sealed partial class TieredEvictionWorker(
 
     private async Task<bool> RunPassAsync(CancellationToken stoppingToken)
     {
+        await tiering.SweepDepartedNodesAsync(stoppingToken);
         var purges = await tiering.ProcessPendingPurgesAsync(stoppingToken);
         if (purges.Attempted > 0)
         {

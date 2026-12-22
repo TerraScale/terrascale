@@ -30,6 +30,8 @@ public sealed record TieredStorageConfig(
 
     public const int DefaultMaxEvictionsPerPass = 32;
 
+    public const long DefaultDepartedGraceSeconds = 7 * 24 * 3600;
+
     public const int DefaultEvictionConcurrency = 2;
 
     public int MaxLivePinnedDatabasesPerProject { get; init; } = DefaultMaxLivePinnedDatabasesPerProject;
@@ -37,6 +39,8 @@ public sealed record TieredStorageConfig(
     public int MaxEvictionsPerPass { get; init; } = DefaultMaxEvictionsPerPass;
 
     public bool DocumentIndexEnabled { get; init; }
+
+    public TimeSpan DepartedGrace { get; init; } = TimeSpan.FromSeconds(DefaultDepartedGraceSeconds);
 
     public int EvictionConcurrency { get; init; } = DefaultEvictionConcurrency;
 
@@ -63,6 +67,7 @@ public sealed record TieredStorageConfig(
         var maxLivePinned = ParseLong(Read("TS_LIVE_MAX_PINNED_DATABASES_PER_PROJECT"), DefaultMaxLivePinnedDatabasesPerProject, 0);
         var maxEvictionsPerPass = ParseLong(Read("TS_TIERED_MAX_EVICTIONS_PER_PASS"), DefaultMaxEvictionsPerPass, 1);
         var evictionConcurrency = ParseLong(Read("TS_TIERED_EVICTION_CONCURRENCY"), DefaultEvictionConcurrency, 1);
+        var departedGrace = Math.Min(ParseLong(Read("TS_TIERED_DEPARTED_GRACE_SECONDS"), DefaultDepartedGraceSeconds, 1), int.MaxValue);
         return new TieredStorageConfig(
             enabled,
             hotMax,
@@ -76,6 +81,7 @@ public sealed record TieredStorageConfig(
             MaxEvictionsPerPass = (int)Math.Clamp(maxEvictionsPerPass, 1, 1000),
             DocumentIndexEnabled = enabled && ParseBool(Read("TS_TIERED_DOCUMENT_INDEX_ENABLED"), true),
             EvictionConcurrency = (int)Math.Clamp(evictionConcurrency, 1, 8),
+            DepartedGrace = TimeSpan.FromSeconds(departedGrace),
         };
     }
 

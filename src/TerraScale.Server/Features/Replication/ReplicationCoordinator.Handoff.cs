@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Tiering;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -93,6 +94,17 @@ public sealed partial class ReplicationCoordinator
 
     private bool RetiredCleanly(string peerNode) =>
         _retiringPeers.ContainsKey(peerNode) && WalkComplete(peerNode) && _index.BehindCountFor(peerNode) == 0;
+
+    bool IClusterCopies.MembershipKnown => _index.Ready && _discovery.GetPeers().Count > 0;
+
+    bool IClusterCopies.IsMember(string node) =>
+        string.Equals(node, _config.NodeId, StringComparison.Ordinal) || _discovery.Find(node) is not null;
+
+    bool IClusterCopies.Covers(string node, TieredManifest copy) =>
+        !_unfinished.Contains(copy.DatabaseKey)
+        && _index.Get(copy.DatabaseKey) is { } mine
+        && (mine.RestoreEpoch > copy.RestoreEpoch
+            || InSyncWith(mine, node, new ChangeIndexRow(copy.DatabaseKey, 0, copy.LastSeq, copy.Hlc, copy.RestoreEpoch, Cold: true)));
 
     private void ForgetDepartedPeer(string peerNode)
     {

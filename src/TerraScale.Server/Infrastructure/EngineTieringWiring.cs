@@ -44,6 +44,7 @@ public static class EngineTieringWiring
         coordinator.SetColdLister((after, ct) => ListLocalColdAsync(tiering, after, ct));
         tiering.SetEvictedListener(coordinator.NoteEvicted);
         tiering.SetPeerCatchUpChecker(coordinator.ConfirmPeersHoldAsync);
+        tiering.SetClusterCopies(coordinator);
     }
 
     private static async ValueTask<ColdListOutcome> ListLocalColdAsync(TieredStorageService tiering, string? afterDatabaseKey, CancellationToken cancellationToken)

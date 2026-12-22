@@ -119,6 +119,10 @@ public sealed partial class BackupSchedulerWorker(
             }
 
             retryNeeded |= result.Failed > 0;
+            if (SweepsDeletedDatabases())
+            {
+                await backups.PurgeDeletedDatabasesAsync(stoppingToken);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -128,6 +132,11 @@ public sealed partial class BackupSchedulerWorker(
 
         return retryNeeded ? TickResult.RetryNeeded : TickResult.Settled;
     }
+
+    private bool SweepsDeletedDatabases() =>
+        !backups.BackupsAreShared
+        || discovery is null
+        || discovery.GetPeers().All(peer => string.CompareOrdinal(engine.NodeId, peer.Node) < 0);
 
     private bool EvaluateTarget(ScheduledBackupTarget target, ref bool retryNeeded)
     {

@@ -86,6 +86,8 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
         };
     }
 
+    private static readonly TimeSpan AbandonedPruneMargin = TimeSpan.FromDays(1);
+
     public async ValueTask<FailurePruneOutcome> PruneExpiredAsync(CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
@@ -94,7 +96,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
             Children:
             [
                 Before(now),
-                Eq(NodeField, ledger.NodeId),
+                new FilterNode(FilterOperator.Or, Children: [Eq(NodeField, ledger.NodeId), Before(now - AbandonedPruneMargin)]),
             ]);
         var pruned = 0;
         for (var page = 0; page < MaxPrunePages; page++)

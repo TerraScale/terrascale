@@ -222,7 +222,7 @@ public sealed partial class WebhookStore
         };
     }
 
-    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(string originNode, DateTimeOffset cutoff, int limit, CancellationToken cancellationToken)
+    public async ValueTask<WebhookPruneOutcome> PruneDeliveriesAsync(string originNode, DateTimeOffset cutoff, DateTimeOffset abandonedCutoff, int limit, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(
             FilterOperator.And,
@@ -230,7 +230,11 @@ public sealed partial class WebhookStore
             [
                 new FilterNode(FilterOperator.In, "status", TerminalStatusesElement),
                 new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(cutoff))),
-                Eq("origin_node", originNode),
+                new FilterNode(FilterOperator.Or, Children:
+                [
+                    Eq("origin_node", originNode),
+                    new FilterNode(FilterOperator.Lt, "updatedAt", SystemDocuments.ToElement(FormatTimestamp(abandonedCutoff))),
+                ]),
             ]);
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,

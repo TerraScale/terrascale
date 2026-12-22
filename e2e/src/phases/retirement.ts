@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
@@ -52,6 +53,13 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
     TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
+    TS_S3_LOCAL_DIR: path.join(root, "s3"),
+    TS_TIERED_ENABLED: "true",
+    TS_TIERED_SCAN_INTERVAL_SECONDS: "1",
+    TS_TIERED_DEPARTED_GRACE_SECONDS: "1",
+    TS_OPLOG_RETENTION_SECONDS: "1",
+    TS_OPLOG_PEER_HOLD_BOUND_SECONDS: "1",
+    TS_OPLOG_COMPACTION_INTERVAL_SECONDS: "1",
   };
   const makeNode = (name: string, port: number, internalPort: number): ClusterNode => {
     const dataDir = path.join(root, `${name}-data`);
@@ -73,16 +81,57 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
     await Promise.all([keeper.waitReady(30_000), retiring.waitReady(30_000)]);
   });
 
-  await step("a retired node refuses writes, hands every database off, and its data is served after it stops", async () => {
+  let token = "";
+  let projectId = "";
+  let dbBase = "";
+  let coldPrefix = "";
+  let archiveKey = "";
+
+  await step("a deleted document leaves the change log of every node, and its deletion stays", async () => {
     const email = `retire-${randomBytes(4).toString("hex")}@example.com`;
-    const token = str(expectJson(await leave.post("/auth/register", { email, password: "correct-horse-battery-staple", name: "Retire" }), 201, "register on gru-2")["token"], "token");
+    token = str(expectJson(await leave.post("/auth/register", { email, password: "correct-horse-battery-staple", name: "Retire" }), 201, "register on gru-2")["token"], "token");
     const mail = await waitForMail(mailDir, email, "Verify", new Set<string>(), 15_000);
     expectStatus(await leave.post("/auth/verify-email", { token: linkToken(mail, "/verify-email") }, { token }), 200, "verify on gru-2");
-    const projectId = str(expectJson(await leave.post("/projects", { name: "retire" }, { token }), 201, "project on gru-2")["id"], "project id");
-    const dbBase = `/projects/${projectId}/databases/main`;
+    projectId = str(expectJson(await leave.post("/projects", { name: "retire" }, { token }), 201, "project on gru-2")["id"], "project id");
+    dbBase = `/projects/${projectId}/databases/main`;
     equal(expectJson(await leave.post(`/projects/${projectId}/databases`, { name: "main" }, { token }), 201, "main on gru-2")["regions"], ["gru"], "main lives in gru");
     expectJson(await leave.post(`${dbBase}/collections`, { name: "orders", mode: "Schemaless" }, { token }), 201, "orders on gru-2");
-    expectJson(await leave.post(`${dbBase}/collections/orders/documents`, { id: "kept", total: 42 }, { token }), 201, "write on gru-2");
+    const orders = `${dbBase}/collections/orders/documents`;
+    expectJson(await leave.post(orders, { id: "gone", total: 7 }, { token }), 201, "short-lived write on gru-2");
+    expectJson(await leave.delete(`${orders}/gone`, { token }), 200, "delete on gru-2");
+    expectJson(await leave.post(orders, { id: "kept", total: 42 }, { token }), 201, "write on gru-2");
+    const logged = (node: ClusterNode): string[] => {
+      const [file] = fs.globSync(`**/p_${projectId}_main.*`, { cwd: node.spec.dataDir }).filter((name) => !/-(wal|shm)$/.test(name));
+      if (file === undefined) return [];
+      const db = new DatabaseSync(path.join(node.spec.dataDir, file), { readOnly: true });
+      try {
+        return db.prepare("SELECT doc_id || ':' || kind AS entry FROM _ts_oplog WHERE doc_id IS NOT NULL ORDER BY seq").all().map((row) => String(row["entry"]));
+      } finally {
+        db.close();
+      }
+    };
+    const settled = ["gone:doc_delete", "kept:doc_insert"];
+    for (const node of [retiring, keeper]) {
+      await eventually(() => JSON.stringify(logged(node)) === JSON.stringify(settled), 20_000, () => `${node.spec.name} log is ${JSON.stringify(logged(node))}`);
+    }
+    for (const node of [leave, keep]) {
+      expectStatus(await node.get(`${orders}/gone`, { token }), 404, "the deleted document stays deleted");
+      expectJson(await node.get(`${orders}/kept`, { token }), 200, "the live document stays");
+    }
+  });
+
+  await step("a retired node refuses writes, hands every database off, and its data is served after it stops", async () => {
+    expectJson(await leave.post(`/projects/${projectId}/databases`, { name: "archive" }, { token }), 201, "archive on gru-2");
+    expectJson(await leave.post(`/projects/${projectId}/databases/archive/collections`, { name: "old", mode: "Schemaless" }, { token }), 201, "collection in archive");
+    expectJson(await leave.post(`/projects/${projectId}/databases/archive/collections/old/documents`, { id: "a1", note: "cold" }, { token }), 201, "write in archive");
+    await eventually(async () => (await keep.get(`/projects/${projectId}/databases/archive/collections/old/documents/a1`, { token })).status === 200, 20_000, () => "gru-1 never received archive");
+    const evicted = await leave.post(`/projects/${projectId}/databases/archive/evict`, {}, { token });
+    const coldKey = str(expectJson(evicted, 200, "evict archive on gru-2")["s3Key"], "cold key");
+    archiveKey = `p_${projectId}_archive`;
+    ok(coldKey.startsWith(`dbs/gru-2/${archiveKey}/`), "the cold copy belongs to gru-2");
+    const [stored] = fs.globSync(`**/${coldKey}`, { cwd: path.join(root, "s3") });
+    ok(stored !== undefined, "the cold copy is stored");
+    coldPrefix = path.join(root, "s3", stored.slice(0, stored.length - coldKey.length), "dbs/gru-2");
     const bucket = `/projects/${projectId}/buckets/kept`;
     const payload = randomBytes(32 * 1024);
     expectJson(await leave.post(`/projects/${projectId}/buckets`, { name: "kept" }, { token }), 201, "bucket on gru-2");
@@ -126,4 +175,26 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
     const file = await keep.binary(`${bucket}/objects/a.bin`, token);
     ok(file.status === 200 && file.bytes.equals(payload), `the upload made on gru-2 survives on gru-1 (${file.status})`);
   });
+
+  await step("cold copies of a departed node are removed only when another node holds the same data", async () => {
+    const soleKey = `p_${projectId}_unseen`;
+    const manifest = fs.readFileSync(path.join(coldPrefix, archiveKey, "manifest.json"), "utf8");
+    fs.mkdirSync(path.join(coldPrefix, soleKey));
+    fs.writeFileSync(path.join(coldPrefix, soleKey, "manifest.json"), manifest.replaceAll(archiveKey, soleKey));
+    fs.writeFileSync(peersFile, JSON.stringify([
+      { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: iKeep },
+      { nodeId: "gru-3", region: "gru", host: "127.0.0.1", internalHttpPort: iRetire },
+    ]));
+    await eventually(() => !fs.existsSync(path.join(coldPrefix, archiveKey, "manifest.json")), 30_000, () => `gru-2 copies remain\n${keeper.logs.dump()}`);
+    ok(fs.existsSync(path.join(coldPrefix, soleKey, "manifest.json")), "a copy nobody else holds is kept");
+    expectJson(await keep.get(`/projects/${projectId}/databases/archive/collections/old/documents/a1`, { token }), 200, "gru-1 still serves the archive");
+  });
+}
+
+async function eventually(done: () => boolean | Promise<boolean>, timeoutMs: number, detail: () => string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error(`timed out: ${detail()}`);
+    await delay(250);
+  }
 }

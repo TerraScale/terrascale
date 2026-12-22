@@ -2,6 +2,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -25,7 +26,7 @@ public readonly record struct RestoreEpochView(string DatabaseKey, long LocalApp
 
 public readonly union RestoreEpochViewOutcome(RestoreEpochView, StorageFailure);
 
-public sealed partial class ReplicationCoordinator : IDisposable
+public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
 {
     private const int OutboundCapacity = 4096;
     private const int MaxCoalescedEntries = 1024;

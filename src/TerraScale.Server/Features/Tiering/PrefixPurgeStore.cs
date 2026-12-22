@@ -70,6 +70,53 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
                 null),
             cancellationToken);
 
+    internal async ValueTask<PurgeWriteOutcome> ScheduleOnceAsync(string prefix, string reason, TimeSpan delay, CancellationToken cancellationToken)
+    {
+        var id = PurgeId(engine.NodeId, prefix);
+        var existing = await engine.GetDocumentAsync(SystemStore.SystemDb, Collection, id, cancellationToken: cancellationToken);
+        return existing switch
+        {
+            StoredDocument => new PurgeChangeSaved(id),
+            DocumentNotFound => await WriteAsync(new PendingPrefixPurge(id, engine.NodeId, prefix, reason, 0, timeProvider.GetUtcNow() + delay, null), cancellationToken),
+            CollectionNotFound nf => new TierStorageFailure($"Collection '{nf.Name}' is missing."),
+            EngineValidationFailure v => new TierStorageFailure(v.Message),
+            StorageFailure s => new TierStorageFailure(s.Detail),
+        };
+    }
+
+    internal ValueTask<PurgeWriteOutcome> ForgetAsync(string prefix, CancellationToken cancellationToken) =>
+        DeleteAsync(PurgeId(engine.NodeId, prefix), cancellationToken);
+
+    internal async ValueTask<PurgeWriteOutcome> ForgetNodeAsync(string node, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var page = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                Collection,
+                new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(node)), Limit: MaxBatch, IncludeTotal: false),
+                cancellationToken);
+            if (page is not QueryResponse { Items.Count: > 0 } found)
+            {
+                return page switch
+                {
+                    QueryResponse => new PurgeChangeSaved(node),
+                    CollectionNotFound => new PurgeChangeSaved(node),
+                    EngineValidationFailure v => new TierStorageFailure(v.Message),
+                    StorageFailure s => new TierStorageFailure(s.Detail),
+                };
+            }
+
+            foreach (var document in found.Items)
+            {
+                if (await DeleteAsync(document.Id, cancellationToken) is TierStorageFailure failure)
+                {
+                    return failure;
+                }
+            }
+        }
+    }
+
     internal ValueTask<PurgeWriteOutcome> ScheduleRetryAsync(PendingPrefixPurge purge, string error, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(purge);
@@ -78,15 +125,20 @@ public sealed class PrefixPurgeStore(DocumentEngine engine, TimeProvider timePro
         return WriteAsync(purge with { Attempts = attempts, NextAttemptAt = timeProvider.GetUtcNow() + delay, LastError = Truncate(error) }, cancellationToken);
     }
 
-    internal async ValueTask<PurgeWriteOutcome> DeleteCompletedAsync(PendingPrefixPurge purge, CancellationToken cancellationToken)
+    internal ValueTask<PurgeWriteOutcome> DeleteCompletedAsync(PendingPrefixPurge purge, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(purge);
-        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, purge.Id, cancellationToken);
+        return DeleteAsync(purge.Id, cancellationToken);
+    }
+
+    private async ValueTask<PurgeWriteOutcome> DeleteAsync(string id, CancellationToken cancellationToken)
+    {
+        var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, Collection, id, cancellationToken);
         return deleted switch
         {
-            DocumentDeleted => new PurgeChangeSaved(purge.Id),
-            DocumentNotFound => new PurgeChangeSaved(purge.Id),
-            CollectionNotFound => new PurgeChangeSaved(purge.Id),
+            DocumentDeleted => new PurgeChangeSaved(id),
+            DocumentNotFound => new PurgeChangeSaved(id),
+            CollectionNotFound => new PurgeChangeSaved(id),
             ForeignKeyFailure fk => new TierStorageFailure(fk.Detail),
             StorageFailure s => new TierStorageFailure(s.Detail),
         };

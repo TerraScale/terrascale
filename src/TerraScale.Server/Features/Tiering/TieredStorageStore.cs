@@ -274,6 +274,9 @@ public sealed class TieredStorageStore : IDisposable
         return QueryAsync(new FilterNode(FilterOperator.And, null, null, clauses), limit, cancellationToken, [new SortSpec("state_key")]);
     }
 
+    public ValueTask<TierStateListOutcome> ListPageByNodeAsync(string nodeId, int limit, CancellationToken cancellationToken) =>
+        QueryAsync(new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(nodeId)), limit, cancellationToken);
+
     public ValueTask<TierStateListOutcome> ListAllNodesPageByProjectAsync(string projectId, int limit, CancellationToken cancellationToken) =>
         QueryAsync(new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)), limit, cancellationToken);
 

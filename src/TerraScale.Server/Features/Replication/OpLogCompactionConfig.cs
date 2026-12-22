@@ -36,18 +36,22 @@ public sealed record OpLogCompactionConfig(
 
     public const long DefaultBatchPauseMs = 5;
 
+    public TimeSpan DeletedRetention => Retention > PeerHoldBound ? Retention : PeerHoldBound;
+
     public static OpLogCompactionConfig Load()
     {
         var retention = TimeSpan.FromSeconds(ReadLong(RetentionVariable, DefaultRetentionSeconds, 0));
+        var peerHoldBound = TimeSpan.FromSeconds(ReadLong(PeerHoldBoundVariable, DefaultPeerHoldBoundSeconds, 1));
+        var rescan = retention > TimeSpan.FromHours(1) ? retention : TimeSpan.FromHours(1);
         return new OpLogCompactionConfig(
             !string.Equals(Environment.GetEnvironmentVariable(EnabledVariable), "off", StringComparison.OrdinalIgnoreCase),
             retention,
-            TimeSpan.FromSeconds(ReadLong(PeerHoldBoundVariable, DefaultPeerHoldBoundSeconds, 1)),
+            peerHoldBound,
             TimeSpan.FromSeconds(ReadLong(IntervalVariable, DefaultIntervalSeconds, 1)),
             (int)Math.Clamp(ReadLong(BatchSizeVariable, DefaultBatchSize, 1), 1, 10_000),
             DefaultMaxBatches,
             TimeSpan.FromMilliseconds(ReadLong(BatchPauseVariable, DefaultBatchPauseMs, 0)),
-            retention > TimeSpan.FromHours(1) ? retention : TimeSpan.FromHours(1));
+            rescan < peerHoldBound ? rescan : peerHoldBound);
     }
 
     private static long ReadLong(string name, long fallback, long min) =>

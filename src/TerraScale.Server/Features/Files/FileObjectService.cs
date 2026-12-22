@@ -193,6 +193,7 @@ public sealed partial class FileObjectService : IDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         _cacheDirectory = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files-cache"));
+        SweepUnfinishedCacheFiles(Path.Combine(_cacheDirectory, CacheTeeStream.TempDirectoryName));
         MaxCacheBytes = tiering.BlobEnabled ? ParseMaxCacheBytes() : 0;
 
         if (sharedClient.IsEnabled)
@@ -219,6 +220,19 @@ public sealed partial class FileObjectService : IDisposable
             : null;
 
         catalog.SetJobSignal(SignalJobs);
+    }
+
+    private static void SweepUnfinishedCacheFiles(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return;
+        }
+
+        foreach (var path in Directory.EnumerateFiles(directory, "*.tmp"))
+        {
+            StorageStreams.DeleteQuietly(path);
+        }
     }
 
     public ObjectStoreClient BlobClient => _blobClient;

@@ -353,6 +353,11 @@ public sealed partial class TieredStorageService
 
     private async ValueTask<TierPurgeOutcome> PurgePendingTargetAsync(string target, CancellationToken cancellationToken)
     {
+        if (NodeOfRoot(target) is { } node)
+        {
+            return await PurgeDepartedNodeAsync(node, target, cancellationToken);
+        }
+
         var root = $"dbs/{NodeId}/";
         if (!target.StartsWith(root, StringComparison.Ordinal) || !target.EndsWith('/') || target.Length <= root.Length)
         {

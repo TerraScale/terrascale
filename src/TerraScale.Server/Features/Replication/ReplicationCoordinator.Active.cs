@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -8,6 +9,12 @@ namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationCoordinator
 {
+    private static readonly TimeSpan MaxAdoptionRetryDelay = TimeSpan.FromMinutes(15);
+
+    private readonly ConcurrentDictionary<string, AdoptionRetry> _adoptionRetries = new(StringComparer.Ordinal);
+
+    private readonly record struct AdoptionRetry(int Attempts, DateTimeOffset NotBefore);
+
     public int ActiveDatabaseCount => _active.Count;
 
     public int PullGateCount => _pullGates.Count;
@@ -319,6 +326,13 @@ public sealed partial class ReplicationCoordinator
         return await AdoptPeerRestoreAsync(peer, databaseKey, restoreEpoch, locallyCold, cancellationToken, force: true);
     }
 
+    private void DelayAdoption(string databaseKey)
+    {
+        var attempts = _adoptionRetries.TryGetValue(databaseKey, out var previous) ? previous.Attempts + 1 : 1;
+        var delay = TimeSpan.FromSeconds(Math.Min(MaxAdoptionRetryDelay.TotalSeconds, 5 * Math.Pow(2, Math.Min(attempts - 1, 10))));
+        _adoptionRetries[databaseKey] = new AdoptionRetry(attempts, _timeProvider.GetUtcNow() + delay);
+    }
+
     private RestoreEpochView? RecordEpochFailure(PeerDescriptor peer, StorageFailure failure)
     {
         _discovery.RecordLocalIssue(peer.Node, failure.Detail);
@@ -337,6 +351,12 @@ public sealed partial class ReplicationCoordinator
         {
             ForgetAwaitingAdoption(databaseKey);
             return true;
+        }
+
+        if (_adoptionRetries.TryGetValue(databaseKey, out var retry) && _timeProvider.GetUtcNow() < retry.NotBefore)
+        {
+            _active.RequestCatchUp(databaseKey);
+            return false;
         }
 
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
@@ -381,10 +401,12 @@ public sealed partial class ReplicationCoordinator
             if (error is not null)
             {
                 _discovery.RecordLocalIssue(peer.Node, error);
+                DelayAdoption(databaseKey);
                 _active.RequestCatchUp(databaseKey);
                 return false;
             }
 
+            _adoptionRetries.TryRemove(databaseKey, out _);
             if (adoptingCold && Volatile.Read(ref _restoreAdoptedListener) is { } adopted)
             {
                 await adopted(databaseKey, CancellationToken.None);

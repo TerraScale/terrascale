@@ -12,6 +12,7 @@ public sealed partial class FileCatalogStore
     private static readonly TimeSpan TombstoneRetention = TimeSpan.FromDays(7);
     private static readonly TimeSpan PeerSilenceLimit = TimeSpan.FromDays(30);
     private static readonly TimeSpan HorizonHoldWarnAfter = TimeSpan.FromDays(3);
+    private static readonly TimeSpan DepartedPeerHoldBound = TimeSpan.FromDays(7);
     private static readonly TimeSpan HorizonHoldLogInterval = TimeSpan.FromHours(1);
 
     private static readonly string[] TombstonePruneStatements =
@@ -160,7 +161,7 @@ public sealed partial class FileCatalogStore
         }
 
         var retentionHlc = Math.Max(0L, (now - TombstoneRetention).ToUnixTimeMilliseconds()) << HlcLogicalBits;
-        var stable = StableHlc(configuredPeers, bounds.CaughtUp);
+        var stable = StableHlc(configuredPeers, bounds.CaughtUp, now);
         ReportHorizonHolder(configuredPeers, bounds.CaughtUp, stable, now);
         var candidate = Math.Min(retentionHlc, stable.Hlc);
         if (await RaiseTombstoneHorizonAsync(candidate, liveSinceMs, cancellationToken) is FileCatalogStorageError horizonFailure)
@@ -182,7 +183,8 @@ public sealed partial class FileCatalogStore
 
     private static (long Hlc, string? Holder) StableHlc(
         IReadOnlyList<string>? configuredPeers,
-        Dictionary<string, (long Hlc, long UpdatedAtMs)> cursors)
+        Dictionary<string, (long Hlc, long UpdatedAtMs)> cursors,
+        DateTimeOffset now)
     {
         if (configuredPeers is { Count: 0 })
         {
@@ -202,7 +204,10 @@ public sealed partial class FileCatalogStore
 
         foreach (var (peer, cursor) in cursors)
         {
-            if (cursor.Hlc < stable)
+            var departed = configuredPeers is not null
+                && !configuredPeers.Contains(peer, StringComparer.Ordinal)
+                && now.ToUnixTimeMilliseconds() - cursor.UpdatedAtMs > (long)DepartedPeerHoldBound.TotalMilliseconds;
+            if (!departed && cursor.Hlc < stable)
             {
                 (stable, holder) = (cursor.Hlc, peer);
             }

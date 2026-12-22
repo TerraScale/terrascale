@@ -130,6 +130,8 @@ internal sealed class CacheTeeStream : Stream
     private bool _committed;
     private bool _disposed;
 
+    internal const string TempDirectoryName = ".tmp";
+
     public CacheTeeStream(
         Stream inner,
         FileCatalogStore catalog,
@@ -157,7 +159,7 @@ internal sealed class CacheTeeStream : Stream
         _onCached = onCached;
         var shard = blobId.Length >= 2 ? blobId[^2..] : "00";
         _finalPath = Path.Combine(cacheDirectory, shard, blobId);
-        _tempPath = Path.Combine(cacheDirectory, ".tmp", $"{blobId}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.tmp");
+        _tempPath = Path.Combine(cacheDirectory, TempDirectoryName, $"{blobId}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.tmp");
     }
 
     public override bool CanRead => true;

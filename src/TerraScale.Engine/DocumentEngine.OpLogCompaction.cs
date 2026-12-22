@@ -14,7 +14,8 @@ public sealed partial class DocumentEngine
         SELECT COALESCE((SELECT MAX(seq) FROM _ts_oplog), 0),
                (SELECT COUNT(*) FROM _ts_oplog),
                COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @epochKey), 0),
-               COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @floorKey), 0);
+               COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @floorKey), 0),
+               (SELECT created_at FROM _ts_oplog ORDER BY seq DESC LIMIT 1);
         """;
 
     private const string CompactionConsumerSql =
@@ -49,7 +50,7 @@ public sealed partial class DocumentEngine
           AND o.seq <= @horizon
           AND o.created_at < @cutoff
           AND o.doc_id IS NOT NULL
-          AND {ReplicationSchema.CompactionDominatedSql}
+          AND {ReplicationSchema.CompactionRemovableSql}
         ORDER BY o.seq ASC
         LIMIT @limit;
         """;
@@ -63,11 +64,11 @@ public sealed partial class DocumentEngine
               AND o.seq <= COALESCE((SELECT MIN(c.seq) FROM _ts_local_consumers c WHERE c.node_id = @node), o.seq)
               AND o.created_at < @cutoff
               AND o.doc_id IS NOT NULL
-              AND {ReplicationSchema.CompactionDominatedSql})
+              AND {ReplicationSchema.CompactionRemovableSql})
         RETURNING seq;
         """;
 
-    private readonly record struct CompactionState(long LastSeq, long Rows, long RestoreEpoch, long CompactedThrough, OpLogConsumerHold? Consumer);
+    private readonly record struct CompactionState(long LastSeq, long Rows, long RestoreEpoch, long CompactedThrough, DateTimeOffset? LastWriteAt, OpLogConsumerHold? Consumer);
 
     private readonly union CompactionStateOutcome(CompactionState, StorageFailure);
 
@@ -77,7 +78,7 @@ public sealed partial class DocumentEngine
 
     private readonly union RetainedRowOutcome(RetainedRow, NothingRetained, StorageFailure);
 
-    private readonly record struct CompactionSurvey(CompactionState State, CompactionWindow Window, IReadOnlyList<long> Candidates, RetainedRow? OldestRetained);
+    private readonly record struct CompactionSurvey(CompactionState State, CompactionWindow Window, IReadOnlyList<long> Candidates, RetainedRow? OldestRetained, bool StaleBookmarks);
 
     private readonly union CompactionSurveyOutcome(CompactionSurvey, StorageFailure);
 
@@ -151,19 +152,25 @@ public sealed partial class DocumentEngine
         var window = ResolveWindow(state, plan, oldest);
         if (window.Horizon <= 0 || state.RestoreEpoch != plan.RestoreEpoch)
         {
-            return new CompactionSurvey(state, window, [], oldest);
+            return new CompactionSurvey(state, window, [], oldest, StaleBookmarks: false);
+        }
+
+        var stale = await HasStaleBookmarksAsync(conn, tx, plan, cancellationToken).ConfigureAwait(false);
+        if (stale is StorageFailure staleFailure)
+        {
+            return staleFailure;
         }
 
         var found = await SqliteAdapter.QueryAsync(
             conn,
             tx,
             CompactionCandidatesSql,
-            CompactionParameters(window.Horizon, cutoff, [("@scanned", scanned), ("@limit", (long)plan.BatchSize * plan.MaxBatches)]),
+            CompactionParameters(window.Horizon, plan, [("@scanned", scanned), ("@limit", (long)plan.BatchSize * plan.MaxBatches)]),
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);
         return found switch
         {
-            IReadOnlyList<long> rows => new CompactionSurvey(state, window, rows, oldest),
+            IReadOnlyList<long> rows => new CompactionSurvey(state, window, rows, oldest, stale is true),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -200,12 +207,13 @@ public sealed partial class DocumentEngine
             : new CompactionWindow(horizon, holder);
     }
 
-    private static List<(string Name, object? Value)> CompactionParameters(long horizon, string cutoff, IEnumerable<(string Name, object? Value)> extra)
+    private static List<(string Name, object? Value)> CompactionParameters(long horizon, OpLogCompactionPlan plan, IEnumerable<(string Name, object? Value)> extra)
     {
         List<(string Name, object? Value)> parameters =
         [
             ("@horizon", horizon),
-            ("@cutoff", cutoff),
+            ("@cutoff", QueryCompiler.FormatTimestamp(plan.RetentionCutoff)),
+            ("@deletedCutoff", QueryCompiler.FormatTimestamp(plan.DeletedCutoff)),
             ("@insert", OpLogKinds.DocumentInsert),
             ("@update", OpLogKinds.DocumentUpdate),
             ("@upsert", OpLogKinds.DocumentUpsert),
@@ -221,7 +229,7 @@ public sealed partial class DocumentEngine
             tx,
             CompactionTotalsSql,
             [("@epochKey", RestoreEpochMetaKey), ("@floorKey", CompactedThroughMetaKey)],
-            static reader => new CompactionState(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), null),
+            static reader => new CompactionState(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.IsDBNull(4) ? null : QueryCompiler.ParseTimestamp(reader.GetString(4)), null),
             cancellationToken).ConfigureAwait(false);
         if (totals is not IReadOnlyList<CompactionState> { Count: > 0 } found)
         {
@@ -277,7 +285,6 @@ public sealed partial class DocumentEngine
         CompactionSurvey survey,
         CancellationToken cancellationToken)
     {
-        var cutoff = QueryCompiler.FormatTimestamp(plan.RetentionCutoff);
         var removed = 0L;
         var floor = survey.State.CompactedThrough;
         var longest = TimeSpan.Zero;
@@ -297,7 +304,11 @@ public sealed partial class DocumentEngine
                 seqs[i] = survey.Candidates[start + i];
             }
 
-            var batch = await RemoveBatchAsync(databaseKey, plan, survey.Window.Horizon, cutoff, seqs, cancellationToken).ConfigureAwait(false);
+            var batch = await RunCompactionWriteAsync(
+                databaseKey,
+                plan,
+                (conn, tx) => DeleteCandidatesAsync(conn, tx, plan, survey.Window.Horizon, seqs, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
             if (batch is not CompactionBatch done)
             {
                 return MapBatchStop(batch);
@@ -309,6 +320,15 @@ public sealed partial class DocumentEngine
             longest = done.GateHold > longest ? done.GateHold : longest;
         }
 
+        var bookmarks = survey.StaleBookmarks
+            ? await PruneBookmarksAsync(databaseKey, plan, cancellationToken).ConfigureAwait(false)
+            : new CompactionBatch(0, 0, TimeSpan.Zero);
+        if (bookmarks is not CompactionBatch pruned)
+        {
+            return MapBatchStop(bookmarks);
+        }
+
+        longest = pruned.GateHold > longest ? pruned.GateHold : longest;
         var more = survey.Candidates.Count >= (long)batchSize * plan.MaxBatches;
         var frontier = survey.OldestRetained is { } retained && retained.Seq <= survey.Window.Horizon ? retained.Seq - 1 : survey.Window.Horizon;
         return new OpLogCompactionPass(
@@ -322,17 +342,16 @@ public sealed partial class DocumentEngine
             floor,
             more ? Math.Min(plan.ScannedThrough, survey.Window.Horizon) : Math.Max(0, frontier),
             survey.OldestRetained?.CreatedAt,
-            more,
+            survey.State.LastWriteAt,
+            more || pruned.Removed >= (long)batchSize * plan.MaxBatches,
             batches,
             longest);
     }
 
-    private async ValueTask<CompactionBatchOutcome> RemoveBatchAsync(
+    private async ValueTask<CompactionBatchOutcome> RunCompactionWriteAsync(
         string databaseKey,
         OpLogCompactionPlan plan,
-        long horizon,
-        string cutoff,
-        long[] seqs,
+        Func<SqliteConnection, SqliteTransaction, ValueTask<CompactionBatchOutcome>> write,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
@@ -345,7 +364,7 @@ public sealed partial class DocumentEngine
         var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var outcome = opened switch
         {
-            SqliteConnection conn => await RunRemoveBatchAsync(conn, databaseKey, plan.RestoreEpoch, horizon, cutoff, seqs, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await CommitCompactionWriteAsync(conn, databaseKey, plan.RestoreEpoch, write, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -358,13 +377,11 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<CompactionBatchOutcome> RunRemoveBatchAsync(
+    private static async ValueTask<CompactionBatchOutcome> CommitCompactionWriteAsync(
         SqliteConnection conn,
         string databaseKey,
         long restoreEpoch,
-        long horizon,
-        string cutoff,
-        long[] seqs,
+        Func<SqliteConnection, SqliteTransaction, ValueTask<CompactionBatchOutcome>> write,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -373,7 +390,7 @@ public sealed partial class DocumentEngine
             var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
             var outcome = epoch switch
             {
-                long current when current == restoreEpoch => await DeleteCandidatesAsync(conn, tx, horizon, cutoff, seqs, cancellationToken).ConfigureAwait(false),
+                long current when current == restoreEpoch => await write(conn, tx).ConfigureAwait(false),
                 long current => new OpLogEpochMoved(databaseKey, current),
                 StorageFailure failure => failure,
             };
@@ -391,8 +408,8 @@ public sealed partial class DocumentEngine
     private async ValueTask<CompactionBatchOutcome> DeleteCandidatesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        OpLogCompactionPlan plan,
         long horizon,
-        string cutoff,
         long[] seqs,
         CancellationToken cancellationToken)
     {
@@ -417,7 +434,7 @@ public sealed partial class DocumentEngine
             conn,
             tx,
             CompactionDeleteSql,
-            CompactionParameters(horizon, cutoff, [("@seqs", sequenceJson), ("@node", nodeId)]),
+            CompactionParameters(horizon, plan, [("@seqs", sequenceJson), ("@node", nodeId)]),
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);
         var removed = deleted switch

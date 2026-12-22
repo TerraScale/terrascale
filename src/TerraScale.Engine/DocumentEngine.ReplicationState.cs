@@ -230,13 +230,17 @@ public sealed partial class DocumentEngine
                 EXISTS (SELECT 1 FROM _ts_oplog WHERE origin_node = @origin AND hlc = @hlc)
                 OR EXISTS (SELECT 1 FROM _ts_superseded_bookmarks WHERE origin_node = @origin AND hlc = @hlc)
                 OR EXISTS (SELECT 1 FROM _ts_origin_watermarks WHERE origin_node = @origin AND max_hlc = @hlc)
+                OR (@hlc < COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = @prunedKey), 0)
+                    AND EXISTS (SELECT 1 FROM _ts_origin_watermarks WHERE origin_node = @origin AND max_hlc > @hlc)
+                    AND NOT EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE origin_node = @origin AND hlc = @hlc)
+                    AND NOT EXISTS (SELECT 1 FROM _ts_dead_letters WHERE origin_node = @origin AND hlc = @hlc))
             ELSE
                 EXISTS (SELECT 1 FROM _ts_peer_cursors WHERE peer_node = @origin AND last_seq >= @seq)
                 AND NOT EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE source_peer = @origin AND source_seq = @seq)
                 AND NOT EXISTS (SELECT 1 FROM _ts_dead_letters WHERE source_peer = @origin AND source_seq = @seq)
             END;
             """,
-            [("@origin", bookmark.OriginNode), ("@hlc", bookmark.Hlc), ("@seq", bookmark.Seq)],
+            [("@origin", bookmark.OriginNode), ("@hlc", bookmark.Hlc), ("@seq", bookmark.Seq), ("@prunedKey", BookmarksPrunedBelowMetaKey)],
             static reader => reader.GetBoolean(0),
             cancellationToken).ConfigureAwait(false);
         return rows switch
