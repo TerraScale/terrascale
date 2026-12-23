@@ -7,7 +7,6 @@ namespace TerraScale.Server.Features.Discovery;
 public sealed class RobotsTxtEndpoint(ServerConfig config) : EndpointWithoutRequest<IResult>
 {
     private const string ContentType = "text/plain; charset=utf-8";
-    private const string CacheControlValue = "public, max-age=3600";
 
     public override void Configure()
     {
@@ -17,27 +16,11 @@ public sealed class RobotsTxtEndpoint(ServerConfig config) : EndpointWithoutRequ
         ExcludeFromOpenApi();
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
-    {
-        var payload = BuildPayload(config.PublicUrl);
-        var response = HttpContext.Response;
-        response.Headers.CacheControl = CacheControlValue;
-        response.Headers.Vary = "Accept-Encoding";
-        if (HttpMethods.IsHead(HttpContext.Request.Method))
-        {
-            response.ContentType = ContentType;
-            response.ContentLength = payload.Length;
-            return ValueTask.FromResult(Results.Empty);
-        }
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult(DiscoveryText.Send(HttpContext, BuildPayload(DiscoveryText.Origin(config)), ContentType));
 
-        return ValueTask.FromResult(Results.Bytes(payload, ContentType));
-    }
-
-    private static byte[] BuildPayload(string publicUrl)
+    private static byte[] BuildPayload(string origin)
     {
-        var origin = string.IsNullOrWhiteSpace(publicUrl)
-            ? "https://terrascale.tech"
-            : publicUrl.TrimEnd('/');
         var text = $"""
             User-agent: *
             Allow: /
