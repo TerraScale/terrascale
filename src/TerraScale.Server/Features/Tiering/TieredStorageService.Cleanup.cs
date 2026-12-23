@@ -542,6 +542,7 @@ public sealed partial class TieredStorageService
             BackupRestoredEvent => null,
             BackupDeletedEvent => null,
             BillingUpdatedEvent => null,
+            UsageThresholdEvent => null,
         };
         if (work is not null)
         {

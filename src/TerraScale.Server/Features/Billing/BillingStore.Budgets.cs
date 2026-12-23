@@ -40,7 +40,16 @@ public sealed partial class BillingStore
             return null;
         }
 
-        var limit = plan.Limits.MaxMonthlyRequests;
+        return ThresholdPercent(used, plan.Limits.MaxMonthlyRequests);
+    }
+
+    private static int? ThresholdPercent(long used, long limit)
+    {
+        if (limit <= 0)
+        {
+            return null;
+        }
+
         return used >= limit ? 100 : used * 10m >= limit * 9m ? 90 : used * 10m >= limit * 8m ? 80 : null;
     }
 

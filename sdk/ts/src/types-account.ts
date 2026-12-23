@@ -163,6 +163,7 @@ export interface AccountUsage {
   readonly requestBudget?: RequestBudget | null;
   readonly storageBudget?: StorageBudget | null;
   readonly requestAlertPercent?: 80 | 90 | 100 | null;
+  readonly storageAlertPercent?: 80 | 90 | 100 | null;
   readonly estimatedMonthlyCostCents?: number | null;
   readonly userId: string;
   readonly period: string;

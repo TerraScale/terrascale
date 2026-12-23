@@ -131,6 +131,8 @@ public static class WebhookEventTypes
 
     public const string BillingUpdated = "billing.updated";
 
+    public const string UsageThreshold = "usage.threshold";
+
     public const string Ping = "webhook.ping";
 
     public static IReadOnlyList<string> DatabaseScoped { get; } =

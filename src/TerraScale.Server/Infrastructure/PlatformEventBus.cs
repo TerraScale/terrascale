@@ -21,6 +21,18 @@ public readonly record struct BackupDeletedEvent(string ProjectId, string Databa
 
 public readonly record struct BillingUpdatedEvent(string UserId, string PlanSlug, string Status, DateTimeOffset OccurredAt);
 
+public readonly record struct UsageThresholdEvent(
+    string OwnerId,
+    string? ProjectId,
+    string Resource,
+    string PlanSlug,
+    int Percent,
+    long Used,
+    long Limit,
+    string Period,
+    bool AssignedPlan,
+    DateTimeOffset OccurredAt);
+
 public readonly record struct DatabaseDeletedEvent(string ProjectId, string DatabaseName, DateTimeOffset OccurredAt);
 
 public readonly record struct ProjectDeletedEvent(string ProjectId, DateTimeOffset OccurredAt);
@@ -33,6 +45,7 @@ public readonly union PlatformEvent(
     BackupRestoredEvent,
     BackupDeletedEvent,
     BillingUpdatedEvent,
+    UsageThresholdEvent,
     DatabaseDeletedEvent,
     ProjectDeletedEvent);
 
@@ -52,6 +65,7 @@ public sealed partial class PlatformEventBus(ILogger<PlatformEventBus> logger)
         BackupRestoredEvent => "backup.restored",
         BackupDeletedEvent => "backup.deleted",
         BillingUpdatedEvent => "billing.updated",
+        UsageThresholdEvent => "usage.threshold",
         DatabaseDeletedEvent => "database.deleted",
         ProjectDeletedEvent => "project.deleted",
     };

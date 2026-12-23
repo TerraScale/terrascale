@@ -18,6 +18,8 @@ public readonly record struct SubscriptionEndedNotice;
 
 public readonly union BillingEmailKind(PlanActivatedNotice, PaymentFailedNotice, SubscriptionSuspendedNotice, CancellationScheduledNotice, SubscriptionEndedNotice);
 
+public readonly record struct UsageNotice(string? ProjectId, bool Storage, string Period, PlanInfo Plan, int Percent, long Used, long Limit);
+
 public readonly record struct BillingEmailsQueued(int Count);
 
 public readonly record struct BillingEmailsSkipped(string Reason);
@@ -31,18 +33,18 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
     public bool IsConfigured => outbox.IsConfigured;
 
     internal async ValueTask<BillingEmailOutcome> NotifyUsageAsync(
-        string userId, string key, string period, PlanInfo plan, int percent, long used, CancellationToken cancellationToken) =>
+        string userId, string key, UsageNotice notice, CancellationToken cancellationToken) =>
         await authStore.GetUserByIdAsync(userId, cancellationToken) switch
         {
-            UserInfo { EmailVerified: true } user => await QueueUsageAsync(user, key, period, plan, percent, used, cancellationToken),
+            UserInfo { EmailVerified: true } user => await QueueUsageAsync(user, key, notice, cancellationToken),
             UserInfo or UserNotFound => new BillingEmailsSkipped("No verified billing address."),
             SystemStorageError failure => failure,
         };
 
     private async ValueTask<BillingEmailOutcome> QueueUsageAsync(
-        UserInfo user, string key, string period, PlanInfo plan, int percent, long used, CancellationToken cancellationToken)
+        UserInfo user, string key, UsageNotice notice, CancellationToken cancellationToken)
     {
-        var mail = await content.RequestThresholdAsync(user, plan.Name, period, percent, used, plan.Limits.MaxMonthlyRequests, cancellationToken);
+        var mail = await content.RequestThresholdAsync(user, notice, cancellationToken);
         return await outbox.EnqueueAsync(mail with { IdempotencyKey = key }, cancellationToken) switch
         {
             MailEnqueued => new BillingEmailsQueued(1),

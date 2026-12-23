@@ -104,6 +104,10 @@ public sealed record ProjectUsage(
     public long BackupBytes { get; init; }
 
     public bool PlanOverride { get; init; }
+
+    public int? RequestAlertPercent { get; init; }
+
+    public int? StorageAlertPercent { get; init; }
 }
 
 public sealed record AccountUsage(
@@ -133,6 +137,7 @@ public sealed record AccountUsage(
     public long? EstimatedMonthlyCostCents { get; init; }
     public RequestBudget? RequestBudget { get; init; }
     public int? RequestAlertPercent { get; init; }
+    public int? StorageAlertPercent { get; init; }
     public StorageBudget? StorageBudget { get; init; }
 }
 

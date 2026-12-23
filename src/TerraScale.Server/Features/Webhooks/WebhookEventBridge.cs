@@ -198,6 +198,7 @@ public sealed partial class WebhookEventBridge(
             BackupRestoredEvent restored => MayDeliver(restored.ProjectId, WebhookEventTypes.BackupRestored),
             BackupDeletedEvent removed => MayDeliver(removed.ProjectId, WebhookEventTypes.BackupDeleted),
             BillingUpdatedEvent => true,
+            UsageThresholdEvent usage => usage.ProjectId is not { } usageProject || MayDeliver(usageProject, WebhookEventTypes.UsageThreshold),
             DatabaseDeletedEvent deleted => MayDeliver(deleted.ProjectId, WebhookEventTypes.DatabaseDeleted),
             ProjectDeletedEvent project => Forget(project.ProjectId),
         };
@@ -289,6 +290,7 @@ public sealed partial class WebhookEventBridge(
             removed.OccurredAt,
             cancellationToken),
         BillingUpdatedEvent billing => await QueueBillingAsync(billing, cancellationToken),
+        UsageThresholdEvent usage => await QueueUsageThresholdAsync(usage, cancellationToken),
         DatabaseDeletedEvent deleted => await QueueForProjectAsync(
             deleted.ProjectId,
             deleted.DatabaseName,
@@ -317,6 +319,38 @@ public sealed partial class WebhookEventBridge(
                 new BillingEventData(billing.UserId, billing.PlanSlug, billing.Status),
                 billing.OccurredAt,
                 cancellationToken);
+        }
+
+        return queued;
+    }
+
+    private async ValueTask<int> QueueUsageThresholdAsync(UsageThresholdEvent usage, CancellationToken cancellationToken)
+    {
+        var data = new UsageThresholdEventData(
+            usage.OwnerId,
+            usage.ProjectId,
+            usage.Resource,
+            usage.PlanSlug,
+            usage.Percent,
+            usage.Used,
+            usage.Limit,
+            usage.Period,
+            usage.AssignedPlan);
+        if (usage.ProjectId is { } projectId)
+        {
+            return await QueueForProjectAsync(projectId, null, WebhookEventTypes.UsageThreshold, data, usage.OccurredAt, cancellationToken);
+        }
+
+        var listed = await systemStore.ListOwnedProjectIdsAsync(usage.OwnerId, cancellationToken);
+        var projects = listed switch
+        {
+            string[] ids => ids,
+            SystemStorageError error => SkipBilling(error),
+        };
+        var queued = 0;
+        foreach (var owned in projects)
+        {
+            queued += await QueueForProjectAsync(owned, null, WebhookEventTypes.UsageThreshold, data, usage.OccurredAt, cancellationToken);
         }
 
         return queued;

@@ -16,29 +16,59 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         EmailChangeNoticeMail changeNotice => RenderEmailChangeNoticeAsync(changeNotice, cancellationToken),
         ProjectInviteMail invite => RenderProjectInviteAsync(invite, cancellationToken),
         PlanActivatedMail activated => RenderPlanActivatedAsync(activated, cancellationToken),
-        RequestThresholdMail usage => RenderBillingNoticeAsync(usage.To, new BillingNoticeSliceModel(
-            $"You've reached {usage.Percent}% of your TerraScale database operation allowance",
-            $"Review your {usage.PlanName} usage for {usage.Period} UTC.",
-            $"{usage.Percent}% reached",
-            MailBannerTone.Warning,
-            ResolveRecipientName(usage.RecipientName, usage.To),
-            $"Your projects have used {usage.Used:N0} of {usage.Limit:N0} included database operations this month. " +
-            (usage.PlanName switch
-            {
-                "Hobby" => "Upgrade to Pro for more operations or wait for the next UTC month.",
-                "Pro" => "Database operations stop at the limit unless you set a cap for this UTC month. Stripe automatically bills extra operations at $0.75 per million up to that cap.",
-                _ => "Upgrade for more operations or wait for the next UTC month.",
-            }),
-            usage.PlanName,
-            null,
-            "Review usage",
-            usage.BillingUrl,
-            "The allowance resets on the first day of each month at midnight UTC. Reads served from the CDN cache are free."),
-            cancellationToken),
+        RequestThresholdMail usage => RenderBillingNoticeAsync(usage.To, UsageNotice(usage), cancellationToken),
         PaymentFailedMail failed => RenderPaymentFailedAsync(failed, cancellationToken),
         CancellationScheduledMail scheduled => RenderCancellationScheduledAsync(scheduled, cancellationToken),
         SubscriptionEndedMail ended => RenderSubscriptionEndedAsync(ended, cancellationToken),
     };
+
+    private static BillingNoticeSliceModel UsageNotice(RequestThresholdMail usage) => new(
+        usage.Storage
+            ? $"You've reached {usage.Percent}% of your TerraScale storage allowance"
+            : $"You've reached {usage.Percent}% of your TerraScale database operation allowance",
+        $"Review your {usage.PlanName} usage for {usage.Period} UTC.",
+        $"{usage.Percent}% reached",
+        MailBannerTone.Warning,
+        ResolveRecipientName(usage.RecipientName, usage.To),
+        usage.Storage ? StorageUsageText(usage) : OperationUsageText(usage),
+        usage.PlanName,
+        null,
+        "Review usage",
+        usage.BillingUrl,
+        usage.Storage
+            ? "Storage counts database files, files and backups."
+            : "The allowance resets on the first day of each month at midnight UTC. Reads served from the CDN cache are free.");
+
+    private static string OperationUsageText(RequestThresholdMail usage) =>
+        usage.ProjectId is { } projectId
+            ? $"Project {projectId} has used {usage.Used:N0} of the {usage.Limit:N0} database operations its assigned {usage.PlanName} plan includes this month. " +
+                "The plan is assigned without billing, so nothing extra is charged: operations in this project stop at the limit until the next UTC month or until the assigned plan changes in Admin."
+            : $"Your projects have used {usage.Used:N0} of {usage.Limit:N0} included database operations this month. " +
+                (usage.PlanName switch
+                {
+                    "Hobby" => "Upgrade to Pro for more operations or wait for the next UTC month.",
+                    "Pro" => "Database operations stop at the limit unless you set a cap for this UTC month. Stripe automatically bills extra operations at $0.75 per million up to that cap.",
+                    _ => "Upgrade for more operations or wait for the next UTC month.",
+                });
+
+    private static string StorageUsageText(RequestThresholdMail usage) =>
+        (usage.ProjectId is { } projectId
+            ? $"Project {projectId} stores {Gib(usage.Used)} of the {Gib(usage.Limit)} its assigned {usage.PlanName} plan allows. "
+            : $"Your projects store {Gib(usage.Used)} of the {Gib(usage.Limit)} your {usage.PlanName} plan allows. ")
+        + "At the limit, writes that add data are refused; reads and deletes keep working. "
+        + (usage.ProjectId is not null
+            ? "Delete files, documents or backups to free space. The plan is assigned without billing, so more storage cannot be bought."
+            : usage.PlanSlug switch
+            {
+                "free" or "hobby" => "Delete files, documents or backups, or upgrade the plan for more storage.",
+                "pro" => "Delete files, documents or backups, or, with a Stripe Pro subscription, authorize extra storage in Billing up to 500 GiB in total.",
+                _ => "Delete files, documents or backups to free space.",
+            });
+
+    private static string Gib(long bytes) =>
+        bytes >= 1_073_741_824L
+            ? (bytes / 1_073_741_824d).ToString("0.##", CultureInfo.InvariantCulture) + " GiB"
+            : (bytes / 1_048_576d).ToString("0.##", CultureInfo.InvariantCulture) + " MiB";
 
     private static async ValueTask<OutgoingMail> RenderVerifyEmailAsync(
         VerifyEmailMail mail,

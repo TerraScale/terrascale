@@ -233,6 +233,7 @@ public sealed partial class BackupService
             BackupRestoredEvent => null,
             BackupDeletedEvent => null,
             BillingUpdatedEvent => null,
+            UsageThresholdEvent => null,
         };
         if (work is not null)
         {

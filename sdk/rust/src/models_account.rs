@@ -474,6 +474,7 @@ pub struct AccountUsage {
     pub request_budget: Option<RequestBudget>,
     pub storage_budget: Option<StorageBudget>,
     pub request_alert_percent: Option<i64>,
+    pub storage_alert_percent: Option<i64>,
     pub user_id: String,
     pub period: String,
     pub plan_slug: String,

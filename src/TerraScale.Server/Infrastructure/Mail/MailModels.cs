@@ -85,7 +85,14 @@ public sealed record ProjectInviteMail(
 
 public sealed record PlanActivatedMail(string To, string RecipientName, string PlanName, string BillingUrl);
 
-public sealed record RequestThresholdMail(string To, string RecipientName, string PlanName, string Period, int Percent, long Used, long Limit, string BillingUrl);
+public sealed record RequestThresholdMail(string To, string RecipientName, string PlanName, string Period, int Percent, long Used, long Limit, string BillingUrl)
+{
+    public string? ProjectId { get; init; }
+
+    public bool Storage { get; init; }
+
+    public string PlanSlug { get; init; } = string.Empty;
+}
 
 public sealed record PaymentFailedMail(string To, string RecipientName, string PlanName, string BillingUrl);
 

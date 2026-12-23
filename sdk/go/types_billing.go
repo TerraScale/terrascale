@@ -128,6 +128,7 @@ type AccountUsage struct {
 	RequestBudget             *RequestBudget `json:"requestBudget,omitempty"`
 	StorageBudget             *StorageBudget `json:"storageBudget,omitempty"`
 	RequestAlertPercent       *int           `json:"requestAlertPercent,omitempty"`
+	StorageAlertPercent       *int           `json:"storageAlertPercent,omitempty"`
 	UserID                    string         `json:"userId"`
 	Period                    string         `json:"period"`
 	PlanSlug                  string         `json:"planSlug"`

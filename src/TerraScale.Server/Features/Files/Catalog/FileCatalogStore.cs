@@ -412,6 +412,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             BackupRestoredEvent => null,
             BackupDeletedEvent => null,
             BillingUpdatedEvent => null,
+            UsageThresholdEvent => null,
             Infrastructure.DatabaseDeletedEvent => null,
         };
         if (deletedProjectId is null || Volatile.Read(ref _disposed) != 0)

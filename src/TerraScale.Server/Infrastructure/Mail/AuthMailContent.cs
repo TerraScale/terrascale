@@ -44,8 +44,15 @@ public sealed class AuthMailContent(ServerConfig config, IMailRenderer renderer)
         renderer.RenderAsync(new PlanActivatedMail(to, name, planName, BillingUrl), cancellationToken);
 
     public ValueTask<OutgoingMail> RequestThresholdAsync(
-        UserInfo user, string planName, string period, int percent, long used, long limit, CancellationToken cancellationToken) =>
-        renderer.RenderAsync(new RequestThresholdMail(user.Email, user.Name, planName, period, percent, used, limit, BillingUrl), cancellationToken);
+        UserInfo user, Features.Billing.UsageNotice notice, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(
+            new RequestThresholdMail(user.Email, user.Name, notice.Plan.Name, notice.Period, notice.Percent, notice.Used, notice.Limit, BillingUrl)
+            {
+                ProjectId = notice.ProjectId,
+                Storage = notice.Storage,
+                PlanSlug = notice.Plan.Slug,
+            },
+            cancellationToken);
 
     public ValueTask<OutgoingMail> PaymentFailedAsync(string to, string name, string planName, CancellationToken cancellationToken) =>
         renderer.RenderAsync(new PaymentFailedMail(to, name, planName, BillingUrl), cancellationToken);

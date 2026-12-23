@@ -54,7 +54,8 @@ public sealed partial class BillingStore(
     AnalyticsStore analytics,
     PeerDiscovery discovery,
     PeerHttpClient peers,
-    BillingEmailService billingEmails)
+    BillingEmailService billingEmails,
+    PlatformEventBus events)
 {
     private const int ScanPageSize = 1000;
     private const string Db = SystemStore.SystemDb;

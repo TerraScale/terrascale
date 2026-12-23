@@ -159,6 +159,8 @@ public sealed record ProjectUsageResponse(
     public long MonthlyBytesIn { get; init; }
     public long MonthlyBytesOut { get; init; }
     public bool PlanOverride { get; init; }
+    public int? RequestAlertPercent { get; init; }
+    public int? StorageAlertPercent { get; init; }
 }
 
 public sealed record SetProjectPlanRequest(string PlanSlug, string? Note = null);
@@ -203,6 +205,7 @@ public sealed record AccountUsageResponse(
     public long? EstimatedMonthlyCostCents { get; init; }
     public RequestBudget? RequestBudget { get; init; }
     public int? RequestAlertPercent { get; init; }
+    public int? StorageAlertPercent { get; init; }
     public StorageBudget? StorageBudget { get; init; }
 }
 

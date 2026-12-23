@@ -254,6 +254,7 @@ public sealed partial class ServerDashboardLiveSource(
         BackupRestoredEvent restored => new DashboardLiveEvent(PlatformEventBus.EventName(restored), restored.ProjectId, restored.DatabaseId, null),
         BackupDeletedEvent removed => new DashboardLiveEvent(PlatformEventBus.EventName(removed), removed.ProjectId, removed.DatabaseId, null),
         BillingUpdatedEvent billing => new DashboardLiveEvent(DashboardLiveKinds.BillingUpdated, null, null, null, billing.UserId),
+        UsageThresholdEvent usage => new DashboardLiveEvent(DashboardLiveKinds.BillingUpdated, null, null, null, usage.OwnerId),
         DatabaseDeletedEvent database => new DashboardLiveEvent(DashboardLiveKinds.DatabaseDeleted, database.ProjectId, database.DatabaseName, null),
         ProjectDeletedEvent project => new DashboardLiveEvent(DashboardLiveKinds.ProjectDeleted, project.ProjectId, null, null),
     };

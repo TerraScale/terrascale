@@ -369,6 +369,7 @@ public sealed partial class BillingStore
             MonthlyBytesIn = bytesIn,
             MonthlyBytesOut = bytesOut,
             RequestAlertPercent = AlertPercent(account.Effective, effectiveRequests),
+            StorageAlertPercent = isPlatformAccount ? null : ThresholdPercent(accountStored + reserved, storage.Limit),
             RequestBudget = state.Estimate(effectiveRequests),
             StorageBudget = storage.Rate > 0 ? BuildStorageBudget(account.Effective, storage, accountStored, reserved, billedHours, month) : null,
             EstimatedMonthlyCostCents = isPlatformAccount
@@ -487,6 +488,8 @@ public sealed partial class BillingStore
                 MonthlyBytesIn = usage.BytesIn,
                 MonthlyBytesOut = usage.BytesOut,
                 PlanOverride = isOverride,
+                RequestAlertPercent = overridePlan is null ? null : AlertPercent(overridePlan, usage.Requests),
+                StorageAlertPercent = overridePlan is null ? null : ThresholdPercent(project.TotalBytes, overridePlan.Limits.MaxStorageBytes),
             });
         }
 

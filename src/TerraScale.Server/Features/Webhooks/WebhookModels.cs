@@ -37,6 +37,8 @@ public static class WebhookEventTypes
 
     public const string BillingUpdated = "billing.updated";
 
+    public const string UsageThreshold = "usage.threshold";
+
     public const string Ping = "webhook.ping";
 
     public static IReadOnlyList<string> Subscribable { get; } =
@@ -55,6 +57,7 @@ public static class WebhookEventTypes
         CollectionCreated,
         CollectionDeleted,
         BillingUpdated,
+        UsageThreshold,
     ];
 
     public static IReadOnlyList<string> Collection { get; } = [CollectionCreated, CollectionDeleted];
@@ -178,6 +181,17 @@ public sealed record LifecycleEventData(
     string? Reason = null);
 
 public sealed record BillingEventData(string UserId, string PlanSlug, string Status);
+
+public sealed record UsageThresholdEventData(
+    string UserId,
+    string? ProjectId,
+    string Resource,
+    string PlanSlug,
+    int Percent,
+    long Used,
+    long Limit,
+    string Period,
+    bool AssignedPlan);
 
 public sealed record PingEventData(string WebhookId, string Message);
 

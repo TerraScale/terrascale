@@ -37,6 +37,7 @@ public static class WebhooksRoutes
         WebhookEventTypes.CollectionCreated,
         WebhookEventTypes.CollectionDeleted,
         WebhookEventTypes.BillingUpdated,
+        WebhookEventTypes.UsageThreshold,
     ];
 
     public static readonly IReadOnlyList<string> DefaultCreateEvents =
@@ -62,6 +63,7 @@ public static class WebhooksRoutes
         new(WebhookEventTypes.CollectionCreated, WebhookEventTypes.CollectionCreated, Group: "Schema"),
         new(WebhookEventTypes.CollectionDeleted, WebhookEventTypes.CollectionDeleted, Group: "Schema"),
         new(WebhookEventTypes.BillingUpdated, WebhookEventTypes.BillingUpdated, Group: "Project & billing"),
+        new(WebhookEventTypes.UsageThreshold, WebhookEventTypes.UsageThreshold, Group: "Project & billing"),
     ];
 
     public static readonly IReadOnlyList<string> DatabaseEvents = WebhookEventTypes.DatabaseScoped;
