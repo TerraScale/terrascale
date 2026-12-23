@@ -19,14 +19,25 @@ public enum SandboxLayers
     All = Landlock | Seccomp,
 }
 
+public enum SandboxIsolation
+{
+    Kernel,
+    Gvisor,
+}
+
 public sealed record SandboxPolicy(
     SandboxProfile Profile,
     IReadOnlyList<string> ReadOnlyRoots,
     string? WritableDirectory,
     SandboxLayers Layers = SandboxLayers.All)
 {
+    public SandboxIsolation Isolation { get; init; } = SandboxIsolation.Kernel;
+
     public static SandboxPolicy Runtime(params string[] extraReadOnlyRoots) =>
         new(SandboxProfile.Runtime, [.. DefaultRoots(), .. extraReadOnlyRoots], null);
+
+    public static SandboxPolicy RuntimeUnderGvisor() =>
+        new(SandboxProfile.Runtime, [], null, SandboxLayers.Seccomp) { Isolation = SandboxIsolation.Gvisor };
 
     public static SandboxPolicy Compiler(string writableDirectory, params string[] toolRoots) =>
         new(SandboxProfile.Compiler, [.. DefaultRoots(), .. toolRoots], writableDirectory);
@@ -81,6 +92,8 @@ public sealed record SandboxState(
     bool FirstToBeKilled,
     string? Problem)
 {
+    public bool Gvisor { get; init; }
+
     public bool Complete => Problem is null;
 }
 
@@ -108,7 +121,10 @@ public static class ProcessSandbox
         var noNewPrivileges = Native.Prctl(Native.PrSetNoNewPrivs, 1, 0, 0, 0) == 0;
         var lowest = Priority.Lowest();
         var abi = Landlock.Version();
-        var landlockProblem = !policy.Layers.HasFlag(SandboxLayers.Landlock)
+        var gvisor = Gvisor.Detected();
+        var landlockProblem = policy.Isolation == SandboxIsolation.Gvisor
+            ? gvisor ? null : "gvisor: the runner is not running under gVisor, so the gVisor policy without Landlock is refused"
+            : !policy.Layers.HasFlag(SandboxLayers.Landlock)
             ? "test: the landlock layer is switched off"
             : abi < MinimumLandlockAbi
                 ? $"landlock: the kernel offers ABI {abi}, and ABI {MinimumLandlockAbi} or newer is required (Linux 7.0)"
@@ -125,7 +141,8 @@ public static class ProcessSandbox
             (_, _, _, _, false) => "memory: oom_score_adj could not be raised to 1000",
             (true, true, true, true, true) => landlockProblem ?? seccompProblem,
         };
-        return new SandboxState(policy.Profile, abi, landlockProblem is null, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, firstToBeKilled, problem);
+        var landlock = policy.Isolation == SandboxIsolation.Kernel && landlockProblem is null;
+        return new SandboxState(policy.Profile, abi, landlock, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, firstToBeKilled, problem) { Gvisor = gvisor };
     }
 
     private static SandboxState Refused(SandboxPolicy policy, string problem) =>
