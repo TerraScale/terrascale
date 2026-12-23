@@ -489,17 +489,19 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
 
   await step("a switch waiting for room leaves the sender in the project and goes ahead once the sender removes what does not fit", async () => {
     const from = sender ?? fail("sender");
-    const to = accomplice ?? fail("accomplice");
-    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: to.email, confirmName: "store", password }, { token: from.token }), 201, "offer to a Free account");
+    const to = receiver ?? fail("receiver");
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: to.email, confirmName: "store", password }, { token: from.token }), 201, "offer");
     const id = str(offer["id"], "id");
     await eventually("accept", 30_000, async () => expectJson(await h1.post(`/ownership-transfers/${id}/accept`, { confirmName: "store", password }, { token: to.token }), 200, "accept"));
-    expectJson(await h1.post(`/projects/${projectId}/databases`, { name: "wide", regions: ["gru", "fra"] }, { token: from.token }), 201, "the sender adds a database in two regions");
+    for (let i = 0; i <= 20; i++) {
+      expectJson(await h1.post(`/projects/${projectId}/buckets`, { name: `crate${i}` }, { token: from.token }), 201, `bucket ${i}`);
+    }
     await eventually("waiting for room", 90_000, async () => equal(expectJson(await h1.get(`/ownership-transfers/${id}`, { token: from.token }), 200, "transfer")["rescheduleReason"], "no_room:transfer_plan_limit", "the switch waits for room"));
     for (let i = 0; i < 4; i++) {
       expectStatus(await h1.get(`/projects/${projectId}`, { token: from.token }), 200, `the sender keeps using the project while the switch waits (${i})`);
       await delay(holdSeconds * 250);
     }
-    const removed = await h1.delete(`/projects/${projectId}/databases/wide`, { token: from.token });
+    const removed = await h1.delete(`/projects/${projectId}/buckets/crate20`, { token: from.token });
     ok(removed.status < 300, `the sender can remove what does not fit (${removed.status})`);
     await eventually("switch after room", 90_000, async () => equal(expectJson(await h1.get(`/ownership-transfers/${id}`, { token: to.token }), 200, "transfer")["state"], "completed", "completed once it fits"));
   });
