@@ -1,0 +1,81 @@
+@layer utilities {
+  @media (max-width: 640px), (pointer: coarse) {
+    .ts-subtab,
+    .ts-tab,
+    .ts-code-tab,
+    .ts-sdk-chip,
+    .ts-segmented-item,
+    .ts-theme-option,
+    .ts-brand-mark,
+    .ts-project-empty,
+    .ts-switch,
+    .ts-bu-chip,
+    .ts-table thead .ts-btn {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    :is(footer, nav) a {
+      min-width: 44px;
+    }
+
+    .ts-auth-card-foot .auth-link {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .ts-segmented-item,
+    .ts-theme-option,
+    .ts-bu-chip {
+      justify-content: center;
+    }
+
+    .ts-db-filter-select,
+    .ts-db-collection-link,
+    .ts-bu-est-range,
+    .skip-link {
+      min-height: 44px;
+    }
+
+    .password-control .ts-input {
+      min-height: 44px;
+      margin-block: -1px;
+    }
+
+    .ts-site-footer-list {
+      gap: 0;
+    }
+
+    .ts-site-footer-list a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+
+    .ts-user-theme .ts-segmented-item {
+      min-height: 44px;
+    }
+
+    a.ts-status-pill,
+    .ts-resource-card-link,
+    .ts-db-tile-link,
+    .ts-object-key,
+    .ts-table td a:not(.ts-btn) {
+      position: relative;
+    }
+
+    a.ts-status-pill::after,
+    .ts-resource-card-link::after,
+    .ts-db-tile-link::after,
+    .ts-object-key::after,
+    .ts-table td a:not(.ts-btn)::after {
+      content: "";
+      position: absolute;
+      inset: 50% auto auto 50%;
+      width: max(100%, 44px);
+      z-index: 1;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+  }
+}

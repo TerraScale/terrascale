@@ -335,6 +335,7 @@ pre i{color:var(--slate);font-style:normal}
 #sdks .ts-workbench-check :is(h3,p){margin:0}
 #sdks .ts-workbench-foot{flex-wrap:wrap;justify-content:space-between;display:flex;align-items:center;gap:10px;padding:12px 18px;border-top:1px solid var(--ts-line);background:var(--ts-surface-raised);color:var(--ts-ink-body);font-size:var(--ts-t-label)}
 @media (max-width:1024px){#sdks .ts-workbench-check,#sdks .ts-workbench-shell{grid-template-columns:minmax(0,1fr)}#sdks .ts-workbench-code{grid-row:1;border-bottom:1px solid var(--ts-line)}#sdks .ts-workbench-db{border-right:0;border-bottom:1px solid var(--ts-line)}}
+@media (max-width:640px),(pointer:coarse){.link,#sdks .ts-sdk-chip,#sdks .ts-code-tab{min-width:44px}#sdks .ts-code-tab{justify-content:center}a.ts-status-pill{min-height:44px}}
 @media (max-width:639px){#sdks .btn,#sdks .ts-copy-btn,#sdks .copy-btn{min-height:44px}#sdks .ts-workbench-code-group .docs-code-group-head{gap:6px;padding-inline:8px}#sdks .ts-workbench-code-group .docs-code-group-tabs{gap:2px}#sdks .ts-workbench-code-group .ts-code-tab{padding-inline:5px}#sdks .ts-workbench-code-group .ts-code-actions .badge{display:none}#sdks .ts-workbench-db-head,#sdks .ts-workbench-db-row{grid-template-columns:minmax(0,1.5fr) minmax(60px,.8fr) minmax(60px,.8fr)}#sdks .ts-workbench-db-head>:nth-child(4),#sdks .ts-workbench-db-row>:nth-child(4){display:none}}
 @media (pointer:coarse){#sdks .btn,#sdks .ts-copy-btn,#sdks .copy-btn,.ts-theme-option{min-height:44px;min-width:44px}}
 .statement{background:var(--bg);display:flex;flex-direction:column}

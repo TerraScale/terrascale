@@ -616,6 +616,8 @@
     .ts-segmented { max-width: 100%; flex-wrap: wrap; }
     .ts-segment { justify-content: center; flex: 1 0 auto; }
     .auth-app-row { flex-wrap: wrap; }
+    .auth-method-icon { display: none; }
+    .auth-method-row { padding-inline: 0; }
     .ts-db-pin, .ts-db-shortcut, .ts-db-row-actions .ts-btn { min-height: 44px; min-width: 44px; }
     .ts-db-section-head { flex-wrap: wrap; }
     .ts-callout:has(> .ts-callout-actions) { flex-wrap: wrap; }
