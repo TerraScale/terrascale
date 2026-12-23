@@ -35,12 +35,16 @@ data class FilterNode(
     val children: List<FilterNode>? = null,
     val relationName: String? = null,
     val relationFilter: FilterNode? = null,
+    val fields: List<String>? = null,
 ) {
     fun toJsonObject(): JsonObject {
         val entries = LinkedHashMap<String, JsonElement>()
         entries["op"] = JsonPrimitive(op.wireValue)
         if (field != null) {
             entries["field"] = JsonPrimitive(field)
+        }
+        if (fields != null) {
+            entries["fields"] = JsonArray(fields.map(::JsonPrimitive))
         }
         if (value != null) {
             entries["value"] = value
@@ -120,6 +124,18 @@ object Filter {
 
     fun notIn(field: String, values: List<JsonElement>): FilterNode =
         FilterNode(op = FilterOperator.NOT_IN, field = field, value = JsonArray(values))
+
+    fun inGroups(fields: List<String>, groups: List<List<JsonElement>>): FilterNode =
+        groupsNode(FilterOperator.IN, fields, groups)
+
+    fun notInGroups(fields: List<String>, groups: List<List<JsonElement>>): FilterNode =
+        groupsNode(FilterOperator.NOT_IN, fields, groups)
+
+    private fun groupsNode(op: FilterOperator, fields: List<String>, groups: List<List<JsonElement>>): FilterNode {
+        require(fields.isNotEmpty()) { "At least one field is required." }
+        require(groups.all { it.size == fields.size }) { "Each group needs one value per field." }
+        return FilterNode(op = op, value = JsonArray(groups.map(::JsonArray)), fields = fields.toList())
+    }
 
     @JvmName("notInStrings")
     fun notIn(field: String, values: List<String>): FilterNode =

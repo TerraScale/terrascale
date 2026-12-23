@@ -350,6 +350,14 @@ internal static class QueryJsonFastPath
                 return false;
             }
         }
+        if (node.Fields is { } fields)
+        {
+            b.Bytes(",\"fields\":"u8);
+            if (!Items(b, fields, inner, s_select))
+            {
+                return false;
+            }
+        }
         if (node.Value is { } value)
         {
             b.Bytes(",\"value\":"u8);

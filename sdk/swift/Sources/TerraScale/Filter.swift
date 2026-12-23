@@ -29,6 +29,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
     public let children: [FilterNode]?
     public let relationName: String?
     public let relationFilter: FilterNode?
+    public let fields: [String]?
 
     public init(
         op: FilterOperator,
@@ -36,7 +37,8 @@ public final class FilterNode: Sendable, Equatable, Codable {
         value: JSONValue? = nil,
         children: [FilterNode]? = nil,
         relationName: String? = nil,
-        relationFilter: FilterNode? = nil
+        relationFilter: FilterNode? = nil,
+        fields: [String]? = nil
     ) {
         self.op = op
         self.field = field
@@ -44,6 +46,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
         self.children = children
         self.relationName = relationName
         self.relationFilter = relationFilter
+        self.fields = fields
     }
 
     public static func == (lhs: FilterNode, rhs: FilterNode) -> Bool {
@@ -53,12 +56,16 @@ public final class FilterNode: Sendable, Equatable, Codable {
             && lhs.children == rhs.children
             && lhs.relationName == rhs.relationName
             && lhs.relationFilter == rhs.relationFilter
+            && lhs.fields == rhs.fields
     }
 
     public func toJSONValue() -> JSONValue {
         var map: [String: JSONValue] = ["op": .string(op.rawValue)]
         if let field {
             map["field"] = .string(field)
+        }
+        if let fields {
+            map["fields"] = .array(fields.map { .string($0) })
         }
         if let value {
             map["value"] = value
@@ -82,6 +89,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
         case children
         case relationName
         case relationFilter
+        case fields
     }
 
     public init(from decoder: Decoder) throws {
@@ -100,12 +108,14 @@ public final class FilterNode: Sendable, Equatable, Codable {
         self.children = try container.decodeIfPresent([FilterNode].self, forKey: .children)
         self.relationName = try container.decodeIfPresent(String.self, forKey: .relationName)
         self.relationFilter = try container.decodeIfPresent(FilterNode.self, forKey: .relationFilter)
+        self.fields = try container.decodeIfPresent([String].self, forKey: .fields)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(op, forKey: .op)
         try container.encodeIfPresent(field, forKey: .field)
+        try container.encodeIfPresent(fields, forKey: .fields)
         if let value {
             try container.encode(value, forKey: .value)
         }
@@ -146,6 +156,14 @@ public enum Filter {
 
     public static func notIn(_ field: String, _ values: [JSONValue]) -> FilterNode {
         FilterNode(op: .notIn, field: field, value: .array(values))
+    }
+
+    public static func inGroups(_ fields: [String], _ groups: [[JSONValue]]) -> FilterNode {
+        FilterNode(op: .in, value: .array(groups.map { .array($0) }), fields: fields)
+    }
+
+    public static func notInGroups(_ fields: [String], _ groups: [[JSONValue]]) -> FilterNode {
+        FilterNode(op: .notIn, value: .array(groups.map { .array($0) }), fields: fields)
     }
 
     public static func contains(_ field: String, _ value: String) -> FilterNode {

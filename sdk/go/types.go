@@ -120,10 +120,29 @@ type AggregateRequest struct {
 	Where   *FilterNode       `json:"where,omitempty"`
 	GroupBy []string          `json:"groupBy,omitempty"`
 	Metrics []AggregateMetric `json:"metrics,omitempty"`
+	Explain bool              `json:"explain,omitempty"`
+	Numbers AggregateNumbers  `json:"numbers,omitempty"`
+}
+
+type AggregateNumbers string
+
+const (
+	AggregateNumbersJSON AggregateNumbers = "Json"
+	AggregateNumbersText AggregateNumbers = "Text"
+)
+
+type AggregateExplain struct {
+	Access         string  `json:"access"`
+	Index          *string `json:"index"`
+	Covering       bool    `json:"covering"`
+	SortsGroups    bool    `json:"sortsGroups"`
+	Warning        *string `json:"warning"`
+	WarningMessage *string `json:"warningMessage"`
 }
 
 type AggregateResponse struct {
-	Rows []map[string]any `json:"rows"`
+	Rows    []map[string]any  `json:"rows"`
+	Explain *AggregateExplain `json:"explain,omitempty"`
 }
 
 type SearchRequest struct {

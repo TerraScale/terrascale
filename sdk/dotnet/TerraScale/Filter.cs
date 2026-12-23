@@ -306,6 +306,12 @@ public static class Filter
         return new FilterNode(FilterOperator.NotIn, field, FilterValue.FromArray(values));
     }
 
+    public static FilterNode InGroups(IReadOnlyList<string> fields, params ReadOnlySpan<FilterValue[]> groups) =>
+        Groups(FilterOperator.In, fields, groups);
+
+    public static FilterNode NotInGroups(IReadOnlyList<string> fields, params ReadOnlySpan<FilterValue[]> groups) =>
+        Groups(FilterOperator.NotIn, fields, groups);
+
     public static FilterNode IContains(string field, string text) => Compare(FilterOperator.IContains, field, text);
 
     public static FilterNode ArrayContains(string field, FilterValue value) => Compare(FilterOperator.ArrayContains, field, value);
@@ -322,6 +328,30 @@ public static class Filter
     {
         ArgumentException.ThrowIfNullOrEmpty(field);
         return new FilterNode(FilterOperator.IsNull, field, (FilterValue)false);
+    }
+
+    private static FilterNode Groups(FilterOperator op, IReadOnlyList<string> fields, ReadOnlySpan<FilterValue[]> groups)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        if (fields.Count == 0)
+        {
+            throw new ArgumentException("At least one field is required.", nameof(fields));
+        }
+        foreach (var field in fields)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(field);
+        }
+        var tuples = new FilterValue[groups.Length];
+        for (var i = 0; i < groups.Length; i++)
+        {
+            ArgumentNullException.ThrowIfNull(groups[i]);
+            if (groups[i].Length != fields.Count)
+            {
+                throw new ArgumentException("Each group needs one value per field.", nameof(groups));
+            }
+            tuples[i] = FilterValue.FromArray(groups[i]);
+        }
+        return new FilterNode(op, Value: FilterValue.FromArray(tuples), Fields: [.. fields]);
     }
 
     public static FilterNode And(params ReadOnlySpan<FilterNode> filters) => Group(FilterOperator.And, filters);

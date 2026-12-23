@@ -487,9 +487,11 @@ class CollectionHandle:
         where: Mapping[str, Any] | None = None,
         group_by: Sequence[str] | None = None,
         metrics: Sequence[Mapping[str, Any]] | None = None,
+        explain: bool = False,
+        numbers: str | None = None,
         options: RequestOptions | None = None,
     ) -> AggregateResponse:
-        body = to_aggregate_request(where=where, group_by=group_by, metrics=metrics)
+        body = to_aggregate_request(where=where, group_by=group_by, metrics=metrics, explain=explain, numbers=numbers)
         raw = self._transport.json(
             "POST",
             self._paths.aggregate_path,

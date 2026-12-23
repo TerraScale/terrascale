@@ -59,6 +59,8 @@ pub struct DeletedResponse {
 #[serde(rename_all = "camelCase", default)]
 pub struct AggregateResponse {
     pub rows: Vec<JsonObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain: Option<AggregateExplain>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -252,6 +254,27 @@ pub struct AggregateRequest {
     pub group_by: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<Vec<AggregateMetric>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<AggregateNumbers>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AggregateNumbers {
+    Json,
+    Text,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AggregateExplain {
+    pub access: String,
+    pub index: Option<String>,
+    pub covering: bool,
+    pub sorts_groups: bool,
+    pub warning: Option<String>,
+    pub warning_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

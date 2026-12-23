@@ -37,6 +37,7 @@ const (
 type FilterNode struct {
 	Op             FilterOp
 	Field          string
+	Fields         []string
 	Value          any
 	HasValue       bool
 	Children       []FilterNode
@@ -54,6 +55,16 @@ func (n *FilterNode) AppendJSON(b []byte) ([]byte, error) {
 	if n.Field != "" {
 		b = append(b, `,"field":`...)
 		b = appendJSONString(b, n.Field)
+	}
+	if n.Fields != nil {
+		b = append(b, `,"fields":[`...)
+		for i, name := range n.Fields {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = appendJSONString(b, name)
+		}
+		b = append(b, ']')
 	}
 	if n.HasValue || n.Value != nil {
 		b = append(b, `,"value":`...)
@@ -92,6 +103,7 @@ func (n *FilterNode) AppendJSON(b []byte) ([]byte, error) {
 type filterNodeWire struct {
 	Op             FilterOp        `json:"op"`
 	Field          string          `json:"field"`
+	Fields         []string        `json:"fields"`
 	Value          json.RawMessage `json:"value"`
 	Children       []FilterNode    `json:"children"`
 	RelationName   string          `json:"relationName"`
@@ -103,7 +115,7 @@ func (n *FilterNode) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	*n = FilterNode{Op: w.Op, Field: w.Field, Children: w.Children, RelationName: w.RelationName, RelationFilter: w.RelationFilter}
+	*n = FilterNode{Op: w.Op, Field: w.Field, Fields: w.Fields, Children: w.Children, RelationName: w.RelationName, RelationFilter: w.RelationFilter}
 	if len(w.Value) > 0 {
 		n.HasValue = true
 		if err := json.Unmarshal(w.Value, &n.Value); err != nil {

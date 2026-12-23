@@ -59,7 +59,8 @@ public sealed record FilterNode(
     FilterValue? Value = null,
     IReadOnlyList<FilterNode>? Children = null,
     string? RelationName = null,
-    FilterNode? RelationFilter = null);
+    FilterNode? RelationFilter = null,
+    IReadOnlyList<string>? Fields = null);
 
 public sealed record SortSpec(
     string Field,
@@ -94,7 +95,28 @@ public sealed record AggregateMetric(
 public sealed record AggregateRequest(
     FilterNode? Where = null,
     IReadOnlyList<string>? GroupBy = null,
-    IReadOnlyList<AggregateMetric>? Metrics = null);
+    IReadOnlyList<AggregateMetric>? Metrics = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Explain { get; init; }
+
+    public AggregateNumbers? Numbers { get; init; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<AggregateNumbers>))]
+public enum AggregateNumbers
+{
+    Json,
+    Text,
+}
+
+public sealed record AggregateExplain(
+    string Access,
+    string? Index,
+    bool Covering,
+    bool SortsGroups,
+    string? Warning,
+    string? WarningMessage);
 
 public sealed record SearchRequest(
     string Query,
@@ -158,7 +180,10 @@ public sealed record QueryResponse(
     public string? NextCursor { get; init; }
 }
 
-public sealed record AggregateResponse(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows);
+public sealed record AggregateResponse(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows)
+{
+    public AggregateExplain? Explain { get; init; }
+}
 
 internal sealed record CountDocumentsResponse(long Count);
 

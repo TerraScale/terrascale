@@ -69,7 +69,7 @@ FILTER_OPERATOR_TO_WIRE: dict[str, str] = {
 }
 
 _CANONICAL_KEYS: frozenset[str] = frozenset(
-    {"op", "field", "value", "children", "relationname", "relationfilter"}
+    {"op", "field", "fields", "value", "children", "relationname", "relationfilter"}
 )
 
 _WIRE_OPERATORS_LOWER: frozenset[str] = frozenset(v.lower() for v in FILTER_OPERATOR_TO_WIRE.values())
@@ -105,6 +105,19 @@ def to_filter_value(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: to_filter_value(v) for k, v in value.items()}
     return value
+
+
+def _groups(op: str, fields: Sequence[str], groups: Sequence[Sequence[Any]]) -> dict[str, Any]:
+    names = [str(field) for field in fields]
+    if not names:
+        raise ValueError("At least one field is required.")
+    tuples: list[list[Any]] = []
+    for group in groups:
+        values = [to_filter_value(item) for item in group]
+        if len(values) != len(names):
+            raise ValueError("Each group needs one value per field.")
+        tuples.append(values)
+    return {"op": op, "fields": names, "value": tuples}
 
 
 def comparison(field: str, op: str, value: Any = None) -> dict[str, Any]:
@@ -167,6 +180,14 @@ class Filter:
     @staticmethod
     def not_in(field: str, values: Sequence[Any]) -> dict[str, Any]:
         return comparison(field, "notIn", list(values))
+
+    @staticmethod
+    def in_groups(fields: Sequence[str], groups: Sequence[Sequence[Any]]) -> dict[str, Any]:
+        return _groups("In", fields, groups)
+
+    @staticmethod
+    def not_in_groups(fields: Sequence[str], groups: Sequence[Sequence[Any]]) -> dict[str, Any]:
+        return _groups("NotIn", fields, groups)
 
     @staticmethod
     def contains(field: str, value: str) -> dict[str, Any]:

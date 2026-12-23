@@ -293,6 +293,15 @@ internal static class CanonicalQuery
         {
             writer.WriteString("field"u8, field);
         }
+        if (node.Fields is { } fields)
+        {
+            writer.WriteStartArray("fields"u8);
+            for (var i = 0; i < fields.Count; i++)
+            {
+                writer.WriteStringValue(fields[i]);
+            }
+            writer.WriteEndArray();
+        }
         writer.WriteString("op"u8, OperatorName(node.Op));
         if (node.RelationFilter is { } relationFilter)
         {

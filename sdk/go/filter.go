@@ -95,6 +95,22 @@ func NotIn(field string, values []any) FilterNode {
 	return listNode(OpNotIn, field, values)
 }
 
+func InGroups(fields []string, groups [][]any) FilterNode {
+	return groupsNode(OpIn, fields, groups)
+}
+
+func NotInGroups(fields []string, groups [][]any) FilterNode {
+	return groupsNode(OpNotIn, fields, groups)
+}
+
+func groupsNode(op FilterOp, fields []string, groups [][]any) FilterNode {
+	values := make([]any, len(groups))
+	for i, group := range groups {
+		values[i] = append([]any(nil), group...)
+	}
+	return FilterNode{Op: op, Fields: append([]string(nil), fields...), Value: values, HasValue: true}
+}
+
 func InOf[T any](field string, values []T) FilterNode {
 	return listNodeOf(OpIn, field, values)
 }

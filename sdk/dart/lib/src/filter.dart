@@ -35,7 +35,9 @@ final class FilterNode {
     List<FilterNode>? children,
     this.relationName,
     this.relationFilter,
-  }) : children = children == null ? null : List<FilterNode>.unmodifiable(children);
+    List<String>? fields,
+  })  : children = children == null ? null : List<FilterNode>.unmodifiable(children),
+        fields = fields == null ? null : List<String>.unmodifiable(fields);
 
   final FilterOperator op;
   final String? field;
@@ -44,11 +46,15 @@ final class FilterNode {
   final List<FilterNode>? children;
   final String? relationName;
   final FilterNode? relationFilter;
+  final List<String>? fields;
 
   JsonMap toJson() {
     final map = <String, Object?>{'op': op.wireValue};
     if (field != null) {
       map['field'] = field;
+    }
+    if (fields != null) {
+      map['fields'] = fields;
     }
     if (hasValue) {
       map['value'] = normalizeFilterValue(value);
@@ -90,6 +96,27 @@ abstract final class Filter {
 
   static FilterNode notIn(String field, List<Object?> values) =>
       FilterNode(op: FilterOperator.notIn, field: field, value: List<Object?>.unmodifiable(values), hasValue: true);
+
+  static FilterNode inGroups(List<String> fields, List<List<Object?>> groups) => _groups(FilterOperator.inList, fields, groups);
+
+  static FilterNode notInGroups(List<String> fields, List<List<Object?>> groups) => _groups(FilterOperator.notIn, fields, groups);
+
+  static FilterNode _groups(FilterOperator op, List<String> fields, List<List<Object?>> groups) {
+    if (fields.isEmpty) {
+      throw ArgumentError.value(fields, 'fields', 'At least one field is required.');
+    }
+    for (final group in groups) {
+      if (group.length != fields.length) {
+        throw ArgumentError.value(groups, 'groups', 'Each group needs one value per field.');
+      }
+    }
+    return FilterNode(
+      op: op,
+      fields: fields,
+      value: List<Object?>.unmodifiable(groups.map((group) => List<Object?>.unmodifiable(group))),
+      hasValue: true,
+    );
+  }
 
   static FilterNode contains(String field, String value) =>
       FilterNode(op: FilterOperator.contains, field: field, value: value, hasValue: true);

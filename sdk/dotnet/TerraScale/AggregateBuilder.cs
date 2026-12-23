@@ -6,6 +6,8 @@ public sealed class AggregateBuilder
     private readonly List<string> _groupBy = [];
     private readonly List<AggregateMetric> _metrics = [];
     private FilterNode? _where;
+    private bool _explain;
+    private AggregateNumbers? _numbers;
 
     internal AggregateBuilder(CollectionClient collection) => _collection = collection;
 
@@ -39,6 +41,18 @@ public sealed class AggregateBuilder
 
     public AggregateBuilder Max(string field, string alias) => FieldMetric(AggregateFunction.Max, field, alias);
 
+    public AggregateBuilder Explain()
+    {
+        _explain = true;
+        return this;
+    }
+
+    public AggregateBuilder WholeNumbersAsText()
+    {
+        _numbers = AggregateNumbers.Text;
+        return this;
+    }
+
     public AggregateBuilder Metric(AggregateMetric metric)
     {
         ArgumentNullException.ThrowIfNull(metric);
@@ -50,7 +64,11 @@ public sealed class AggregateBuilder
     public AggregateRequest ToRequest() => new(
         _where,
         _groupBy.Count > 0 ? [.. _groupBy] : null,
-        _metrics.Count > 0 ? [.. _metrics] : null);
+        _metrics.Count > 0 ? [.. _metrics] : null)
+    {
+        Explain = _explain,
+        Numbers = _numbers,
+    };
 
     public Task<AggregateDocumentsOutcome> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.AggregateAsync(ToRequest(), cancellationToken);

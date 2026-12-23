@@ -195,6 +195,8 @@ export interface AggregateInput<TField extends string = string, TGroup extends s
   readonly where?: FilterInput<TField>;
   readonly groupBy?: readonly TGroup[];
   readonly metrics?: readonly AggregateMetricInput<TField, TAs>[];
+  readonly explain?: boolean;
+  readonly numbers?: 'json' | 'text';
 }
 
 export function toAggregateRequest<TField extends string, TGroup extends string, TAs extends string>(
@@ -212,6 +214,8 @@ export function toAggregateRequest<TField extends string, TGroup extends string,
           ...(metric.field === undefined ? {} : { field: metric.field }),
         })),
       }),
+    ...(input.explain === true ? { explain: true } : {}),
+    ...(input.numbers === 'text' ? { numbers: 'Text' as const } : {}),
   };
 }
 

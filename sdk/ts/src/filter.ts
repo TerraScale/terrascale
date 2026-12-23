@@ -18,6 +18,8 @@ export interface FilterHelpers<TField extends string = string, TRelation extends
   isNull(field: TField): FilterNode;
   isNotNull(field: TField): FilterNode;
   notIn(field: TField, values: readonly FilterValue[]): FilterNode;
+  inGroups(fields: readonly TField[], groups: readonly (readonly FilterValue[])[]): FilterNode;
+  notInGroups(fields: readonly TField[], groups: readonly (readonly FilterValue[])[]): FilterNode;
   iContains(field: TField, value: string): FilterNode;
   arrayContains(field: TField, value: FilterValue): FilterNode;
   exists(field: TField, present?: boolean): FilterNode;
@@ -143,6 +145,8 @@ export function createFilterHelpers<TField extends string = string, TRelation ex
     isNull: (field) => comparison(field, 'isNull'),
     isNotNull: (field) => comparison(field, 'isNull', false),
     notIn: (field, values) => comparison(field, 'notIn', values),
+    inGroups: (fields, groups) => ({ op: 'In', fields: [...fields], value: groups.map((group) => group.map((item) => toFilterValue(item))) }),
+    notInGroups: (fields, groups) => ({ op: 'NotIn', fields: [...fields], value: groups.map((group) => group.map((item) => toFilterValue(item))) }),
     iContains: (field, value) => compare('iContains', field, value),
     arrayContains: (field, value) => compare('arrayContains', field, value),
     exists: (field, present) => comparison(field, 'exists', present !== false),
@@ -173,7 +177,7 @@ export function resolveFilter<TField extends string, TRelation extends string>(
   return compileNode(input as unknown as Readonly<Record<string, unknown>>);
 }
 
-const CANONICAL_KEYS: ReadonlySet<string> = new Set(['op', 'field', 'value', 'children', 'relationname', 'relationfilter']);
+const CANONICAL_KEYS: ReadonlySet<string> = new Set(['op', 'field', 'fields', 'value', 'children', 'relationname', 'relationfilter']);
 
 const WIRE_OPERATORS: ReadonlySet<string> = new Set(
   [

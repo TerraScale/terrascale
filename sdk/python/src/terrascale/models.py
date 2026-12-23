@@ -164,15 +164,20 @@ class DeletedResponse:
 @dataclass(frozen=True)
 class AggregateResponse:
     rows: list[dict[str, Any]]
+    explain: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AggregateResponse:
         raw_rows = raw.get("rows")
         rows = [dict(row) for row in raw_rows if isinstance(row, dict)] if isinstance(raw_rows, list) else []
-        return cls(rows=rows)
+        raw_explain = raw.get("explain")
+        return cls(rows=rows, explain=dict(raw_explain) if isinstance(raw_explain, dict) else None)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"rows": list(self.rows)}
+        out: dict[str, Any] = {"rows": list(self.rows)}
+        if self.explain is not None:
+            out["explain"] = dict(self.explain)
+        return out
 
 
 @dataclass(frozen=True)

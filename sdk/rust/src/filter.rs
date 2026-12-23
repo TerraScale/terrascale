@@ -13,6 +13,8 @@ pub struct FilterNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<FieldName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<FieldName>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<FilterNode>>,
@@ -27,6 +29,7 @@ impl FilterNode {
         Self {
             op,
             field: Some(field.into()),
+            fields: None,
             value,
             children: None,
             relation_name: None,
@@ -38,6 +41,7 @@ impl FilterNode {
         Self {
             op,
             field: None,
+            fields: None,
             value: None,
             children: Some(children),
             relation_name: None,
@@ -123,6 +127,48 @@ impl Filter {
         FilterNode::leaf(FilterOp::NotIn, field, Some(list(values)))
     }
 
+    pub fn in_groups<F, G, V>(fields: F, groups: G) -> FilterNode
+    where
+        F: IntoIterator,
+        F::Item: Into<FieldName>,
+        G: IntoIterator,
+        G::Item: IntoIterator<Item = V>,
+        V: Into<Value>,
+    {
+        Self::groups(FilterOp::In, fields, groups)
+    }
+
+    pub fn not_in_groups<F, G, V>(fields: F, groups: G) -> FilterNode
+    where
+        F: IntoIterator,
+        F::Item: Into<FieldName>,
+        G: IntoIterator,
+        G::Item: IntoIterator<Item = V>,
+        V: Into<Value>,
+    {
+        Self::groups(FilterOp::NotIn, fields, groups)
+    }
+
+    fn groups<F, G, V>(op: FilterOp, fields: F, groups: G) -> FilterNode
+    where
+        F: IntoIterator,
+        F::Item: Into<FieldName>,
+        G: IntoIterator,
+        G::Item: IntoIterator<Item = V>,
+        V: Into<Value>,
+    {
+        let tuples = groups.into_iter().map(|group| Value::Array(group.into_iter().map(Into::into).collect())).collect();
+        FilterNode {
+            op,
+            field: None,
+            fields: Some(fields.into_iter().map(Into::into).collect()),
+            value: Some(Value::Array(tuples)),
+            children: None,
+            relation_name: None,
+            relation_filter: None,
+        }
+    }
+
     pub fn contains(field: impl Into<FieldName>, value: impl Into<String>) -> FilterNode {
         FilterNode::leaf(FilterOp::Contains, field, Some(Value::String(value.into())))
     }
@@ -171,6 +217,7 @@ impl Filter {
         FilterNode {
             op: FilterOp::Relation,
             field: None,
+            fields: None,
             value: None,
             children: None,
             relation_name: Some(name.into()),

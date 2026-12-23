@@ -466,6 +466,7 @@ async fn count_aggregate_search(items: Collection<Item>) -> BenchResult<String> 
             AggregateMetric::new("n", AggregateFunction::Count, None),
             AggregateMetric::new("total", AggregateFunction::Sum, Some("score")),
         ]),
+        ..Default::default()
     };
     let agg = items.aggregate(&request, None).await.must("aggregate")?;
     check(agg.rows.len() == 1, || {

@@ -241,12 +241,18 @@ def to_aggregate_request(
     where: Mapping[str, Any] | None = None,
     group_by: Sequence[str] | None = None,
     metrics: Sequence[Mapping[str, Any]] | None = None,
+    explain: bool = False,
+    numbers: str | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if where is not None:
         out["where"] = resolve_filter(where)
     if group_by is not None:
         out["groupBy"] = list(group_by)
+    if explain:
+        out["explain"] = True
+    if numbers is not None:
+        out["numbers"] = {"json": "Json", "text": "Text"}.get(numbers.lower(), numbers)
     if metrics is not None:
         encoded: list[dict[str, Any]] = []
         for metric in metrics:
