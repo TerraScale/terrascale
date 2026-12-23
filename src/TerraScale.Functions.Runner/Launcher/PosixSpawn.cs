@@ -18,6 +18,8 @@ internal static unsafe partial class PosixSpawn
     private const short SetSignalMask = 0x08;
     private const int WaitNoHang = 1;
     private const int SignalKill = 9;
+    private const int SignalStop = 19;
+    private const int SignalContinue = 18;
     private const int ChildDescriptor = 3;
     private const int ActionsBytes = 128;
     private const int AttributesBytes = 512;
@@ -157,6 +159,10 @@ internal static unsafe partial class PosixSpawn
     }
 
     public static void KillNow(int pid) => _ = Kill(pid, SignalKill);
+
+    public static void Pause(int pid) => _ = Kill(pid, SignalStop);
+
+    public static void Resume(int pid) => _ = Kill(pid, SignalContinue);
 
     private static SpawnFailed Fail(int* sockets, int* errors, string reason)
     {

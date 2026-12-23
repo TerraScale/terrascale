@@ -18,6 +18,8 @@ internal static class ProcessClock
         return precise >= 0 ? precise : Read($"/proc/{pid}/task/{thread}/stat", static text => TicksFromStat(text));
     }
 
+    public static long ProcessTickNanoseconds(int pid) => Read($"/proc/{pid}/stat", static text => TicksFromStat(text));
+
     public static long ProcessCpuNanoseconds(int pid)
     {
         string[] tasks;

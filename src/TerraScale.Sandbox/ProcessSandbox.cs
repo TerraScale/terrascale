@@ -145,6 +145,8 @@ public static class ProcessSandbox
         return new SandboxState(policy.Profile, abi, landlock, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, firstToBeKilled, problem) { Gvisor = gvisor };
     }
 
+    public static string? Steady() => OperatingSystem.IsLinux() ? SeccompFilter.InstallSteady() : "sandbox: Linux is required";
+
     private static SandboxState Refused(SandboxPolicy policy, string problem) =>
         new(policy.Profile, 0, false, false, false, false, false, false, false, problem);
 

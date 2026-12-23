@@ -20,7 +20,12 @@ public sealed record HostCallFailed(string Capability, string Code, string Messa
 
 public sealed record EngineFault(string Message);
 
-public sealed record Cancelled(string Reason);
+public sealed record Cancelled(string Reason)
+{
+    public const string Deferred = "deferred";
+
+    public bool IsDeferred => string.Equals(Reason, Deferred, StringComparison.Ordinal);
+}
 
 public sealed record FunctionStackFrame(string? Function, FunctionSourceLocation? Location, bool IsUserCode);
 

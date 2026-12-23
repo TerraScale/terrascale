@@ -84,6 +84,7 @@ static async Task<int> Launch(IReadOnlyDictionary<string, string> options)
         FirstRunnerUid = uids.First,
         RunnerUidCount = uids.Count,
         ContainerMemoryLimitBytes = containerMemory,
+        ContainerCpuMilli = Arguments.Number(options, "container-cpu-milli", 0),
     };
     using var stop = new CancellationTokenSource();
     Console.CancelKeyPress += (_, eventArgs) =>
@@ -158,6 +159,13 @@ static async Task<int> Canary(FrameChannel channel, string sandbox)
         || frame.Read<CanaryMessage>() is not FrameHeaderValue<CanaryMessage> targets)
     {
         return 3;
+    }
+
+    if (ProcessSandbox.Steady() is { } steady)
+    {
+        var refused = new CanaryResultMessage([new CanaryProbe("install the steady system call filter", false, steady)], false);
+        _ = await channel.WriteAsync(Frame.Create(FrameKind.CanaryResult, 0, frame.Id, refused), CancellationToken.None).ConfigureAwait(false);
+        return 0;
     }
 
     var probes = SandboxProbe.Attack(new AttackTargets(targets.Value.DataFiles, targets.Value.ServerPids, targets.Value.Addresses));

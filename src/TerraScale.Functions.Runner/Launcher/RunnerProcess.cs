@@ -33,6 +33,10 @@ internal sealed class ActiveWork(long id, FrameKind kind, TimeSpan wall, TimeSpa
     public long LastCpu { get; set; }
 
     public long? CancelledAt { get; set; }
+
+    public long FrozenNanoseconds { get; set; }
+
+    public long FrozenReportedMilliseconds { get; set; }
 }
 
 internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid, int socket, int errorPipe, long startedAt) : IDisposable
@@ -76,6 +80,22 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
     public ActiveWork? Active { get; set; }
 
     public KillReason? KilledFor { get; set; }
+
+    public bool Frozen { get; set; }
+
+    public long FrozenAt { get; set; }
+
+    public bool Throttled { get; set; }
+
+    public long ThrottledAt { get; set; }
+
+    public long ThrottledNanoseconds { get; set; }
+
+    public long PeriodCpuStart { get; set; } = -1;
+
+    public long PeriodCpu { get; set; }
+
+    public bool Retiring { get; set; }
 
     public int Uid { get; init; }
 
@@ -148,4 +168,6 @@ internal enum KillReason
     Recycled,
     Pressure,
     IdleCpu,
+    Deferred,
+    Retired,
 }

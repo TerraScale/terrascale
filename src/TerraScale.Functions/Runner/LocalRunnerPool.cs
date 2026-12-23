@@ -1,3 +1,4 @@
+using TerraScale.Functions.Protocol;
 using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Runner;
@@ -17,6 +18,7 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
 {
     private readonly Lock gate = new();
     private readonly Dictionary<(string Project, FunctionLanguage Language), ProjectRunners> projects = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, BusyRunner> busy = new();
 
     public RunnerPoolOptions Options => options;
 
@@ -30,7 +32,35 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
         link.LastStatus?.Spares ?? 0,
         link.LastStatus?.ResidentBytes ?? 0,
         link.LastStatusAt,
-        CurrentCanary);
+        CurrentCanary)
+    {
+        TotalCpuMilli = link.LastStatus?.TotalCpuMilli ?? 0,
+        PerRunnerCpuMilli = link.LastStatus?.PerRunnerCpuMilli ?? 0,
+        Shares = [.. (link.LastStatus?.Shares ?? []).Select(static share => new RunnerShare(share.Runner, share.ThrottledMilliseconds, share.Frozen))],
+        RetiredRunners = link.RetiredRunners,
+        LastRetireReason = link.LastRetireReason,
+    };
+
+    public IReadOnlyList<BusyRunner> Busy => [.. busy.Values];
+
+    public void Track(RemoteRunner runner, FunctionInvocation? invocation)
+    {
+        ArgumentNullException.ThrowIfNull(runner);
+        if (invocation is null)
+        {
+            _ = busy.TryRemove(runner.Id, out _);
+            return;
+        }
+
+        busy[runner.Id] = new BusyRunner(runner.Id, invocation.ProjectId, invocation.InvocationId, IsBackground(invocation.Event));
+    }
+
+    public ValueTask<bool> SetLimitsAsync(FunctionCpuLimits limits, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        var background = busy.Values.Where(static runner => runner.Background).Select(static runner => runner.Runner).ToHashSet();
+        return link.SendLimitsAsync(new LimitsMessage(limits.TotalCpuMilli, limits.PerRunnerCpuMilli, [.. limits.FrozenRunners.Where(background.Contains)]), cancellationToken);
+    }
 
     private CanaryReport? CurrentCanary => Canary is { } report && report.Generation == link.Generation ? report : null;
 
@@ -102,6 +132,7 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
     public void Release(RemoteRunner runner)
     {
         ArgumentNullException.ThrowIfNull(runner);
+        _ = busy.TryRemove(runner.Id, out _);
         ProjectRunners? entry;
         lock (gate)
         {
@@ -139,6 +170,12 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
     }
 
     internal DateTimeOffset Now() => time.GetUtcNow();
+
+    private static bool IsBackground(FunctionEvent value) => value switch
+    {
+        ScheduleEvent or ChangeEvent or QueueEvent or JobEvent => true,
+        HttpEvent or CallEvent or TestEvent => false,
+    };
 
     private sealed class ProjectRunners(int slots)
     {

@@ -6,9 +6,11 @@ namespace TerraScale.Functions.Runner;
 
 internal sealed class RoundTripEngine(FunctionLanguage language) : IFunctionEngine
 {
-    private static readonly string[] Handlers = ["roundTrip", "whoami", "spin", "sleep", "grow", "fail", "reject"];
+    private static readonly string[] Handlers = ["roundTrip", "whoami", "spin", "sleep", "grow", "fail", "reject", "restart", "restartLater"];
 
     public FunctionLanguage Language => language;
+
+    public string? RestartReason { get; private set; }
 
     public FunctionEngineDescription Describe() => new(4, "not mapped", "process memory", false, "round-trip test engine");
 
@@ -70,6 +72,12 @@ internal sealed class RoundTripEngine(FunctionLanguage language) : IFunctionEngi
                 return Completed(hoard.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), started);
             case "fail":
                 return new FunctionFailed(new UserCodeError("Error", "failed on purpose", [new FunctionStackFrame("fail", new FunctionSourceLocation("test.ts", 3, 9), true)]), Usage(started), []);
+            case "restart":
+                RestartReason = "the round-trip engine was asked to restart";
+                return Completed($"{{\"pid\":{Environment.ProcessId}}}", started);
+            case "restartLater":
+                _ = Task.Delay(TimeSpan.FromMilliseconds(300), CancellationToken.None).ContinueWith(_ => RestartReason = "the round-trip engine asked to restart while idle", TaskScheduler.Default);
+                return Completed($"{{\"pid\":{Environment.ProcessId}}}", started);
             case "reject":
                 return new FunctionRejected("out_of_stock", "rejected on purpose", 409, Usage(started), []);
             default:

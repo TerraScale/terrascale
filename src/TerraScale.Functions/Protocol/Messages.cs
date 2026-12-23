@@ -33,7 +33,7 @@ public sealed record DoneMessage(OutcomeWire Outcome, bool Retiring = false);
 
 public sealed record CancelMessage(string Reason);
 
-public sealed record MeasuredMessage(long CpuNanoseconds, long PeakResidentBytes, string? KilledFor);
+public sealed record MeasuredMessage(long CpuNanoseconds, long PeakResidentBytes, string? KilledFor, long FrozenMilliseconds = 0);
 
 public sealed record CanaryMessage(IReadOnlyList<string> DataFiles, IReadOnlyList<int> ServerPids, IReadOnlyList<string> Addresses);
 
@@ -41,9 +41,22 @@ public sealed record CanaryResultMessage(IReadOnlyList<CanaryProbe> Probes, bool
 
 public sealed record CanaryProbe(string Probe, bool Blocked, string Detail);
 
-public sealed record StatusMessage(int Runners, int Spares, long ResidentBytes, string? Problem);
+public sealed record StatusMessage(
+    int Runners,
+    int Spares,
+    long ResidentBytes,
+    string? Problem,
+    long TotalCpuMilli = 0,
+    long PerRunnerCpuMilli = 0,
+    IReadOnlyList<RunnerShareWire>? Shares = null);
+
+public sealed record RunnerShareWire(uint Runner, long ThrottledMilliseconds, bool Frozen);
 
 public sealed record StopMessage(string Reason);
+
+public sealed record RetiringMessage(string Reason);
+
+public sealed record LimitsMessage(long TotalCpuMilli, long PerRunnerCpuMilli, IReadOnlyList<uint> FrozenRunners);
 
 public sealed record BudgetWire(
     long WallClockMilliseconds,

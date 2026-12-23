@@ -46,6 +46,8 @@ public sealed record LauncherOptions(
 
     public double MemoryPressureShare { get; init; } = 0.85;
 
+    public long ContainerCpuMilli { get; init; }
+
     public TimeSpan BackgroundCpuAllowance { get; init; } = TimeSpan.FromMilliseconds(500);
 
     public TimeSpan IdleCpuWindow { get; init; } = TimeSpan.FromSeconds(5);

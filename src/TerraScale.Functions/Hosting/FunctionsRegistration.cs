@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TerraScale.Functions.Runner;
+using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Hosting;
 
@@ -24,9 +25,14 @@ public static class FunctionsRegistration
             provider.GetRequiredService<ILogger<LauncherLink>>()));
         _ = services.AddSingleton<LocalRunnerPool>();
         _ = services.AddSingleton<IRunnerPool>(static provider => provider.GetRequiredService<LocalRunnerPool>());
+        _ = services.AddSingleton<FunctionArtifactChecks>();
         _ = services.AddHostedService<FunctionsSupervisor>();
         return services;
     }
+
+    public static IServiceCollection AddFunctionArtifactCheck<TCheck>(this IServiceCollection services)
+        where TCheck : class, IFunctionArtifactCheck =>
+        services.AddSingleton<IFunctionArtifactCheck, TCheck>();
 
     public static RunnerPoolHealth Health(IServiceProvider services) =>
         services.GetService<IRunnerPool>() is { } pool
