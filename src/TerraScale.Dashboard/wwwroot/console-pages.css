@@ -361,7 +361,7 @@
   .ts-overview-start-copy > * { margin: 0; }
   .ts-overview-start-title { font-size: var(--ts-t-ui); font-weight: var(--ts-w-medium); color: var(--ts-ink-body); }
   .ts-overview-start-step.is-current .ts-overview-start-title { color: var(--ts-ink); }
-  .ts-overview-start-step.is-current .ts-setup-step-marker { border-color: var(--ts-fill-accent); background: var(--ts-fill-accent); color: var(--ts-accent-ink, #fff); }
+  .ts-overview-start-step.is-current .ts-setup-step-marker { border-color: var(--ts-accent-fill); background: var(--ts-accent-fill); color: var(--ts-accent-ink, #fff); }
   .ts-overview-start-step.is-done .ts-setup-step-marker { border-color: color-mix(in oklab, var(--ts-fill-ok) 55%, transparent); color: var(--ts-ok); }
   .ts-overview-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .ts-overview-window { display: flex; flex-wrap: wrap; gap: 2px 8px; font-variant-numeric: tabular-nums; }

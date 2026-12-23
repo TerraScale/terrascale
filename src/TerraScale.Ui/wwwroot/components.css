@@ -226,7 +226,7 @@
     align-items: center;
     height: 20px;
     padding: 0 7px;
-    border: 1px solid color-mix(in oklab, var(--ts-accent) 32%, transparent);
+    border: 1px solid color-mix(in oklab, var(--ts-fill-accent) 32%, transparent);
     border-radius: var(--ts-r-pill);
     background: var(--ts-accent-soft);
     color: var(--ts-accent-hover);
@@ -239,14 +239,14 @@
   }
 
   .ts-badge-new-feature {
-    border-color: color-mix(in oklab, var(--ts-info) 32%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-info) 32%, transparent);
     background: var(--ts-info-soft);
     color: var(--ts-info);
   }
 
   .ts-badge-alpha {
-    border-color: color-mix(in oklab, var(--ts-cat-slate) 38%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-slate) 12%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-slate) 38%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-slate) 12%, transparent);
     color: var(--ts-ink);
   }
 

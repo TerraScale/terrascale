@@ -69,11 +69,11 @@
     }
 
     .ts-table-wrap[data-scroll] > table > tbody > tr.is-current {
-      --ts-row-tint: color-mix(in oklab, var(--ts-ok) 6%, transparent);
+      --ts-row-tint: color-mix(in oklab, var(--ts-fill-ok) 6%, transparent);
     }
 
     .ts-table-wrap[data-scroll] > table > tbody > tr.is-recommended {
-      --ts-row-tint: color-mix(in oklab, var(--ts-accent) 6%, transparent);
+      --ts-row-tint: color-mix(in oklab, var(--ts-fill-accent) 6%, transparent);
     }
 
     .ts-table-wrap[data-scroll] > table > tbody > tr:hover {
@@ -198,7 +198,7 @@
     }
 
     .ts-table-cards > table > tbody > tr.selectable.active {
-      box-shadow: inset 2px 0 0 var(--ts-accent);
+      box-shadow: inset 2px 0 0 var(--ts-fill-accent);
       padding-inline: 12px;
     }
 
@@ -248,11 +248,11 @@
     }
 
     .ts-table-scroll > table > tbody > tr.is-current {
-      --ts-row: color-mix(in oklab, var(--ts-ok) 6%, var(--ts-bg));
+      --ts-row: color-mix(in oklab, var(--ts-fill-ok) 6%, var(--ts-bg));
     }
 
     .ts-table-scroll > table > tbody > tr.is-recommended {
-      --ts-row: color-mix(in oklab, var(--ts-accent) 6%, var(--ts-bg));
+      --ts-row: color-mix(in oklab, var(--ts-fill-accent) 6%, var(--ts-bg));
     }
 
     .ts-table-scroll > table > tbody > tr > td {
