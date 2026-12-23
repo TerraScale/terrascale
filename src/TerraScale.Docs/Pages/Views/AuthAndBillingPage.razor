@@ -2,6 +2,7 @@
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#api-keys">Create a key</a>
     <a href="#team-members">Invite teammates</a>
+    <a href="#project-transfer">Transfer a project</a>
     <a href="#oauth-oidc">Set up OAuth</a>
     <a href="#plans">Compare plans</a>
 </nav>
@@ -313,6 +314,47 @@
     <li>Inviting the owner or an existing member returns <code>409 conflict</code>. Inviting the same email again replaces the pending invite.</li>
 </ul>
 
+<DocsHeadingAnchor Level="2" Id="project-transfer" Text="Transfer a project" />
+<p>The owner can give a project to another account. Its data, keys, members, webhooks, sign-in clients and apps stay as they are; only the owner changes, and with it whose plan and bill the project counts against. Nothing moves until the receiver accepts.</p>
+<ApiParameterTable Caption="Project transfer routes" Headers="@MemberRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/ownership-transfers</code></td><td><code>{ "projectId", "toEmail", "confirmName", "previousOwnerRole"?, "note"?, "password", "code"? }</code></td><td><code>owner</code> session</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/ownership-transfers</code></td><td></td><td>Your session: <code>incoming</code> and <code>outgoing</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/ownership-transfers/{transferId}</code></td><td></td><td>Sender or receiver</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/ownership-transfers/{transferId}/review</code></td><td></td><td>Receiver of an open transfer</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/ownership-transfers/{transferId}/accept</code></td><td><code>{ "confirmName", "previousOwnerRole"?, "newName"?, "password", "code"? }</code></td><td>Receiver</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/ownership-transfers/{transferId}/decline</code></td><td></td><td>Receiver</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/ownership-transfers/{transferId}/cancel</code></td><td></td><td>Sender, until the project has moved</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /> <Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/ownership-transfers/{transferId}/inherited-access</code></td><td><code>{ "kind", "id", "decision", "revokeAt"? }</code></td><td>New owner, after the move</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/ownership-transfers/block</code></td><td></td><td>Your session: accept offers again after blocking them</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="transfer-offer" Text="Offer" />
+<ul>
+    <li>Repeat the project name in <code>confirmName</code> and confirm with your password, and your second-factor <code>code</code> if you use one. A wrong name returns <code>400 confirm_name_mismatch</code>.</li>
+    <li><code>previousOwnerRole</code> is what you keep after the move: <code>leave</code> (default), <code>admin</code>, <code>member</code> or <code>viewer</code>. The receiver can change it when accepting.</li>
+    <li><code>note</code> is optional plain text of up to 140 characters, without links or email addresses.</li>
+    <li>An offer stays open for 7 days. You can have 10 open offers and start 10 per day, of which 3 to addresses without an account. Beyond that you get <code>429 transfer_rate_limited</code>.</li>
+    <li>An address without an account gets a short notice with your email address and no project name or note. It can block further offers with one click.</li>
+    <li>The internal project, a project bound to a payment account, or a sender with an unpaid invoice cannot start a transfer: <code>403 transfer_not_allowed</code>, <code>409 transfer_payments_bound</code>, <code>402 transfer_past_due</code>.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="transfer-review" Text="Review and accept" />
+<p>Before accepting, <code>/review</code> shows the receiver what the project holds as counts only (databases, buckets, apps, members, pending invites, API keys, webhooks, sign-in clients, storage), and how it fits their plan: each limit before and after, the expected operations for the rest of the month, and any <code>blockers</code> and <code>warnings</code>. Member names, invite addresses and key names appear in <code>details</code> only after accepting.</p>
+<ul>
+    <li>On a plan with fixed limits, going over a limit blocks accepting (<code>409 transfer_not_fit</code> with <code>blockers</code>). On a paid plan with usage pricing, extra usage is a warning with the expected cost.</li>
+    <li>An unpaid invoice on either side blocks the transfer. Pay the open invoice in Billing, or contact support.</li>
+    <li>If you already have a project with that name, accept with <code>newName</code>; the review suggests one.</li>
+    <li>A plan override on the project ends with the move. A Personal Project becomes a team project of the receiver, and the sender gets a new empty Personal Project at the same moment.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="transfer-hold" Text="Hold and switch" />
+<p>After accepting, the project moves at <code>switchAt</code>: 24 hours later, or about a minute later when the sender confirmed with a second factor and made no change to their account, such as its password, second factor or email, in the last 7 days. During the hold the sender uses the project as before, except renaming or deleting it (<code>409 ownership_switching</code>), and can cancel at any time. Every email about the transfer carries a link the sender can use to cancel without signing in.</p>
+<p>For the last 30 seconds before the switch, until every region has the new owner, changes to keys, members, webhooks, sign-in clients and settings by the sender, or by API keys allowed to make them, return <code>409 ownership_switching</code>. Data reads and writes with API keys keep working throughout. If a region cannot confirm in time, the switch moves a few minutes later and <code>rescheduleReason</code> says why; both sides get an email after several moves.</p>
+<p>Usage up to the switch is billed to the sender, usage after it to the new owner. If a region was cut off during the switch, access changes it accepted from the old owner in that window are undone when it reconnects, and recorded as <code>transfer.late_write_reverted</code>.</p>
+
+<DocsHeadingAnchor Level="3" Id="transfer-inherited-access" Text="Access you inherit" />
+<p>After the move, <code>GET /ownership-transfers/{transferId}/inherited-access</code> lists the API keys, sign-in clients, webhooks, members and pending invites the project still has, marking those created by the previous owner. Keep or revoke each key now, or set <code>"decision": "revoke_later"</code> with a <code>revokeAt</code> up to 30 days ahead to give clients time to switch. Members, invites, webhooks and sign-in clients are managed from their own routes.</p>
+
 <DocsHeadingAnchor Level="2" Id="audit-log" Text="Audit log" />
 <p>TerraScale records security-relevant changes to each project. Owners and admins can read the log with a session, and API keys can read it with the <code>admin</code> scope. Members and viewers get <code>403 insufficient_role</code> and keys without <code>admin</code> get <code>403 insufficient_scope</code> because entries include email addresses and IP addresses.</p>
 <ApiParameterTable Caption="Audit log routes" Headers="@AuditRouteHeaders">
@@ -322,6 +364,7 @@
 <p>Entries are newest first. <code>limit</code> is <code>1</code> to <code>200</code> (default <code>50</code>), and <code>action</code> filters to one action. Each entry includes <code>actorType</code> (<code>user</code>, <code>api_key</code> or <code>system</code>), <code>actorId</code>, <code>actorLabel</code> (email, key prefix or name, or <code>system</code>), <code>action</code>, <code>targetType</code>, <code>targetId</code>, <code>createdAt</code>, optional <code>metadata</code> and recorded <code>ipAddress</code>.</p>
 <ApiParameterTable Caption="Recorded audit log actions" Headers="@AuditAreaHeaders">
     <tr><td>Members</td><td><code>member.invited</code>, <code>member.joined</code>, <code>member.role_updated</code>, <code>member.removed</code>, <code>invite.revoked</code></td></tr>
+    <tr><td>Transfers</td><td><code>transfer.offered</code>, <code>transfer.accepted</code>, <code>transfer.rescheduled</code>, <code>transfer.completed</code>, <code>transfer.cancelled</code>, <code>transfer.declined</code>, <code>transfer.expired</code>, <code>transfer.late_write_reverted</code>, <code>inherited_access.reviewed</code></td></tr>
     <tr><td>API keys</td><td><code>api_key.created</code>, <code>api_key.rotated</code>, <code>api_key.revoked</code></td></tr>
     <tr><td>Project and databases</td><td><code>project.updated</code>, <code>database.created</code>, <code>database.deleted</code>, <code>database.evicted</code>, <code>database.hydrated</code></td></tr>
     <tr><td>Backups</td><td><code>backup.created</code>, <code>backup.downloaded</code>, <code>backup.restored</code>, <code>backup.deleted</code></td></tr>
