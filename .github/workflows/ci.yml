@@ -177,12 +177,17 @@ jobs:
           key: ${{ steps.keys.outputs.compile-key }}
 
   e2e:
+    name: e2e (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [main, apps, replication, retirement]
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
     timeout-minutes: 12
     concurrency:
-      group: terrascale-e2e-${{ github.ref }}-${{ inputs.verify_only || false }}
+      group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
     steps:
       - name: Checkout
@@ -212,10 +217,19 @@ jobs:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
-      - name: Build the server and the CLI
+      - name: Restore the app compiler
+        id: compiler
+        if: matrix.part == 'apps'
+        background: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/app-packages
+          key: app-compiler-${{ steps.keys.outputs.packages-prefix }}${{ hashFiles('sdk/apps/App.props', 'tools/TerraScale.Cli/Scaffold.cs') }}
+      - name: Build what this part runs
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
+          PART: ${{ matrix.part }}
           RESTORED: ${{ steps.packages.outputs.cache-hit }}
         run: |
           set -euo pipefail
@@ -225,16 +239,17 @@ jobs:
           sdk_pid=$!
           (cd e2e && bun install --frozen-lockfile) &
           e2e_pid=$!
-          projects=(src/TerraScale.Server/TerraScale.Server.csproj tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          projects=(src/TerraScale.Server/TerraScale.Server.csproj)
+          [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
           jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
           dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
           wait "$e2e_pid"
       - name: Drop the package archives that a restore never reads
-        if: steps.packages.outputs.cache-hit != 'true'
+        if: steps.packages.outputs.cache-hit != 'true' && matrix.part == 'apps'
         run: find ~/.nuget/packages -name '*.nupkg' -delete
       - name: Save packages
-        if: steps.packages.outputs.cache-hit != 'true'
+        if: steps.packages.outputs.cache-hit != 'true' && matrix.part == 'apps'
         background: true
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -242,16 +257,41 @@ jobs:
           path: ${{ steps.keys.outputs.packages-path }}
           key: ${{ steps.keys.outputs.packages-key }}
       - name: Save compiled projects
-        if: steps.compiled.outputs.cache-hit != 'true'
+        if: steps.compiled.outputs.cache-hit != 'true' && matrix.part == 'apps'
         background: true
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/compile
           key: ${{ steps.keys.outputs.compile-key }}
+      - name: Wait for the app compiler
+        wait: compiler
       - name: Run critical E2E
         working-directory: e2e
-        run: bun run e2e
+        env:
+          PART: ${{ matrix.part }}
+          NUGET_PACKAGES: ${{ runner.temp }}/app-packages
+          APPS: apps,app_payments
+          REPLICATION: replication
+          RETIREMENT: retirement,tiering_backups
+        run: |
+          case "$PART" in
+            main) bun run e2e --except "$APPS,$REPLICATION,$RETIREMENT" ;;
+            apps) bun run e2e --filter "$APPS" ;;
+            replication) bun run e2e --filter "$REPLICATION" ;;
+            retirement) bun run e2e --filter "$RETIREMENT" ;;
+            *) exit 2 ;;
+          esac
+      - name: Drop the archives of the app compiler
+        if: matrix.part == 'apps' && steps.compiler.outputs.cache-hit != 'true'
+        run: find "$RUNNER_TEMP/app-packages" -name '*.nupkg' -delete
+      - name: Save the app compiler
+        if: matrix.part == 'apps' && steps.compiler.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/app-packages
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
 
   sdks:
     runs-on: ubuntu-24.04
