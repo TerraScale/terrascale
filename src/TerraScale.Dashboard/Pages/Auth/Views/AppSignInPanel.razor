@@ -13,13 +13,15 @@ else
             {
                 <SlideOverForm Id="@AppSignInModel.FormId"
                                Title="Add sign-in client"
-                               Description="Register a server that signs people in with an app's user directory."
+                               Description="Lets one of your servers sign people in with a hosted app's accounts."
                                TriggerLabel="Add sign-in client"
                                TriggerIcon="Plus"
                                TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                Action="@CreateUrl"
-                               SubmitLabel="Create client"
+                               Size="DialogSize.Panel"
+                               SubmitLabel="Add sign-in client"
+                               BusyLabel="Adding sign-in client…"
                                SubmitExpression="@ConsoleActions.Submit(CreateUrl)">
                     <FormField Label="App" For="auth-app-sign-in-app" Required="true" Hint="People sign in with this app's accounts.">
                         <select id="auth-app-sign-in-app" class="ts-select select" name="app" required>
@@ -29,18 +31,23 @@ else
                             }
                         </select>
                     </FormField>
-                    <FormField Label="Client name" For="auth-app-sign-in-name" Required="true">
+                    <FormField Label="Client name" For="auth-app-sign-in-name" Required="true" Hint="Only you see this name. The client secret is shown once after you add the client.">
                         <input id="auth-app-sign-in-name" class="ts-input input" name="name" maxlength="@AppSignInModel.MaxName" placeholder="Back office" autocomplete="off" required />
                     </FormField>
-                    <FormField Label="Redirect URIs" For="auth-app-sign-in-redirects" Required="true" Hint="1–10 exact HTTPS URLs (HTTP allowed for localhost), one per line.">
+                    <FormField Label="Redirect URIs" For="auth-app-sign-in-redirects" Required="true" Hint="Where people return after sign-in. 1 to 10 exact https URLs, one per line. http is allowed only for localhost.">
                         <textarea id="auth-app-sign-in-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;admin.example.com/signin-oidc" required></textarea>
                     </FormField>
-                    <FormField Label="Offline access" For="auth-app-sign-in-offline" Hint="Refresh tokens rotate on every use. Without offline_access they end with the hosted session; with it they last up to 30 days and still end on logout, disable or revocation.">
-                        <label class="checkbox-row"><input id="auth-app-sign-in-offline" type="checkbox" name="offline" value="1" /> Allow offline_access</label>
-                    </FormField>
-                    <FormField Label="Back-channel logout URI" For="auth-app-sign-in-logout" Hint="Optional. Receives a signed logout token with sub and sid when a hosted session ends.">
-                        <input id="auth-app-sign-in-logout" class="ts-input input mono" name="backchannelLogoutUri" type="url" placeholder="https:&#47;&#47;admin.example.com/signout-backchannel" autocomplete="off" />
-                    </FormField>
+                    <details class="ts-dialog-more" id="auth-app-sign-in-more" data-on:change="@SessionSummary">
+                        <summary>Session options<span class="ts-dialog-more-value">Offline access off, no logout notifications</span></summary>
+                        <div class="ts-dialog-more-body">
+                            <FormField Label="Offline access" For="auth-app-sign-in-offline" Hint="Off: refresh tokens end with the hosted session. On: they last up to 30 days. Either way they rotate on every use and end on logout, disable or revocation.">
+                                <label class="checkbox-row"><input id="auth-app-sign-in-offline" type="checkbox" name="offline" value="1" /> Allow offline_access</label>
+                            </FormField>
+                            <FormField Label="Back-channel logout URI" For="auth-app-sign-in-logout" Hint="Optional https URL. TerraScale posts a signed logout token there when a hosted session ends.">
+                                <input id="auth-app-sign-in-logout" class="ts-input input mono" name="backchannelLogoutUri" type="url" placeholder="https:&#47;&#47;admin.example.com/signout-backchannel" autocomplete="off" />
+                            </FormField>
+                        </div>
+                    </details>
                 </SlideOverForm>
             }
         </header>
@@ -69,11 +76,11 @@ else
                         @if (entry.Clients.Count > 0)
                         {
                             <CopyPill Value="@entry.Issuer" Label="@($"issuer URL for {app}")" />
-                            <form method="post" action="@RotateKeyUrl" data-indicator="@Model.Busy("rotate-key", app, "issuer")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateKeyUrl, $"{app} starts signing with the next key its JWKS already publishes. The current key stays published for one day, so tokens already issued keep verifying. You can rotate again after 10 minutes.", "Rotate the signing key?", "Rotate key", danger: false)">
+                            <form method="post" action="@RotateKeyUrl" data-indicator="@Model.Busy("rotate-key", app, "issuer")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateKeyUrl, "New tokens are signed with a new key that servers pick up from the published key list. Tokens already issued keep working for one day. You can rotate again after 10 minutes.", "Rotate the signing key?", "Rotate key", danger: false, target: app, targetKind: "App", busyLabel: "Rotating key…")">
                                 <input type="hidden" name="app" value="@app" />
                                 <SubmitButton Busy="@Model.Busy("rotate-key", app, "issuer")" Variant="ghost" Size="sm" AriaLabel="@($"Rotate the signing key for {app}")">Rotate signing key</SubmitButton>
                             </form>
-                            <form method="post" action="@RotateKeyUrl" data-indicator="@Model.Busy("retire-key", app, "issuer")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateKeyUrl, $"{app} rotates now and drops the previous key from JWKS at once. Every token it signed stops verifying, so people may need to sign in again. Use this only if you suspect the key leaked.", "Rotate and revoke the old key?", "Revoke old key")">
+                            <form method="post" action="@RotateKeyUrl" data-indicator="@Model.Busy("retire-key", app, "issuer")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateKeyUrl, "The app switches to a new key now and stops accepting the old one. Every token signed with the old key stops working at once, so people signed in through this app must sign in again. Use this only if the key may have leaked.", "Revoke the old signing key?", "Revoke old key", target: app, targetKind: "App", busyLabel: "Revoking old key…")">
                                 <input type="hidden" name="app" value="@app" />
                                 <input type="hidden" name="retire" value="1" />
                                 <SubmitButton Busy="@Model.Busy("retire-key", app, "issuer")" Variant="danger" Size="sm" AriaLabel="@($"Rotate the signing key for {app} and revoke the previous key")">Revoke old key</SubmitButton>
@@ -153,13 +160,13 @@ else
                                                     aria-label="@($"Edit sign-in client {client.Name}")">
                                                 Edit
                                             </button>
-                                            <form method="post" action="@RotateUrl" data-indicator="@Model.Busy("rotate", app, client.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateUrl, $"A new client secret is issued for '{client.Name}'. The current secret keeps working for one day so you can deploy the new one.", "Rotate the client secret?", "Rotate secret", danger: false)">
+                                            <form method="post" action="@RotateUrl" data-indicator="@Model.Busy("rotate", app, client.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(RotateUrl, "You get a new secret, shown once. The current secret keeps working for one day, so you can deploy the new one without downtime.", "Rotate the client secret?", "Rotate secret", danger: false, target: client.Name, targetKind: "Sign-in client", busyLabel: "Rotating secret…")">
                                                 <input type="hidden" name="app" value="@app" />
                                                 <input type="hidden" name="clientId" value="@client.Id" />
                                                 <input type="hidden" name="grace" value="1" />
                                                 <SubmitButton Busy="@Model.Busy("rotate", app, client.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate client secret for {client.Name}")">Rotate secret</SubmitButton>
                                             </form>
-                                            <form method="post" action="@DeleteUrl" data-indicator="@Model.Busy("delete", app, client.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(DeleteUrl, $"'{client.Name}' is deleted and every token it issued stops working.", "Delete this sign-in client?", "Delete client")">
+                                            <form method="post" action="@DeleteUrl" data-indicator="@Model.Busy("delete", app, client.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(DeleteUrl, "People can no longer sign in through this client, and every token it issued stops working. This cannot be undone.", "Delete this sign-in client?", "Delete sign-in client", target: client.Name, targetKind: "Sign-in client", busyLabel: "Deleting sign-in client…")">
                                                 <input type="hidden" name="app" value="@app" />
                                                 <input type="hidden" name="clientId" value="@client.Id" />
                                                 <SubmitButton Busy="@Model.Busy("delete", app, client.Id)" Variant="danger" Size="sm" AriaLabel="@($"Delete sign-in client {client.Name}")">Delete</SubmitButton>
@@ -173,21 +180,25 @@ else
                     @foreach (var client in entry.Clients)
                     {
                         <SlideOverForm Id="@AppSignInModel.EditFormId(app, client.Id)"
-                                       Title="@($"Edit {client.Name}")"
-                                       Description="Update the display name or the exact redirect URIs."
+                                       Title="Edit sign-in client"
+                                       Description="@($"Change how {client.Name} signs people in. Its client ID and secret stay the same.")"
                                        Action="@UpdateUrl"
+                                       Size="DialogSize.Panel"
                                        SubmitLabel="Save changes"
+                                       BusyLabel="Saving changes…"
                                        SubmitExpression="@ConsoleActions.Submit(UpdateUrl)">
                             <input type="hidden" name="app" value="@app" />
                             <input type="hidden" name="clientId" value="@client.Id" />
                             <FormField Label="Client name" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-name")" Required="true">
                                 <input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-name")" class="ts-input input" name="name" maxlength="@AppSignInModel.MaxName" value="@client.Name" required />
                             </FormField>
-                            <FormField Label="Redirect URIs" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" Required="true" Hint="One redirect URI per line.">
+                            <FormField Label="Redirect URIs" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" Required="true" Hint="1 to 10 exact https URLs, one per line. http is allowed only for localhost.">
                                 <textarea id="@($"{AppSignInModel.EditFormId(app, client.Id)}-uris")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
                             </FormField>
-                            <label class="checkbox-row"><input type="checkbox" name="offline" value="1" checked="@client.Scopes.Contains(AppSignInModel.OfflineScope)" /> Allow offline_access</label>
-                            <FormField Label="Back-channel logout URI" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" Hint="Leave empty to stop logout notifications.">
+                            <FormField Label="Offline access" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-offline")" Hint="Off: refresh tokens end with the hosted session. On: they last up to 30 days. Turning it off applies to tokens issued from now on.">
+                                <label class="checkbox-row"><input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-offline")" type="checkbox" name="offline" value="1" checked="@client.Scopes.Contains(AppSignInModel.OfflineScope)" /> Allow offline_access</label>
+                            </FormField>
+                            <FormField Label="Back-channel logout URI" For="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" Hint="Optional https URL. Leave it empty to stop logout notifications.">
                                 <input id="@($"{AppSignInModel.EditFormId(app, client.Id)}-logout")" class="ts-input input mono" name="backchannelLogoutUri" type="url" value="@client.BackchannelLogoutUri" autocomplete="off" />
                             </FormField>
                         </SlideOverForm>
@@ -200,6 +211,10 @@ else
 
 @code {
     private static readonly CountNoun ClientNoun = new("client", "clients");
+
+    private const string SessionSummary =
+        "const offline = el.querySelector('input[name=offline]').checked; const logout = el.querySelector('input[name=backchannelLogoutUri]').value.trim(); "
+        + "el.querySelector('.ts-dialog-more-value').textContent = (offline ? 'Offline access on' : 'Offline access off') + (logout ? ', logout notifications on' : ', no logout notifications')";
 
     [Parameter, EditorRequired]
     public AppSignInModel Model { get; set; } = default!;

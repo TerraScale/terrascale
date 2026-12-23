@@ -53,11 +53,11 @@ internal static class AppSignInViewModel
         return await sdk.AppAuth(projectId, app).CreateClientAsync(new CreateAppAuthClientRequest(name, redirects, Scopes(form), BackchannelLogoutUri: form["backchannelLogoutUri"].Trim()), cancellationToken) switch
         {
             AppAuthClientCredentials created => new ConsoleRevealed(
-                Reveal($"Client '{created.Client.Name}' created", created),
+                Reveal($"Sign-in client '{created.Client.Name}' added", created),
                 AppSignInModel.FormId,
                 DashboardTones.Ok,
-                $"Client {created.Client.Id} can sign people in to {app}.",
-                "Sign-in client created"),
+                $"'{created.Client.Name}' can sign people in to {app}.",
+                "Sign-in client added"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
@@ -105,7 +105,7 @@ internal static class AppSignInViewModel
                 Reveal($"Client secret for '{rotated.Client.Name}' rotated", rotated),
                 null,
                 DashboardTones.Ok,
-                grace is null ? $"The previous secret for {clientId} no longer works." : $"The previous secret for {clientId} keeps working for one day.",
+                grace is null ? $"The previous secret for '{rotated.Client.Name}' no longer works." : $"The previous secret for '{rotated.Client.Name}' keeps working for one day.",
                 "Secret rotated"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
@@ -128,8 +128,8 @@ internal static class AppSignInViewModel
                 null,
                 DashboardTones.Ok,
                 retire
-                    ? $"{app} now signs with key {rotated.Items[0].Kid}. The previous key was removed and its tokens stopped working."
-                    : $"{app} now signs with key {rotated.Items[0].Kid}. The previous key stays in JWKS for one day.",
+                    ? $"{app} now signs with a new key. The old key was revoked and the tokens it signed stopped working."
+                    : $"{app} now signs with a new key. Tokens signed with the old key keep working for one day.",
                 "Signing key rotated"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
@@ -146,7 +146,7 @@ internal static class AppSignInViewModel
 
         return await sdk.AppAuth(projectId, app).DeleteClientAsync(clientId, cancellationToken) switch
         {
-            DeletedAppAuthClient => new ConsoleApplied(null, DashboardTones.Ok, $"Sign-in client {clientId} was deleted and its tokens stopped working.", "Client deleted"),
+            DeletedAppAuthClient => new ConsoleApplied(null, DashboardTones.Ok, "The sign-in client was deleted and its tokens stopped working.", "Sign-in client deleted"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
