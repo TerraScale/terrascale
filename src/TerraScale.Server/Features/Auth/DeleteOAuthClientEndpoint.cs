@@ -44,7 +44,8 @@ public sealed class DeleteOAuthClientEndpoint(RequestAuth auth, AuthStore authSt
                 projectId,
                 AuditActions.OAuthClientDeleted,
                 AuditTargets.OAuthClient,
-                removed.ClientId),
+                removed.ClientId,
+                AuditStore.Details(("name", removed.Name))),
             OAuthClientNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "oauth_client_not_found", $"OAuth client '{nf.ClientId}' not found."),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

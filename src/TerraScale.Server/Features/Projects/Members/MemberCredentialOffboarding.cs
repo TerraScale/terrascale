@@ -216,7 +216,7 @@ public sealed class MemberCredentialOffboarding(
                 return keyFailure;
             }
 
-            if (outcome is bool)
+            if (outcome is ApiKeyRevoked)
             {
                 revoked.Add(MemberCredentials.Entry(key));
                 await AuditKeyAsync(context, projectId, userId, key, reason);
@@ -468,7 +468,7 @@ public sealed class MemberCredentialOffboarding(
             action,
             AuditTargets.Webhook,
             hook.Id,
-            AuditStore.Details(("reason", reason), ("member", userId)));
+            AuditStore.Details(("host", WebhookEndpointSupport.HostOf(hook.Url)), ("reason", reason), ("member", userId)));
 
     private ValueTask AuditClientAsync(HttpContext context, string projectId, string userId, OAuthClientInfo client, string reason) =>
         audit.RecordAsync(

@@ -177,6 +177,10 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     const auditTab = await http.get(`/app/_/tabs/audit?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${owner.userToken}` } });
     expectStatus(auditTab, 200, "audit tab");
     ok(auditTab.text.includes("api_key.created"), "audit tab renders key creation");
+    for (const action of ["api_key.created", "api_key.rotated", "api_key.revoked"]) {
+      const row = auditTab.text.split("<li ").find((item) => item.includes(`data-action="${action}"`) && item.includes(keyId)) ?? "";
+      ok(/data-audit-target="name"[^>]*>admin-key</.test(row), `audit tab names the revoked key on its ${action} line`);
+    }
   });
 
   await step("console dialogs keep the shared dialog contract", async () => {

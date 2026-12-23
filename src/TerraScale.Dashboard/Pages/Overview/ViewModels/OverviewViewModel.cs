@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Audit.ViewModels;
 using TerraScale.Dashboard.Pages.Overview.Models;
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Runtime;
@@ -35,11 +36,18 @@ public static class OverviewViewModel
         var databases = DatabasesOf(await databasesTask, project.IsPlatform);
         var usage = await usageTask;
         var buckets = UsageCountOf(usage, static item => item.BucketsCount, "Object storage buckets");
-        var members = MembersOf(await membersTask);
+        var team = await membersTask;
+        var members = MembersOf(team);
         var apps = appsTask is null ? OverviewCount.HostingOff : AppsOf(await appsTask);
         var keys = !manage ? OverviewCount.Restricted : UsageCountOf(usage, static item => item.ApiKeysCount, "Project API keys");
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);
+        IReadOnlyList<ProjectMemberInfo> people = team switch
+        {
+            ProjectMembersResponse response => response.Members,
+            ApiFailure => [],
+        };
+        var names = await AuditNames.LoadAsync(sdk, projectId, activity, people, cancellationToken);
 
         List<OverviewResource> resources =
         [
@@ -54,7 +62,7 @@ public static class OverviewViewModel
             resources.Add(new("overview-apps", "Apps", "Rocket", apps, DashboardTabs.PageUrl("apps", projectId)));
         }
 
-        return new OverviewModel(project, await trafficTask, resources, activity, activityError, manage);
+        return new OverviewModel(project, await trafficTask, resources, activity, names, activityError, manage);
     }
 
     public static async ValueTask<OverviewTraffic> LoadTrafficAsync(

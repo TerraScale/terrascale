@@ -248,6 +248,7 @@
     background: var(--ts-bg-alt);
     color: var(--ts-ink-body);
     font-size: var(--ts-t-label);
+    font-weight: 500;
     line-height: 1.35;
     overflow-wrap: anywhere;
     transition: border-color var(--ts-m-in) var(--ts-ease);

@@ -43,8 +43,9 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
 
         var (entries, nextCursor, error) = AuditOf(await auditTask);
         var membersById = MembersOf(await membersTask);
+        var names = await AuditNames.LoadAsync(sdk, projectId, entries, membersById.Values, cancellationToken);
         var now = timeProvider.GetUtcNow();
-        var (dayGroups, destructiveCount, accessCount, keysCount, dataCount) = BuildTimeline(entries, membersById, now);
+        var (dayGroups, destructiveCount, accessCount, keysCount, dataCount) = BuildTimeline(entries, membersById, names, now);
 
         return new AuditTabModel(
             projectId,
@@ -88,6 +89,7 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
     private static (IReadOnlyList<AuditDayGroup> Groups, int Destructive, int Access, int Keys, int Data) BuildTimeline(
         IReadOnlyList<AuditLogEntry> entries,
         Dictionary<string, ProjectMemberInfo> membersById,
+        AuditNames names,
         DateTimeOffset now)
     {
         if (entries.Count == 0)
@@ -109,7 +111,7 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
 
         foreach (var entry in entries)
         {
-            var item = CreateTimelineItem(entry, membersById);
+            var item = CreateTimelineItem(entry, membersById, names);
             if (AuditRoutes.IsDestructive(entry.Action))
             {
                 destructive++;
@@ -155,31 +157,16 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
         return (groups, destructive, access, keys, data);
     }
 
-    private static AuditTimelineItem CreateTimelineItem(AuditLogEntry entry, Dictionary<string, ProjectMemberInfo> membersById)
+    private static AuditTimelineItem CreateTimelineItem(AuditLogEntry entry, Dictionary<string, ProjectMemberInfo> membersById, AuditNames names)
     {
-        string actorDisplay;
-        string? actorEmail = null;
-
-        if (membersById.TryGetValue(entry.ActorId, out var member))
-        {
-            actorDisplay = !string.IsNullOrWhiteSpace(member.Name)
-                ? member.Name
-                : !string.IsNullOrWhiteSpace(entry.ActorLabel)
-                    ? entry.ActorLabel
-                    : member.Email;
-            if (!string.Equals(actorDisplay, member.Email, StringComparison.OrdinalIgnoreCase))
-            {
-                actorEmail = member.Email;
-            }
-        }
-        else
-        {
-            actorDisplay = !string.IsNullOrWhiteSpace(entry.ActorLabel) ? entry.ActorLabel : entry.ActorId;
-        }
+        var actorDisplay = names.ActorOf(entry);
+        var actorEmail = membersById.TryGetValue(entry.ActorId, out var member) && !string.Equals(actorDisplay, member.Email, StringComparison.OrdinalIgnoreCase)
+            ? member.Email
+            : null;
 
         var verb = AuditRoutes.VerbFor(entry.Action);
-        var targetTypeLabel = AuditRoutes.TargetTypeLabel(entry.TargetType);
-        var sentence = $"{actorDisplay} {verb} {targetTypeLabel}";
+        var target = names.TargetOf(entry);
+        var sentence = string.Join(' ', new[] { actorDisplay, verb, target.Label, target.Name }.Where(static part => part.Length > 0));
         var (nodeIcon, nodeTone, badgeTone) = AuditRoutes.VisualFor(entry.Action);
         var categories = AuditRoutes.CategoriesFor(entry.Action);
         var utc = entry.CreatedAt.ToUniversalTime();
@@ -196,7 +183,8 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
             entry.ActorId,
             entry.Action,
             verb,
-            targetTypeLabel,
+            target.Label,
+            target.Name,
             entry.TargetType,
             entry.TargetId,
             entry.Id,
@@ -205,10 +193,10 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
 
         return new AuditTimelineItem(
             entry,
+            target,
             actorDisplay,
             actorEmail,
             verb,
-            targetTypeLabel,
             sentence,
             nodeIcon,
             nodeTone,

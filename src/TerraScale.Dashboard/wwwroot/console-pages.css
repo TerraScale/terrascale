@@ -377,12 +377,13 @@
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
     padding: 10px 0; border-top: 1px solid var(--ts-line);
   }
-  .ts-overview-feed { display: grid; grid-template-columns: auto auto minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 16px; }
+  .ts-overview-feed { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr); column-gap: 16px; }
   .ts-overview-feed-row {
     display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
     padding: 10px 0; border-top: 1px solid var(--ts-line);
   }
-  .ts-overview-feed-row > .badge { justify-self: start; }
+  .ts-overview-feed-event { min-width: 0; color: var(--ts-ink-body); overflow-wrap: anywhere; }
+  .ts-overview-feed-event strong { color: var(--ts-ink); font-weight: 500; }
   .ts-overview-feed-actor { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .auth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--ts-s-4); }
   .auth-card-link {
@@ -589,7 +590,7 @@
     .ts-overview-region { grid-template-columns: auto minmax(0, 1fr) auto; }
     .ts-overview-region > .mono { display: none; }
     .ts-overview-feed { display: flex; }
-    .ts-overview-feed-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+    .ts-overview-feed-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .ts-quick-create-menu { position: fixed; top: 60px; right: 12px; }
     .ts-cmdk-dialog { margin-top: 16px; }
     .ts-cmdk-input, .ts-json-textarea { font-size: 1rem; }

@@ -2,12 +2,14 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Audit.Models;
 
+public sealed record AuditTarget(string Label, string Name, bool Known);
+
 public sealed record AuditTimelineItem(
     AuditLogEntry Entry,
+    AuditTarget Target,
     string ActorDisplay,
     string? ActorEmail,
     string Verb,
-    string TargetTypeLabel,
     string Sentence,
     string NodeIcon,
     string NodeTone,

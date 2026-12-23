@@ -12,6 +12,9 @@ public static class WebhookEndpointSupport
     public static ApiServiceUnavailable Unavailable() =>
         new("Webhooks are not enabled on this node.", "feature_unavailable");
 
+    public static string? HostOf(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.Host : null;
+
     public static string RouteValue(HttpContext context, string key) =>
         context.Request.RouteValues.TryGetValue(key, out var value) && value?.ToString() is { } text ? text : string.Empty;
 

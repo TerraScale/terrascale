@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Audit.ViewModels;
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -77,6 +78,7 @@ public sealed record OverviewModel(
     OverviewTraffic Traffic,
     IReadOnlyList<OverviewResource> Resources,
     IReadOnlyList<AuditLogEntry> Activity,
+    AuditNames ActivityNames,
     DashboardError? ActivityError,
     bool CanViewActivity)
 {
@@ -97,21 +99,4 @@ public sealed record OverviewModel(
         && Traffic.Loaded
         && !Traffic.HasTraffic
         && ApiKeyCount is 0;
-
-    public static string AuditTone(string action)
-    {
-        ArgumentNullException.ThrowIfNull(action);
-        if (action.Contains("delete", StringComparison.OrdinalIgnoreCase)
-            || action.Contains("revoke", StringComparison.OrdinalIgnoreCase)
-            || action.Contains("remove", StringComparison.OrdinalIgnoreCase))
-        {
-            return DashboardTones.Danger;
-        }
-
-        return action.Contains("create", StringComparison.OrdinalIgnoreCase)
-            || action.Contains("accept", StringComparison.OrdinalIgnoreCase)
-            || action.Contains("invite", StringComparison.OrdinalIgnoreCase)
-            ? DashboardTones.Ok
-            : DashboardTones.Info;
-    }
 }

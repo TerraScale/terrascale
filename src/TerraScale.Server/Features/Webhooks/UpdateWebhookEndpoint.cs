@@ -115,6 +115,7 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, Cr
         }
 
         return AuditStore.Details(
+            ("host", WebhookEndpointSupport.HostOf(info.Url)),
             ("fields", string.Join(',', fields)),
             ("enabled", info.Enabled ? "true" : "false"),
             ("events", request.Events is null ? null : string.Join(',', info.Events)));

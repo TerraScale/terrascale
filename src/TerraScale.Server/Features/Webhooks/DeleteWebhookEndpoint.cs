@@ -50,10 +50,23 @@ public sealed class DeleteWebhookEndpoint(RequestAuth auth, AuditStore audit, We
     private async ValueTask<DeleteWebhookResult> DeleteAsync(WebhookService webhooks, string projectId, CancellationToken cancellationToken)
     {
         var webhookId = WebhookEndpointSupport.RouteValue(HttpContext, "webhookId");
+        var host = await webhooks.GetAsync(projectId, webhookId, cancellationToken) switch
+        {
+            WebhookInfo info => WebhookEndpointSupport.HostOf(info.Url),
+            WebhookNotFound => null,
+            WebhookStorageFailure => null,
+        };
         var deleted = await webhooks.DeleteAsync(projectId, webhookId, cancellationToken);
         return deleted switch
         {
-            DeletedResponse response => await audit.RecordedAsync(HttpContext, response, projectId, AuditActions.WebhookDeleted, AuditTargets.Webhook, webhookId),
+            DeletedResponse response => await audit.RecordedAsync(
+                HttpContext,
+                response,
+                projectId,
+                AuditActions.WebhookDeleted,
+                AuditTargets.Webhook,
+                webhookId,
+                AuditStore.Details(("host", host))),
             WebhookNotFound missing => WebhookEndpointSupport.NotFound(missing),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };

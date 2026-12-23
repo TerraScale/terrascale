@@ -118,14 +118,15 @@
                 <ul class="ts-overview-feed">
                     @foreach (var entry in Model.Activity)
                     {
+                        var target = Model.ActivityNames.TargetOf(entry);
+                        var actor = Model.ActivityNames.ActorOf(entry);
                         <li class="ts-overview-feed-row" data-audit-id="@entry.Id">
                             <time class="muted mono tabular-nums ts-nowrap" datetime="@entry.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(entry.CreatedAt)</time>
-                            <Badge Tone="@OverviewModel.AuditTone(entry.Action)" Mono="true" Text="@entry.Action" />
                             <span class="ts-overview-feed-actor">
-                                <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(entry.ActorId)" aria-hidden="true">@RegionCatalog.InitialOf(entry.ActorLabel)</span>
-                                <span class="truncate">@entry.ActorLabel</span>
+                                <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(entry.ActorId)" aria-hidden="true">@RegionCatalog.InitialOf(actor)</span>
+                                <span class="truncate">@actor</span>
                             </span>
-                            <span class="muted mono truncate">@($"{entry.TargetType} · {entry.TargetId}")</span>
+                            <span class="ts-overview-feed-event" title="@($"{entry.Action} · {entry.TargetId}")">@AuditRoutes.VerbFor(entry.Action) @target.Label <strong>@target.Name</strong></span>
                         </li>
                     }
                 </ul>

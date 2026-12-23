@@ -38,14 +38,14 @@ else
                     <td data-label="Action"><Badge Tone="@Tone(entry.Action)" Mono="true" Text="@entry.Action" /></td>
                     <td data-label="Actor">
                         <div class="ts-stack-xs">
-                            <span>@entry.ActorLabel</span>
+                            <span>@Names.ActorOf(entry)</span>
                             <span class="muted mono">@entry.ActorType</span>
                         </div>
                     </td>
                     <td data-label="Target">
                         <div class="ts-stack-xs">
-                            <span class="mono ts-break">@entry.TargetId</span>
-                            <span class="muted mono">@entry.TargetType</span>
+                            <span class="ts-break" title="@entry.TargetId">@Names.TargetOf(entry).Name</span>
+                            <span class="muted">@AuditRoutes.TargetTypeLabel(entry.TargetType)</span>
                         </div>
                     </td>
                 </tr>
@@ -61,6 +61,8 @@ else
 
     [Parameter, EditorRequired]
     public IReadOnlyList<AuditLogEntry> Entries { get; set; } = [];
+
+    private AuditNames Names => field ??= AuditNames.From(Entries);
 
     [Parameter]
     public bool Compact { get; set; }

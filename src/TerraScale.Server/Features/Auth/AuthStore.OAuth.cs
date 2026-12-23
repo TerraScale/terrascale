@@ -12,7 +12,7 @@ public readonly record struct OAuthClientRecord(OAuthClientInfo Info, string Sec
 
 public readonly record struct OAuthClientNotFound(string ClientId);
 
-public readonly record struct OAuthClientDeleted(string ClientId);
+public readonly record struct OAuthClientDeleted(string ClientId, string Name);
 
 public readonly record struct OAuthClientIsPublic(string ClientId);
 
@@ -251,7 +251,7 @@ public sealed partial class AuthStore
         var removed = await RemoveAsync(OAuthClientsCol, doc.Id, cancellationToken);
         return removed switch
         {
-            DocumentDeleted => await PurgeClientGrantsAsync(doc.Id, clientId, cancellationToken) switch
+            DocumentDeleted => await PurgeClientGrantsAsync(doc.Id, clientId, GetString(doc, "name"), cancellationToken) switch
             {
                 OAuthClientDeleted => true,
                 OAuthClientNotFound => true,
@@ -485,17 +485,17 @@ public sealed partial class AuthStore
         var removed = await RemoveAsync(OAuthClientsCol, client.Id, cancellationToken);
         return removed switch
         {
-            DocumentDeleted => await PurgeClientGrantsAsync(client.Id, client.ClientId, cancellationToken),
-            DocumentNotFound => await PurgeClientGrantsAsync(client.Id, client.ClientId, cancellationToken),
+            DocumentDeleted => await PurgeClientGrantsAsync(client.Id, client.ClientId, client.Name, cancellationToken),
+            DocumentNotFound => await PurgeClientGrantsAsync(client.Id, client.ClientId, client.Name, cancellationToken),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<OAuthClientDeleteOutcome> PurgeClientGrantsAsync(string applicationId, string clientId, CancellationToken cancellationToken)
+    private async ValueTask<OAuthClientDeleteOutcome> PurgeClientGrantsAsync(string applicationId, string clientId, string name, CancellationToken cancellationToken)
     {
         return await oauthGrants.DeleteApplicationGrantsAsync(applicationId, cancellationToken) switch
         {
-            long => new OAuthClientDeleted(clientId),
+            long => new OAuthClientDeleted(clientId, name),
             SystemStorageError failure => failure,
         };
     }

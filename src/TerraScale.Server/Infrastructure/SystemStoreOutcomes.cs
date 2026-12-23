@@ -30,6 +30,10 @@ public readonly union DatabaseLookupOutcome(DatabaseInfo, SystemNotFound, System
 
 public readonly union DatabaseListOutcome(IReadOnlyList<DatabaseInfo>, SystemStorageError);
 
+public readonly record struct ApiKeyRevoked(string Name, string Prefix);
+
+public readonly union ApiKeyRevokeOutcome(ApiKeyRevoked, SystemNotFound, SystemStorageError);
+
 public readonly union DeleteRecordOutcome(bool, SystemNotFound, SystemStorageError);
 
 public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError);

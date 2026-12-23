@@ -204,7 +204,7 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<DeleteRecordOutcome> RevokeApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken)
+    public async ValueTask<ApiKeyRevokeOutcome> RevokeApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken)
     {
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         if (found is StoredDocument doc && GetString(doc, "project_id") == projectId)
@@ -219,7 +219,7 @@ public sealed partial class SystemStore
             _ = await DeleteDocQuietlyAsync(ApiKeyLedgerCol, UsageEntryId(keyId), cancellationToken);
             return del switch
             {
-                DocumentDeleted => true,
+                DocumentDeleted => new ApiKeyRevoked(GetString(doc, "name"), GetString(doc, "prefix")),
                 DocumentNotFound => new SystemNotFound($"API key '{keyId}' not found."),
                 CollectionNotFound nf => new SystemStorageError(nf.Name),
                 ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
