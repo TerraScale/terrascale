@@ -65,6 +65,16 @@
                                SubmitExpression="@($"{OpenScopesWhenEmpty}; {KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)}")">
                     <ChildContent>
                         <div class="ts-keys-form-body" data-scope-picker data-on:change="@($"{SyncScopeCount}; {KeysRoutes.SyncDialogScript}")">
+                            @if (Model.UnverifiedEmail is { } unverified)
+                            {
+                                <div class="ts-callout ts-callout-warn" id="keys-api-unverified">
+                                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Mail", 18)</span>
+                                    <div class="ts-callout-body">
+                                        <strong class="ts-callout-title">This key stops working when you verify @unverified</strong>
+                                        <p class="ts-callout-text">Open the link in our email first, then create the key. A key made now is only good for a first try.</p>
+                                    </div>
+                                </div>
+                            }
                             <FormField Label="Key name" For="keys-api-name" Required="true">
                                 <input id="keys-api-name" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxApiKeyNameLength" placeholder="production-backend" autocomplete="off" required />
                             </FormField>

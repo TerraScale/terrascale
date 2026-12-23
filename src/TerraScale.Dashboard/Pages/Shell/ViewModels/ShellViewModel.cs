@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.WebUtilities;
+using TerraScale.Dashboard.Pages.Setup.ViewModels;
 using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -25,6 +26,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
             [DashboardTabs.TabSignal] = tab.Key,
             [DashboardTabs.ProjectSignal] = active?.Id ?? string.Empty,
             [DashboardTabs.ProjectCountSignal] = state.Projects.Count,
+            [DashboardTabs.SetupSignal] = state.SetupOpen,
             [DashboardTabs.NavSignal] = false,
             [DashboardTabs.LiveSignal] = false,
             [DashboardLiveFeed.PausedSignal] = false,
@@ -56,6 +58,38 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         var active = Select(projects, requestedProjectId, rememberedProjectId);
         return new ShellState(projects, error, summary, active) { PlatformOwner = OwnsPlatform(listed) };
     }
+
+    public static async ValueTask<ShellState> WithFirstStepsAsync(
+        TerraScaleClient client,
+        DashboardUser user,
+        ShellState state,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.ProjectsError is not null)
+        {
+            return state;
+        }
+
+        ProjectInfo[] owned = [.. state.Projects.Where(project => !project.IsPlatform && string.Equals(project.OwnerId, user.Id, StringComparison.Ordinal))];
+        var early = user.Info.EmailVerified
+            ? Task.FromResult(EarlyCredentials.None)
+            : EarlyCredentialLookup.FindAsync(client, owned, cancellationToken);
+        var open = owned is [{ IsPersonal: true } only]
+            ? LacksDatabaseAsync(client, only.Id, cancellationToken)
+            : Task.FromResult(state.Projects.Count == 0);
+        await Task.WhenAll(early, open);
+        return state with { Early = await early, SetupOpen = await open };
+    }
+
+    private static async Task<bool> LacksDatabaseAsync(TerraScaleClient client, string projectId, CancellationToken cancellationToken) =>
+        await client.Projects.ListDatabasesAsync(projectId, cancellationToken) switch
+        {
+            IReadOnlyList<DatabaseInfo> databases => SetupViewModel.PickDatabase(databases, null) is null,
+            ApiFailure => false,
+        };
 
     public static AccountSummary? SummaryOf(GetAccountSummaryOutcome outcome) => outcome switch
     {

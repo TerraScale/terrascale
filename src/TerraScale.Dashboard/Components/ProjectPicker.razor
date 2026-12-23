@@ -1,7 +1,7 @@
 <div id="@Id" class="ts-project-picker">
     @if (Projects.Count == 0)
     {
-        <a class="ts-project-empty" href="@($"{DashboardTabs.PageUrl("projects", null)}#projects-create")" data-on:click="@DashboardNav.Page">
+        <a class="ts-project-empty" href="@DashboardTabs.PageUrl(DashboardTabs.SetupKey, null)" data-on:click="@DashboardNav.Page">
             @UiIcons.Svg("Plus", 14) <span>Create project</span>
         </a>
     }

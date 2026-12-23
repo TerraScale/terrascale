@@ -27,7 +27,7 @@ public sealed class CreateApiKeyActionEndpoint(DashboardTabScopes scopes, KeysVi
         ViewModel.CreateApiKeyAsync(
             scope.Client,
             projectId,
-            new CreateApiKeyInput(form["name"], ConsoleActions.FormValues(HttpContext, "scopes"), form["expiresInDays"]),
+            new CreateApiKeyInput(form["name"], ConsoleActions.FormValues(HttpContext, "scopes"), form["expiresInDays"], scope.User.Info.EmailVerified),
             cancellationToken);
 }
 
@@ -36,7 +36,7 @@ public sealed class RotateApiKeyActionEndpoint(DashboardTabScopes scopes, KeysVi
     protected override string ActionPath => "api-keys/rotate";
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        KeysViewModel.RotateApiKeyAsync(scope.Client, projectId, form["keyId"], cancellationToken);
+        KeysViewModel.RotateApiKeyAsync(scope.Client, projectId, form["keyId"], scope.User.Info.EmailVerified, cancellationToken);
 }
 
 public sealed class RevokeApiKeyActionEndpoint(DashboardTabScopes scopes, KeysViewModel viewModel) : KeysActionEndpoint(scopes, viewModel)

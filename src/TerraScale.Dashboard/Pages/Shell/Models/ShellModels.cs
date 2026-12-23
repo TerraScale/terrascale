@@ -17,6 +17,10 @@ public sealed record ShellState(
 {
     public bool PlatformOwner { get; init; }
 
+    public bool SetupOpen { get; init; }
+
+    public EarlyCredentials Early { get; init; }
+
     internal string VersionFor(DashboardUser user)
     {
         var data = JsonSerializer.SerializeToUtf8Bytes(new

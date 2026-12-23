@@ -613,13 +613,10 @@
     .auth-app-row { flex-wrap: wrap; }
     .ts-db-pin, .ts-db-shortcut, .ts-db-row-actions .ts-btn { min-height: 44px; min-width: 44px; }
     .ts-db-section-head { flex-wrap: wrap; }
-    #team-personal-notice { flex-wrap: wrap; }
-    #team-personal-notice .ts-callout-body { flex: 1 1 0; }
-    #team-personal-notice .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }
-    #team-personal-notice .ts-callout-actions .ts-btn { min-height: 44px; }
-    #billing-overview-shared { flex-wrap: wrap; }
-    #billing-overview-shared .ts-callout-body { flex: 1 1 0; }
-    #billing-overview-shared .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }
+    .ts-callout:has(> .ts-callout-actions) { flex-wrap: wrap; }
+    .ts-callout:has(> .ts-callout-actions) > .ts-callout-body { flex: 1 1 0; }
+    .ts-callout > .ts-callout-actions { flex: 1 0 100%; justify-content: flex-start; padding-left: calc(18px + var(--ts-s-3)); }
+    .ts-callout > .ts-callout-actions .ts-btn { min-height: 44px; }
   }
 
   @media (pointer: coarse) {

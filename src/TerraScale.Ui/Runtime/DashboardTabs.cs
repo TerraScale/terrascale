@@ -26,6 +26,7 @@ public static class DashboardTabs
     public const string TabSignal = "_tab";
     public const string ProjectSignal = "_projectId";
     public const string ProjectCountSignal = "_projectCount";
+    public const string SetupSignal = "_setupOpen";
     public const string LoadingSignal = "_tabLoading";
     public const string RefineSignal = "_tabRefine";
     public const string FailedSignal = "_tabFailed";

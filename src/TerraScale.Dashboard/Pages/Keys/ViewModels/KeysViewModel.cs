@@ -6,19 +6,22 @@ namespace TerraScale.Dashboard.Pages.Keys.ViewModels;
 public sealed class KeysViewModel(DashboardOptions options, TimeProvider timeProvider)
 {
     public async ValueTask<KeysTabModel> LoadAsync(
-        TerraScaleClient sdk,
-        string projectId,
+        DashboardTabScope scope,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(scope);
+        var projectId = scope.RequireProjectId;
         if (string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal))
         {
             return new KeysTabModel(projectId, [], null, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
         }
 
-        var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken));
-        return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
+        var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(scope.Client, projectId, cancellationToken));
+        return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+        {
+            UnverifiedEmail = scope.User.Info.EmailVerified ? null : scope.User.Email,
+        };
     }
 
     public async ValueTask<ConsoleCommandOutcome> CreateApiKeyAsync(
@@ -63,7 +66,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             cancellationToken) switch
         {
             CreatedApiKeyResponse created => new ConsoleRevealed(
-                ApiKeyReveal($"API key '{created.Key.Name}' created", created),
+                ApiKeyReveal($"API key '{created.Key.Name}' created", created, input.EmailVerified),
                 null,
                 DashboardTones.Ok,
                 $"API key '{created.Key.Name}' is ready.",
@@ -76,6 +79,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
         TerraScaleClient sdk,
         string projectId,
         string keyId,
+        bool emailVerified,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
@@ -88,7 +92,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
         return await sdk.Projects.RotateApiKeyAsync(projectId, keyId, cancellationToken) switch
         {
             CreatedApiKeyResponse rotated => new ConsoleRevealed(
-                ApiKeyReveal($"API key '{rotated.Key.Name}' rotated", rotated),
+                ApiKeyReveal($"API key '{rotated.Key.Name}' rotated", rotated, emailVerified),
                 null,
                 DashboardTones.Ok,
                 $"The old secret for '{rotated.Key.Name}' no longer works.",
@@ -259,12 +263,13 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             "OAuth app registered");
     }
 
-    private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created)
+    private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created, bool emailVerified)
     {
         var expiry = created.Key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never";
         return new SecretReveal(
             title,
-            $"Scopes: {KeysRoutes.ScopesText(created.Key)} · Expires: {expiry}. Use this key as a Bearer token from your servers and keep it out of browsers and source control.",
+            (emailVerified ? string.Empty : "This key stops working when you verify your email address. ")
+            + $"Scopes: {KeysRoutes.ScopesText(created.Key)} · Expires: {expiry}. Use this key as a Bearer token from your servers and keep it out of browsers and source control.",
             "API key",
             created.Secret,
             [

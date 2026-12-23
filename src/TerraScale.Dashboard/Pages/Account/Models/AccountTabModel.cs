@@ -2,17 +2,6 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Account.Models;
 
-public sealed record EmailVerificationBannerModel(DashboardUser User, string? ProjectId)
-{
-    public bool Show => !User.Info.EmailVerified;
-
-    public string Email => User.Email;
-
-    public string ResendUrl => AccountRoutes.ActionUrl(AccountRoutes.ResendVerificationAction, ProjectId);
-
-    public string Busy => AccountRoutes.Busy(User.Id, "verification-resend");
-}
-
 public sealed record MfaPanelModel(string UserId, string? ProjectId, MfaStatus? Status)
 {
     public string SetupUrl => AccountRoutes.ActionUrl(AccountRoutes.MfaSetupAction, ProjectId);
@@ -105,7 +94,6 @@ public sealed record AccountTabModel(
     DashboardUser User,
     string? ProjectId,
     IReadOnlyList<AccountSession> Sessions,
-    EmailVerificationBannerModel Verification,
     MfaPanelModel Mfa,
     PasskeysPanelModel Passkeys,
     ConnectedAccountsPanelModel Social,

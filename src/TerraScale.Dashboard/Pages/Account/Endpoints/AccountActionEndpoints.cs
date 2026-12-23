@@ -20,6 +20,7 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         var outcome = await ExecuteCommandAsync(scope, form, cancellationToken);
         return outcome switch
         {
+            AccountMutated sent when ActionPath == AccountRoutes.ResendVerificationAction => DashboardResponses.Toast(DashboardTones.Ok, sent.Message, sent.Title),
             AccountMutated mutated => PatchMutated(scope, mutated),
             AccountIdentityUpdated updated => PatchIdentity(scope, updated),
             AccountRedirected redirected => Redirect(redirected),

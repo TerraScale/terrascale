@@ -81,6 +81,7 @@ public sealed partial class AppNavigationEndpoint(
             return DatastarResults.Redirect(SetupRoutes.PageUrl());
         }
 
+        state = await ShellViewModel.WithFirstStepsAsync(client, user, state, cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var navigation = viewModel.BuildNavigation(tab, target, state);
         var active = state.ActiveProject;
@@ -101,6 +102,7 @@ public sealed partial class AppNavigationEndpoint(
             (nameof(WorkspaceMain.ProjectsError), navigation.State.ProjectsError),
             (nameof(WorkspaceMain.Summary), navigation.State.Summary),
             (nameof(WorkspaceMain.PlatformOwner), navigation.State.PlatformOwner),
+            (nameof(WorkspaceMain.Early), navigation.State.Early),
             (nameof(WorkspaceMain.StreamUrl), frame is null ? navigation.StreamUrl : null),
             (nameof(WorkspaceMain.Pending), true));
         return DatastarResults.Stream(async (writer, ct) =>

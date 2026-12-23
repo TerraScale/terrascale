@@ -30,6 +30,7 @@
         <script src="@StaticAssets["assets/focus-settle.js"]" defer></script>
         <script src="@StaticAssets["assets/console-ux.js"]" defer></script>
         <script src="@StaticAssets["assets/command-palette.js"]" defer></script>
+        <script src="@StaticAssets["assets/form-errors.js"]" defer></script>
         <script src="@StaticAssets["files.js"]" defer></script>
         <script src="@StaticAssets["explorer.js"]" defer></script>
         <script src="@StaticAssets["billing-usage.js"]" defer></script>
@@ -47,6 +48,10 @@
             </div>
             <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="@($"${DashboardTabs.NavSignal}")">
                 <nav class="sidebar-nav" aria-label="Console navigation">
+                    <a class="@(Tab.Key == DashboardTabs.SetupKey ? "nav-item active" : "nav-item")" id="nav-setup" href="@DashboardTabs.PageUrl(DashboardTabs.SetupKey, null)" title="Get started" style="@(SetupOpen ? null : "display: none")" data-show="@($"${DashboardTabs.SetupSignal}")" aria-current="@(Tab.Key == DashboardTabs.SetupKey ? "page" : null)" data-class:active="@DashboardNav.IsTab(DashboardTabs.SetupKey)" data-attr:aria-current="@($"({DashboardNav.IsTab(DashboardTabs.SetupKey)}) ? 'page' : false")" data-on:click="@DashboardNav.Page">
+                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Sparkles", 16)</span>
+                        <span class="nav-label">Get started</span>
+                    </a>
                     @foreach (var section in DashboardTabs.Sections)
                     {
                         @if (DashboardTabs.Nav(section).Where(item => User.Products.Allows(item.Key)).Any())
@@ -101,7 +106,7 @@
             </div>
         </aside>
         <div class="ts-route-progress" aria-hidden="true" data-effect="@SettleExpression" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
-        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
+        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" Early="@Early" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
     </div>
     <Toast />
     <ConfirmModal />
@@ -163,6 +168,12 @@
     [Parameter]
     public bool PlatformOwner { get; set; }
 
+    [Parameter]
+    public bool SetupOpen { get; set; }
+
+    [Parameter]
+    public EarlyCredentials Early { get; set; }
+
     private bool StartsLoading =>
         InitialContent is null
         && StreamUrl is { Length: > 0 }
@@ -178,6 +189,7 @@
                 [DashboardTabs.LiveSignal] = false,
                 [DashboardLiveFeed.PausedSignal] = false,
                 [DashboardTabs.NavSignal] = false,
+                [DashboardTabs.SetupSignal] = SetupOpen,
                 [DashboardTabs.LoadingSignal] = StartsLoading,
                 [DashboardTabs.RefineSignal] = false,
                 [DashboardTabs.FailedSignal] = false,

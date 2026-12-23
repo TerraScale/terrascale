@@ -86,6 +86,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             return Results.Redirect(SetupRoutes.PageUrl());
         }
 
+        state = await ShellViewModel.WithFirstStepsAsync(client, user, state, cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var initial = await tabRenderer.RenderAsync(user, client, tab, state, HttpContext.Request.Query, cancellationToken);
         var streamUrl = initial is not null
@@ -100,6 +101,8 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.ProjectsError), state.ProjectsError),
             (nameof(AppShell.Summary), state.Summary),
             (nameof(AppShell.PlatformOwner), state.PlatformOwner),
+            (nameof(AppShell.SetupOpen), state.SetupOpen),
+            (nameof(AppShell.Early), state.Early),
             (nameof(AppShell.StreamUrl), streamUrl),
             (nameof(AppShell.InitialContent), initial?.Html),
             (nameof(AppShell.CanonicalScript), initial?.CanonicalScript)));

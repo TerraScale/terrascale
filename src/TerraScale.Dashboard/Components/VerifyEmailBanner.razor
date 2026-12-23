@@ -1,0 +1,29 @@
+@using TerraScale.Dashboard.Pages.Account.Models
+<div class="@($"ts-callout ts-callout-{(Early == EarlyCredentials.Some ? "warn" : "info")}")" role="status" id="verify-email">
+    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Mail", 18)</span>
+    <div class="ts-callout-body">
+        <strong class="ts-callout-title">Verify your email address: open the link we sent to @User.Email</strong>
+        @if (Early == EarlyCredentials.Some)
+        {
+            <p class="ts-callout-text">Do this before you use the API keys, OAuth apps or webhooks you already made. They stop working when you verify, and you create them again.</p>
+        }
+    </div>
+    <form class="ts-callout-actions" method="post" action="@ResendUrl" data-indicator="@Busy" data-on:submit__prevent="@ConsoleActions.Submit(ResendUrl)">
+        <SubmitButton Id="verify-email-resend" Busy="@Busy" BusyLabel="Sending…" Variant="secondary" Size="sm">Send it again</SubmitButton>
+    </form>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardUser User { get; set; } = default!;
+
+    [Parameter]
+    public string? ProjectId { get; set; }
+
+    [Parameter]
+    public EarlyCredentials Early { get; set; }
+
+    private string ResendUrl => AccountRoutes.ActionUrl(AccountRoutes.ResendVerificationAction, ProjectId);
+
+    private string Busy => AccountRoutes.Busy(User.Id, "verification-resend");
+}

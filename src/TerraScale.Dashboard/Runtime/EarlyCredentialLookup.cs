@@ -1,4 +1,6 @@
-namespace TerraScale.Dashboard.Pages;
+using TerraScale.Dashboard.Pages;
+
+namespace TerraScale.Dashboard.Runtime;
 
 public enum EarlyCredentials
 {

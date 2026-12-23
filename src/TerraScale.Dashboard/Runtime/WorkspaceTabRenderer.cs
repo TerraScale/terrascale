@@ -262,7 +262,7 @@ public sealed class WorkspaceTabRenderer(
 
             case KeysRoutes.Key:
                 {
-                    var model = await keysViewModel.LoadAsync(scope.Client, scope.RequireProjectId, null, cancellationToken);
+                    var model = await keysViewModel.LoadAsync(scope, null, cancellationToken);
                     var html = await razor.RenderAsync<KeysTab>(
                         DashboardResponses.Parameters((nameof(KeysTab.Model), model)),
                         cancellationToken);

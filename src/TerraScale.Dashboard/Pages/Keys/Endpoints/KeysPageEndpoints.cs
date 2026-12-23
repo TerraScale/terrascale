@@ -16,13 +16,13 @@ internal static class KeysRenderer
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
-        if (scope.ProjectId is not { Length: > 0 } projectId)
+        if (scope.ProjectId is not { Length: > 0 })
         {
             await ConsoleActions.PatchNoProjectAsync(writer, scope.Tab, cancellationToken);
             return;
         }
 
-        var model = await viewModel.LoadAsync(scope.Client, projectId, trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, trigger, cancellationToken);
         await scope.PatchTabAsync<KeysTab>(
             writer,
             DashboardResponses.Parameters((nameof(KeysTab.Model), model)),

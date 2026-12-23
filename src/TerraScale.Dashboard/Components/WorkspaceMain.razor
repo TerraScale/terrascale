@@ -29,7 +29,7 @@ else
                 </button>
             </div>
             <div class="ts-topbar-right workspace-actions">
-                <details class="ts-quick-create" id="ts-quick-create">
+                <details class="ts-quick-create" id="ts-quick-create" hidden="@(Projects.Count == 0)">
                     <summary class="ts-quick-create-btn" data-shortcut="C" aria-keyshortcuts="c" aria-label="Quick create (C)" title="Quick create (C)">
                         <span class="ts-quick-create-plus" aria-hidden="true">@UiIcons.Svg("Plus", 14)</span>
                         <span class="ts-quick-create-label">New</span>
@@ -138,15 +138,9 @@ else
         <div class="@($"ts-page-container {PageWidthClass}")">
             <div id="ts-alerts" class="workspace-alerts">
                 <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
-                @if (User is { Info.EmailVerified: false } && Tab.Key != "account")
+                @if (User is { Info.EmailVerified: false } unverified)
                 {
-                    <div class="ts-callout ts-callout-warn" role="status" id="verify-before-setup">
-                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Mail", 18)</span>
-                        <div class="ts-callout-body">
-                            <strong class="ts-callout-title">Verify your email before creating credentials</strong>
-                            <p class="ts-callout-text">First verification revokes earlier API keys, removes OAuth apps and disables webhooks you created. <a href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-on:click="@DashboardNav.Page">Resend the email in Account</a></p>
-                        </div>
-                    </div>
+                    <VerifyEmailBanner User="@unverified" ProjectId="@ActiveProjectId" Early="@Early" />
                 }
                 <PastDueBanner Visible="@(PastDueBanner.IsActionRequired(Summary) && Tab.Key != DashboardTabs.BillingKey)" PlanName="@(Summary?.PlanName ?? string.Empty)" Status="@(Summary?.SubscriptionStatus ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl(DashboardTabs.BillingKey, ActiveProjectId)" />
             </div>
@@ -282,6 +276,9 @@ else
 
     [Parameter]
     public bool PlatformOwner { get; set; }
+
+    [Parameter]
+    public EarlyCredentials Early { get; set; }
 
     [Parameter]
     public bool Pending { get; set; }

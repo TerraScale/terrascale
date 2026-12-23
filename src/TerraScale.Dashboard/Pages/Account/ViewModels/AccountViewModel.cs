@@ -42,7 +42,6 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             scope.User,
             scope.ProjectId,
             sessions,
-            new EmailVerificationBannerModel(scope.User, scope.ProjectId),
             new MfaPanelModel(scope.User.Id, scope.ProjectId, mfa),
             new PasskeysPanelModel(scope.User.Id, scope.ProjectId, passkeys,
                 AccountStepUpViewModel.Model("passkey", stepUp, social, scope.ProjectId, stepUpRefused)),
