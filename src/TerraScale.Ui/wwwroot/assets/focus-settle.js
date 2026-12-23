@@ -8,6 +8,7 @@
   const windowMs = 6000;
   let ctx = null;
   let timer = 0;
+  let linger = null;
   let pendingNav = null;
 
   function shown(el) {
@@ -183,7 +184,7 @@
     }
     const fresh = created();
     if (fresh && inView(fresh)) return { el: focusable(fresh, true), rank: 1 };
-    if (location.pathname + location.search !== ctx.path) return { el: focusable(pageHeading(), false), rank: 1 };
+    if (location.pathname !== ctx.path.split('?')[0]) return { el: focusable(pageHeading(), false), rank: 1 };
     const opener = findOpener(ctx.opener);
     if (opener && (!ctx.opener.row || findRow(ctx.opener.row))) return { el: opener, rank: 2 };
     if (ctx.opener?.row && !findRow(ctx.opener.row)) {
@@ -195,6 +196,7 @@
       if (head) return { el: focusable(head, false), rank: 2 };
     }
     if (opener) return { el: opener, rank: 2 };
+    if (location.pathname + location.search !== ctx.path) return { el: focusable(pageHeading(), false), rank: 2 };
     for (const id of ctx.opener?.sections || []) {
       const section = document.getElementById(id);
       const first = section && !section.closest('dialog, [data-dialog-inline]') ? tabbables(section)[0] : null;
@@ -235,7 +237,8 @@
   }
 
   function settle() {
-    if (!ctx || ctx.open || performance.now() > ctx.until) return stop();
+    if (!ctx || ctx.open) return stop();
+    if (performance.now() > ctx.until) return stop(true);
     if (window.tsDialogs?.top()) return;
     const active = document.activeElement;
     const wasOurs = active === ctx.placed || active === ctx.opener?.el;
@@ -255,9 +258,10 @@
     }
   }
 
-  function stop() {
+  function stop(keep) {
     clearInterval(timer);
     timer = 0;
+    linger = keep && ctx && !ctx.open ? ctx : null;
     if (ctx && !ctx.open) ctx = null;
   }
 
@@ -265,6 +269,7 @@
     ctx.open = false;
     ctx.submitAt = 0;
     ctx.until = performance.now() + windowMs;
+    ctx.closedAt = Date.now();
     ctx.rank = 9;
     ctx.placed = null;
     if (!timer) timer = setInterval(settle, 100);
@@ -272,6 +277,7 @@
   }
 
   document.addEventListener('ts-dialog-open', e => {
+    linger = null;
     if (ctx && (ctx.open || timer)) {
       ctx.open = true;
       return;
@@ -327,8 +333,10 @@
 
   for (const type of ['keydown', 'pointerdown']) {
     document.addEventListener(type, e => {
-      if (!e.isTrusted || !ctx) return;
+      if (!e.isTrusted) return;
       if (type === 'keydown' && ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      linger = null;
+      if (!ctx) return;
       if (ctx.open) {
         if (ctx.submitAt && performance.now() - ctx.submitAt > 300) ctx.done = null;
         return;
@@ -396,10 +404,11 @@
   const storeKey = 'ts-focus-settle';
 
   window.addEventListener('pagehide', () => {
-    if (!ctx || !(ctx.open || timer)) return;
-    const { el, ...opener } = ctx.opener || {};
+    const c = ctx && (ctx.open || timer) ? ctx : linger && Date.now() - linger.closedAt < 20000 ? linger : null;
+    if (!c) return;
+    const { el, ...opener } = c.opener || {};
     try {
-      sessionStorage.setItem(storeKey, JSON.stringify({ at: Date.now(), done: ctx.done || null, path: ctx.path, opener: ctx.opener ? opener : null, near: ctx.near, heading: ctx.heading, ids: [...ctx.ids] }));
+      sessionStorage.setItem(storeKey, JSON.stringify({ at: Date.now(), done: c.done || null, path: c.path, opener: c.opener ? opener : null, near: c.near, heading: c.heading, ids: [...c.ids] }));
     } catch {
     }
   });
@@ -419,5 +428,11 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore, { once: true });
   else restore();
 
-  window.tsFocusSettle = { settle };
+  function cancel() {
+    if (ctx) ctx.open = false;
+    stop();
+    ctx = null;
+  }
+
+  window.tsFocusSettle = { settle, cancel };
 })();

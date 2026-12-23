@@ -320,6 +320,24 @@
       return field && field.isConnected && form.contains(field) && !field.disabled ? field : null;
     }
 
+    var labelNoise = ['your', 'this', 'that', 'with', 'from', 'have', 'required', 'optional', 'current', 'enter', 'choose', 'select', 'new'];
+
+    function namedField(form, alert) {
+      var text = (alert.textContent || '').toLowerCase();
+      var best = null;
+      var bestLength = 0;
+      form.querySelectorAll('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled').forEach(function (field) {
+        var label = (field.labels && field.labels[0] ? field.labels[0].textContent : field.getAttribute('aria-label')) || '';
+        (label.toLowerCase().match(/[a-z]{4,}/g) || []).forEach(function (word) {
+          var stem = word.replace(/s$/, '');
+          if (stem.length < 4 || labelNoise.indexOf(word) >= 0 || text.indexOf(stem) < 0 || stem.length <= bestLength) return;
+          best = field;
+          bestLength = stem.length;
+        });
+      });
+      return best;
+    }
+
     function describedField(form, alert) {
       for (let node = alert; node && node !== form; node = node.parentElement) {
         if (!node.id) continue;
@@ -383,7 +401,8 @@
         if (el.__tsFailed && open) {
           const active = document.activeElement;
           if (!active || active === document.body || active === dialog) {
-            const field = describedField(el, alert) || lastField(el)
+            const chosen = el.__tsErrorField?.isConnected ? el.__tsErrorField : null;
+            const field = chosen || describedField(el, alert) || (alert && namedField(el, alert)) || lastField(el)
               || el.querySelector('[aria-invalid="true"]:not([type="hidden"]), input:not([type="hidden"]):enabled, textarea:enabled, select:enabled')
               || el.querySelector('button[type="submit"]:enabled');
             field?.scrollIntoView({ block: 'nearest' });
@@ -405,6 +424,7 @@
       if (type === 'started') {
         el.__tsFailed = false;
         el.__tsSaved = false;
+        el.__tsErrorField = null;
         el.__tsAlerts = new Set(alertsOf(el));
         const before = document.activeElement;
         el.__tsFocusBefore = before && el.contains(before) && before.matches('input:not([type="hidden"]), textarea, select') ? before : null;
@@ -423,7 +443,8 @@
           toast?.closest('.toast')?.remove();
           window.tsDialogs?.sync(dialog);
           const active = document.activeElement;
-          const field = lastField(el) || el.querySelector('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled');
+          const field = namedField(el, error) || lastField(el) || el.querySelector('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled');
+          el.__tsErrorField = field;
           if (field && (!active || active === document.body || active === el.closest('dialog') || active.matches('button[type="submit"]') && el.contains(active))) {
             field.focus({ preventScroll: true });
           }

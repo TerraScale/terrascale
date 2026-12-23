@@ -63,7 +63,7 @@ else
 {
     <div class="confirm-backdrop ts-modal-backdrop ts-dialog-scrim" id="@Id" style="display: none" data-show="@($"${DashboardConfirm.OpenSignal}")" data-attr:aria-busy="@($"${DashboardConfirm.BusySignal} ? 'true' : 'false'")" data-on:click="@DashboardConfirm.Backdrop" data-on:keydown__window="@DashboardConfirm.Escape" data-on:datastar-fetch__window="@DashboardConfirm.Track" data-effect="@DashboardConfirm.FocusOnOpen">
         <div class="confirm-dialog ts-modal ts-dialog ts-dialog-compact" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@MessageId" data-on:keydown="@DashboardConfirm.TrapFocus" data-class:confirm-dialog-danger="@($"${DashboardConfirm.DangerSignal}")">
-            <header class="ts-dialog-header">
+            <div class="ts-dialog-header">
                 <span class="ts-dialog-icon confirm-icon" aria-hidden="true" data-class:ts-dialog-icon-danger="@($"${DashboardConfirm.DangerSignal}")">
                     @UiIcons.Svg("AlertTriangle", 18)
                 </span>
@@ -73,7 +73,7 @@ else
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close dialog" data-attr:disabled="@($"${DashboardConfirm.BusySignal}")" data-on:click="@DashboardConfirm.Dismiss">
                     @UiIcons.Svg("X", 16)
                 </button>
-            </header>
+            </div>
             <div class="ts-dialog-body" data-dialog-body data-attr:inert="@($"${DashboardConfirm.BusySignal}")">
                 <p class="ts-dialog-target" style="display: none" data-show="@($"${DashboardConfirm.TargetSignal} !== ''")">
                     <span class="ts-dialog-target-kind" data-show="@($"${DashboardConfirm.TargetKindSignal} !== ''")" data-text="@($"${DashboardConfirm.TargetKindSignal}")"></span>
@@ -98,7 +98,7 @@ else
                 }
             </div>
             <div class="ts-dialog-error" role="alert" style="display: none" data-show="@($"${DashboardConfirm.ErrorSignal} !== ''")" data-text="@($"${DashboardConfirm.ErrorSignal}")"></div>
-            <footer class="ts-dialog-footer confirm-actions ts-modal-footer">
+            <div class="ts-dialog-footer confirm-actions ts-modal-footer">
                 <p class="ts-dialog-hint" id="ts-confirm-hint" style="display: none" data-class:sr-only="@($"${DashboardConfirm.TypedSignal}.startsWith(${DashboardConfirm.EntrySignal}.trim())")" data-show="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal}")">
                     @UiIcons.Svg("Info", 14)
                     <span data-text="@($"${DashboardConfirm.TypedSignal}.startsWith(${DashboardConfirm.EntrySignal}.trim()) ? 'Type ' + ${DashboardConfirm.TypedSignal} + ' to confirm.' : 'This does not match ' + ${DashboardConfirm.TypedSignal} + '.'")"></span>
@@ -116,7 +116,7 @@ else
                             data-class:btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:ts-btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-class:ts-btn-primary="@($"!${DashboardConfirm.DangerSignal}")"
                             data-text="@($"${DashboardConfirm.BusySignal} && ${DashboardConfirm.BusyLabelSignal} ? ${DashboardConfirm.BusyLabelSignal} : ${DashboardConfirm.LabelSignal}")" data-on:click="@DashboardConfirm.Accept">@(ConfirmLabel ?? "Confirm")</button>
                 </div>
-            </footer>
+            </div>
         </div>
     </div>
 }

@@ -1,5 +1,5 @@
 <div class="ts-dialog-error ts-drawer-error" role="alert" data-drawer-error hidden></div>
-<footer class="@FooterClass">
+<div class="@FooterClass">
     <span class="sr-only" data-dialog-live aria-live="assertive"></span>
     <p class="ts-dialog-hint" id="@HintId" data-dialog-hint hidden="@(StaticReason is null)">
         @UiIcons.Svg("Info", 14)
@@ -44,7 +44,7 @@
             </div>
         </div>
     }
-</footer>
+</div>
 
 @code {
     [Parameter, EditorRequired]

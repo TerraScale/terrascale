@@ -1,4 +1,4 @@
-<header class="@HeaderClass">
+<div class="@HeaderClass">
     @if (Icon?.Trim() is { Length: > 0 } icon)
     {
         <span class="@IconClass" aria-hidden="true">@UiIcons.Svg(icon, 18)</span>
@@ -19,7 +19,7 @@
     <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" data-dialog-close @attributes="CloseAttributes" aria-label="@CloseLabel">
         @UiIcons.Svg("X", 16)
     </button>
-</header>
+</div>
 
 @code {
     [Parameter, EditorRequired]

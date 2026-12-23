@@ -33,6 +33,14 @@
     return null;
   }
 
+  function rescueFocus() {
+    const top = topDialog();
+    const active = document.activeElement;
+    if (!top || active && active !== document.body && active !== document.documentElement && !(top.contains(active) && active.matches(':disabled'))) return;
+    if (!top.hasAttribute('tabindex')) top.tabIndex = -1;
+    top.focus({ preventScroll: true });
+  }
+
   function formOf(dialog) {
     return dialog.querySelector('form');
   }
@@ -210,6 +218,14 @@
     initialTarget(dialog)?.focus({ preventScroll: true });
   }
 
+  function keepTopInView(dialog) {
+    const body = dialog.querySelector(bodySelector);
+    const active = document.activeElement;
+    if (!body || !body.contains(active) || body.scrollHeight <= body.clientHeight + 1) return;
+    body.scrollTop = 0;
+    if (active.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom) dialog.focus({ preventScroll: true });
+  }
+
   function openerFallback(dialog) {
     const id = CSS.escape(dialog.id || '');
     if (!id) return null;
@@ -230,6 +246,7 @@
     requestAnimationFrame(() => {
       if (!isOpen(dialog)) return;
       focusInitial(dialog);
+      keepTopInView(dialog);
       syncScroll(dialog);
       syncBlocked(dialog);
       requestAnimationFrame(() => {
@@ -696,6 +713,10 @@
     for (const dialog of touched) {
       lock(dialog, isBusy(dialog));
       syncBlocked(dialog);
+    }
+    if (touched.size) {
+      rescueFocus();
+      requestAnimationFrame(rescueFocus);
     }
   }).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['open', 'disabled', 'aria-busy', 'data-disabled-reason'] });
 
