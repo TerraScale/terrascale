@@ -243,7 +243,7 @@ public static class AuditRoutes
         ArgumentNullException.ThrowIfNull(action);
         return action switch
         {
-            "member.invited" => "invited",
+            "member.invited" => "created",
             "member.joined" => "joined as",
             "member.role_updated" => "updated role for",
             "member.removed" => "removed",
