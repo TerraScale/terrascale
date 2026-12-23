@@ -21,6 +21,7 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
       DcpDir: /unused
       AspireDashboardDir: /unused
     timeout-minutes: 12
@@ -55,11 +56,11 @@ jobs:
               path: ${{ runner.temp }}/compile
               key: ${{ steps.keys.outputs.compile-key }}
               restore-keys: ${{ steps.keys.outputs.compile-prefix }}
-      - name: Verify policies, Release build with analyzers, SDK and CLI packages
+      - name: Verify policies, Release build with analyzers
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
-        run: bash scripts/verify.sh --skip-sdks
+        run: bash scripts/verify.sh --skip-sdks --skip-packages
       - name: Drop the package archives that a restore never reads
         if: steps.packages.outputs.cache-hit != 'true'
         run: find ~/.nuget/packages -name '*.nupkg' -delete
@@ -78,8 +79,107 @@ jobs:
           path: ${{ runner.temp }}/compile
           key: ${{ steps.keys.outputs.compile-key }}
 
+  packages:
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 12
+    concurrency:
+      group: terrascale-packages-${{ github.ref }}-${{ inputs.verify_only || false }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: packages
+          compile: verify
+      - parallel:
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Verify the .NET SDK and CLI packages and the samples
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+        run: bash scripts/verify.sh --only-packages
+      - name: Drop the package archives that a restore never reads
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: find ~/.nuget/packages -name '*.nupkg' -delete
+      - name: Save packages
+        if: steps.packages.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.keys.outputs.packages-path }}
+          key: ${{ steps.keys.outputs.packages-key }}
+
+  single-file:
+    runs-on: ubuntu-24.04
+    env:
+      DcpDir: /unused
+      AspireDashboardDir: /unused
+    timeout-minutes: 12
+    concurrency:
+      group: terrascale-single-file-${{ github.ref }}-${{ inputs.verify_only || false }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Select the SDK and name the caches
+        id: keys
+        uses: ./.github/actions/compile-cache
+        with:
+          packages: solution
+          compile: single-file
+      - parallel:
+          - name: Restore packages
+            id: packages
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ steps.keys.outputs.packages-path }}
+              key: ${{ steps.keys.outputs.packages-key }}
+              restore-keys: ${{ steps.keys.outputs.packages-prefix }}
+          - name: Restore compiled projects
+            id: compiled
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: ${{ runner.temp }}/compile
+              key: ${{ steps.keys.outputs.compile-key }}
+              restore-keys: ${{ steps.keys.outputs.compile-prefix }}
+      - name: Check that no project uses calls that break in single-file programs
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
+          TS_ANALYZERS: single-file
+        run: |
+          set -euo pipefail
+          git ls-files 'src/*.csproj' | jq -Rn '{solution: {path: "TerraScale.slnx", projects: [inputs]}}' > src.slnf
+          dotnet build src.slnf -c Release -warnaserror -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+      - name: Save compiled projects
+        if: steps.compiled.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/compile
+          key: ${{ steps.keys.outputs.compile-key }}
+
   e2e:
     runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
     timeout-minutes: 12
     concurrency:
       group: terrascale-e2e-${{ github.ref }}-${{ inputs.verify_only || false }}
@@ -224,6 +324,8 @@ jobs:
           - arch: amd64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
     timeout-minutes: 12
     concurrency:
       group: terrascale-image-${{ matrix.arch }}-${{ github.ref }}-${{ inputs.verify_only || false }}
@@ -380,11 +482,11 @@ jobs:
         run: bash .github/scripts/publish-ocir.sh stage "$ARCH" "$PROVEN" "$RUNNER_TEMP/terrascale-oci"
 
   deploy-server:
-    needs: [verify, e2e, sdks, image]
+    needs: [verify, packages, single-file, e2e, sdks, image]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && !inputs.verify_only &&
-      needs.verify.result == 'success' && needs.e2e.result == 'success' &&
-      needs.sdks.result == 'success' && needs.image.result == 'success' &&
+      needs.verify.result == 'success' && needs.packages.result == 'success' && needs.single-file.result == 'success' &&
+      needs.e2e.result == 'success' && needs.sdks.result == 'success' && needs.image.result == 'success' &&
       needs.image.outputs.arm64 != '' && needs.image.outputs.amd64 != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 35

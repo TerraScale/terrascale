@@ -4,6 +4,14 @@
     <EnableSourceLink>false</EnableSourceLink>
   </PropertyGroup>
 
+  <Target Name="KeepOnlySingleFileAnalyzer" BeforeTargets="RestoreCICompilation;CoreCompile" Condition="'$(TS_COMPILE_CACHE)' != '' and '$(TS_ANALYZERS)' == 'single-file' and '$(DesignTimeBuild)' != 'true' and '$(TargetFrameworkIdentifier)' == '.NETCoreApp' and $(MSBuildProjectDirectory.StartsWith($([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../src/'))))">
+    <ItemGroup>
+      <_KeptAnalyzer Include="@(Analyzer)" Condition="'%(Filename)' == 'ILLink.RoslynAnalyzer'" />
+      <Analyzer Remove="@(Analyzer)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Filename)', '^Microsoft[.]CodeAnalysis[.](CSharp[.])?(NetAnalyzers|CodeStyle|BannedApiAnalyzers)$'))" />
+    </ItemGroup>
+    <Error Condition="'$(EnableSingleFileAnalyzer)' != 'true' or '$(RunAnalyzers)' == 'false' or '@(_KeptAnalyzer)' == ''" Text="The single-file check did not run for $(MSBuildProjectName)" />
+  </Target>
+
   <Target Name="RestoreCICompilation" BeforeTargets="CoreCompile" Condition="'$(TS_COMPILE_CACHE)' != '' and '$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <_CacheDir>$(TS_COMPILE_CACHE)/$(MSBuildProjectName)/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)</_CacheDir>
