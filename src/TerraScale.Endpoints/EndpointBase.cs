@@ -35,20 +35,15 @@ public abstract class EndpointBase : IEndpoint
     protected EndpointDefinition Verbs(params string[] methods) => Definition.Verbs(methods);
     protected EndpointDefinition Route(string route) => Definition.WithRoute(route);
     protected EndpointDefinition Alias(string route) => Definition.Alias(route);
-    protected EndpointDefinition Aliases(params string[] routes) => Definition.Aliases(routes);
-    protected EndpointDefinition Name(string name) => Definition.WithName(name);
     protected EndpointDefinition Summary(string summary) => Definition.WithSummary(summary);
     protected EndpointDefinition Description(string description) => Definition.WithDescription(description);
     protected EndpointDefinition Tags(params string[] tags) => Definition.WithTags(tags);
     protected EndpointDefinition Produces<T>(int statusCode = StatusCodes.Status200OK, string contentType = "application/json") =>
         Definition.Produces<T>(statusCode, contentType);
     protected EndpointDefinition Produces(int statusCode) => Definition.Produces(statusCode);
-    protected EndpointDefinition ProducesHeader(int statusCode, string name, string description, JsonSchemaType type) =>
-        Definition.ProducesHeader(statusCode, name, description, type);
     protected EndpointDefinition ProducesSse(int statusCode = StatusCodes.Status200OK) => Definition.ProducesSse(statusCode);
     protected EndpointDefinition Accepts<T>(params string[] contentTypes) => Definition.Accepts<T>(contentTypes);
     protected EndpointDefinition AllowAnonymous() => Definition.AllowAnonymous();
-    protected EndpointDefinition RequireAuthorization(params string[] policies) => Definition.RequireAuthorization(policies);
     protected EndpointDefinition AuthenticateInHandler() => Definition.AuthenticateInHandler();
     protected EndpointDefinition Metadata(params object[] metadata) => Definition.WithMetadata(metadata);
     protected EndpointDefinition ExcludeFromOpenApi() => Definition.ExcludeFromOpenApi();

@@ -23,24 +23,6 @@ public static class DatastarResults
             return (writer, token) => writer.PatchElementsAsync(html, selector, mode, token);
         });
 
-    public static DatastarResponse Elements(string html, string? selector = null, DatastarPatchMode mode = DatastarPatchMode.Outer)
-    {
-        ArgumentNullException.ThrowIfNull(html);
-        return new((writer, cancellationToken) => writer.PatchElementsAsync(html, selector, mode, cancellationToken));
-    }
-
-    public static DatastarResponse Remove(string selector)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(selector);
-        return new((writer, cancellationToken) => writer.RemoveElementsAsync(selector, cancellationToken));
-    }
-
-    public static DatastarResponse Signals(object signals, bool onlyIfMissing = false)
-    {
-        ArgumentNullException.ThrowIfNull(signals);
-        return new((writer, cancellationToken) => writer.PatchSignalsAsync(signals, onlyIfMissing, cancellationToken));
-    }
-
     public static DatastarResponse Redirect(string url)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
@@ -57,12 +39,6 @@ public static class DatastarResults
         ArgumentOutOfRangeException.ThrowIfLessThan(statusCode, StatusCodes.Status400BadRequest);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
         return new(statusCode, message);
-    }
-
-    public static DatastarResponse Script(string script, bool autoRemove = true)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(script);
-        return new((writer, cancellationToken) => writer.ExecuteScriptAsync(script, autoRemove, cancellationToken));
     }
 }
 

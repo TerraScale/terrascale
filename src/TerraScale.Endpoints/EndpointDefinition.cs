@@ -93,17 +93,6 @@ public sealed class EndpointDefinition
         return this;
     }
 
-    public EndpointDefinition Aliases(params string[] routes)
-    {
-        ArgumentNullException.ThrowIfNull(routes);
-        foreach (var route in routes)
-        {
-            Alias(route);
-        }
-
-        return this;
-    }
-
     public EndpointDefinition Method(string method, string route)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
@@ -111,13 +100,6 @@ public sealed class EndpointDefinition
         WithRoute(route);
         methods.Clear();
         methods.Add(method.ToUpperInvariant());
-        return this;
-    }
-
-    public EndpointDefinition WithName(string name)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        Name = name;
         return this;
     }
 
@@ -200,17 +182,6 @@ public sealed class EndpointDefinition
 
     public EndpointDefinition AllowAnonymous() => Authorize(new AnonymousAccess());
 
-    public EndpointDefinition RequireAuthorization(params string[] policies)
-    {
-        ArgumentNullException.ThrowIfNull(policies);
-        if (policies.Any(string.IsNullOrWhiteSpace))
-        {
-            throw new ArgumentException("Authorization policy names cannot be empty.", nameof(policies));
-        }
-
-        return Authorize(new PolicyAuthorization([.. policies]));
-    }
-
     public EndpointDefinition AuthenticateInHandler() => Authorize(new HandlerAuthentication());
 
     private EndpointDefinition Authorize(EndpointAuthorization posture)
@@ -221,14 +192,6 @@ public sealed class EndpointDefinition
         }
 
         authorization = posture;
-        return this;
-    }
-
-    public EndpointDefinition ProducesHeader(int statusCode, string name, string description, JsonSchemaType type)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentException.ThrowIfNullOrWhiteSpace(description);
-        metadata.Add(new ResponseHeaderMetadata(statusCode, name, description, type));
         return this;
     }
 
@@ -406,4 +369,3 @@ internal sealed record EndpointIdentityMetadata(Type EndpointType, string? Name,
 
 internal sealed record RequestParametersMetadata(Type? RequestType, IReadOnlyList<JsonPropertyInfo>? Properties, bool Validated);
 
-public readonly record struct EmptyRequest;

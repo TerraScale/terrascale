@@ -72,33 +72,6 @@ public sealed class EndpointOptions
 
     internal EndpointResponseRegistry Responses { get; } = new();
 
-    public EndpointOptions MapResponse<TCase>(
-        Func<HttpContext, TCase, IResult> map,
-        int statusCode,
-        Type? bodyType = null,
-        string? contentType = null)
-    {
-        Responses.Map(map, statusCode, bodyType, contentType);
-        return this;
-    }
-
-    public EndpointOptions MapResponse<TCase>(
-        Func<TCase, IResult> map,
-        int statusCode,
-        Type? bodyType = null,
-        string? contentType = null)
-    {
-        Responses.Map(map, statusCode, bodyType, contentType);
-        return this;
-    }
-
-    public EndpointOptions MapResponse<TCase>()
-        where TCase : IEndpointResponse<TCase>
-    {
-        Responses.Map<TCase>();
-        return this;
-    }
-
     public EndpointOptions RegisterTerraScaleStandardResponses()
     {
         Responses.RegisterTerraScaleStandardResponses();

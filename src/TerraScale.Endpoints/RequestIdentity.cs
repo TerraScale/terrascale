@@ -9,8 +9,6 @@ public static class RequestIdentity
     public const string Header = "X-Request-ID";
     public const string ProofHeader = "X-TerraScale-Request-Proof";
     public const string OriginalHeaderItemKey = "TerraScale.OriginalRequestId";
-    private static readonly AsyncLocal<string?> Current = new();
-    private static bool hasPropagation;
 
     public static bool IsValid(string? value) => value is { Length: 26 } && value[0] is >= '0' and <= '7'
         && value.All(character => "0123456789ABCDEFGHJKMNPQRSTVWXYZ".Contains(character, StringComparison.Ordinal));
@@ -57,50 +55,19 @@ public static class RequestIdentity
                 context.TraceIdentifier = id;
                 context.Response.Headers[Header] = id;
 
-                var trackCurrent = secret is { Length: > 0 } || Volatile.Read(ref hasPropagation);
-                var logScope = logger.IsEnabled(LogLevel.Debug);
-                if (!trackCurrent && !logScope)
-                {
-                    return next(context);
-                }
-
-                return InvokeScopedAsync(context, next, logger, id, trackCurrent, logScope);
+                return logger.IsEnabled(LogLevel.Debug)
+                    ? InvokeScopedAsync(context, next, logger, id)
+                    : next(context);
             });
             return app;
         }
     }
 
-    private static async Task InvokeScopedAsync(
-        HttpContext context,
-        RequestDelegate next,
-        ILogger logger,
-        string id,
-        bool trackCurrent,
-        bool logScope)
+    private static async Task InvokeScopedAsync(HttpContext context, RequestDelegate next, ILogger logger, string id)
     {
-        var previous = trackCurrent ? Current.Value : null;
-        if (trackCurrent)
-        {
-            Current.Value = id;
-        }
-
-        using var scope = logScope ? logger.BeginScope(new RequestIdScope(id)) : null;
-        try
-        {
-            await next(context).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (trackCurrent)
-            {
-                Current.Value = previous;
-            }
-        }
+        using var scope = logger.BeginScope(new RequestIdScope(id));
+        await next(context).ConfigureAwait(false);
     }
-
-    public static HttpMessageHandler Wrap(HttpMessageHandler inner, string? secret) => new Propagation(ProofKey(secret)) { InnerHandler = inner };
-
-    public static DelegatingHandler CreatePropagationHandler(string? secret, Uri origin) => new Propagation(ProofKey(secret), origin);
 
     private static string? ProofKey(string? previous) =>
         Environment.GetEnvironmentVariable("TERRASCALE_REQUEST_PROOF_KEY_FILE") is { Length: > 0 } path
@@ -123,32 +90,5 @@ public static class RequestIdentity
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
         public override string ToString() => $"request_id:{id}";
-    }
-
-    private sealed class Propagation : DelegatingHandler
-    {
-        private readonly string? secret;
-        private readonly Uri? origin;
-
-        public Propagation(string? secret, Uri? origin = null)
-        {
-            this.secret = secret;
-            this.origin = origin;
-            Volatile.Write(ref hasPropagation, true);
-        }
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            request.Headers.Remove(Header);
-            request.Headers.Remove(ProofHeader);
-            if (Current.Value is { } id && secret is { Length: > 0 }
-                && (origin is null || origin.Scheme == Uri.UriSchemeHttps && request.RequestUri is { } destination
-                    && Uri.Compare(origin, destination, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0))
-            {
-                request.Headers.Add(Header, id);
-                request.Headers.Add(ProofHeader, Sign(id, secret));
-            }
-
-            return base.SendAsync(request, cancellationToken);
-        }
     }
 }

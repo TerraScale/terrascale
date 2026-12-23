@@ -53,27 +53,6 @@ public static class EndpointServiceCollectionExtensions
             catalog.Add(services, endpoints);
             return services;
         }
-
-        [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
-        public IServiceCollection AddTerraScaleEndpoints(IEnumerable<Type> endpointTypes, Action<EndpointOptions>? configure = null)
-        {
-            ArgumentNullException.ThrowIfNull(endpointTypes);
-            return services.AddTerraScaleEndpoints(endpointTypes.Select(EndpointRegistration.FromType).ToArray(), configure);
-        }
-
-        [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
-        public IServiceCollection AddTerraScaleEndpoints(IEnumerable<Assembly> assemblies, Action<EndpointOptions>? configure = null)
-        {
-            ArgumentNullException.ThrowIfNull(assemblies);
-            return services.AddTerraScaleEndpoints(assemblies.Distinct().SelectMany(EndpointDiscovery.Discover), configure);
-        }
-
-        [RequiresUnreferencedCode(EndpointDiscovery.ReflectionMessage)]
-        public IServiceCollection AddTerraScaleEndpoints(Assembly assembly, Action<EndpointOptions>? configure = null)
-        {
-            ArgumentNullException.ThrowIfNull(assembly);
-            return services.AddTerraScaleEndpoints([assembly], configure);
-        }
     }
 
     extension(IEndpointRouteBuilder routes)

@@ -27,7 +27,6 @@ public enum DatastarPatchMode
 
 public sealed class DatastarWriter : IDisposable
 {
-    public const string PatchElementsEvent = "datastar-patch-elements";
     public const string PatchSignalsEvent = "datastar-patch-signals";
 
     internal static readonly KeyValuePair<string, StringValues>[] StreamHeaders =

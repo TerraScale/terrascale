@@ -24,19 +24,6 @@ public sealed class EndpointResponseRegistry
     private readonly Dictionary<Type, Entry> entries = [];
     private readonly Dictionary<Type, Action<Type, Action<Type?, int, string?>>> generics = [];
 
-    public void Map<TCase>(Func<HttpContext, TCase, IResult> map, int statusCode, Type? bodyType = null, string? contentType = null)
-    {
-        ArgumentNullException.ThrowIfNull(map);
-        ValidateStatusCode(statusCode);
-        entries[typeof(TCase)] = new Entry(map, addProduces => addProduces(bodyType, statusCode, contentType));
-    }
-
-    public void Map<TCase>(Func<TCase, IResult> map, int statusCode, Type? bodyType = null, string? contentType = null)
-    {
-        ArgumentNullException.ThrowIfNull(map);
-        Map<TCase>((_, value) => map(value), statusCode, bodyType, contentType);
-    }
-
     public EndpointResponseRegistry Map<TCase>()
         where TCase : IEndpointResponse<TCase>
     {
@@ -124,25 +111,6 @@ public sealed class EndpointResponseRegistry
         return (context, value) => context.Response.WriteAsJsonAsync(value, typeInfo, contentType: null);
     }
 
-    private static void ValidateStatusCode(int statusCode)
-    {
-        if (statusCode is < 100 or > 599)
-        {
-            throw new ArgumentOutOfRangeException(nameof(statusCode), "The response status code must be between 100 and 599.");
-        }
-    }
-
     private sealed record Entry(Delegate Map, Action<Action<Type?, int, string?>> Describe);
 }
 
-public interface IUnionFrom<TUnion, TCase>
-    where TUnion : IUnionFrom<TUnion, TCase>
-{
-    static abstract TUnion FromCase(TCase value);
-}
-
-public static class UnionForward
-{
-    public static TDest Pick<TDest, TCase>(TCase value)
-        where TDest : IUnionFrom<TDest, TCase> => TDest.FromCase(value);
-}
