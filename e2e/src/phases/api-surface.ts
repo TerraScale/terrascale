@@ -257,6 +257,50 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     });
   });
 
+  await step("analytics names every endpoint by method and route pattern, never by the values in the path", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const { key: token, projectId } = tenant;
+    const kinds = ["route", "unknown_address", "unsupported_method", "not_recorded", "retired"];
+    const body = await (async () => {
+      for (let attempt = 0; ; attempt++) {
+        const found = expectJson(await http.get(`/analytics?range=24h&database=${db}`, { token }), 200, "GET /analytics for the database");
+        const named = arr(found["routes"], "routes").map((item, i) => obj(item, `routes[${i}]`));
+        if (named.some((item) => item["name"] === "Bulk insert documents") || attempt >= 20) {
+          return found;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    })();
+    const routes = arr(body["routes"], "routes").map((item, i) => obj(item, `routes[${i}]`));
+    ok(routes.length > 0, "analytics lists the endpoints that served traffic");
+    for (const route of routes) {
+      const name = str(route["name"], "route name");
+      ok(kinds.includes(str(route["kind"], `${name}.kind`)), `${name} has a known kind`);
+      ok(name.length > 0 && !/^(other|unknown|misc)$/i.test(name), `every endpoint has a real name (got ${name})`);
+      if (route["kind"] === "route") {
+        ok(/^(GET|POST|PUT|PATCH|DELETE|HEAD)$/.test(str(route["method"], `${name}.method`)), `${name} carries its method`);
+        ok(str(route["route"], `${name}.route`).startsWith("/projects/{projectId}"), `${name} carries its route pattern`);
+      }
+      const samples = Number(route["latencySamples"]);
+      ok(samples >= 20 || Number(route["p95Ms"]) === 0, `${name}: p95 needs 20 timed requests`);
+      ok(samples === 0 || Number(route["avgMs"]) > 0, `${name}: a timed endpoint reports its average response time`);
+    }
+    const text = JSON.stringify(routes);
+    ok(![projectId, db, col, "i1", "sku_unique"].some((value) => text.includes(value)), "endpoint names and routes never contain the project's ids or names");
+    const bulk = routes.find((route) => route["name"] === "Bulk insert documents");
+    ok(bulk !== undefined, `bulk insert is named (got ${routes.map((route) => route["name"]).join(", ")})`);
+    equal(bulk["method"], "POST", "bulk insert method");
+    equal(bulk["route"], "/projects/{projectId}/databases/{database}/collections/{collection}/bulk/insert", "bulk insert route pattern");
+    equal(bulk["requests"], 2, "both bulk inserts are counted under one endpoint");
+    const count = routes.find((route) => route["name"] === "Count documents" && route["method"] === "GET");
+    ok(count !== undefined && Number(count["requests"]) >= 2, "short project-inferred routes count under the same endpoint as the full route");
+    const groups = arr(body["endpoints"], "endpoints").map((item, i) => obj(item, `endpoints[${i}]`));
+    const sum = (items: readonly JsonObject[]): number => items.reduce((total, item) => total + Number(item["requests"]), 0);
+    equal(sum(groups), sum(routes), "the older per-area endpoints list keeps the same totals");
+    equal(sum(routes), Number(obj(body["totals"], "totals")["requests"]), "endpoint rows add up to the total");
+    ok(groups.some((group) => group["endpointGroup"] === "documents"), "the older endpointGroup values stay unchanged");
+  });
+
   await step("streaming export: NDJSON and JSON attachments honor where, sort and format validation", async () => {
     ok(tenant !== undefined, "tenant from previous step");
     const token = tenant.key;
@@ -391,11 +435,15 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     }
     expectStatus(analyticsTab, 200, "GET /app/_/tabs/metrics");
     ok(analyticsTab.text.includes('data-range="7d"') && analyticsTab.text.includes('id="analytics-traffic-chart"'), "weekly database traffic renders");
-    ok(analyticsTab.text.includes('id="analytics-endpoints"') && analyticsTab.text.includes('aria-sort="descending">Errors'), "endpoint groups ranked by errors");
+    ok(analyticsTab.text.includes('id="analytics-endpoints"') && analyticsTab.text.includes('aria-sort="descending">Errors'), "endpoints ranked by errors");
+    ok(analyticsTab.text.includes("Bulk insert documents") && analyticsTab.text.includes("/databases/{database}/collections/{collection}/bulk/insert"), "the endpoints table names each endpoint beside its route pattern");
     expectStatus(download, 200, "GET /app/_/explorer/export");
     ok((download.headers.get("content-disposition") ?? "").startsWith("attachment"), `explorer export must be an attachment (got ${download.headers.get("content-disposition")})`);
     equal(download.text.split("\n").filter((line) => line.length > 0).length, 2, "explorer export honors the explorer filter");
     expectStatus(overviewTab, 200, "GET /app/_/tabs/overview");
+    const topEndpoints = /id="overview-endpoints"[^]*?<\/section>/.exec(overviewTab.text)?.[0] ?? "";
+    ok(topEndpoints.includes("ts-overview-endpoint-route") && !/>\s*(other|unknown|misc)\s*</i.test(topEndpoints), "Top endpoints names every row and shows its route");
+    ok(!topEndpoints.includes(">—<") && (topEndpoints.includes(" avg<") === topEndpoints.includes('id="overview-endpoints-avg-note"')), "Top endpoints shows a response time in every row and explains averages");
     ok(overviewTab.text.includes('id="overview-metrics"') && /id="overview-databases"[^]*?class="stat-value ts-stat-value"[^>]*>[1-9][\d,]*<\/strong>/.test(overviewTab.text), "Overview must render traffic and count the project's databases");
     const errorTone = /class="ts-metric-item stat-(\w+)" id="overview-errors"/.exec(overviewTab.text)?.[1];
     const errorSplit = /id="overview-errors"[^]*?([\d,]+) rejected \(4xx\) (?:·|&#xB7;) ([\d,]+) failed \(5xx\)/.exec(overviewTab.text);
