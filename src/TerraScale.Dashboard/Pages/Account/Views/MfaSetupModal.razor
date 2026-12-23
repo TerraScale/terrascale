@@ -4,80 +4,82 @@
      data-dialog-discard-label="Stop setup"
      data-init="@OpenExpression"
      data-on:keydown__window="@KeyExpression">
-    <form class="ts-modal modal ts-dialog ts-dialog-panel ts-mfa-setup" action="@Model.ConfirmUrl" method="post" id="@AccountRoutes.MfaConfirmFormId"
-          data-indicator="@Model.Busy"
-          data-attr:aria-busy="@($"${Model.Busy} ? 'true' : 'false'")"
-          data-on:submit__prevent="@ConsoleActions.Submit(Model.ConfirmUrl)">
-        <header class="ts-dialog-header">
-            <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
-            <div class="ts-dialog-heading">
-                <div class="ts-dialog-title-row">
-                    <h2 class="ts-dialog-title" id="ts-mfa-setup-title">Turn on two-factor authentication</h2>
-                </div>
-                <p class="ts-dialog-desc" id="ts-mfa-setup-help">Add the key to your authenticator app, save the recovery codes, then enter the 6-digit code the app shows.</p>
-            </div>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close setup" data-attr:disabled="@($"${Model.Busy}")" data-on:click="@DashboardDialog.Dismiss">
-                @UiIcons.Svg("X", 16)
-            </button>
-        </header>
-        <div class="ts-dialog-body ts-modal-body">
-            <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-key">
-                <h3 class="ts-mfa-step-title" id="ts-mfa-step-key"><span class="ts-mfa-step-num" aria-hidden="true">1</span>Add the key to your app</h3>
-                <div class="ts-mfa-key">
-                    @if (Model.Qr is { } qr)
-                    {
-                        <svg class="qr-code" id="ts-mfa-qr" viewBox="@($"0 0 {qr.ViewSize} {qr.ViewSize}")" role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges">
-                            <rect width="@qr.ViewSize" height="@qr.ViewSize" fill="#ffffff" />
-                            <path d="@qr.SvgPath()" fill="#000000" />
-                        </svg>
-                    }
-                    <div class="stack-sm ts-mfa-key-text">
-                        <span class="ts-label">@(Model.Qr is null ? "Setup key" : "Or type this setup key")</span>
-                        <div id="ts-mfa-secret" class="ts-mfa-secret">
-                            <CopyPill Value="@Model.Setup.Secret" Display="@Model.SecretGroups" Label="setup key" />
-                        </div>
-                        <span class="ts-hint">Time-based (TOTP), 6 digits, every 30 seconds.</span>
-                        @if (Model.Qr is not null)
-                        {
-                            <details class="stack-xs">
-                                <summary class="ts-hint">Copy as an otpauth:// link</summary>
-                                <div id="ts-mfa-uri">
-                                    <CopyPill Value="@Model.Setup.OtpauthUri" Display="otpauth://totp/..." Label="authenticator link" />
-                                </div>
-                            </details>
-                        }
+    <div class="ts-modal modal ts-dialog ts-dialog-panel ts-mfa-setup">
+        <form class="ts-dialog-form" action="@Model.ConfirmUrl" method="post" id="@AccountRoutes.MfaConfirmFormId"
+              data-indicator="@Model.Busy"
+              data-attr:aria-busy="@($"${Model.Busy} ? 'true' : 'false'")"
+              data-on:submit__prevent="@ConsoleActions.Submit(Model.ConfirmUrl)">
+            <header class="ts-dialog-header">
+                <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
+                <div class="ts-dialog-heading">
+                    <div class="ts-dialog-title-row">
+                        <h2 class="ts-dialog-title" id="ts-mfa-setup-title">Turn on two-factor authentication</h2>
                     </div>
+                    <p class="ts-dialog-desc" id="ts-mfa-setup-help">Add the key to your authenticator app, save the recovery codes, then enter the 6-digit code the app shows.</p>
                 </div>
-            </section>
-
-            <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-codes">
-                <h3 class="ts-mfa-step-title" id="ts-mfa-step-codes"><span class="ts-mfa-step-num" aria-hidden="true">2</span>Save your recovery codes</h3>
-                <p class="ts-hint">Each code signs you in once if you lose your phone. They are shown only here.</p>
-                <RecoveryCodeGrid Codes="@Model.Setup.RecoveryCodes" CopyLabel="Copy all recovery codes" Id="ts-mfa-recovery" />
-                <label class="checkbox-row">
-                    <input type="checkbox" id="ts-mfa-saved" required data-error-message="Confirm that you saved your recovery codes." />
-                    <span>I saved my recovery codes somewhere safe.</span>
-                </label>
-            </section>
-
-            <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-verify">
-                <h3 class="ts-mfa-step-title" id="ts-mfa-step-verify"><span class="ts-mfa-step-num" aria-hidden="true">3</span>Enter the code from your app</h3>
-                <div id="ts-mfa-confirm-error"></div>
-                <FormField Label="6-digit code" For="ts-mfa-code" Required="true">
-                    <OtpCodeInput Name="code" Id="ts-mfa-code" Placeholder="000 000" Autofocus="false" DescribedBy="ts-mfa-confirm-error" />
-                </FormField>
-            </section>
-        </div>
-        <footer class="ts-dialog-footer ts-modal-footer">
-            <div class="ts-dialog-actions">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="ts-mfa-cancel" data-dialog-cancel data-attr:disabled="@($"${Model.Busy}")" data-on:click="@DashboardDialog.Dismiss">
-                    <span>Cancel</span>
-                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close setup" data-attr:disabled="@($"${Model.Busy}")" data-on:click="@DashboardDialog.Dismiss">
+                    @UiIcons.Svg("X", 16)
                 </button>
-                <SubmitButton Busy="@Model.Busy" Variant="primary" BusyLabel="Turning on two-factor…">Turn on two-factor</SubmitButton>
+            </header>
+            <div class="ts-dialog-body ts-modal-body">
+                <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-key">
+                    <h3 class="ts-mfa-step-title" id="ts-mfa-step-key"><span class="ts-mfa-step-num" aria-hidden="true">1</span>Add the key to your app</h3>
+                    <div class="ts-mfa-key">
+                        @if (Model.Qr is { } qr)
+                        {
+                            <svg class="qr-code" id="ts-mfa-qr" viewBox="@($"0 0 {qr.ViewSize} {qr.ViewSize}")" role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges">
+                                <rect width="@qr.ViewSize" height="@qr.ViewSize" fill="#ffffff" />
+                                <path d="@qr.SvgPath()" fill="#000000" />
+                            </svg>
+                        }
+                        <div class="stack-sm ts-mfa-key-text">
+                            <span class="ts-label">@(Model.Qr is null ? "Setup key" : "Or type this setup key")</span>
+                            <div id="ts-mfa-secret" class="ts-mfa-secret">
+                                <CopyPill Value="@Model.Setup.Secret" Display="@Model.SecretGroups" Label="setup key" />
+                            </div>
+                            <span class="ts-hint">Time-based (TOTP), 6 digits, every 30 seconds.</span>
+                            @if (Model.Qr is not null)
+                            {
+                                <details class="stack-xs">
+                                    <summary class="ts-hint">Copy as an otpauth:// link</summary>
+                                    <div id="ts-mfa-uri">
+                                        <CopyPill Value="@Model.Setup.OtpauthUri" Display="otpauth://totp/..." Label="authenticator link" />
+                                    </div>
+                                </details>
+                            }
+                        </div>
+                    </div>
+                </section>
+
+                <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-codes">
+                    <h3 class="ts-mfa-step-title" id="ts-mfa-step-codes"><span class="ts-mfa-step-num" aria-hidden="true">2</span>Save your recovery codes</h3>
+                    <p class="ts-hint">Each code signs you in once if you lose your phone. They are shown only here.</p>
+                    <RecoveryCodeGrid Codes="@Model.Setup.RecoveryCodes" CopyLabel="Copy all recovery codes" Id="ts-mfa-recovery" />
+                    <label class="checkbox-row">
+                        <input type="checkbox" id="ts-mfa-saved" required data-error-message="Confirm that you saved your recovery codes." />
+                        <span>I saved my recovery codes somewhere safe.</span>
+                    </label>
+                </section>
+
+                <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-verify">
+                    <h3 class="ts-mfa-step-title" id="ts-mfa-step-verify"><span class="ts-mfa-step-num" aria-hidden="true">3</span>Enter the code from your app</h3>
+                    <div id="ts-mfa-confirm-error"></div>
+                    <FormField Label="6-digit code" For="ts-mfa-code" Required="true">
+                        <OtpCodeInput Name="code" Id="ts-mfa-code" Placeholder="000 000" Autofocus="false" DescribedBy="ts-mfa-confirm-error" />
+                    </FormField>
+                </section>
             </div>
-        </footer>
-    </form>
+            <footer class="ts-dialog-footer ts-modal-footer">
+                <div class="ts-dialog-actions">
+                    <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="ts-mfa-cancel" data-dialog-cancel data-attr:disabled="@($"${Model.Busy}")" data-on:click="@DashboardDialog.Dismiss">
+                        <span>Cancel</span>
+                        <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                    </button>
+                    <SubmitButton Busy="@Model.Busy" Variant="primary" BusyLabel="Turning on two-factor…">Turn on two-factor</SubmitButton>
+                </div>
+            </footer>
+        </form>
+    </div>
 </div>
 
 @code {
