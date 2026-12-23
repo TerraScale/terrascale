@@ -550,8 +550,8 @@ check_typescript_sdk() {
 }
 
 check_go_sdk() {
-  step "sdk/go vet & build"
-  (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./...)
+  step "sdk/go vet, build & test"
+  (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test ./...)
   echo "ok"
 }
 

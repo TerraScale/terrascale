@@ -137,6 +137,7 @@ const (
 	CodeBadRequest               = "bad_request"
 	CodeServerError              = "server_error"
 	CodeHTTPError                = "http_error"
+	CodeRedirected               = "redirected"
 	CodeNetworkError             = "network_error"
 	CodeTimeout                  = "timeout"
 	CodeAborted                  = "aborted"

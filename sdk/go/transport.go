@@ -121,6 +121,7 @@ type transportConfig struct {
 	filesRoot        string
 	regionURLs       map[string]string
 	client           *http.Client
+	guarded          *http.Client
 	headers          http.Header
 	headerErr        error
 	hasAccept        bool
@@ -153,9 +154,7 @@ func newTransportConfig(root, filesRoot string, regionURLs map[string]string, cl
 		timeout:          timeout,
 		attempts:         attempts,
 	}
-	if cfg.client == nil {
-		cfg.client = sharedHTTPClient()
-	}
+	cfg.guarded = guardRedirects(client)
 	cfg.headers = make(http.Header, len(headers))
 	for name, values := range headers {
 		if err := checkHeader(name, values); err != nil {
@@ -619,6 +618,10 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 		failure := ctl.classify(err)
 		failure.unreached = probe.unreached()
 		return nil, failure.markOutcome(idem)
+	}
+	if isRedirect(resp.StatusCode) && isWrite(c.method, c.path) {
+		resp.Body.Close()
+		return nil, redirectError(resp, c.path)
 	}
 	var respNow time.Time
 	if values := resp.Header[canonBookmark]; len(values) > 0 {

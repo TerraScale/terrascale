@@ -61,14 +61,14 @@ func containLivePanics(handler func(any), panics []livePanic) {
 
 func (t *transport) roundTrip(req *http.Request, contain bool) (resp *http.Response, err error) {
 	if !contain {
-		return t.cfg.client.Do(req)
+		return t.cfg.guarded.Do(req)
 	}
 	defer func() {
 		if v := recover(); v != nil {
 			resp, err = nil, callbackPanicked("HTTP client", v)
 		}
 	}()
-	resp, err = t.cfg.client.Do(req)
+	resp, err = t.cfg.guarded.Do(req)
 	if err == nil && resp.Body != nil && resp.Body != http.NoBody {
 		resp.Body = &containedBody{body: resp.Body, what: "HTTP response body"}
 	}
