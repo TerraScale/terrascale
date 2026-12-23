@@ -16,7 +16,8 @@
                         </span>
                     </div>
                     <span class="pl-word" data-word="@field.Name" aria-hidden="true"></span>
-                    <input class="pl-num" id="@id" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" name="@field.Name" min="@field.Min" max="@field.Max" step="@field.Step" value="@field.Value" aria-describedby="@tip" required />
+                    <input class="pl-num" id="@id" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" name="@field.Name" min="@field.Min" max="@field.Max" step="@field.Step" value="@field.Value" aria-describedby="@($"{id}-error {tip}")" required />
+                    <p class="pl-err" id="@(id + "-error")" hidden></p>
                     <input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="@field.Label" data-for="@id" />
                 </div>
             }

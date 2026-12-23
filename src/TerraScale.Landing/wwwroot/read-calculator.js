@@ -119,6 +119,10 @@
   function check(f){
     const r=parse(f)
     f.setCustomValidity(r.error||'')
+    f.setAttribute('aria-invalid',r.error?'true':'false')
+    const note=document.getElementById(f.id+'-error')
+    note.textContent=r.error||''
+    note.hidden=!r.error
     values.set(f,r.value)
     meta.get(f).word.textContent=word(f,r.value)
     return r
@@ -175,10 +179,12 @@
       r.style.setProperty('--p',Number(r.value)/10+'%')
       emulate()
     })
-    f.addEventListener('focus',()=>{if(f.validity.valid)f.value=f.value.replaceAll(',','')})
-    f.addEventListener('input',()=>{const v=check(f).value;if(v!==undefined)syncRange(r,v);emulate()})
+    let fresh=false
+    f.addEventListener('focus',()=>{if(f.validity.valid)f.value=f.value.replaceAll(',','');f.select();fresh=true})
+    f.addEventListener('pointerup',()=>{if(fresh&&f.selectionStart===f.selectionEnd)f.select();fresh=false})
+    f.addEventListener('input',()=>{fresh=false;const v=check(f).value;if(v!==undefined)syncRange(r,v);emulate()})
     f.addEventListener('blur',()=>tidy(f))
-    f.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();tidy(f)}})
+    f.addEventListener('keydown',e=>{fresh=false;if(e.key==='Enter'){e.preventDefault();tidy(f);f.select()}})
   })
   function movePill(btn,instant){
     pill.style.opacity=btn?1:0
