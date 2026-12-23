@@ -4,6 +4,7 @@ import { arr, equal, field, num, obj, ok, str, type JsonObject } from "../assert
 import type { Context } from "../context.ts";
 import { expectJson, type HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
+import { schemaEditorJourney } from "../schema-editor.ts";
 
 type Doc = {
   readonly id: string;
@@ -379,5 +380,9 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     const stored = await second.get("race-1");
     ok(stored.ok && stored.data !== null, `reload job ${JSON.stringify(stored)}`);
     equal([stored.data?.status, stored.data?.runs, stored.data?.leaseUntil, stored.data?.workerId], ["succeeded", 1, null, runs[0]?.split(":")[0] ?? ""], "durable success seen by the second client");
+  });
+
+  await step("console schema editor reviews real data impact, needs typed confirmation for deletions and applies in order", async () => {
+    await schemaEditorJourney(ctx);
   });
 }

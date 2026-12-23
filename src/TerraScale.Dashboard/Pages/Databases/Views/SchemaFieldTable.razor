@@ -1,0 +1,362 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+@{
+    var edit = State.Edit;
+    var plan = State.Plan;
+    var schemaless = Collection.Mode == CollectionMode.Schemaless;
+    var lastNew = edit.Fields.Select((field, index) => (field, index)).LastOrDefault(pair => pair.field.IsNew && !pair.field.Removed).index;
+}
+<section class="ts-se-fields" aria-labelledby="se-fields-title">
+    <div class="ts-se-toolbar">
+        <h4 class="ts-se-section-title" id="se-fields-title">Fields</h4>
+        @if (!schemaless && edit.Fields.Count > 6)
+        {
+            <label class="ts-se-filter" data-se-local>
+                <span class="sr-only">Filter fields</span>
+                @UiIcons.Svg("Search", 14)
+                <input type="search" class="ts-input input ts-table-filter-input" placeholder="Filter fields" autocomplete="off" spellcheck="false"
+                       data-bind="_seFilter" data-shortcut-focus="/" aria-keyshortcuts="/" aria-controls="se-field-table" />
+                <kbd class="ts-btn-kbd" aria-hidden="true">/</kbd>
+            </label>
+        }
+        @if (!schemaless && !Locked)
+        {
+            <div class="ts-se-toolbar-actions">
+                <details class="ts-se-paste" data-se-local>
+                    <summary class="ts-btn ts-btn-ghost ts-btn-sm">Paste JSON</summary>
+                    <div class="ts-se-paste-body">
+                        <label class="ts-label" for="se-paste">Fields as JSON</label>
+                        <textarea class="ts-input input mono" id="se-paste" name="@SchemaEditForm.PasteKey" rows="5" spellcheck="false" placeholder="@PastePlaceholder"></textarea>
+                        <p class="ts-hint">Adds these fields to the list below. Nothing is saved until you review and apply.</p>
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Paste" data-se-go>Add from JSON</button>
+                    </div>
+                </details>
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" id="se-add-field" name="@SchemaEditForm.Op" value="@SchemaEditForm.AddField" aria-keyshortcuts="a">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>Add field</span>
+                    <kbd class="ts-btn-kbd" aria-hidden="true">A</kbd>
+                </button>
+            </div>
+        }
+    </div>
+
+    @if (schemaless)
+    {
+        <p class="ts-se-empty-line">This collection accepts any JSON document, so it has no fields to declare. Indexes and relations below work on any path, such as status or address.city.</p>
+    }
+    else
+    {
+        @if (!Locked)
+        {
+            <p class="ts-se-legend"><strong>Required</strong> means every document needs a value. <strong>Unique</strong> means no two documents may share one. Changes stay here until you review and apply them.</p>
+        }
+        <div class="ts-se-table-wrap">
+            <table class="ts-se-table" id="se-field-table">
+                <caption class="sr-only">Fields of @Collection.Name. @(Locked ? "Read-only." : "Edit a cell to stage a change; nothing is saved until you apply.")</caption>
+                <thead>
+                    <tr>
+                        <th scope="col" class="ts-se-col-name">Field</th>
+                        <th scope="col" class="ts-se-col-type">Type</th>
+                        <th scope="col" class="ts-se-col-flag">Required</th>
+                        <th scope="col" class="ts-se-col-flag">Unique</th>
+                        <th scope="col" class="ts-se-col-default">Default</th>
+                        <th scope="col" class="ts-se-col-rules">Rules and links</th>
+                        <th scope="col" class="ts-se-col-actions"><span class="sr-only">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (edit.Fields.Count == 0)
+                    {
+                        <tr class="ts-se-row-empty">
+                            <td colspan="7">No fields yet. @(Collection.Mode == CollectionMode.Hybrid ? "Documents can hold any keys; declare a field to check its type and rules." : "Add the first field to start accepting documents.") @(Locked ? string.Empty : "Press A or use Add field.")</td>
+                        </tr>
+                    }
+                    @for (var i = 0; i < edit.Fields.Count; i++)
+                    {
+                        var index = i;
+                        var row = edit.Fields[i];
+                        var key = $"f{i}";
+                        var original = Collection.Fields.FirstOrDefault(field => string.Equals(field.Name, row.Origin, StringComparison.Ordinal));
+                        var change = plan.ChangeFor(key);
+                        var frozen = Locked || row.Removed || original is { Type: FieldType.Ref };
+                        var type = SchemaEditRules.Type(row.Type);
+                        var rowClass = row.Removed ? "ts-se-row is-removed"
+                            : change is { Kind: SchemaChangeKind.AddField } || row.IsNew ? "ts-se-row is-new"
+                            : change is not null ? "ts-se-row is-changed"
+                            : "ts-se-row";
+                        var detailProblem = DetailParts.Any(part => plan.ProblemFor(SchemaEditForm.F(i, part)) is not null);
+                        if (State.ErrorTarget == key)
+                        {
+                            rowClass += " has-error";
+                        }
+
+                        <tr class="@rowClass" data-se-row="@key" data-se-name="@row.Name.ToLowerInvariant()" data-show="@FilterShow" id="@($"se-row-{key}")">
+                            <th scope="row" class="ts-se-cell-name">
+                                <input type="hidden" name="@SchemaEditForm.F(i, "o")" value="@row.Origin" />
+                                <input type="hidden" name="@SchemaEditForm.F(i, "p")" value="@row.Name" />
+                                @if (row.Removed)
+                                {
+                                    <input type="hidden" name="@SchemaEditForm.F(i, "x")" value="true" />
+                                }
+                                <span class="ts-se-marker">@Marker(row, change)</span>
+                                @if (frozen)
+                                {
+                                    @Hidden(index, row)
+                                    <span class="ts-se-static-name mono">@row.Name</span>
+                                }
+                                else
+                                {
+                                    <input class="@InputClass("ts-input input mono ts-se-name", index, "n")" id="@Id(index, "n")" name="@SchemaEditForm.F(i, "n")" value="@row.Name"
+                                           aria-label="@($"Field name, row {i + 1}")" placeholder="field_name" autocomplete="off" spellcheck="false" maxlength="63"
+                                           data-se-next="@(row.IsNew && i == lastNew ? "true" : null)" @attributes="@(Invalid(index, "n"))" />
+                                }
+                                @Problem(index, "n")
+                                @if (State.ErrorTarget == key && State.Error is { Length: > 0 } stopped)
+                                {
+                                    <span class="ts-se-row-note is-danger" role="alert">@stopped</span>
+                                }
+                                @if (row.Removed)
+                                {
+                                    <span class="ts-se-row-note is-danger">Removed when you apply, with its values</span>
+                                }
+                                else if (original is not null && change is { Kind: SchemaChangeKind.ReplaceField })
+                                {
+                                    <span class="ts-se-row-note is-danger">Was @original.Name, @SchemaEditText.TypeName(original.Type). Applying deletes its saved values.</span>
+                                }
+                                else if (original is { Type: FieldType.Ref } && !Locked)
+                                {
+                                    <span class="ts-se-row-note">Reference fields can't be changed or removed yet.</span>
+                                }
+                            </th>
+                            <td class="ts-se-cell-type" data-label="Type">
+                                @if (frozen)
+                                {
+                                    <span class="ts-se-static">@TypeText(row)</span>
+                                }
+                                else
+                                {
+                                    <select class="@InputClass("ts-select select", index, "t")" id="@Id(index, "t")" name="@SchemaEditForm.F(i, "t")" aria-label="@($"Type of {Label(row, i)}")" @attributes="@(Invalid(index, "t"))">
+                                        @foreach (var choice in SchemaEditText.Types)
+                                        {
+                                            <option value="@choice.Type" selected="@(type == choice.Type)" title="@choice.Hint">@choice.Label</option>
+                                        }
+                                    </select>
+                                    @if (row.IsNew && type is { } chosen && SchemaEditText.Types.FirstOrDefault(choice => choice.Type == chosen) is { } info)
+                                    {
+                                        <span class="ts-se-type-hint">@info.Hint</span>
+                                    }
+                                }
+                                @Problem(index, "t")
+                            </td>
+                            <td class="ts-se-cell-flag" data-label="Required">
+                                @if (frozen)
+                                {
+                                    <span class="@(row.Required ? "ts-se-flag is-on" : "ts-se-flag")">@(row.Required ? "Required" : "Optional")</span>
+                                }
+                                else
+                                {
+                                    <label class="ts-se-check">
+                                        <input type="checkbox" id="@Id(index, "r")" name="@SchemaEditForm.F(i, "r")" value="true" checked="@row.Required" @attributes="@(Invalid(index, "r"))" />
+                                        <span class="ts-se-check-text">Required<span class="sr-only"> for @Label(row, i)</span></span>
+                                    </label>
+                                }
+                                @Problem(index, "r")
+                            </td>
+                            <td class="ts-se-cell-flag" data-label="Unique">
+                                @if (frozen)
+                                {
+                                    <span class="@(row.Unique ? "ts-se-flag is-on" : "ts-se-flag")">@(row.Unique ? "Unique" : "Not unique")</span>
+                                }
+                                else
+                                {
+                                    <label class="ts-se-check">
+                                        <input type="checkbox" id="@Id(index, "u")" name="@SchemaEditForm.F(i, "u")" value="true" checked="@row.Unique" />
+                                        <span class="ts-se-check-text">Unique<span class="sr-only"> for @Label(row, i)</span></span>
+                                    </label>
+                                }
+                            </td>
+                            <td class="ts-se-cell-default" data-label="Default">
+                                @if (frozen || type == FieldType.Ref)
+                                {
+                                    <span class="ts-se-static mono">@(row.Default.Length > 0 ? row.Default : "—")</span>
+                                    @if (!frozen)
+                                    {
+                                        <input type="hidden" name="@SchemaEditForm.F(i, "d")" value="@row.Default" />
+                                    }
+                                }
+                                else
+                                {
+                                    <input class="@InputClass("ts-input input mono", index, "d")" id="@Id(index, "d")" name="@SchemaEditForm.F(i, "d")" value="@row.Default"
+                                           aria-label="@($"Default value of {Label(row, i)}")" placeholder="@DefaultPlaceholder(type, row.Required)" autocomplete="off" spellcheck="false" @attributes="@(Invalid(index, "d"))" />
+                                }
+                                @Problem(index, "d")
+                            </td>
+                            <td class="ts-se-cell-rules" data-label="Rules and links">
+                                @foreach (var chip in Chips(row))
+                                {
+                                    <span class="@chip.Class">@chip.Text</span>
+                                }
+                            </td>
+                            <td class="ts-se-cell-actions">
+                                @if (!Locked)
+                                {
+                                    @if (!frozen)
+                                    {
+                                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-btn-sm" aria-controls="@($"se-details-{key}")"
+                                                data-attr:aria-expanded="@($"$_seOpen === '{key}' || {(detailProblem ? "true" : "false")}")" data-on:click="@($"$_seOpen = $_seOpen === '{key}' ? '' : '{key}'")"
+                                                aria-label="@($"More rules for {Label(row, i)}")" title="More rules">
+                                            @UiIcons.Svg("SlidersHorizontal", 14)
+                                        </button>
+                                    }
+                                    @if (row.Removed)
+                                    {
+                                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" id="@($"se-keep-{i}")" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.KeepField, i)">Keep</button>
+                                    }
+                                    else
+                                    {
+                                        @if (original is not null && change is { Kind: SchemaChangeKind.ReplaceField })
+                                        {
+                                            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-icon ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.RevertField, i)" aria-label="@($"Undo changes to {original.Name}")" title="Undo changes">
+                                                @UiIcons.Svg("RotateCcw", 14)
+                                            </button>
+                                        }
+                                        @if (original is not { Type: FieldType.Ref })
+                                        {
+                                            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-icon ts-btn-sm ts-se-remove" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.DropField, i)" aria-label="@($"Remove {Label(row, i)}")" title="Remove field">
+                                                @UiIcons.Svg("Trash", 14)
+                                            </button>
+                                        }
+                                    }
+                                }
+                            </td>
+                        </tr>
+                        @if (!frozen)
+                        {
+                            <tr class="ts-se-details" id="@($"se-details-{key}")" data-se-row="@key" data-se-name="@row.Name.ToLowerInvariant()"
+                                data-show="@($"({FilterShow}) && ($_seOpen === '{key}' || {(detailProblem ? "true" : "false")})")" style="@(detailProblem ? null : "display: none")">
+                                <td colspan="7">
+                                    <SchemaFieldDetails Row="@row" Index="@index" Plan="@plan" Collections="@Context.Collections" Type="@type" />
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (!Locked && edit.Fields.Count > 0)
+        {
+            <p class="ts-se-tip">Tip: press <kbd>Enter</kbd> in the name of a new field to add another, <kbd>Tab</kbd> to move across, and <kbd>Ctrl</kbd> <kbd>↵</kbd> to review.</p>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaEditorContext Context { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Collection { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SchemaEditorState State { get; set; } = default!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    private static readonly string[] DetailParts = ["s", "lo", "hi", "ln", "lx", "a", "rc", "od"];
+
+    private const string PastePlaceholder = "[{\"name\": \"title\", \"type\": \"Text\", \"required\": true, \"defaultValue\": \"untitled\"}]";
+
+    private const string FilterShow = "$_seFilter === '' || el.dataset.seName.includes($_seFilter.trim().toLowerCase())";
+
+    private sealed record Chip(string Text, string Class);
+
+    private static string Id(int row, string part) => $"se-{SchemaEditForm.F(row, part)}";
+
+    private static string Label(SchemaEditField row, int index) => row.Name.Length > 0 ? row.Name : $"new field {index + 1}";
+
+    private string InputClass(string baseClass, int row, string part) =>
+        State.Plan.ProblemFor(SchemaEditForm.F(row, part)) is null ? baseClass : $"{baseClass} is-invalid";
+
+    private Dictionary<string, object> Invalid(int row, string part) =>
+        State.Plan.ProblemFor(SchemaEditForm.F(row, part)) is null
+            ? []
+            : new Dictionary<string, object>(StringComparer.Ordinal) { ["aria-invalid"] = "true", ["aria-describedby"] = $"se-err-{SchemaEditForm.F(row, part)}" };
+
+    private RenderFragment Problem(int row, string part) => builder =>
+    {
+        if (State.Plan.ProblemFor(SchemaEditForm.F(row, part)) is { } message)
+        {
+            builder.OpenElement(0, "p");
+            builder.AddAttribute(1, "class", "ts-se-error");
+            builder.AddAttribute(2, "id", $"se-err-{SchemaEditForm.F(row, part)}");
+            builder.AddContent(3, message);
+            builder.CloseElement();
+        }
+    };
+
+    private static RenderFragment Hidden(int row, SchemaEditField field) => builder =>
+    {
+        var seq = 0;
+        foreach (var (part, value) in new[]
+        {
+            ("n", field.Name), ("t", field.Type), ("d", field.Default), ("lo", field.Min), ("hi", field.Max), ("ln", field.MinLength),
+            ("lx", field.MaxLength), ("a", field.Allowed), ("rc", field.RefCollection), ("od", field.OnDelete),
+            ("r", field.Required ? "true" : string.Empty), ("u", field.Unique ? "true" : string.Empty), ("s", field.Searchable ? "true" : string.Empty),
+        })
+        {
+            builder.OpenElement(seq++, "input");
+            builder.AddAttribute(seq++, "type", "hidden");
+            builder.AddAttribute(seq++, "name", SchemaEditForm.F(row, part));
+            builder.AddAttribute(seq++, "value", value);
+            builder.CloseElement();
+        }
+    };
+
+    private static string Marker(SchemaEditField row, SchemaChange? change) => row.Removed ? "Removing"
+        : change is { Kind: SchemaChangeKind.AddField } || row.IsNew ? "New"
+        : change is not null ? "Changed"
+        : string.Empty;
+
+    private static string TypeText(SchemaEditField row) =>
+        SchemaEditRules.Type(row.Type) == FieldType.Ref && row.RefCollection.Length > 0 ? $"Reference to {row.RefCollection}" : SchemaEditText.TypeName(row.Type);
+
+    private static string DefaultPlaceholder(FieldType? type, bool required) => type switch
+    {
+        FieldType.Text => required ? "needed, e.g. draft" : "none",
+        FieldType.Whole => required ? "needed, e.g. 0" : "none",
+        FieldType.Real => required ? "needed, e.g. 0.0" : "none",
+        FieldType.Bool => required ? "true or false" : "none",
+        FieldType.DateTime => required ? "2026-01-01T00:00:00Z" : "none",
+        FieldType.Json => required ? "needed, e.g. {}" : "none",
+        FieldType.Ref or null => "none",
+        _ => "none",
+    };
+
+    private IEnumerable<Chip> Chips(SchemaEditField row)
+    {
+        if (SchemaEditRules.Type(row.Type) == FieldType.Ref && row.RefCollection.Length > 0)
+        {
+            yield return new Chip($"→ {row.RefCollection}", "ts-se-chip is-link mono");
+        }
+
+        if (row.Searchable)
+        {
+            yield return new Chip("Searchable", "ts-se-chip");
+        }
+
+        if (SchemaEditText.RawRules(row) is { Length: > 0 } rules)
+        {
+            yield return new Chip(rules, "ts-se-chip is-plain");
+        }
+
+        foreach (var index in State.Edit.Indexes.Where(index => !index.Removed && SchemaForms.List(index.Fields).Any(field => string.Equals(field.Split('.')[0], row.Name, StringComparison.Ordinal))))
+        {
+            yield return new Chip(index.Unique ? $"Unique index {index.Name}" : $"Index {index.Name}", "ts-se-chip is-index mono");
+        }
+
+        foreach (var relation in State.Edit.Relations.Where(relation => !relation.Removed && string.Equals(relation.LocalField.Split('.')[0], row.Name, StringComparison.Ordinal)))
+        {
+            yield return new Chip($"{relation.Name} → {relation.Target}", "ts-se-chip is-link mono");
+        }
+    }
+}

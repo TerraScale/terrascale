@@ -1,0 +1,189 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+@{
+    var plan = State.Plan;
+    var impact = State.Impact;
+    var progress = State.Progress;
+    var running = progress is not null;
+    var destructive = impact.LosesData(plan);
+}
+<section id="schema-review" class="@(destructive ? "ts-se-review is-destructive" : "ts-se-review")" tabindex="-1" aria-labelledby="se-review-title"
+         data-se-running="@(running ? "true" : null)" data-init="@(running ? null : "$_seConfirm = ''")">
+    <input type="hidden" name="@SchemaEditForm.PlanKey" value="@State.ReviewHash" />
+    <header class="ts-se-review-head">
+        <h4 class="ts-se-review-title" id="se-review-title">@Heading(plan, progress)</h4>
+        <p class="ts-se-review-lead">
+            @if (impact.Documents is { } documents)
+            {
+                <span>@Collection.Name has @SchemaEditText.Plural(documents, "document", "documents").</span>
+            }
+            @if (!running)
+            {
+                <span> Nothing changes until you apply. Changes run in the order below and stop at the first problem.</span>
+            }
+        </p>
+        @if (impact.CountError is { Length: > 0 } countError)
+        {
+            <p class="ts-se-notice is-warn">@UiIcons.Svg("AlertTriangle", 14)<span>@countError</span></p>
+        }
+    </header>
+
+    <ol class="ts-se-changes">
+        @foreach (var change in plan.Changes)
+        {
+            var step = progress?.StateOf(change.Id) ?? SchemaStepState.Pending;
+            <li class="@ChangeClass(change, step, impact.Loses(change))">
+                <div class="ts-se-change-head">
+                    <span class="ts-se-change-kind">@Kind(change, impact.Loses(change))</span>
+                    <strong class="ts-se-change-title mono-names">@change.Title</strong>
+                    @if (running)
+                    {
+                        <span class="ts-se-change-state">@StateText(step)</span>
+                    }
+                </div>
+                @if (change.Details.Count > 0)
+                {
+                    <ul class="ts-se-change-details">
+                        @foreach (var detail in change.Details)
+                        {
+                            <li>@detail</li>
+                        }
+                    </ul>
+                }
+                <p class="ts-se-change-impact">@Impact(change, impact)</p>
+            </li>
+        }
+    </ol>
+
+    @if (progress is not null)
+    {
+        <p class="ts-se-progress" role="status" aria-live="polite">
+            @(progress.Finished ? progress.FailedMessage is null ? "All changes applied." : "Stopped. Changes marked Done are saved; the rest are still in the editor." : $"Applying {Math.Min(progress.Done + 1, plan.Changes.Count)} of {plan.Changes.Count}…")
+        </p>
+    }
+    else
+    {
+        @if (destructive)
+        {
+            <div class="ts-se-confirm" data-se-local>
+                <label class="ts-label" for="se-confirm">Type <code class="mono">@Collection.Name</code> to apply changes that delete data</label>
+                <input class="ts-input input mono" id="se-confirm" name="@SchemaEditForm.ConfirmKey" data-bind="_seConfirm" autocomplete="off" spellcheck="false" placeholder="@Collection.Name" aria-describedby="se-confirm-hint" />
+                <p class="ts-hint" id="se-confirm-hint">@DestructiveSummary(plan, impact)</p>
+                <button type="submit" class="ts-se-hidden-op" name="@SchemaEditForm.Op" value="apply" data-se-go tabindex="-1" aria-hidden="true" data-attr:disabled="@ConfirmMismatch">Apply</button>
+            </div>
+        }
+        <div class="ts-se-review-actions">
+            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" id="se-close-review" name="@SchemaEditForm.Op" value="@SchemaEditForm.CloseReview">
+                <span>Back to editing</span>
+                <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+            </button>
+            <button type="submit" class="@(destructive ? "ts-btn ts-btn-danger ts-btn-sm" : "ts-btn ts-btn-primary ts-btn-sm")" name="@SchemaEditForm.Op" value="apply" data-se-primary
+                    data-attr:disabled="@(destructive ? ConfirmMismatch : "false")" disabled="@destructive" aria-keyshortcuts="Control+Enter">
+                <span>@(plan.Changes.Count == 1 ? "Apply 1 change" : $"Apply {plan.Changes.Count} changes")</span>
+                <kbd class="ts-btn-kbd" aria-hidden="true">Ctrl ↵</kbd>
+            </button>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public CollectionDefinition Collection { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SchemaEditorState State { get; set; } = default!;
+
+    private string ConfirmMismatch => $"$_seConfirm.trim() !== {DashboardJson.JsString(Collection.Name)}";
+
+    private string Heading(SchemaPlan plan, SchemaApplyProgress? progress) => progress switch
+    {
+        { Finished: true, FailedMessage: not null } => $"Stopped applying changes to {Collection.Name}",
+        { Finished: true } => $"Applied {plan.Changes.Count} {(plan.Changes.Count == 1 ? "change" : "changes")} to {Collection.Name}",
+        not null => $"Applying changes to {Collection.Name}",
+        null => plan.Changes.Count == 1 ? $"Review 1 change to {Collection.Name}" : $"Review {plan.Changes.Count} changes to {Collection.Name}",
+    };
+
+    private static string ChangeClass(SchemaChange change, SchemaStepState step, bool loses)
+    {
+        var tone = loses ? "ts-se-change is-destructive" : change.Kind is SchemaChangeKind.AddField or SchemaChangeKind.CreateIndex or SchemaChangeKind.AddRelation ? "ts-se-change is-add" : "ts-se-change";
+        return step switch
+        {
+            SchemaStepState.Pending => tone,
+            SchemaStepState.Running => $"{tone} is-running",
+            SchemaStepState.Done => $"{tone} is-done",
+            SchemaStepState.Failed => $"{tone} is-failed",
+            _ => tone,
+        };
+    }
+
+    private static string StateText(SchemaStepState step) => step switch
+    {
+        SchemaStepState.Pending => "Waiting",
+        SchemaStepState.Running => "Applying…",
+        SchemaStepState.Done => "Done",
+        SchemaStepState.Failed => "Failed",
+        _ => "Waiting",
+    };
+
+    private static string Kind(SchemaChange change, bool loses) => change.Kind switch
+    {
+        SchemaChangeKind.AddField or SchemaChangeKind.CreateIndex or SchemaChangeKind.AddRelation => "Adds",
+        SchemaChangeKind.DropField or SchemaChangeKind.ReplaceField when loses => "Deletes data",
+        SchemaChangeKind.DropField => "Removes",
+        SchemaChangeKind.ReplaceField => "Replaces",
+        SchemaChangeKind.DropIndex or SchemaChangeKind.DropRelation => "Removes",
+        SchemaChangeKind.RebuildIndex or SchemaChangeKind.RebuildRelation => "Rebuilds",
+        _ => "Changes",
+    };
+
+    private string Impact(SchemaChange change, SchemaImpact impact)
+    {
+        var documents = impact.Documents;
+        var values = change.LosesValuesOf.Length > 0 ? impact.ValuesOf(change.LosesValuesOf) : null;
+        var lost = values switch
+        {
+            null => $"Every saved value of {change.LosesValuesOf} is deleted",
+            0 => $"No document has a value for {change.LosesValuesOf}, so no saved values are lost",
+            { } count => $"{SchemaEditText.Plural(count, "saved value", "saved values")} of {change.LosesValuesOf} {(count == 1 ? "is" : "are")} deleted",
+        };
+        return change.Kind switch
+        {
+            SchemaChangeKind.DropField => values is 0 ? $"{lost}." : $"{lost}. This can't be undone; restore a backup to get the values back.",
+            SchemaChangeKind.ReplaceField => $"TerraScale can't change a saved field in place yet, so applying removes {change.Subject} and adds {change.Added?.Name ?? change.Subject} again. {lost}{Backfill(change.Added, documents)}",
+            SchemaChangeKind.AddField => AddImpact(change.Added, documents),
+            SchemaChangeKind.CreateIndex => "Reads every document once to build it. Documents don't change.",
+            SchemaChangeKind.DropIndex => "Documents don't change. Filters and sorts that used it may get slower.",
+            SchemaChangeKind.RebuildIndex => "Removed and built again. Documents don't change.",
+            SchemaChangeKind.AddRelation => "Documents don't change.",
+            SchemaChangeKind.DropRelation => "Documents don't change. Queries that include it will fail until you add it back.",
+            SchemaChangeKind.RebuildRelation => "Removed and added again. Documents don't change.",
+            _ => string.Empty,
+        };
+    }
+
+    private static string Backfill(FieldDefinition? added, long? documents) => added?.DefaultValue is { Length: > 0 } value
+        ? documents is { } count ? $"; all {SchemaEditText.Plural(count, "document gets", "documents get")} {value} instead." : $"; every document gets {value} instead."
+        : "; documents start without a value.";
+
+    private static string AddImpact(FieldDefinition? added, long? documents)
+    {
+        if (added?.DefaultValue is { Length: > 0 } value)
+        {
+            return documents is { } count && count > 0
+                ? $"{SchemaEditText.Plural(count, "existing document gets", "existing documents get")} {value}. New documents without a value get it too."
+                : $"Documents without a value get {value}.";
+        }
+
+        return documents is > 0 ? "Existing documents start without a value. Nothing else changes." : "Nothing else changes.";
+    }
+
+    private static string DestructiveSummary(SchemaPlan plan, SchemaImpact impact)
+    {
+        var fields = plan.Changes.Where(impact.Loses).Select(static change => change.LosesValuesOf).Distinct(StringComparer.Ordinal).ToArray();
+        var total = fields.Sum(field => impact.ValuesOf(field) ?? 0);
+        var known = fields.All(field => impact.ValuesOf(field) is not null);
+        var names = string.Join(", ", fields);
+        return known
+            ? $"{SchemaEditText.Plural(total, "saved value", "saved values")} in {names} will be deleted. Take a backup first if you may need them."
+            : $"Saved values in {names} will be deleted. Take a backup first if you may need them.";
+    }
+}

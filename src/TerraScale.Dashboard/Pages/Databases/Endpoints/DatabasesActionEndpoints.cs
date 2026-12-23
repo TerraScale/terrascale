@@ -23,7 +23,7 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
             return NeedProject();
         }
 
-        var collection = view[DatabasesRoutes.CollectionField] is { Length: > 0 } selected ? selected : form["collection"];
+        var collection = ActionPath is not "collections/create" && view[DatabasesRoutes.CollectionField] is { Length: > 0 } selected ? selected : form["collection"];
         return await RunAsync(scope, projectId, form, view, cancellationToken) switch
         {
             DatabaseRedirected redirected => DatastarResults.Redirect(redirected.Url),
@@ -50,12 +50,22 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
             DatabasesRenderer.For(viewModel, scope, view, mutated.SelectedDatabase, collection),
             DatabasesRoutes.FormId(mutated.ResetFormId, projectId, mutated.SelectedDatabase, collection));
         var address = ActionPath is "delete" ? DatabasesQuery.From(view).WithDatabase(mutated.SelectedDatabase).ReplaceScript() : string.Empty;
-        return ActionPath is "delete" or "backups/restore"
-            ? response.Then((writer, ct) => writer.ExecuteScriptAsync($"document.querySelectorAll('dialog[open]').forEach(d => d.close()); {address}", autoRemove: true, ct))
-            : response;
+        return ActionPath switch
+        {
+            "delete" or "backups/restore" => response.Then((writer, ct) => writer.ExecuteScriptAsync($"document.querySelectorAll('dialog[open]').forEach(d => d.close()); {address}", autoRemove: true, ct)),
+            "collections/drop" => response.Then((writer, ct) => writer.ExecuteScriptAsync(
+                $"try {{ localStorage.removeItem({DashboardJson.JsString(SchemaEditorContext.DraftKey(projectId, mutated.SelectedDatabase, collection))}); }} catch {{}} document.querySelectorAll('dialog[open]').forEach(d => d.close());",
+                autoRemove: true,
+                ct)),
+            "collections/create" => response.Then((writer, ct) => writer.ExecuteScriptAsync(
+                $"history.replaceState(history.state, '', {DashboardJson.JsString(DatabasesRoutes.TabUrl(projectId, mutated.SelectedDatabase, "schema", collection, view[DatabasesRoutes.TenantField]))});",
+                autoRemove: true,
+                ct)),
+            _ => response,
+        };
     }
 
-    protected virtual bool ToastOnly => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create";
+    protected virtual bool ToastOnly => ActionPath is "collections/create";
 
     protected abstract ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,

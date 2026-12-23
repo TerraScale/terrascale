@@ -13,25 +13,6 @@ public sealed record BackupTargetInput(string Database, string BackupId);
 
 public sealed record CreateCollectionInput(string Database, string Collection, DashboardForm Form);
 
-public sealed record AddFieldInput(string Database, string Collection, DashboardForm Form);
-
-public sealed record DropFieldInput(string Database, string Collection, string Field);
-
-public sealed record AddRelationInput(
-    string Database,
-    string Collection,
-    string Name,
-    string Target,
-    string LocalField,
-    string TargetField,
-    bool Many);
-
-public sealed record DropRelationInput(string Database, string Collection, string Relation);
-
-public sealed record CreateIndexInput(string Database, string Collection, string Name, string FieldsRaw, bool Unique);
-
-public sealed record DropIndexInput(string Database, string Collection, string Index);
-
 public sealed record TenancyOptInInput(bool Enabled, bool PersonalDatabases);
 
 public sealed record TenantTypeInput(string OriginalKey, string Key, string Label, string FieldsRaw, string DatabasesRaw);

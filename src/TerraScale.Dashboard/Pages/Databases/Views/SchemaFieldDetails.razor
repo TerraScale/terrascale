@@ -1,0 +1,139 @@
+@{
+    var text = Type == FieldType.Text;
+    var numeric = Type is FieldType.Whole or FieldType.Real;
+    var reference = Type == FieldType.Ref;
+}
+<div class="ts-se-details-grid" role="group" aria-label="@($"More rules for {(Row.Name.Length > 0 ? Row.Name : "the new field")}")">
+    @if (text)
+    {
+        <div class="ts-se-detail">
+            <label class="ts-label" for="@Id("ln")">Shortest length</label>
+            <input class="@Css("ts-input input mono", "ln")" id="@Id("ln")" name="@Name("ln")" value="@Row.MinLength" inputmode="numeric" placeholder="no limit" autocomplete="off" @attributes="@(Invalid("ln"))" />
+            @Problem("ln")
+        </div>
+        <div class="ts-se-detail">
+            <label class="ts-label" for="@Id("lx")">Longest length</label>
+            <input class="@Css("ts-input input mono", "lx")" id="@Id("lx")" name="@Name("lx")" value="@Row.MaxLength" inputmode="numeric" placeholder="no limit" autocomplete="off" @attributes="@(Invalid("lx"))" />
+            @Problem("lx")
+        </div>
+        <div class="ts-se-detail is-wide">
+            <label class="ts-label" for="@Id("a")">Allowed values</label>
+            <input class="@Css("ts-input input", "a")" id="@Id("a")" name="@Name("a")" value="@Row.Allowed" placeholder="any text; or a list such as draft, paid, shipped" autocomplete="off" spellcheck="false" aria-describedby="@($"{Id("a")}-hint")" @attributes="@(Invalid("a"))" />
+            <p class="ts-hint" id="@($"{Id("a")}-hint")">Separate values with commas. Leave empty to accept any text.</p>
+            @Problem("a")
+        </div>
+        <div class="ts-se-detail">
+            <span class="ts-label">Search</span>
+            <label class="ts-se-check">
+                <input type="checkbox" id="@Id("s")" name="@Name("s")" value="true" checked="@Row.Searchable" />
+                <span class="ts-se-check-text">Searchable with full-text search</span>
+            </label>
+            @Problem("s")
+        </div>
+    }
+    else
+    {
+        <input type="hidden" name="@Name("ln")" value="@Row.MinLength" />
+        <input type="hidden" name="@Name("lx")" value="@Row.MaxLength" />
+        <input type="hidden" name="@Name("a")" value="@Row.Allowed" />
+    }
+
+    @if (numeric)
+    {
+        <div class="ts-se-detail">
+            <label class="ts-label" for="@Id("lo")">Smallest value</label>
+            <input class="@Css("ts-input input mono", "lo")" id="@Id("lo")" name="@Name("lo")" value="@Row.Min" inputmode="decimal" placeholder="no limit" autocomplete="off" @attributes="@(Invalid("lo"))" />
+            @Problem("lo")
+        </div>
+        <div class="ts-se-detail">
+            <label class="ts-label" for="@Id("hi")">Largest value</label>
+            <input class="@Css("ts-input input mono", "hi")" id="@Id("hi")" name="@Name("hi")" value="@Row.Max" inputmode="decimal" placeholder="no limit" autocomplete="off" @attributes="@(Invalid("hi"))" />
+            @Problem("hi")
+        </div>
+    }
+    else
+    {
+        <input type="hidden" name="@Name("lo")" value="@Row.Min" />
+        <input type="hidden" name="@Name("hi")" value="@Row.Max" />
+    }
+
+    @if (reference)
+    {
+        <div class="ts-se-detail">
+            <label class="ts-label" for="@Id("rc")">Points to</label>
+            <select class="@Css("ts-select select mono", "rc")" id="@Id("rc")" name="@Name("rc")" @attributes="@(Invalid("rc"))">
+                <option value="" selected="@(Row.RefCollection.Length == 0)">Choose a collection</option>
+                @foreach (var collection in Collections)
+                {
+                    <option value="@collection.Name" selected="@(string.Equals(Row.RefCollection, collection.Name, StringComparison.Ordinal))">@collection.Name</option>
+                }
+            </select>
+            @Problem("rc")
+        </div>
+        <div class="ts-se-detail">
+            <label class="ts-label" for="@Id("od")">When the target is deleted</label>
+            <select class="ts-select select" id="@Id("od")" name="@Name("od")">
+                @foreach (var action in StorageText.DeleteActions)
+                {
+                    <option value="@action" selected="@(Row.OnDelete == action.ToString())">@SchemaEditText.OnDeleteLabel(action)</option>
+                }
+            </select>
+        </div>
+    }
+    else
+    {
+        <input type="hidden" name="@Name("rc")" value="@Row.RefCollection" />
+        <input type="hidden" name="@Name("od")" value="@Row.OnDelete" />
+    }
+
+    @if (!text && !numeric && !reference)
+    {
+        <p class="ts-hint ts-se-detail is-wide">@(Type switch
+        {
+            FieldType.Bool => "Yes or no fields have no extra rules. Values must be true or false.",
+            FieldType.DateTime => "Values must be ISO 8601 dates and times, for example 2026-01-01T09:30:00Z.",
+            FieldType.Json => "JSON fields accept any object, list or value. Add paths inside them to an index with dots, such as address.city.",
+            _ => "Choose a type to see its rules.",
+        })</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaEditField Row { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public int Index { get; set; }
+
+    [Parameter, EditorRequired]
+    public SchemaPlan Plan { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CollectionDefinition> Collections { get; set; } = [];
+
+    [Parameter]
+    public FieldType? Type { get; set; }
+
+    private string Name(string part) => SchemaEditForm.F(Index, part);
+
+    private string Id(string part) => $"se-{SchemaEditForm.F(Index, part)}";
+
+    private string Css(string baseClass, string part) => Plan.ProblemFor(Name(part)) is null ? baseClass : $"{baseClass} is-invalid";
+
+    private Dictionary<string, object> Invalid(string part) =>
+        Plan.ProblemFor(Name(part)) is null
+            ? []
+            : new Dictionary<string, object>(StringComparer.Ordinal) { ["aria-invalid"] = "true", ["aria-describedby"] = $"se-err-{Name(part)}" };
+
+    private RenderFragment Problem(string part) => builder =>
+    {
+        if (Plan.ProblemFor(Name(part)) is { } message)
+        {
+            builder.OpenElement(0, "p");
+            builder.AddAttribute(1, "class", "ts-se-error");
+            builder.AddAttribute(2, "id", $"se-err-{Name(part)}");
+            builder.AddContent(3, message);
+            builder.CloseElement();
+        }
+    };
+}

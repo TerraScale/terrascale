@@ -1,0 +1,74 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+<header class="ts-se-head" id="schema-target">
+    <div class="ts-se-head-main">
+        <div class="ts-se-title-row">
+            <h3 class="ts-se-title mono" id="schema-builder">@Collection.Name</h3>
+            <StatusPill Label="@SchemaEditText.Mode(Collection.Mode)" Tone="@DashboardTones.Muted" ShowDot="false" />
+            @if (Context.ReadOnly)
+            {
+                <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
+            }
+        </div>
+        <p class="ts-se-mode-hint">@SchemaEditText.ModeHint(Collection.Mode)</p>
+        <p class="ts-se-stats" aria-label="Schema summary">
+            @foreach (var (count, label) in Stats)
+            {
+                <span><strong class="tabular-nums">@SchemaEditText.Count(count)</strong> @label</span>
+            }
+        </p>
+    </div>
+    <div class="ts-se-head-actions">
+        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Context.DocumentsUrl(Collection.Name)" data-on:click="@DashboardNav.Page">
+            @UiIcons.Svg("Table", 14)
+            <span>Browse documents</span>
+        </a>
+        @if (!Context.ReadOnly)
+        {
+            <ConfirmModal Id="@DropModalId"
+                          Title="Drop this collection?"
+                          Target="@Collection.Name"
+                          TargetKind="Collection"
+                          Message="@($"Every document in {Collection.Name} is deleted permanently, with its fields, indexes and relations. Applications that read it start getting errors. This can't be undone; restore a backup to get it back.")"
+                          ConfirmLabel="Drop collection"
+                          BusyLabel="Dropping collection…"
+                          Danger="true"
+                          ConfirmText="@Collection.Name"
+                          Action="@DropUrl"
+                          SubmitExpression="@ConsoleActions.Submit(DropUrl)"
+                          TriggerLabel="Drop collection"
+                          TriggerIcon="Trash"
+                          TriggerClass="ts-btn ts-btn-ghost ts-btn-sm ts-se-danger-link">
+                <input type="hidden" name="db" value="@Context.Database" />
+                <input type="hidden" name="collection" value="@Collection.Name" />
+            </ConfirmModal>
+        }
+    </div>
+</header>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaEditorContext Context { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Collection { get; set; } = default!;
+
+    private string DropModalId => $"schema-drop-{Collection.Name}";
+
+    private string DropUrl => ConsoleActions.Url(DatabasesRoutes.Key, "collections/drop", Context.ProjectId);
+
+    private IEnumerable<(long Count, string Label)> Stats
+    {
+        get
+        {
+            if (Collection.Mode != CollectionMode.Schemaless)
+            {
+                yield return (Collection.Fields.Count, Collection.Fields.Count == 1 ? "field" : "fields");
+                yield return (Collection.Fields.Count(static item => item.Required), "required");
+                yield return (Collection.Fields.Count(static item => item.Unique), "unique");
+            }
+
+            yield return (Collection.Indexes.Count, Collection.Indexes.Count == 1 ? "index" : "indexes");
+            yield return (Collection.Relations.Count, Collection.Relations.Count == 1 ? "relation" : "relations");
+        }
+    }
+}

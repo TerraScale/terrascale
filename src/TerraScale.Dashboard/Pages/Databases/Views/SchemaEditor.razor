@@ -1,0 +1,85 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+<div id="@SchemaEditorContext.ElementId" class="ts-se" data-signals__ifmissing="@InitialSignals">
+    @if (Context.Cold)
+    {
+        <section class="ts-flat-section" id="schema-builder">
+            <EmptyState Title="Open this database to edit its schema"
+                        Message="@($"{Context.Database} is in cold storage. Hydrate it from Settings, then come back to add collections, fields and indexes. Nothing is lost while it is cold.")"
+                        Icon="Database"
+                        Flush="true" />
+        </section>
+    }
+    else if (Context.LoadError is { } loadError)
+    {
+        <section class="ts-flat-section" id="schema-builder">
+            <EmptyState Title="The schema could not be loaded"
+                        Message="@($"{loadError.Message} Your unapplied changes are kept in this browser. Reload the page to try again.")"
+                        Icon="AlertTriangle"
+                        Flush="true">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@ReloadUrl">Reload</a>
+            </EmptyState>
+        </section>
+    }
+    else if (Context.Collections.Count == 0)
+    {
+        <section class="ts-flat-section ts-se-first" id="schema-builder">
+            <EmptyState Title="Create your first collection"
+                        Message="A collection holds documents of one kind, such as customers or orders. Choose how strictly it checks them; you can add fields, indexes and relations here afterwards."
+                        Icon="Layers"
+                        Flush="true">
+                @if (!Context.ReadOnly)
+                {
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
+                        @UiIcons.Svg("Plus", 14)
+                        <span>New collection</span>
+                    </button>
+                }
+            </EmptyState>
+            <dl class="ts-se-modes">
+                @foreach (var mode in StorageText.Modes)
+                {
+                    <div>
+                        <dt>@SchemaEditText.Mode(mode)</dt>
+                        <dd>@SchemaEditText.ModeHint(mode)</dd>
+                    </div>
+                }
+            </dl>
+        </section>
+    }
+    else
+    {
+        <div class="ts-se-layout">
+            <SchemaCollectionRail Context="@Context" Dirty="@(State?.Plan.HasChanges ?? false)" />
+            @if (Context.Selected is { } selected)
+            {
+                var state = State ?? SchemaEditorState.For(SchemaEdit.From(selected), selected, Context.Collections) with { ReadOnly = Context.ReadOnly };
+                <div class="ts-se-main">
+                    <SchemaEditorHeader Context="@Context" Collection="@selected" />
+                    <SchemaEditorBody Context="@Context" Collection="@selected" State="@state" Fresh="@(State is null)" />
+                </div>
+            }
+            else
+            {
+                <div class="ts-se-main">
+                    <EmptyState Title="Choose a collection"
+                                Message="Pick a collection on the left to see and change its fields, indexes and relations."
+                                Icon="Layers"
+                                Compact="true"
+                                Flush="true" />
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaEditorContext Context { get; set; } = default!;
+
+    [Parameter]
+    public SchemaEditorState? State { get; set; }
+
+    private const string InitialSignals = "{_seFilter: '', _seOpen: '', _seConfirm: '', _seBusy: false}";
+
+    private string ReloadUrl => Context.Selected is { } selected ? Context.CollectionUrl(selected.Name) : Context.CollectionUrl(string.Empty);
+}

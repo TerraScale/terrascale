@@ -261,6 +261,16 @@
     <li>the field is the <code>localField</code> of a relation on this collection, or the <code>targetField</code> of a relation on another collection (drop the relation first)</li>
 </ul>
 
+<DocsHeadingAnchor Level="2" Id="console-schema-editor" Text="Edit a schema in the console" />
+<p>A database's <strong>Schema</strong> tab lists every field of a collection in one table with its type, required, unique, default and rules. Edits in the table, and in the index and relation lists below it, are staged rather than saved. They are kept in your browser until you apply or discard them, so a reload or a lost connection does not lose them.</p>
+<ul>
+    <li><strong>Review changes</strong> lists every step in the order it runs, with real document and value counts, and checks names, types, defaults and limits next to each field first.</li>
+    <li>Steps that delete saved values are marked. Applying them needs the collection name typed in.</li>
+    <li>A saved field cannot be changed in place yet. Changing its name, type, required flag, default or limits removes it and adds it again, which deletes its saved values. The review shows how many. Indexes and relations that use the field are removed and rebuilt around it.</li>
+    <li>Keys: <kbd>A</kbd> adds a field, <kbd>Enter</kbd> in a new field's name adds another, <kbd>/</kbd> filters fields, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> reviews and applies, and <kbd>Esc</kbd> closes the review.</li>
+    <li>Members with the Viewer role see the schema read-only.</li>
+</ul>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
 <ApiParameterTable Caption="Document CRUD and bulk routes" Headers="@RouteBodyResultHeaders">
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/{collection}/documents</code></td><td>JSON object, optional <code>id</code></td><td><code>201</code> <code>StoredDocument</code></td></tr>

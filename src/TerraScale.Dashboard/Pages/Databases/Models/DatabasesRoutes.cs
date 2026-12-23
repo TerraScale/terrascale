@@ -32,9 +32,6 @@ public static class DatabasesRoutes
     public const string CreateFormId = "databases-create-form";
     public const string BackupFormId = "database-backup-form";
     public const string CollectionFormId = "schema-create-collection";
-    public const string FieldFormId = "schema-add-field";
-    public const string RelationFormId = "schema-add-relation";
-    public const string IndexFormId = "schema-create-index";
     public const string RangeField = "range";
     public const string DefaultRange = "24h";
     public const string DocumentsTab = "documents";

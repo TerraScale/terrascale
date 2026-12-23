@@ -1,0 +1,250 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+@{
+    var edit = State.Edit;
+    var plan = State.Plan;
+    var fieldNames = edit.Fields.Where(static field => !field.Removed && field.Name.Length > 0).Select(static field => field.Name).Concat(SchemaEditRules.SystemFields).Distinct(StringComparer.Ordinal).ToArray();
+    var listId = $"se-field-names-{Collection.Name}";
+}
+<datalist id="@listId">
+    @foreach (var name in fieldNames)
+    {
+        <option value="@name"></option>
+    }
+</datalist>
+<div class="ts-se-links">
+    <section class="ts-se-link-section" aria-labelledby="se-indexes-title">
+        <div class="ts-se-toolbar">
+            <h4 class="ts-se-section-title" id="se-indexes-title">Indexes <span class="ts-se-count tabular-nums">@edit.Indexes.Count(static index => !index.Removed)</span></h4>
+            @if (!Locked)
+            {
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" id="se-add-index" name="@SchemaEditForm.Op" value="@SchemaEditForm.AddIndex">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>Add index</span>
+                </button>
+            }
+        </div>
+        <p class="ts-se-section-hint">Indexes make filters and sorts on these fields fast. A unique index also stops two documents from sharing a value.</p>
+        @if (edit.Indexes.Count == 0)
+        {
+            <p class="ts-se-empty-line">No indexes. Queries scan every document until you add one for the fields you filter or sort by.</p>
+        }
+        <ul class="ts-se-link-list">
+            @for (var i = 0; i < edit.Indexes.Count; i++)
+            {
+                var row = edit.Indexes[i];
+                var change = plan.ChangeFor($"x{i}");
+                var frozen = Locked || row.Removed || !row.IsNew;
+                <li class="@LinkClass(row.Removed, row.IsNew, change)" id="@($"se-row-x{i}")">
+                    <input type="hidden" name="@SchemaEditForm.X(i, "o")" value="@row.Origin" />
+                    @if (row.Removed)
+                    {
+                        <input type="hidden" name="@SchemaEditForm.X(i, "x")" value="true" />
+                    }
+                    @if (frozen)
+                    {
+                        <input type="hidden" name="@SchemaEditForm.X(i, "n")" value="@row.Name" />
+                        <input type="hidden" name="@SchemaEditForm.X(i, "f")" value="@row.Fields" />
+                        @if (row.Unique)
+                        {
+                            <input type="hidden" name="@SchemaEditForm.X(i, "u")" value="true" />
+                        }
+                        <div class="ts-se-link-static">
+                            <span class="ts-se-marker">@(row.Removed ? "Removing" : Marker(row.IsNew, change))</span>
+                            <span class="mono ts-se-link-name">@row.Name</span>
+                            <span class="mono muted">on @row.Fields</span>
+                            @if (row.Unique)
+                            {
+                                <span class="ts-se-chip">Unique</span>
+                            }
+                        </div>
+                        @Problem(SchemaEditForm.X(i, "f"))
+                        @Problem(SchemaEditForm.X(i, "n"))
+                    }
+                    else
+                    {
+                        <span class="ts-se-marker">@Marker(row.IsNew, change)</span>
+                        <div class="ts-se-link-grid is-index">
+                            <div class="ts-se-detail">
+                                <label class="ts-label" for="@($"se-x{i}f")">Fields, in order</label>
+                                <input class="@Css("ts-input input mono", SchemaEditForm.X(i, "f"))" id="@($"se-x{i}f")" name="@SchemaEditForm.X(i, "f")" value="@row.Fields" list="@listId" placeholder="status, createdAt" autocomplete="off" spellcheck="false" @attributes="@(Invalid(SchemaEditForm.X(i, "f")))" />
+                                @Problem(SchemaEditForm.X(i, "f"))
+                            </div>
+                            <div class="ts-se-detail">
+                                <label class="ts-label" for="@($"se-x{i}n")">Name</label>
+                                <input class="@Css("ts-input input mono", SchemaEditForm.X(i, "n"))" id="@($"se-x{i}n")" name="@SchemaEditForm.X(i, "n")" value="@(row.Name.Length == 0 ? Suggest(row.Fields) : row.Name)" placeholder="by_status" maxlength="63" autocomplete="off" spellcheck="false" @attributes="@(Invalid(SchemaEditForm.X(i, "n")))" />
+                                @Problem(SchemaEditForm.X(i, "n"))
+                            </div>
+                            <label class="ts-se-check">
+                                <input type="checkbox" name="@SchemaEditForm.X(i, "u")" value="true" checked="@row.Unique" />
+                                <span class="ts-se-check-text">Unique</span>
+                            </label>
+                        </div>
+                    }
+                    @if (!Locked)
+                    {
+                        <div class="ts-se-link-actions">
+                            @if (row.Removed)
+                            {
+                                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.KeepIndex, i)">Keep</button>
+                            }
+                            else
+                            {
+                                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-icon ts-btn-sm ts-se-remove" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.DropIndex, i)" aria-label="@($"Remove index {(row.Name.Length > 0 ? row.Name : (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture))}")" title="Remove index">
+                                    @UiIcons.Svg("Trash", 14)
+                                </button>
+                            }
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    </section>
+
+    <section class="ts-se-link-section" aria-labelledby="se-relations-title">
+        <div class="ts-se-toolbar">
+            <h4 class="ts-se-section-title" id="se-relations-title">Relations <span class="ts-se-count tabular-nums">@edit.Relations.Count(static relation => !relation.Removed)</span></h4>
+            @if (!Locked)
+            {
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" id="se-add-relation" name="@SchemaEditForm.Op" value="@SchemaEditForm.AddRelation">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>Add relation</span>
+                </button>
+            }
+        </div>
+        <p class="ts-se-section-hint">A relation lets a query include the linked document, for example an order with its customer.</p>
+        @if (edit.Relations.Count == 0)
+        {
+            <p class="ts-se-empty-line">No relations. Add one to include linked documents with include=name in queries.</p>
+        }
+        <ul class="ts-se-link-list">
+            @for (var i = 0; i < edit.Relations.Count; i++)
+            {
+                var row = edit.Relations[i];
+                var change = plan.ChangeFor($"r{i}");
+                var frozen = Locked || row.Removed || !row.IsNew;
+                <li class="@LinkClass(row.Removed, row.IsNew, change)" id="@($"se-row-r{i}")">
+                    <input type="hidden" name="@SchemaEditForm.R(i, "o")" value="@row.Origin" />
+                    @if (row.Removed)
+                    {
+                        <input type="hidden" name="@SchemaEditForm.R(i, "x")" value="true" />
+                    }
+                    @if (frozen)
+                    {
+                        <input type="hidden" name="@SchemaEditForm.R(i, "n")" value="@row.Name" />
+                        <input type="hidden" name="@SchemaEditForm.R(i, "t")" value="@row.Target" />
+                        <input type="hidden" name="@SchemaEditForm.R(i, "l")" value="@row.LocalField" />
+                        <input type="hidden" name="@SchemaEditForm.R(i, "tf")" value="@row.TargetField" />
+                        @if (row.Many)
+                        {
+                            <input type="hidden" name="@SchemaEditForm.R(i, "m")" value="true" />
+                        }
+                        <div class="ts-se-link-static">
+                            <span class="ts-se-marker">@(row.Removed ? "Removing" : Marker(row.IsNew, change))</span>
+                            <span class="mono ts-se-link-name">@row.Name</span>
+                            <span class="mono muted">@row.LocalField → @row.Target.@row.TargetField</span>
+                            <span class="ts-se-chip">@(row.Many ? "Many" : "One")</span>
+                        </div>
+                        @Problem(SchemaEditForm.R(i, "l"))
+                        @Problem(SchemaEditForm.R(i, "n"))
+                    }
+                    else
+                    {
+                        <span class="ts-se-marker">@Marker(row.IsNew, change)</span>
+                        <div class="ts-se-link-grid is-relation">
+                            <div class="ts-se-detail">
+                                <label class="ts-label" for="@($"se-r{i}n")">Name</label>
+                                <input class="@Css("ts-input input mono", SchemaEditForm.R(i, "n"))" id="@($"se-r{i}n")" name="@SchemaEditForm.R(i, "n")" value="@row.Name" placeholder="customer" maxlength="63" autocomplete="off" spellcheck="false" @attributes="@(Invalid(SchemaEditForm.R(i, "n")))" />
+                                @Problem(SchemaEditForm.R(i, "n"))
+                            </div>
+                            <div class="ts-se-detail">
+                                <label class="ts-label" for="@($"se-r{i}l")">Field here</label>
+                                <input class="@Css("ts-input input mono", SchemaEditForm.R(i, "l"))" id="@($"se-r{i}l")" name="@SchemaEditForm.R(i, "l")" value="@row.LocalField" list="@listId" placeholder="customer_id" autocomplete="off" spellcheck="false" @attributes="@(Invalid(SchemaEditForm.R(i, "l")))" />
+                                @Problem(SchemaEditForm.R(i, "l"))
+                            </div>
+                            <div class="ts-se-detail">
+                                <label class="ts-label" for="@($"se-r{i}t")">Points to</label>
+                                <select class="@Css("ts-select select mono", SchemaEditForm.R(i, "t"))" id="@($"se-r{i}t")" name="@SchemaEditForm.R(i, "t")" @attributes="@(Invalid(SchemaEditForm.R(i, "t")))">
+                                    <option value="" selected="@(row.Target.Length == 0)">Choose a collection</option>
+                                    @foreach (var collection in Context.Collections)
+                                    {
+                                        <option value="@collection.Name" selected="@(string.Equals(row.Target, collection.Name, StringComparison.Ordinal))">@collection.Name</option>
+                                    }
+                                </select>
+                                @Problem(SchemaEditForm.R(i, "t"))
+                            </div>
+                            <div class="ts-se-detail">
+                                <label class="ts-label" for="@($"se-r{i}tf")">Matching field there</label>
+                                <input class="@Css("ts-input input mono", SchemaEditForm.R(i, "tf"))" id="@($"se-r{i}tf")" name="@SchemaEditForm.R(i, "tf")" value="@row.TargetField" placeholder="id" autocomplete="off" spellcheck="false" @attributes="@(Invalid(SchemaEditForm.R(i, "tf")))" />
+                                @Problem(SchemaEditForm.R(i, "tf"))
+                            </div>
+                            <label class="ts-se-check">
+                                <input type="checkbox" name="@SchemaEditForm.R(i, "m")" value="true" checked="@row.Many" />
+                                <span class="ts-se-check-text">Many documents</span>
+                            </label>
+                        </div>
+                    }
+                    @if (!Locked)
+                    {
+                        <div class="ts-se-link-actions">
+                            @if (row.Removed)
+                            {
+                                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.KeepRelation, i)">Keep</button>
+                            }
+                            else
+                            {
+                                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-icon ts-btn-sm ts-se-remove" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.DropRelation, i)" aria-label="@($"Remove relation {(row.Name.Length > 0 ? row.Name : (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture))}")" title="Remove relation">
+                                    @UiIcons.Svg("Trash", 14)
+                                </button>
+                            }
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaEditorContext Context { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Collection { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SchemaEditorState State { get; set; } = default!;
+
+    [Parameter]
+    public bool Locked { get; set; }
+
+    private static string LinkClass(bool removed, bool isNew, SchemaChange? change) => removed ? "ts-se-link is-removed"
+        : isNew ? "ts-se-link is-new"
+        : change is not null ? "ts-se-link is-changed"
+        : "ts-se-link";
+
+    private static string Marker(bool isNew, SchemaChange? change) => isNew ? "New" : change is { Kind: SchemaChangeKind.RebuildIndex or SchemaChangeKind.RebuildRelation } ? "Rebuilt around a changed field" : change is not null ? "Changed" : string.Empty;
+
+    private static string Suggest(string fields) =>
+        SchemaForms.List(fields) is { Count: > 0 } list
+            ? new string(("by_" + string.Join("_", list)).ToLowerInvariant().Select(static c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' ? c : '_').Take(63).ToArray())
+            : string.Empty;
+
+    private string Css(string baseClass, string target) => State.Plan.ProblemFor(target) is null ? baseClass : $"{baseClass} is-invalid";
+
+    private Dictionary<string, object> Invalid(string target) =>
+        State.Plan.ProblemFor(target) is null
+            ? []
+            : new Dictionary<string, object>(StringComparer.Ordinal) { ["aria-invalid"] = "true", ["aria-describedby"] = $"se-err-{target}" };
+
+    private RenderFragment Problem(string target) => builder =>
+    {
+        if (State.Plan.ProblemFor(target) is { } message)
+        {
+            builder.OpenElement(0, "p");
+            builder.AddAttribute(1, "class", "ts-se-error");
+            builder.AddAttribute(2, "id", $"se-err-{target}");
+            builder.AddContent(3, message);
+            builder.CloseElement();
+        }
+    };
+}

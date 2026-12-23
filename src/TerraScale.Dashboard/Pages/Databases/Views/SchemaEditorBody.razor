@@ -1,0 +1,161 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+@{
+    var edit = State.Edit;
+    var plan = State.Plan;
+    var locked = State.ReadOnly || State.Progress is not null;
+    var token = Guid.NewGuid().ToString("N")[..10];
+}
+<form id="@SchemaEditForm.FormId" class="ts-se-form" action="@Context.EditUrl" method="post" novalidate
+      aria-label="@($"Schema of {Collection.Name}")"
+      data-indicator="_seBusy"
+      data-on:submit__prevent="@Submit"
+      data-on:change="@OnChange"
+      data-on:keydown="@OnKeyDown"
+      data-on:keydown__window="@OnWindowKey">
+    <input type="hidden" name="db" value="@Context.Database" />
+    <input type="hidden" name="tenant" value="@Context.Tenant" />
+    <input type="hidden" name="@SchemaEditForm.CollectionKey" value="@Collection.Name" />
+    <input type="hidden" name="@SchemaEditForm.BaseKey" value="@edit.Base" />
+    <input type="hidden" name="@SchemaEditForm.FieldCount" value="@edit.Fields.Count" />
+    <input type="hidden" name="@SchemaEditForm.IndexCount" value="@edit.Indexes.Count" />
+    <input type="hidden" name="@SchemaEditForm.RelationCount" value="@edit.Relations.Count" />
+    <input type="hidden" name="@SchemaEditForm.RestoreKey" value="" />
+    <button type="submit" class="ts-se-hidden-op" name="@SchemaEditForm.Op" value="@SchemaEditForm.Restore" id="se-restore" tabindex="-1" aria-hidden="true">Restore</button>
+    <button type="submit" class="ts-se-hidden-op" name="@SchemaEditForm.Op" value="@SchemaEditForm.AddFieldAfter" id="se-add-after" tabindex="-1" aria-hidden="true">Add another field</button>
+
+    <div class="ts-se-notices" aria-live="polite">
+        @if (State.Applied is { Length: > 0 } applied)
+        {
+            <p class="ts-se-notice is-ok" id="se-applied" tabindex="-1" role="status">@UiIcons.Svg("Check", 14)<span>@applied</span></p>
+        }
+        @if (State.Error is { Length: > 0 } error && !State.ErrorTarget.StartsWith('f'))
+        {
+            <p class="ts-se-notice is-danger" role="alert">@UiIcons.Svg("AlertTriangle", 14)<span>@error</span></p>
+        }
+        @if (State.ReadOnly)
+        {
+            <p class="ts-se-notice">@UiIcons.Svg("Lock", 14)<span>You can read this schema. Changing it needs the Member role or higher in this project.</span></p>
+        }
+        @if (edit.Restored is { Length: > 0 } restored)
+        {
+            <p class="ts-se-notice is-info">@UiIcons.Svg("RotateCcw", 14)<span>@restored</span></p>
+        }
+        @if (State.Stale && plan.HasChanges)
+        {
+            <p class="ts-se-notice is-warn">@UiIcons.Svg("AlertTriangle", 14)<span>Someone changed @Collection.Name after you started editing. Your changes are now compared with the latest saved schema, so check the list before you apply.</span></p>
+        }
+        @if (edit.Notice is { Length: > 0 } notice)
+        {
+            <p class="ts-se-notice is-info">@UiIcons.Svg("Info", 14)<span>@notice</span></p>
+        }
+    </div>
+
+    <fieldset class="ts-se-fieldset" disabled="@(State.Progress is not null)">
+        <legend class="sr-only">Fields, indexes and relations of @Collection.Name</legend>
+        <SchemaFieldTable Context="@Context" Collection="@Collection" State="@State" Locked="@locked" />
+        <SchemaLinksEditor Context="@Context" Collection="@Collection" State="@State" Locked="@locked" />
+    </fieldset>
+
+    @if (!State.ReadOnly && (plan.HasChanges || plan.Problems.Count > 0) && !edit.Reviewing && State.Progress is null)
+    {
+        <div class="ts-se-bar" role="region" aria-label="Unapplied changes">
+            <div class="ts-se-bar-status">
+                @if (plan.Problems.Count > 0)
+                {
+                    <button type="button" class="ts-se-bar-problems" data-on:click="@FocusProblem(plan.Problems[0].Target)">
+                        @UiIcons.Svg("AlertTriangle", 14)
+                        <span>@(plan.Problems.Count == 1 ? "1 problem to fix" : $"{plan.Problems.Count} problems to fix")</span>
+                    </button>
+                }
+                @if (plan.HasChanges)
+                {
+                    <span class="ts-se-bar-count"><strong class="tabular-nums">@plan.Changes.Count</strong> @(plan.Changes.Count == 1 ? "change not applied" : "changes not applied")</span>
+                }
+                @if (plan.Changes.Count(static change => change.Destructive) is > 0 and var destructive)
+                {
+                    <span class="ts-se-bar-danger">@(destructive == 1 ? "1 may delete data" : $"{destructive} may delete data")</span>
+                }
+                <span class="ts-se-bar-busy" data-show="$_seBusy" style="display: none" aria-hidden="true">Checking…</span>
+            </div>
+            <div class="ts-se-bar-actions">
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Discard">Discard</button>
+                <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Review" data-se-primary aria-keyshortcuts="Control+Enter">
+                    <span>Review changes</span>
+                    <kbd class="ts-btn-kbd" aria-hidden="true">Ctrl ↵</kbd>
+                </button>
+            </div>
+        </div>
+    }
+
+    @if (edit.Reviewing || State.Progress is not null)
+    {
+        <SchemaReviewPanel Collection="@Collection" State="@State" />
+    }
+
+    @if (!Fresh && !State.ReadOnly)
+    {
+        <div hidden id="@($"se-store-{token}")" data-draft="@(plan.HasChanges || plan.Problems.Count > 0 ? edit.ToJson() : string.Empty)" data-init="@Persist"></div>
+    }
+    @if (Fresh && !State.ReadOnly)
+    {
+        <div hidden id="@($"se-restore-{token}")" data-init="@RestoreScript"></div>
+    }
+    @if (edit.Focus is { Length: > 0 } focus)
+    {
+        <div hidden id="@($"se-focus-{token}")" data-init="@FocusScript(focus)"></div>
+    }
+</form>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaEditorContext Context { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Collection { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SchemaEditorState State { get; set; } = default!;
+
+    [Parameter]
+    public bool Fresh { get; set; }
+
+    private static string Post(string url, bool cancellable) =>
+        $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', retryMaxCount: 0{(cancellable ? string.Empty : ", requestCancellation: 'disabled'")}}})";
+
+    private string Submit =>
+        $"const op = evt.submitter ? evt.submitter.value : ''; "
+        + $"if (op === 'apply') {{ {Post(Context.ApplyUrl, cancellable: false)} }} "
+        + $"else if (op === {DashboardJson.JsString(SchemaEditForm.Discard)}) {{ {DashboardConfirm.Guard(Post(Context.EditUrl, cancellable: true), "Discard your changes?", $"Everything you changed in {Collection.Name} and have not applied is cleared. The saved schema stays as it is.", "Discard changes", danger: true)} }} "
+        + $"else {{ {Post(Context.EditUrl, cancellable: true)} }}";
+
+    private const string OnChange = "if (!evt.target.closest('[data-se-local]')) el.requestSubmit()";
+
+    private const string OnKeyDown =
+        "if ((evt.ctrlKey || evt.metaKey) && evt.key === 'Enter') { evt.preventDefault(); evt.target.blur?.(); const b = el.querySelector('[data-se-primary]:not([disabled])'); if (b) b.click(); return; } "
+        + "if (evt.key === 'Escape' && el.querySelector('#schema-review')) { const c = el.querySelector('#se-close-review'); if (c && !el.querySelector('[data-se-running]')) { evt.preventDefault(); c.click(); } return; } "
+        + "if (evt.key !== 'Enter' || evt.isComposing || !evt.target.matches('input:not([type=checkbox]):not([type=radio]):not([type=hidden])')) return; "
+        + "evt.preventDefault(); "
+        + "if (evt.target.closest('[data-se-local]')) { const go = evt.target.closest('[data-se-local]').querySelector('[data-se-go]'); if (go && !go.disabled) go.click(); return; } "
+        + "if (evt.target.hasAttribute('data-se-next')) { el.querySelector('#se-add-after').click(); } else { el.requestSubmit(); }";
+
+    private const string OnWindowKey =
+        "if (evt.key !== 'a' || evt.ctrlKey || evt.metaKey || evt.altKey || evt.repeat) return; "
+        + "if (evt.target.closest('input:not([type=checkbox]):not([type=radio]), select, textarea, [contenteditable]') || document.querySelector('dialog[open]') || !el.offsetParent) return; "
+        + "const b = el.querySelector('#se-add-field'); if (b && !b.disabled) { evt.preventDefault(); b.click(); }";
+
+    private string Persist =>
+        $"try {{ const k = {DashboardJson.JsString(Context.StorageKey(Collection.Name))}; if (el.dataset.draft) localStorage.setItem(k, el.dataset.draft); else localStorage.removeItem(k); }} catch {{}}";
+
+    private string RestoreScript =>
+        $"try {{ const v = localStorage.getItem({DashboardJson.JsString(Context.StorageKey(Collection.Name))}); "
+        + "if (v) { const f = el.closest('form'); f.elements.namedItem('restore').value = v; f.querySelector('#se-restore').click(); } } catch {}";
+
+    private static string FocusScript(string focus)
+    {
+        var id = focus == "schema-review" ? focus : $"se-{focus}";
+        return $"requestAnimationFrame(() => {{ const t = document.getElementById({DashboardJson.JsString(id)}); if (t) {{ t.focus({{ preventScroll: false }}); if (t.select && t.value === '') t.select(); t.scrollIntoView({{ block: 'nearest' }}); }} }})";
+    }
+
+    private static string FocusProblem(string target) =>
+        $"const t = document.getElementById({DashboardJson.JsString($"se-{target}")}); if (t) {{ const row = t.closest('[data-se-row]'); if (row && row.dataset.seRow) $_seOpen = row.dataset.seRow; requestAnimationFrame(() => {{ t.focus(); t.scrollIntoView({{ block: 'center' }}); }}); }}";
+}

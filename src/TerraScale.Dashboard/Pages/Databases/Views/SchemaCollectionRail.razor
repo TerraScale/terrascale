@@ -1,0 +1,69 @@
+@using TerraScale.Dashboard.Pages.Databases.ViewModels
+<nav class="ts-se-rail" aria-label="Collections">
+    <div class="ts-se-rail-head">
+        <h3 class="ts-se-rail-title">Collections</h3>
+        <CountBadge Count="@CollectionCounts.Of(Context.Collections.Count)" Noun="@CollectionNoun" />
+    </div>
+    <ul class="ts-se-rail-list">
+        @foreach (var collection in Context.Collections)
+        {
+            var current = Context.Selected is { } selected && string.Equals(selected.Name, collection.Name, StringComparison.Ordinal);
+            <li>
+                <a class="@(current && Dirty ? "ts-se-rail-item is-current has-draft" : current ? "ts-se-rail-item is-current" : "ts-se-rail-item")"
+                   href="@Context.CollectionUrl(collection.Name)"
+                   aria-current="@(current ? "page" : null)"
+                   data-on:click="@Select(collection.Name)"
+                   data-init="@(current ? null : MarkDraft(collection.Name))">
+                    <span class="ts-se-rail-name mono">@collection.Name</span>
+                    <span class="ts-se-rail-meta">
+                        <span class="ts-se-rail-draft">
+                            <span class="ts-se-dot" aria-hidden="true"></span>
+                            <span>Unapplied changes</span>
+                        </span>
+                        <span class="ts-se-rail-count tabular-nums">@Fields(collection)</span>
+                    </span>
+                </a>
+            </li>
+        }
+    </ul>
+    @if (!Context.ReadOnly)
+    {
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm ts-se-rail-new" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
+            @UiIcons.Svg("Plus", 14)
+            <span>New collection</span>
+            <kbd class="ts-btn-kbd" aria-hidden="true">N</kbd>
+        </button>
+    }
+    <label class="ts-se-rail-picker">
+        <span class="sr-only">Collection</span>
+        <select class="ts-select select mono" aria-label="Collection" data-on:change="@PickerChange">
+            @foreach (var collection in Context.Collections)
+            {
+                var current = Context.Selected is { } selected && string.Equals(selected.Name, collection.Name, StringComparison.Ordinal);
+                <option value="@Context.CollectionFragment(collection.Name)" data-href="@Context.CollectionUrl(collection.Name)" selected="@current">@collection.Name (@Fields(collection))</option>
+            }
+        </select>
+    </label>
+</nav>
+
+@code {
+    private static readonly CountNoun CollectionNoun = new("collection", "collections");
+
+    [Parameter, EditorRequired]
+    public SchemaEditorContext Context { get; set; } = default!;
+
+    [Parameter]
+    public bool Dirty { get; set; }
+
+    private static string Fields(CollectionDefinition collection) => collection.Mode == CollectionMode.Schemaless
+        ? "any JSON"
+        : SchemaEditText.Plural(collection.Fields.Count, "field", "fields");
+
+    private string Select(string collection) =>
+        $"history.replaceState(history.state, '', '#db-schema'); {DashboardNav.InTab(Context.CollectionFragment(collection))}";
+
+    private string MarkDraft(string collection) =>
+        $"try {{ el.classList.toggle('has-draft', !!localStorage.getItem({DashboardJson.JsString(Context.StorageKey(collection))})) }} catch {{}}";
+
+    private const string PickerChange = "history.pushState(null, '', el.selectedOptions[0].dataset.href); @get(el.value)";
+}

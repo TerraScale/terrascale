@@ -1,25 +1,30 @@
 <SlideOverForm Id="@DatabasesRoutes.CreateCollectionSlideOverId"
                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.CollectionFormId, ProjectId, Database)"
                Title="Create collection"
-               Description="@($"Add a schemaless, hybrid, or schema-full collection to '{Database}'.")"
+               Description="@($"Add a collection to {Database}. You can change its fields at any time in the schema editor.")"
                Action="@Action"
                SubmitLabel="Create collection"
                BusyLabel="Creating…"
                SubmitExpression="@CreateCollection">
-    <div class="ts-stack" data-signals="{_createColMode: 'Schemaless', _quickFieldName: '', _quickFieldType: 'Text', _quickFieldReq: false, _quickFieldUniq: false}">
+    <div class="ts-stack" data-signals="{_createColMode: 'Hybrid', _quickFieldName: '', _quickFieldType: 'Text', _quickFieldReq: false, _quickFieldUniq: false}">
         <input type="hidden" name="db" value="@Database" />
-        <FormField Label="Collection name" For="col-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits, or underscores.">
-            <input class="ts-input input mono" id="col-create-name" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+        <FormField Label="Collection name" For="col-create-name" Required="true" Hint="Usually a plural noun such as customers or orders. Start with a lowercase letter; use lowercase letters, digits or _.">
+            <input class="ts-input input mono" id="col-create-name" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" />
         </FormField>
-        <FormField Label="Validation mode" For="col-create-mode" Hint="Schemaless accepts any JSON; hybrid validates declared fields; schema-full enforces fixed fields.">
-            <select class="ts-select select" id="col-create-mode" name="mode" data-bind="_createColMode">
-                @foreach (var mode in StorageText.Modes)
-                {
-                    <option value="@mode" selected="@(mode == CollectionMode.Schemaless)">@StorageText.ModeLabel(mode)</option>
-                }
-            </select>
-        </FormField>
-        <fieldset class="ts-stack-sm ts-initial-fields" style="display: none" disabled data-show="$_createColMode !== 'Schemaless'" data-attr:disabled="$_createColMode === 'Schemaless'">
+        <fieldset class="ts-se-mode-choice">
+            <legend class="ts-label">How strictly it checks documents</legend>
+            @foreach (var mode in ModeOrder)
+            {
+                <label class="ts-se-mode-option">
+                    <input type="radio" name="mode" value="@mode" data-bind="_createColMode" checked="@(mode == CollectionMode.Hybrid)" />
+                    <span class="ts-se-mode-text">
+                        <span class="ts-se-mode-name">@SchemaEditText.Mode(mode)@(mode == CollectionMode.Hybrid ? " (recommended)" : string.Empty)</span>
+                        <span class="ts-se-mode-desc">@SchemaEditText.ModeHint(mode) @ModeNote(mode)</span>
+                    </span>
+                </label>
+            }
+        </fieldset>
+        <fieldset class="ts-stack-sm ts-initial-fields" data-show="$_createColMode !== 'Schemaless'" data-attr:disabled="$_createColMode === 'Schemaless'">
             <label class="checkbox-row">
                 <input type="checkbox" name="searchableText" value="true" />
                 <span>Make text fields searchable</span>
@@ -27,16 +32,16 @@
 
             <div class="ts-stack-sm" data-on:input="document.getElementById('col-quick-field-name').setCustomValidity('')">
                 <div class="ts-stack-sm">
-                    <span class="ts-label">Add a field</span>
+                    <span class="ts-label">Start with fields (optional)</span>
                     <div class="grid-2">
                         <FormField Label="Field name" For="col-quick-field-name">
                             <input class="ts-input input mono" id="col-quick-field-name" placeholder="email_address" maxlength="63" data-on:keydown="if (evt.key === 'Enter' && !evt.isComposing) { evt.preventDefault(); document.getElementById('col-add-field').click(); }" data-bind="_quickFieldName" autocomplete="off" spellcheck="false" />
                         </FormField>
                         <FormField Label="Type" For="col-quick-field-type">
                             <select class="ts-select select" id="col-quick-field-type" data-bind="_quickFieldType">
-                                @foreach (var type in StorageText.FieldTypes.Where(static type => type != FieldType.Ref))
+                                @foreach (var choice in SchemaEditText.Types.Where(static choice => choice.Type != FieldType.Ref))
                                 {
-                                    <option value="@type">@SchemaBuilderPanel.FieldLabel(type)</option>
+                                    <option value="@choice.Type">@choice.Label · @choice.Hint</option>
                                 }
                             </select>
                         </FormField>
@@ -58,14 +63,24 @@
                                 Label="Initial fields (JSON)"
                                 Rows="7"
                                 Placeholder="@FieldsPlaceholder"
-                                Hint="Schema-full needs at least one field. Press Enter after a field name to add it. Add references later in Schema." />
+                                Hint="Optional. Schema collections need at least one field. Press Enter after a field name to add it. You can add, change and remove fields in the editor afterwards." />
             </div>
         </fieldset>
-        <p class="ts-hint" data-show="$_createColMode === 'Schemaless'">Schemaless collections accept any JSON document and skip initial fields.</p>
+        <p class="ts-hint" data-show="$_createColMode === 'Schemaless'" style="display: none">Schemaless collections accept any JSON document and can't declare fields. You can still add indexes and relations.</p>
     </div>
 </SlideOverForm>
 
 @code {
+    private static readonly CollectionMode[] ModeOrder = [CollectionMode.Hybrid, CollectionMode.Schema, CollectionMode.Schemaless];
+
+    private static string ModeNote(CollectionMode mode) => mode switch
+    {
+        CollectionMode.Hybrid => "Good when you know some fields now and more will come.",
+        CollectionMode.Schema => "Good when every document has the same shape.",
+        CollectionMode.Schemaless => SchemaEditText.SchemalessLater,
+        _ => string.Empty,
+    };
+
     [Parameter, EditorRequired]
     public string ProjectId { get; set; } = string.Empty;
 

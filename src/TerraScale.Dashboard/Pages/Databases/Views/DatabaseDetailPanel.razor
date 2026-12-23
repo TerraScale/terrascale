@@ -81,7 +81,7 @@
         }
         else
         {
-            <SchemaBuilderPanel Model="@Model" Detail="@Detail" />
+            <SchemaEditor Context="@SchemaEditorContext.From(Model, Detail)" />
         }
     </div>
 
