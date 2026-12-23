@@ -72,34 +72,6 @@ public static class QueueRecordFormat
 
     public static string Truncate(string? error) =>
         error is null ? string.Empty : error.Length <= MaxErrorLength ? error : error[..MaxErrorLength];
-
-    internal static JsonObject NewRecord(
-        string? id,
-        string tenant,
-        string queue,
-        string? key,
-        JsonNode? payload,
-        int maxAttempts,
-        long nowMs,
-        long visibleAtMs)
-    {
-        var record = new JsonObject();
-        if (id is not null)
-        {
-            record["id"] = id;
-        }
-        record[Format] = Version;
-        record[Tenant] = tenant;
-        record[Queue] = queue;
-        record[Key] = key;
-        record[State] = Ready;
-        record[Payload] = payload;
-        record[Attempts] = 0;
-        record[MaxAttempts] = maxAttempts;
-        record[EnqueuedAt] = nowMs;
-        record[VisibleAt] = visibleAtMs;
-        return record;
-    }
 }
 
 public readonly record struct QueueRecord(

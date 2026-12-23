@@ -49,12 +49,6 @@ internal static class SdkDynamicWriter
         WriteObject(writer, document, 0);
     }
 
-    public static void WriteValue(Utf8JsonWriter writer, object? value)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        WriteValue(writer, value, 0);
-    }
-
     public static PatchContentOutcome PatchContent(JsonElement changes, IReadOnlyList<string>? unset)
     {
         if (unset is not { Count: > 0 })

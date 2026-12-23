@@ -81,8 +81,6 @@ internal static class LiveWire
 
     internal delegate IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? AggregateReuser(string queryName, ReadOnlySpan<byte> rawAggregate);
 
-    public static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data) => ParseFrame(data, null);
-
     internal static LiveFrameParse ParseFrame(ReadOnlyMemory<byte> data, AggregateReuser? reuseAggregate)
     {
         if (ParseDocument(data) is not { } document)
@@ -172,25 +170,6 @@ internal static class LiveWire
         writer.WriteEndObject();
         writer.WriteNumber("maxEventBytes", maxEventBytes);
         writer.WriteEndObject();
-    }
-
-    public static string Digest(long? total, IReadOnlyList<KeyValuePair<string, string>> rows)
-    {
-        var buffer = SdkBuffers.Rent();
-        try
-        {
-            AppendDigestHeader(buffer, total, rows.Count);
-            for (var i = 0; i < rows.Count; i++)
-            {
-                AppendText(buffer, rows[i].Key);
-                AppendText(buffer, rows[i].Value);
-            }
-            return EndDigest(buffer.WrittenSpan);
-        }
-        finally
-        {
-            SdkBuffers.Return(buffer);
-        }
     }
 
     public static string Digest(long? total, IReadOnlyList<LiveSlot> rows)

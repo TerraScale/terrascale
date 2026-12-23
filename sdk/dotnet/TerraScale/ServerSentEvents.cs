@@ -537,8 +537,6 @@ internal sealed class IdleWatchdog : IDisposable
 
     public static bool IsEnabled(TimeSpan timeout) => timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan;
 
-    public long LastActivity => Volatile.Read(ref _lastActivity);
-
     public void Touch() => Volatile.Write(ref _lastActivity, _timeProvider.GetTimestamp());
 
     public void Dispose()

@@ -101,14 +101,6 @@ internal sealed class MigrationSink : IDisposable
         }
     }
 
-    internal void RecordDroppedIdField(string collection)
-    {
-        if (_trackers.TryGetValue(collection, out var tracker))
-        {
-            tracker.DroppedIdFields++;
-        }
-    }
-
     internal async Task<MigrationStepOutcome> AddDocumentAsync(
         string collection,
         string id,

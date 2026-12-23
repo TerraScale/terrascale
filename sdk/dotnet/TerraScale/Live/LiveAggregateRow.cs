@@ -61,15 +61,6 @@ internal sealed class LiveAggregateRow : IReadOnlyDictionary<string, JsonElement
 
     public static LiveAggregateRow FromOwned(JsonElement ownedRow) => new(ownedRow);
 
-    public static LiveAggregateRow Create(JsonElement row, bool namesValid)
-    {
-        if (!namesValid)
-        {
-            ValidateNames(row);
-        }
-        return new LiveAggregateRow(row.Clone());
-    }
-
     public bool ContainsKey(string key) => TryGetValue(key, out _);
 
     public bool TryGetValue(string key, out JsonElement value)

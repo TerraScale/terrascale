@@ -289,8 +289,6 @@ internal sealed class BookmarkTracker
         }
     }
 
-    public void Observe(string? raw) => Observe(raw, null, null);
-
     public void Observe(string? raw, string? scope, TimeProvider? clock = null)
     {
         if (raw is null || !CausalBookmark.TryParse(raw, out var candidate))

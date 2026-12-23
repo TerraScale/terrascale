@@ -6,8 +6,6 @@ using System.Threading.Channels;
 
 namespace TerraScale.AppHost;
 
-internal sealed record WanRouteStats(string FromNode, string ToNode, int ListenPort, double OneWayMs, long Connections, long BytesToPeer, long BytesFromPeer);
-
 internal sealed class WanLatencyProxy(IReadOnlyList<WanRoute> routes, TimeProvider timeProvider) : IAsyncDisposable
 {
     private const int ChunkBytes = 64 * 1024;
@@ -21,8 +19,6 @@ internal sealed class WanLatencyProxy(IReadOnlyList<WanRoute> routes, TimeProvid
     private readonly ConcurrentDictionary<Task, byte> _relays = new();
     private readonly RouteCounters[] _counters = [.. routes.Select(static _ => new RouteCounters())];
 
-    public IReadOnlyList<WanRoute> Routes => routes;
-
     public void Start()
     {
         for (var i = 0; i < routes.Count; i++)
@@ -32,26 +28,6 @@ internal sealed class WanLatencyProxy(IReadOnlyList<WanRoute> routes, TimeProvid
             _listeners.Add(listener);
             _acceptLoops.Add(AcceptLoopAsync(listener, routes[i], _counters[i], _stop.Token));
         }
-    }
-
-    public IReadOnlyList<WanRouteStats> Snapshot()
-    {
-        var stats = new WanRouteStats[routes.Count];
-        for (var i = 0; i < routes.Count; i++)
-        {
-            var route = routes[i];
-            var counters = _counters[i];
-            stats[i] = new WanRouteStats(
-                route.FromNode,
-                route.ToNode,
-                route.ListenPort,
-                route.OneWay.TotalMilliseconds,
-                Interlocked.Read(ref counters.Connections),
-                Interlocked.Read(ref counters.BytesToPeer),
-                Interlocked.Read(ref counters.BytesFromPeer));
-        }
-
-        return stats;
     }
 
     public async ValueTask DisposeAsync()

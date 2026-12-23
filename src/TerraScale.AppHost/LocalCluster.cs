@@ -26,8 +26,6 @@ internal static class LocalCluster
 
     private const string ServerProject = "../TerraScale.Server/TerraScale.Server.csproj";
 
-    private static readonly TimeSpan NodeStopTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan AppStopTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ProcessPollInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan DeleteSettleDelay = TimeSpan.FromMilliseconds(250);
@@ -120,26 +118,6 @@ internal static class LocalCluster
         return builder.Build();
     }
 
-    public static async Task StopNodesAsync(DistributedApplication app, ClusterLayout layout, TimeProvider timeProvider)
-    {
-        var commands = app.Services.GetRequiredService<ResourceCommandService>();
-        var notifications = app.Services.GetRequiredService<ResourceNotificationService>();
-        await Task.WhenAll(layout.Nodes.Select(node => StopNodeAsync(commands, notifications, node.Node, timeProvider)));
-    }
-
-    public static async Task StopAppAsync(DistributedApplication app, TimeProvider timeProvider)
-    {
-        using var timeout = new CancellationTokenSource(AppStopTimeout, timeProvider);
-        try
-        {
-            await app.StopAsync(timeout.Token);
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-        {
-            Console.Error.WriteLine($"teardown: Aspire host did not stop within {AppStopTimeout.TotalSeconds:0}s");
-        }
-    }
-
     public static async Task<bool> AwaitNodeExitAsync(IReadOnlyList<NodeProcess> processes, TimeProvider timeProvider)
     {
         if (await WaitForExitAsync(processes, ProcessExitTimeout, timeProvider))
@@ -181,31 +159,6 @@ internal static class LocalCluster
 
         Console.Error.WriteLine($"teardown: {layout.RootDirectory} still exists after {DeleteAttempts} attempts");
         return false;
-    }
-
-    private static async Task StopNodeAsync(ResourceCommandService commands, ResourceNotificationService notifications, string node, TimeProvider timeProvider)
-    {
-        if (notifications.TryGetCurrentState(node, out var current) && current.Snapshot.State?.Text is { } state && KnownResourceStates.TerminalStates.Contains(state))
-        {
-            return;
-        }
-
-        using var timeout = new CancellationTokenSource(NodeStopTimeout, timeProvider);
-        try
-        {
-            var result = await commands.ExecuteCommandAsync(node, KnownResourceCommands.StopCommand, timeout.Token);
-            if (!result.Success)
-            {
-                Console.Error.WriteLine($"teardown: stop {node} failed: {result.Message}");
-                return;
-            }
-
-            await notifications.WaitForResourceAsync(node, KnownResourceStates.TerminalStates, timeout.Token);
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-        {
-            Console.Error.WriteLine($"teardown: {node} did not reach a terminal state within {NodeStopTimeout.TotalSeconds:0}s");
-        }
     }
 
     private static async Task<bool> WaitForExitAsync(IReadOnlyList<NodeProcess> processes, TimeSpan timeout, TimeProvider timeProvider)

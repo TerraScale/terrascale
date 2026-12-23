@@ -118,10 +118,6 @@ internal sealed partial class SdkTransport(
         }
     }
 
-    public Task<TOutcome> GetAsync<TBody, TOutcome>(string path, Func<TBody, TOutcome> onSuccess, CancellationToken cancellationToken)
-        where TOutcome : ISdkOutcome<TOutcome> =>
-        GetAsync(path, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
-
     public Task<TOutcome> GetAsync<TBody, TOutcome>(
         string path,
         JsonTypeInfo<TBody> responseType,
@@ -129,10 +125,6 @@ internal sealed partial class SdkTransport(
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
         SendJsonAsync(HttpMethod.Get, path, null, NoHeaders, responseType, onSuccess, cancellationToken);
-
-    public Task<TOutcome> DeleteAsync<TBody, TOutcome>(string path, Func<TBody, TOutcome> onSuccess, CancellationToken cancellationToken)
-        where TOutcome : ISdkOutcome<TOutcome> =>
-        DeleteAsync(path, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
 
     public Task<TOutcome> DeleteAsync<TBody, TOutcome>(
         string path,
@@ -142,10 +134,6 @@ internal sealed partial class SdkTransport(
         where TOutcome : ISdkOutcome<TOutcome> =>
         SendJsonAsync(HttpMethod.Delete, path, null, NoHeaders, responseType, onSuccess, cancellationToken);
 
-    public Task<TOutcome> PostEmptyAsync<TBody, TOutcome>(string path, Func<TBody, TOutcome> onSuccess, CancellationToken cancellationToken)
-        where TOutcome : ISdkOutcome<TOutcome> =>
-        PostEmptyAsync(path, SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
-
     public Task<TOutcome> PostEmptyAsync<TBody, TOutcome>(
         string path,
         JsonTypeInfo<TBody> responseType,
@@ -153,15 +141,6 @@ internal sealed partial class SdkTransport(
         CancellationToken cancellationToken)
         where TOutcome : ISdkOutcome<TOutcome> =>
         SendJsonAsync(HttpMethod.Post, path, null, NoHeaders, responseType, onSuccess, cancellationToken);
-
-    public Task<TOutcome> SendBodyAsync<TRequest, TBody, TOutcome>(
-        HttpMethod method,
-        string path,
-        TRequest request,
-        Func<TBody, TOutcome> onSuccess,
-        CancellationToken cancellationToken)
-        where TOutcome : ISdkOutcome<TOutcome> =>
-        SendBodyAsync(method, path, request, SdkJson.TypeInfo<TRequest>(), SdkJson.TypeInfo<TBody>(), onSuccess, cancellationToken);
 
     public Task<TOutcome> SendBodyAsync<TRequest, TBody, TOutcome>(
         HttpMethod method,

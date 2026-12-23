@@ -282,8 +282,6 @@ internal sealed class LiveStore
         return patches is null ? LiveApplied.Empty : new LiveApplied(patches);
     }
 
-    public bool Matches(string digest) => string.Equals(LiveWire.Digest(Total, _order), digest, StringComparison.Ordinal);
-
     public void Invalidate() => _resumable = false;
 
     public LiveResume? CaptureResume() => _resumable && HasData ? new LiveResume(Digest, Pairs()) : null;
