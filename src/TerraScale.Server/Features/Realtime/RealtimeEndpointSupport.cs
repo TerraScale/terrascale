@@ -149,7 +149,8 @@ public static class RealtimeEndpointSupport
         });
 
     public static bool StillAuthorized(AccessDenied denied) =>
-        denied.StatusCode is not (StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden or StatusCodes.Status404NotFound);
+        denied.StatusCode is not (StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden or StatusCodes.Status404NotFound)
+        && !string.Equals(denied.Error.Code, Projects.Transfers.OwnershipFence.SwitchingCode, StringComparison.Ordinal);
 
     public static ApiServiceUnavailable CapacityExceeded(RealtimeCapacityExceeded full) => new(
         $"Realtime subscriber limit of {full.MaxSubscribers} per {full.Scope} is exhausted.",

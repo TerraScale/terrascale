@@ -225,6 +225,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const fenceStart = Date.parse(str(accepted["fenceStart"], "fenceStart"));
     expectStatus(await h1.send("PATCH", `/projects/${projectId}`, { token: from.token, json: { name: "renamed" } }), 409, "no rename during the hold");
     expectStatus(await h1.post("/projects/invites/accept", { token: accompliceInvite }, { token: (accomplice ?? fail("accomplice")).token }), 409, "an invite from the sender cannot be accepted during the hold");
+    const watch = await SseStream.open(n1.url, `/projects/${projectId}/databases/main/collections/orders/events`, { token: from.token });
     const full = expectJson(await h1.get(`/ownership-transfers/${transferId}/review`, { token: to.token }), 200, "review after accepting");
     ok(JSON.stringify(obj(full["details"], "review.details")).includes("invitee-"), "after accepting the receiver sees who is invited");
 
@@ -236,6 +237,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
       equal(str(obj(blocked.body, "blocked")["code"], "code"), "ownership_switching", "fence code");
       expectStatus(await http.get(`/projects/${projectId}`, { token: from.token }), 409, "the sender's session cannot read the project in the fence");
       expectStatus(await http.post(`/projects/${projectId}/webhooks`, { url: "https://example.com/hook", events: ["document.created"] }, { token: from.token }), 409, "a webhook in the fence is refused with 409, not 500");
+      expectStatus(await http.get(`/projects/${projectId}/databases/main/collections/orders/events`, { token: from.token }), 409, "the sender cannot open a new event stream in the fence");
     }
     expectStatus(await h2.post(`/projects/${projectId}/databases/main/collections/orders/query`, { limit: 1 }, { token: senderKey }), 200, "data keys keep working");
 
@@ -248,7 +250,6 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const stillMine = arr(expectJson(await h1.get("/projects", { token: from.token }), 200, "sender projects")["items"], "projects").map((item) => obj(item, "project")).find((project) => project["id"] === projectId);
     equal(obj(stillMine, "the project in the sender's list")["role"], "owner", "owner unchanged");
 
-    const watch = await SseStream.open(n1.url, `/projects/${projectId}/databases/main/collections/orders/events`, { token: from.token });
     try {
       await restartFra({});
       await eventually("switch completed", 60_000, async () => {

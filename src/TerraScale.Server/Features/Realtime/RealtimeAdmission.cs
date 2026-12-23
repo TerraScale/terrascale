@@ -118,6 +118,21 @@ public sealed partial class RealtimeAdmission : IDisposable
         LogShutdown(_logger, all.Length);
     }
 
+    public void RecheckUser(string userId)
+    {
+        ArgumentNullException.ThrowIfNull(userId);
+        RealtimeLease[] touched;
+        lock (_lock)
+        {
+            touched = Copy(_users, userId);
+        }
+
+        foreach (var lease in touched)
+        {
+            lease.Reauthorize();
+        }
+    }
+
     public void HandleSystemChanges(CommittedOpBatch batch, Action invalidateAuth)
     {
         ArgumentNullException.ThrowIfNull(batch);

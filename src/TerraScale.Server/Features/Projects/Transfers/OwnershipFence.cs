@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
@@ -19,6 +20,7 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
     public static readonly TimeSpan Lead = TimeSpan.FromSeconds(30);
 
     private readonly TransferStore _store;
+    private readonly RealtimeAdmission _admission;
     private readonly TimeProvider _time;
     private readonly ILogger<OwnershipFence> _logger;
     private readonly IDisposable _local;
@@ -29,8 +31,9 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
     private readonly Dictionary<string, long> _confirmed = new(StringComparer.Ordinal);
     private FrozenDictionary<string, FenceEntry> _entries = FrozenDictionary<string, FenceEntry>.Empty;
 
-    public OwnershipFence(TransferStore store, DocumentEngine engine, TimeProvider time, ILogger<OwnershipFence> logger)
+    public OwnershipFence(TransferStore store, DocumentEngine engine, RealtimeAdmission admission, TimeProvider time, ILogger<OwnershipFence> logger)
     {
+        _admission = admission;
         _store = store;
         _time = time;
         _logger = logger;
@@ -190,9 +193,16 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
 
         if (request.Confirm)
         {
+            bool first;
             lock (_gate)
             {
+                first = !_confirmed.TryGetValue(entry.TransferId, out var seen) || seen != entry.Version;
                 _confirmed[entry.TransferId] = entry.Version;
+            }
+
+            if (first && !entry.SupportHold)
+            {
+                _admission.RecheckUser(entry.FromUserId);
             }
         }
 
