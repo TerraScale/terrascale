@@ -284,10 +284,13 @@ public static class HostServer
                 case "replication-chaos":
                     trial = await ReplicationChaosTrial.OpenAsync(request).ConfigureAwait(false);
                     break;
+                case "pinned-binds":
+                    trial = await PinnedBindsTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
                 case null:
-                    return Error(request.Id, "protocol", "the host serves 4 tests: open must name one with 'test'");
+                    return Error(request.Id, "protocol", "the host serves 5 tests: open must name one with 'test'");
                 default:
-                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos)");
+                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds)");
             }
 
             try
@@ -350,6 +353,14 @@ public static class HostServer
                     ["id"] = "replication-chaos",
                     ["description"] = "Three-node replication chaos with schema DDL, partitions, out-of-order delivery, and compaction",
                     ["maxSteps"] = 40,
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "pinned-binds",
+                    ["description"] = "Writes, search and replication of long texts while the garbage collector keeps moving memory",
+                    ["maxSteps"] = 6,
+                    ["concurrency"] = 4,
                     ["hosts"] = new JsonArray("app"),
                 },
             };
