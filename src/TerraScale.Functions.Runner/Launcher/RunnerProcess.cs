@@ -14,6 +14,8 @@ internal enum RunnerState
 
 internal sealed class ActiveWork(long id, FrameKind kind, TimeSpan wall, TimeSpan cpu, long cpuStart, long startedAt)
 {
+    public long ProcessCpuStart { get; init; }
+
     public long Id { get; } = id;
 
     public FrameKind Kind { get; } = kind;
@@ -33,8 +35,14 @@ internal sealed class ActiveWork(long id, FrameKind kind, TimeSpan wall, TimeSpa
     public long? CancelledAt { get; set; }
 }
 
-internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid, int socket, long startedAt) : IDisposable
+internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid, int socket, int errorPipe, long startedAt) : IDisposable
 {
+    private const int ErrorTailBytes = 4096;
+    private readonly Lock errorGate = new();
+    private readonly byte[] errorTail = new byte[ErrorTailBytes];
+    private int errorLength;
+    private Task? errorReader;
+
     public uint Id { get; } = id;
 
     public FunctionLanguage Language { get; } = language;
@@ -61,6 +69,10 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
 
     public long Resident { get; set; }
 
+    public long IdleCpuMark { get; set; } = -1;
+
+    public long IdleWindowStart { get; set; }
+
     public ActiveWork? Active { get; set; }
 
     public KillReason? KilledFor { get; set; }
@@ -71,7 +83,59 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
 
     public long CanaryRequest { get; init; }
 
+    public void StartErrorReader() => errorReader ??= Task.Run(ReadErrorsAsync);
+
+    public async Task<string> ErrorTailAsync(TimeSpan wait)
+    {
+        if (errorReader is { } reader)
+        {
+            try
+            {
+                await reader.WaitAsync(wait).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+
+        lock (errorGate)
+        {
+            return System.Text.Encoding.UTF8.GetString(errorTail, 0, errorLength);
+        }
+    }
+
     public void Dispose() => Channel.Dispose();
+
+    private async Task ReadErrorsAsync()
+    {
+        using var stream = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(errorPipe, true), FileAccess.Read, 1, true);
+        var buffer = new byte[ErrorTailBytes];
+        while (true)
+        {
+            int read;
+            try
+            {
+                read = await stream.ReadAsync(buffer).ConfigureAwait(false);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+
+            if (read == 0)
+            {
+                return;
+            }
+
+            lock (errorGate)
+            {
+                var keep = Math.Min(errorLength, ErrorTailBytes - read);
+                Buffer.BlockCopy(errorTail, errorLength - keep, errorTail, 0, keep);
+                Buffer.BlockCopy(buffer, 0, errorTail, keep, read);
+                errorLength = keep + read;
+            }
+        }
+    }
 }
 
 internal enum KillReason
@@ -83,4 +147,5 @@ internal enum KillReason
     Idle,
     Recycled,
     Pressure,
+    IdleCpu,
 }

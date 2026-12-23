@@ -210,11 +210,11 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         switch (frame.Kind)
         {
             case FrameKind.Run when frame.Read<RunMessage>() is FrameHeaderValue<RunMessage> run:
-                runner.Active = new ActiveWork(frame.Id, FrameKind.Run, TimeSpan.FromMilliseconds(run.Value.Budget.WallClockMilliseconds), TimeSpan.FromMilliseconds(run.Value.Budget.CpuMilliseconds), Cpu(runner), now);
+                runner.Active = new ActiveWork(frame.Id, FrameKind.Run, TimeSpan.FromMilliseconds(run.Value.Budget.WallClockMilliseconds), TimeSpan.FromMilliseconds(run.Value.Budget.CpuMilliseconds), Cpu(runner), now) { ProcessCpuStart = ProcessClock.ProcessCpuNanoseconds(runner.Pid) };
                 break;
             case FrameKind.Prepare when frame.Read<PrepareMessage>() is FrameHeaderValue<PrepareMessage> prepare:
                 var compile = TimeSpan.FromMilliseconds(prepare.Value.Budget.PrepareTimeMilliseconds);
-                runner.Active = new ActiveWork(frame.Id, FrameKind.Prepare, compile, compile, Cpu(runner), now);
+                runner.Active = new ActiveWork(frame.Id, FrameKind.Prepare, compile, compile, Cpu(runner), now) { ProcessCpuStart = ProcessClock.ProcessCpuNanoseconds(runner.Pid) };
                 break;
             case FrameKind.Cancel when runner.Active is { } active && active.Id == frame.Id:
                 active.CancelledAt = now;
@@ -333,7 +333,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         var spawned = await spawner.StartAsync(() => PosixSpawn.Start(options.RunnerPath, arguments, environment, AppContext.BaseDirectory)).ConfigureAwait(false);
         RunnerProcess? started = spawned switch
         {
-            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Uid = uid },
+            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, process.ErrorPipe, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Uid = uid },
             SpawnFailed => null,
         };
         if (started is not { } runner)
@@ -345,6 +345,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         }
 
         runners[runner.Id] = runner;
+        runner.StartErrorReader();
         _ = Task.Run(() => RunnerLoopAsync(runner, token), token);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(options.StartTimeout);
@@ -417,6 +418,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             case FrameKind.Done or FrameKind.Prepared when runner.State == RunnerState.Assigned && runner.Active is { } active && active.Id == frame.Id:
                 var cpu = Math.Max(0, Cpu(runner) - active.CpuStart);
                 runner.Active = null;
+                runner.IdleCpuMark = -1;
                 runner.LastActivity = time.GetTimestamp();
                 runner.CpuTotal += cpu;
                 if (frame.Kind == FrameKind.Done)
@@ -551,11 +553,13 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             var wall = time.GetElapsedTime(active.StartedAt, now);
             active.LastCpu = Math.Max(active.LastCpu, Math.Max(0, Cpu(runner) - active.CpuStart));
             var cpu = TimeSpan.FromTicks(active.LastCpu / 100);
+            var processCpu = active.ProcessCpuStart < 0 ? TimeSpan.Zero : TimeSpan.FromTicks(Math.Max(0, ProcessClock.ProcessCpuNanoseconds(runner.Pid) - active.ProcessCpuStart) / 100);
+            var cpuLimit = (active.Cpu * 1.5) + options.KillGrace;
             if (wall > active.Wall + options.KillGrace)
             {
                 Kill(runner, KillReason.WallClock);
             }
-            else if (cpu > (active.Cpu * 1.5) + options.KillGrace)
+            else if (cpu > cpuLimit || processCpu > cpuLimit + options.BackgroundCpuAllowance)
             {
                 Kill(runner, KillReason.Cpu);
             }
@@ -564,6 +568,12 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
                 Kill(runner, KillReason.Stopped);
             }
 
+            return;
+        }
+
+        if (runner.State is RunnerState.Assigned or RunnerState.Spare && IdleCpuExceeded(runner, now))
+        {
+            Kill(runner, KillReason.IdleCpu);
             return;
         }
 
@@ -582,6 +592,24 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         {
             Kill(runner, KillReason.Recycled);
         }
+    }
+
+    private bool IdleCpuExceeded(RunnerProcess runner, long now)
+    {
+        var cpu = ProcessClock.ProcessCpuNanoseconds(runner.Pid);
+        if (cpu < 0)
+        {
+            return false;
+        }
+
+        if (runner.IdleCpuMark < 0 || time.GetElapsedTime(runner.IdleWindowStart, now) > options.IdleCpuWindow)
+        {
+            runner.IdleCpuMark = cpu;
+            runner.IdleWindowStart = now;
+            return false;
+        }
+
+        return TimeSpan.FromTicks((cpu - runner.IdleCpuMark) / 100) > options.IdleCpuAllowance;
     }
 
     private int TakeUid()
@@ -624,6 +652,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         KillReason.Idle => ("idle", null),
         KillReason.Recycled => ("recycled", null),
         KillReason.Pressure => ("pressure", null),
+        KillReason.IdleCpu => ("killed", "idle_cpu"),
         _ => throw new ArgumentOutOfRangeException(nameof(reason)),
     };
 
@@ -663,6 +692,11 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         if (previous == RunnerState.Assigned && !runner.Canary)
         {
             var (reason, killedFor) = Describe(runner.KilledFor);
+            if (runner.KilledFor is null && exitCode == 134 && (await runner.ErrorTailAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false)).Contains("Stack overflow", StringComparison.Ordinal))
+            {
+                killedFor = "stack";
+            }
+
             await SendAsync(Frame.Create(FrameKind.Exited, runner.Id, runner.Active?.Id ?? 0, new ExitedMessage(reason, killedFor, exitCode, runner.Active?.LastCpu ?? 0, runner.Active?.PeakResident ?? runner.PeakResident)), token).ConfigureAwait(false);
         }
         else if (runner.Canary && runner.KilledFor is not KillReason.Stopped)

@@ -18,6 +18,34 @@ internal static class ProcessClock
         return precise >= 0 ? precise : Read($"/proc/{pid}/task/{thread}/stat", static text => TicksFromStat(text));
     }
 
+    public static long ProcessCpuNanoseconds(int pid)
+    {
+        string[] tasks;
+        try
+        {
+            tasks = Directory.GetDirectories($"/proc/{pid}/task");
+        }
+        catch (IOException)
+        {
+            return -1;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return -1;
+        }
+
+        long total = 0;
+        foreach (var task in tasks)
+        {
+            if (int.TryParse(Path.GetFileName(task), NumberStyles.None, CultureInfo.InvariantCulture, out var thread))
+            {
+                total += Math.Max(0, ThreadCpuNanoseconds(pid, thread));
+            }
+        }
+
+        return total;
+    }
+
     private static long TicksFromStat(string text)
     {
         var close = text.LastIndexOf(')');

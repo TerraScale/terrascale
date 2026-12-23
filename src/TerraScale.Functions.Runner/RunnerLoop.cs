@@ -257,6 +257,11 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
                 switch (ran)
                 {
                     case GuardValue<FunctionRunOutcome> outcome:
+                        if (outcome.Value is FunctionFailed failed && failed.Failure is Cancelled or LimitExceeded)
+                        {
+                            Volatile.Write(ref exitCode, 5);
+                        }
+
                         var (wire, payload) = OutcomeCodec.Encode(outcome.Value);
                         var done = Frame.Create(FrameKind.Done, 0, id, new DoneMessage(wire), payload);
                         if (!Finish(done))
