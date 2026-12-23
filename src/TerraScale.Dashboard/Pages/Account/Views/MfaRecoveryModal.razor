@@ -1,12 +1,12 @@
-<div class="ts-modal-backdrop modal-backdrop ts-dialog-scrim" id="@AccountRoutes.MfaRecoveryModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-recovery-title" aria-describedby="ts-mfa-recovery-warning"
+<div class="ts-modal-backdrop ts-dialog-scrim" id="@AccountRoutes.MfaRecoveryModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-recovery-title" aria-describedby="ts-mfa-recovery-warning"
      data-dialog-discard-title="Close without saving the codes?"
      data-dialog-discard-text="Your old codes already stopped working, and these are not shown again. To get codes later, you regenerate them."
      data-dialog-discard-label="Close anyway"
      data-dialog-keep-label="Back to the codes"
      data-init="@OpenExpression"
      data-on:keydown__window="@KeyExpression">
-    <div class="ts-modal modal ts-dialog ts-dialog-compact ts-mfa-setup">
-        <header class="ts-dialog-header">
+    <div class="ts-modal ts-dialog ts-dialog-compact ts-mfa-setup">
+        <div class="ts-dialog-header">
             <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("KeyRound", 18)</span>
             <div class="ts-dialog-heading">
                 <div class="ts-dialog-title-row">
@@ -17,15 +17,15 @@
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" id="ts-mfa-recovery-close" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
                 @UiIcons.Svg("X", 16)
             </button>
-        </header>
+        </div>
         <div class="ts-dialog-body ts-modal-body">
             <RecoveryCodeGrid Codes="@Model.RecoveryCodes" CopyLabel="Copy all codes" Id="ts-mfa-recovery-list" />
         </div>
-        <footer class="ts-dialog-footer ts-modal-footer">
+        <div class="ts-dialog-footer ts-modal-footer">
             <div class="ts-dialog-actions">
                 <button type="button" class="ts-btn ts-btn-primary btn btn-primary" id="ts-mfa-recovery-done" data-dialog-cancel data-on:click="@SavedExpression">I saved them</button>
             </div>
-        </footer>
+        </div>
     </div>
 </div>
 

@@ -221,7 +221,7 @@
 
             <dialog class="ts-dialog ts-dialog-panel ts-slideover ts-dialog-has-context ts-audit-inspector" id="audit-event-inspector" tabindex="-1" data-preserve-attr="open" role="dialog" aria-modal="true" aria-labelledby="audit-inspector-title" aria-describedby="audit-inspector-time" data-dialog>
                 <div class="ts-dialog-frame ts-slideover-panel">
-                    <header class="ts-dialog-header ts-slideover-header">
+                    <div class="ts-dialog-header ts-slideover-header">
                         <span class="ts-dialog-icon ts-slideover-icon ts-audit-inspector-icon is-info" data-inspector-icon aria-hidden="true">@UiIcons.Svg("ScrollText", 18)</span>
                         <div class="ts-dialog-heading ts-slideover-heading">
                             <div class="ts-dialog-title-row ts-slideover-title-row">
@@ -233,7 +233,7 @@
                         <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" data-dialog-close data-slideover-close aria-label="Close event details">
                             @UiIcons.Svg("X", 16)
                         </button>
-                    </header>
+                    </div>
                     <div class="ts-dialog-split">
                         <div class="ts-dialog-body ts-slideover-body" data-dialog-body>
                             <dl class="ts-audit-detail-grid">
@@ -311,14 +311,14 @@
                             </div>
                         </aside>
                     </div>
-                    <footer class="ts-dialog-footer ts-slideover-footer">
+                    <div class="ts-dialog-footer ts-slideover-footer">
                         <div class="ts-dialog-actions">
                             <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-dialog-close data-slideover-close data-dialog-cancel>
                                 <span>Close</span>
                                 <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
                             </button>
                         </div>
-                    </footer>
+                    </div>
                 </div>
             </dialog>
         }

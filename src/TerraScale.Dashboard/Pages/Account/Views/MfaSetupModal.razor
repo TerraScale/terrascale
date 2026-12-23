@@ -1,16 +1,16 @@
-<div class="ts-modal-backdrop modal-backdrop ts-dialog-scrim" id="@AccountRoutes.MfaSetupModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-setup-title" aria-describedby="ts-mfa-setup-help"
+<div class="ts-modal-backdrop ts-dialog-scrim" id="@AccountRoutes.MfaSetupModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-setup-title" aria-describedby="ts-mfa-setup-help"
      data-dialog-discard-title="Stop setting up two-factor?"
      data-dialog-discard-text="This setup key and these recovery codes stop working. If you already scanned the key, remove it from your authenticator app. Starting again gives you a new key."
      data-dialog-discard-label="Stop setup"
      data-dialog-keep-label="Continue setup"
      data-init="@OpenExpression"
      data-on:keydown__window="@KeyExpression">
-    <div class="ts-modal modal ts-dialog ts-dialog-panel ts-mfa-setup">
+    <div class="ts-modal ts-dialog ts-dialog-panel ts-mfa-setup">
         <form class="ts-dialog-form" action="@Model.ConfirmUrl" method="post" id="@AccountRoutes.MfaConfirmFormId"
               data-indicator="@Model.Busy"
               data-attr:aria-busy="@($"${Model.Busy} ? 'true' : 'false'")"
               data-on:submit__prevent="@ConsoleActions.Submit(Model.ConfirmUrl)">
-            <header class="ts-dialog-header">
+            <div class="ts-dialog-header">
                 <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
                 <div class="ts-dialog-heading">
                     <div class="ts-dialog-title-row">
@@ -21,7 +21,7 @@
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close setup" data-attr:disabled="@($"${Model.Busy}")" data-on:click="@DashboardDialog.Dismiss">
                     @UiIcons.Svg("X", 16)
                 </button>
-            </header>
+            </div>
             <div class="ts-dialog-body ts-modal-body">
                 <section class="ts-mfa-step" aria-labelledby="ts-mfa-step-key">
                     <h3 class="ts-mfa-step-title" id="ts-mfa-step-key"><span class="ts-mfa-step-num" aria-hidden="true">1</span>Add the key to your app</h3>
@@ -70,7 +70,7 @@
                     </FormField>
                 </section>
             </div>
-            <footer class="ts-dialog-footer ts-modal-footer">
+            <div class="ts-dialog-footer ts-modal-footer">
                 <div class="ts-dialog-actions">
                     <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="ts-mfa-cancel" data-dialog-cancel data-attr:disabled="@($"${Model.Busy}")" data-on:click="@DashboardDialog.Dismiss">
                         <span>Cancel</span>
@@ -78,7 +78,7 @@
                     </button>
                     <SubmitButton Busy="@Model.Busy" Variant="primary" BusyLabel="Turning on two-factor…">Turn on two-factor</SubmitButton>
                 </div>
-            </footer>
+            </div>
         </form>
     </div>
 </div>

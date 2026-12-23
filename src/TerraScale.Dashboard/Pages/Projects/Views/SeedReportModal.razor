@@ -1,4 +1,4 @@
-<div class="ts-modal-backdrop modal-backdrop ts-dialog-scrim"
+<div class="ts-modal-backdrop ts-dialog-scrim"
      id="projects-seed-report"
      role="dialog"
      aria-modal="true"
@@ -7,8 +7,8 @@
      data-init="@OpenExpression"
      data-on:click="@BackdropExpression"
      data-on:keydown__window="@KeyExpression">
-    <div class="ts-modal modal ts-dialog ts-dialog-compact">
-        <header class="ts-dialog-header">
+    <div class="ts-modal ts-dialog ts-dialog-compact">
+        <div class="ts-dialog-header">
             <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("Sparkles", 18)</span>
             <div class="ts-dialog-heading">
                 <div class="ts-dialog-title-row">
@@ -19,7 +19,7 @@
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
                 @UiIcons.Svg("X", 16)
             </button>
-        </header>
+        </div>
         <div class="ts-dialog-body ts-modal-body">
             <KeyValueMetaRow AriaLabel="Starter demo summary">
                 <div class="ts-kv-item">
@@ -48,12 +48,12 @@
                 </div>
             }
         </div>
-        <footer class="ts-dialog-footer ts-modal-footer">
+        <div class="ts-dialog-footer ts-modal-footer">
             <div class="ts-dialog-actions">
                 <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="projects-seed-close" data-dialog-cancel data-on:click="@DashboardDialog.Dismiss">Done</button>
                 <a class="ts-btn ts-btn-primary btn btn-primary" href="@ExplorerUrl" data-on:click="@ExplorerExpression">@UiIcons.Svg("Search", 14)<span>Open orders</span></a>
             </div>
-        </footer>
+        </div>
     </div>
 </div>
 
