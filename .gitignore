@@ -15,3 +15,4 @@ artifacts/
 .kotlin/
 sdk/swift/Tests/TerraScaleTests/DocsSnippets/
 sdk/kotlin/src/test/kotlin/docs/
+sdk/dart/tool/docs/
