@@ -15,9 +15,6 @@ public static class TeamRoutes
 {
     public const string Key = DashboardTabs.Team;
     public const string InviteFormId = "team-invite-form";
-    public const string ActionQuery = AuditRoutes.ActionQuery;
-    public const string AuditCursorQuery = AuditRoutes.AuditCursorQuery;
-    public const int AuditPageSize = AuditRoutes.AuditPageSize;
     public const int MaxEmailLength = 254;
     public const string AcceptInviteRoute = "/invites/accept";
     public const string RemoveAction = "members/remove";
@@ -28,10 +25,6 @@ public static class TeamRoutes
     public const string AccessFull = "full";
     public const string AccessRead = "read";
     public const string AccessNone = "none";
-
-    public static readonly string FilterAction = DashboardTabs.PageUrl(Key, null);
-
-    public static readonly string FilterFragmentRoute = DashboardTabs.FragmentUrl(Key, null);
 
     public static readonly IReadOnlyList<string> AllRoles =
     [
@@ -63,10 +56,6 @@ public static class TeamRoutes
     public static readonly IReadOnlyList<string> OwnerAssignableRoles = [ProjectRoles.Admin, ProjectRoles.Member, ProjectRoles.Viewer];
 
     public static readonly IReadOnlyList<string> AdminAssignableRoles = [ProjectRoles.Member, ProjectRoles.Viewer];
-
-    public static IReadOnlyList<(string Group, IReadOnlyList<string> Actions)> AuditActionGroups => AuditRoutes.AuditActionGroups;
-
-    public static IReadOnlyList<string> AuditActionOptions => AuditRoutes.AuditActionOptions;
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "projects" };
 
@@ -131,10 +120,6 @@ public static class TeamRoutes
             _ => AccessNone,
         };
     }
-
-    public static string ActionOf(WorkspaceView view) => AuditRoutes.ActionOf(view);
-
-    public static string CursorOf(WorkspaceView view) => AuditRoutes.CursorOf(view);
 
     public static string RemoveActionUrl(string projectId) =>
         DashboardTabs.ActionUrl(Key, RemoveAction, projectId);

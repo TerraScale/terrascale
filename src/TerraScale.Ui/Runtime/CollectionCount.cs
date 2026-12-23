@@ -27,8 +27,6 @@ public static class CollectionCounts
 
     public static CollectionCount Page(long shown, bool more) => more ? new CountPartial(shown) : new CountExact(shown);
 
-    public static CollectionCount Matching(long shown, long total) => shown == total ? new CountExact(total) : new CountFiltered(shown, total);
-
     public static string Text(CollectionCount count) => count switch
     {
         CountUnknown => "—",
@@ -46,18 +44,6 @@ public static class CollectionCounts
             CountExact exact => $"{DashboardFormat.Count(exact.Value)} {noun.For(exact.Value)}",
             CountFiltered filtered => $"{DashboardFormat.Count(filtered.Shown)} of {DashboardFormat.Count(filtered.Total)} {noun.Plural} match",
             CountPartial partial => $"First {DashboardFormat.Count(partial.Shown)} {noun.For(partial.Shown)}, more on the next page",
-        };
-    }
-
-    public static string Summary(CollectionCount count, CountNoun noun)
-    {
-        ArgumentNullException.ThrowIfNull(noun);
-        return count switch
-        {
-            CountUnknown => $"{noun.Plural[..1].ToUpperInvariant()}{noun.Plural[1..]} unavailable",
-            CountExact exact => $"{DashboardFormat.Count(exact.Value)} {noun.For(exact.Value)}",
-            CountFiltered filtered => $"{DashboardFormat.Count(filtered.Shown)} of {DashboardFormat.Count(filtered.Total)} {noun.Plural}",
-            CountPartial partial => $"First {DashboardFormat.Count(partial.Shown)} {noun.For(partial.Shown)}",
         };
     }
 }

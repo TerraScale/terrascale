@@ -163,15 +163,11 @@ public sealed record ExplorerState(
 
     public string StreamUrl(string projectId) => Url(DashboardTabs.StreamUrl(ExplorerRoutes.Key, projectId));
 
-    public string LiveQueryUrl(string projectId) => LiveQueryUrl(projectId, null);
-
     public string LiveQueryUrl(string projectId, string? snapshot) =>
         WorkspaceExpressions.WithQuery(
             (this with { Offset = 0 }).Url(WorkspaceExpressions.WithQuery(ExplorerRoutes.LiveQueryRoute, (DashboardTabScopes.ProjectQuery, projectId))),
             (ExplorerRoutes.ViewQuery, Cards ? null : ExplorerRoutes.GridView),
             (ExplorerRoutes.SnapshotQuery, snapshot));
-
-    public ExplorerState WithCards(bool cards) => this with { Cards = cards };
 
     public string FragmentAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).FragmentUrl(projectId);
 
@@ -211,8 +207,6 @@ public sealed record ExplorerState(
     public string InsertBodyId(string projectId) => $"explorer-insert-json-{TargetKey(projectId)}";
 
     public string EditorId(string projectId, string documentId) => $"doceditor-{Collection}-{documentId}-{TargetKey(projectId)}";
-
-    public string InsertBusy(string projectId) => ExplorerRoutes.Busy(projectId, "insert", Database, Collection);
 
     public string UpdateBusy(string projectId, string documentId) => ExplorerRoutes.Busy(projectId, "update", Database, Collection, documentId);
 

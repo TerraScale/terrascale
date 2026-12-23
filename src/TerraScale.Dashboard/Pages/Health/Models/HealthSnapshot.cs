@@ -33,13 +33,6 @@ public sealed record HealthSnapshot(
     public string StatusTone =>
         Available && !Limited ? DashboardTones.Ok : Available ? DashboardTones.Warn : DashboardTones.Danger;
 
-    public string StatusSummary =>
-        Limited
-            ? "Core traffic is serving, but one or more platform subsystems reported degraded availability."
-            : Available
-                ? "Readiness probes are succeeding and TerraScale is accepting requests."
-                : Error?.Message ?? "Readiness probes could not confirm service availability.";
-
     public int HealthyChecksCount => Checks.Count(static item => string.Equals(item.StatusTone, DashboardTones.Ok, StringComparison.Ordinal));
 
     public int TotalChecksCount => Checks.Count(static item => !string.Equals(item.StatusTone, DashboardTones.Muted, StringComparison.Ordinal));

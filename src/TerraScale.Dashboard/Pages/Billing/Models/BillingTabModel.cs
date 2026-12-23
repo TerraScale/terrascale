@@ -244,17 +244,11 @@ public sealed record BillingTabModel(
         PortalAvailable => $"Linked to {ProviderName}",
     };
 
-    public bool SharedProject => Project is { Owned: false };
-
     public BillingPlan? UpgradePlan => RecommendedSlug is { } slug && PlanOf(slug) is { } plan && Card(plan).Action == BillingPlanAction.Checkout ? plan : null;
 
     public string PageUrl => DashboardTabs.PageUrl(BillingRoutes.Key, ProjectId);
 
     public string CheckoutUrl => BillingRoutes.CheckoutUrl(ProjectId);
-
-    public string BudgetUrl => ConsoleActions.Url(BillingRoutes.Key, "request-budget", ProjectId);
-
-    public string StorageBudgetUrl => ConsoleActions.Url(BillingRoutes.Key, "storage-budget", ProjectId);
 
     public string PortalUrl => BillingRoutes.PortalUrl(ProjectId);
 
@@ -263,10 +257,6 @@ public sealed record BillingTabModel(
     public static string AdminUrl => DashboardTabs.PageUrl(DashboardTabs.AdminKey, null);
 
     public string UsageUrl => DashboardTabs.PageUrl(BillingRoutes.UsageKey, ProjectId);
-
-    public string UsageBudgetUrl => ConsoleActions.Url(BillingRoutes.UsageKey, "request-budget", ProjectId);
-
-    public string UsageStorageBudgetUrl => ConsoleActions.Url(BillingRoutes.UsageKey, "storage-budget", ProjectId);
 
     public string SubscribedName => Subscription?.PlanName ?? NameOf(SubscribedSlug);
 

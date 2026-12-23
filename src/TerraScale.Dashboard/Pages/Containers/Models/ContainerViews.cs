@@ -2,7 +2,6 @@ namespace TerraScale.Dashboard.Pages.Containers.Models;
 
 public static class ContainerRolloutStates
 {
-    public const string None = "none";
     public const string Pending = "pending";
     public const string Applying = "applying";
     public const string Active = "active";

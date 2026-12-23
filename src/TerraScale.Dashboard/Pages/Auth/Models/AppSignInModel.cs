@@ -5,8 +5,6 @@ namespace TerraScale.Dashboard.Pages.Auth.Models;
 public sealed record AppSignInApp(HostedAppInfo App, IReadOnlyList<AppAuthClientInfo> Clients, DashboardError? Error)
 {
     public string Issuer => Clients.Count > 0 ? Clients[0].Issuer : App.Url.TrimEnd('/') + "/_auth";
-
-    public string Discovery => Issuer + "/.well-known/openid-configuration";
 }
 
 public sealed record AppSignInModel(string ProjectId, IReadOnlyList<AppSignInApp> Apps, DashboardError? Error)

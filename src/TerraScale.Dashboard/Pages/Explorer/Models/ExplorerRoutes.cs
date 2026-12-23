@@ -33,7 +33,6 @@ public static class ExplorerRoutes
     public const int MaxFeedItems = 40;
     public const string LiveQueryName = "explorer";
     public const string FilterOpSignal = "_filterOp";
-    public const string SearchSignal = "_explorerSearch";
     public const string PatchMode = "patch";
     public const string ReplaceMode = "replace";
 
@@ -74,10 +73,6 @@ public static class ExplorerRoutes
             .Take(MaxGridColumns)
             .ToArray();
     }
-
-    public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
-
-    public static string GridRowSelector(string documentId) => $"#{GridRowId(documentId)}";
 
     public static int GridColumnCount(CollectionDefinition? definition, IReadOnlyList<StoredDocument> items)
     {

@@ -15,8 +15,6 @@ public sealed record DocsPageEntry(
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType,
     string? Label = null)
 {
-    public string NavLabel => Label ?? Title;
-
     public string Summary => Description;
 
     public string Href => Slug.Length == 0 ? DashboardUrls.Docs : $"{DashboardUrls.Docs}/{Slug}";

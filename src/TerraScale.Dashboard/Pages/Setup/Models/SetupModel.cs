@@ -130,10 +130,6 @@ public sealed record SetupModel(
 
     public bool SingleRegion => MaxRegions is 1;
 
-    public IReadOnlyList<SetupRegionOption> AvailableRegions => [.. Regions.Where(static region => region.Available)];
-
-    public int StepNumber => (int)Step + 1;
-
     public const int StepCount = 4;
 
     public IReadOnlyList<SetupStepState> Steps =>

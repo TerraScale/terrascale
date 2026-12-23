@@ -20,7 +20,6 @@ public sealed record AuthTabModel(
     public const string PreviewConsoleQuery = "console";
     public const string ConsoleTab = DashboardTabs.ConsoleSignInKey;
     public const int PreviewViewportWidth = 820;
-    public const int PreviewViewportHeight = 760;
 
     public IReadOnlyList<HostedAppInfo> Apps { get; init; } = [];
 

@@ -14,13 +14,6 @@ public static class ExplorerSamples
 
     public const int MaxPreviewChars = 2048;
 
-    private static readonly JsonSerializerOptions CompactJson = new(JsonSerializerDefaults.Web)
-    {
-        TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
-        WriteIndented = false,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
     public static (string Text, bool Complete) Preview(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
@@ -48,16 +41,6 @@ public static class ExplorerSamples
         }
 
         return sample.ToJsonString(WorkspaceJson.Pretty);
-    }
-
-    public static string Hint(CollectionDefinition definition)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-        return definition.Mode == CollectionMode.Schema
-            ? "Schema-full: only declared fields are accepted and every constraint is enforced."
-            : definition.Mode == CollectionMode.Hybrid
-                ? "Hybrid: declared fields are validated, extra fields are stored as-is."
-                : "Schemaless: any JSON object is accepted.";
     }
 
     public static DocumentInput Parse(string text, bool preserveId = false)
@@ -106,15 +89,6 @@ public static class ExplorerSamples
             .Where(pair => !include.Contains(pair.Key, StringComparer.Ordinal) && !ExplorerRoutes.System.Contains(pair.Key, StringComparer.Ordinal))
             .ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         return WorkspaceJson.Format(values);
-    }
-
-    public static string Compact(StoredDocument document)
-    {
-        ArgumentNullException.ThrowIfNull(document);
-        var values = document.Data
-            .Where(static pair => !ExplorerRoutes.System.Contains(pair.Key, StringComparer.Ordinal))
-            .ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
-        return JsonSerializer.Serialize(values, CompactJson);
     }
 
     public static JsonObject EditableObject(StoredDocument document)

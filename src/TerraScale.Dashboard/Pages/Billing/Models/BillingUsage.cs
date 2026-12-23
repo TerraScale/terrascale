@@ -30,23 +30,7 @@ public static class BillingUsage
             || OperationsBlocked(account);
     }
 
-    public static bool HasNearLimit(AccountUsage account)
-    {
-        ArgumentNullException.ThrowIfNull(account);
-        return Near(account.StorageBytes, StorageLimit(account))
-            || (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)));
-    }
-
-    public static bool CanExtendOperations(AccountUsage account) =>
-        account is { EffectivePlanSlug: "pro", RequestBudget: { CapCents: 0, Stopped: false } } && OperationsBlocked(account);
-
-    public static bool CanExtendStorage(AccountUsage account) =>
-        account is { EffectivePlanSlug: "pro", StorageBudget: { } storage } && storage.ExtraGiB < storage.MaxExtraGiB
-        && AtOrOver(account.StorageBytes, StorageLimit(account));
-
     public static bool AtOrOver(long used, long limit) => limit > 0 && used >= limit;
-
-    public static bool Near(long used, long limit) => limit > 0 && (double)used / limit >= 0.8d;
 
     public static double? Ratio(long used, long? limit) => limit is > 0 ? (double)used / limit.Value : null;
 

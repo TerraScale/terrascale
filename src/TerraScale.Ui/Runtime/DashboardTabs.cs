@@ -116,8 +116,6 @@ public static class DashboardTabs
 
     public static string FragmentUrl(string tab, string? projectId) => WithProject($"/app/_/tabs/{Uri.EscapeDataString(tab)}", projectId);
 
-    public static string NavigateUrl(string target) => $"{NavigateRoute}?{NavigateQuery}={Uri.EscapeDataString(target)}";
-
     public static string Title(DashboardTab tab)
     {
         ArgumentNullException.ThrowIfNull(tab);

@@ -3,10 +3,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
 
-public readonly record struct TemplatePin(string? Template, int? Version)
-{
-    public string Label => Template is { Length: > 0 } name ? Version is { } version ? $"{name} v{version}" : $"{name} (latest)" : "No schema version";
-}
+public readonly record struct TemplatePin(string? Template, int? Version);
 
 public readonly union TenantFieldsParse(IReadOnlyList<TenantFieldDefinition>, DatabaseValidationFailed);
 

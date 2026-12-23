@@ -51,8 +51,6 @@ public sealed record SchemaRolloutView(
 
     public IReadOnlyList<string> Eligible =>
         [.. Items.Where(static item => item.State is SchemaRolloutStateNames.Planned or SchemaRolloutStateNames.Pending).Select(static item => item.Database)];
-
-    public int Percent => Total == 0 ? 0 : (int)Math.Round(Done * 100.0 / Total);
 }
 
 public static class SchemaRolloutStateNames

@@ -37,11 +37,7 @@ public sealed record UsageTabModel(
 
     public string StorageBudgetUrl => UsageRoutes.StorageBudgetUrl(ProjectId);
 
-    public bool HasProject => Billing.Project is not null;
-
     public long AccountTrendTotal => SumRequests(DailyPoints);
-
-    public long AccountTrendPeak => PeakRequests(DailyPoints);
 
     public long AccountTrendDailyAvg => DailyAverage(DailyPoints, AccountTrendTotal);
 
@@ -49,17 +45,9 @@ public sealed record UsageTabModel(
 
     public long ProjectTrendTotal => SumRequests(ProjectDailyPoints);
 
-    public long ProjectTrendPeak => PeakRequests(ProjectDailyPoints);
-
     public long ProjectTrendDailyAvg => DailyAverage(ProjectDailyPoints, ProjectTrendTotal);
 
     public bool ProjectHasTrendTraffic => ProjectTrendTotal > 0;
-
-    public long TrendTotalRequests => AccountTrendTotal;
-
-    public long TrendPeakRequests => AccountTrendPeak;
-
-    public bool HasTrendTraffic => AccountHasTrendTraffic;
 
     private static long SumRequests(IReadOnlyList<UsageDailyPoint> points)
     {
@@ -70,20 +58,6 @@ public sealed record UsageTabModel(
         }
 
         return sum;
-    }
-
-    private static long PeakRequests(IReadOnlyList<UsageDailyPoint> points)
-    {
-        long peak = 0;
-        for (var i = 0; i < points.Count; i++)
-        {
-            if (points[i].Requests > peak)
-            {
-                peak = points[i].Requests;
-            }
-        }
-
-        return peak;
     }
 
     private static long DailyAverage(IReadOnlyList<UsageDailyPoint> points, long total)

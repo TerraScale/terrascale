@@ -17,8 +17,6 @@ public static class ProjectsRoutes
 
     public static string ActionUrl(string action, string? projectId) => DashboardTabs.ActionUrl(Key, action, projectId);
 
-    public static string Busy(string action, string id) => DashboardBusy.Signal(Key, action, id);
-
     public static string SeedExplorerUrl(string projectId) =>
         WorkspaceExpressions.WithQuery(
             DashboardTabs.PageUrl("explorer", projectId),

@@ -20,8 +20,6 @@ public sealed record FeatureGatesModel(
 
     public int EnabledCount => Gates.Count(static gate => gate.Enabled);
 
-    public int TotalOverrideCount => Gates.Sum(static gate => gate.Overrides.Count);
-
     public string Filter { get; } = DashboardBusy.Signal("feature-filter", ProjectId, SelectedKey);
 
     public string ChangeUrl => ConsoleActions.Url(Tab, Action, ProjectId, (AuthSections.Query, AuthSections.Features), (Selection, SelectedKey));

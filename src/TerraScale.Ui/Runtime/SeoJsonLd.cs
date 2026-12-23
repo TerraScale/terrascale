@@ -76,57 +76,6 @@ public static class SeoJsonLd
         });
     }
 
-    public static string DocsGraph(Uri origin, string url, string title, string description, string section)
-    {
-        ArgumentNullException.ThrowIfNull(origin);
-        ArgumentException.ThrowIfNullOrWhiteSpace(url);
-        ArgumentException.ThrowIfNullOrWhiteSpace(title);
-        ArgumentNullException.ThrowIfNull(description);
-        ArgumentNullException.ThrowIfNull(section);
-
-        var authority = NormalizeAuthority(origin);
-        var homeUrl = authority + "/";
-        var docsUrl = authority + "/docs";
-        var organizationId = authority + "/#organization";
-        var pageUrl = ResolveAbsolute(origin, url);
-        var isDocsRoot = string.Equals(pageUrl.TrimEnd('/'), docsUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
-
-        return WriteGraph(writer =>
-        {
-            writer.WriteStartObject();
-            writer.WriteString("@type", "TechArticle");
-            writer.WriteString("@id", pageUrl + "#article");
-            writer.WriteString("headline", title);
-            writer.WriteString("description", description);
-            writer.WriteString("url", pageUrl);
-            writer.WriteString("mainEntityOfPage", pageUrl);
-            if (!string.IsNullOrWhiteSpace(section))
-            {
-                writer.WriteString("articleSection", section);
-            }
-
-            writer.WriteString("inLanguage", "en");
-            WriteOrganizationRef(writer, "author", organizationId, homeUrl);
-            WriteOrganizationRef(writer, "publisher", organizationId, homeUrl);
-            writer.WriteEndObject();
-
-            writer.WriteStartObject();
-            writer.WriteString("@type", "BreadcrumbList");
-            writer.WriteString("@id", pageUrl + "#breadcrumb");
-            writer.WritePropertyName("itemListElement");
-            writer.WriteStartArray();
-            WriteBreadcrumbItem(writer, 1, "TerraScale", homeUrl);
-            WriteBreadcrumbItem(writer, 2, "Docs", docsUrl);
-            if (!isDocsRoot)
-            {
-                WriteBreadcrumbItem(writer, 3, title, pageUrl);
-            }
-
-            writer.WriteEndArray();
-            writer.WriteEndObject();
-        });
-    }
-
     public static string SanitizeForScript(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
@@ -148,27 +97,6 @@ public static class SeoJsonLd
         }
 
         return SanitizeForScript(Encoding.UTF8.GetString(buffer.WrittenSpan));
-    }
-
-    private static void WriteOrganizationRef(Utf8JsonWriter writer, string propertyName, string organizationId, string homeUrl)
-    {
-        writer.WritePropertyName(propertyName);
-        writer.WriteStartObject();
-        writer.WriteString("@type", "Organization");
-        writer.WriteString("@id", organizationId);
-        writer.WriteString("name", "TerraScale");
-        writer.WriteString("url", homeUrl);
-        writer.WriteEndObject();
-    }
-
-    private static void WriteBreadcrumbItem(Utf8JsonWriter writer, int position, string name, string itemUrl)
-    {
-        writer.WriteStartObject();
-        writer.WriteString("@type", "ListItem");
-        writer.WriteNumber("position", position);
-        writer.WriteString("name", name);
-        writer.WriteString("item", itemUrl);
-        writer.WriteEndObject();
     }
 
     private static string NormalizeAuthority(Uri origin)

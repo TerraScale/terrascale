@@ -39,10 +39,6 @@ public static class DashboardNav
     public static readonly string PopState =
         $"location.pathname.startsWith('/app') && ({StartLoading}, {NavigateTo("location.pathname + location.search")})";
 
-    public static readonly string ProjectChange =
-        $"const target = '/app/' + ${DashboardTabs.TabSignal} + '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent(el.value); el.value = ${DashboardTabs.ProjectSignal}; "
-        + $"${DashboardTabs.NavSignal} = false; {StartLoading}; history.pushState(null, '', target); {NavigateTo("target")}";
-
     public static readonly string Inert = $"${DashboardTabs.LoadingSignal} && !${DashboardTabs.RefineSignal}";
 
     public static string InTab(string fragmentUrl, bool refine = false)

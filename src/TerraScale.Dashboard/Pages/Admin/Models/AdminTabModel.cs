@@ -85,8 +85,6 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public string AuditUrl => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Tab, null), (AuditQuery, "1"), (OwnerQuery, LookupOwner));
 
-    public string AuditNavigate => DashboardNav.InTab(WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Tab, null), (AuditQuery, "1"), (OwnerQuery, LookupOwner)));
-
     public AdminGate? Find(string key) => Gates.FirstOrDefault(gate => string.Equals(gate.Key, key, StringComparison.Ordinal));
 
     public static string Page(string? key = null, string? owner = null) =>

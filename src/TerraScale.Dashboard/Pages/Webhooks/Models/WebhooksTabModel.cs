@@ -36,8 +36,6 @@ public sealed record WebhookDeliveriesModel(
 
     public int Retrying => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Retrying);
 
-    public int Pending => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Pending);
-
     public string PagerSummary => IsNewestPage
         ? $"Showing {Deliveries.Count} newest deliveries"
         : $"Showing {Deliveries.Count} older deliveries";

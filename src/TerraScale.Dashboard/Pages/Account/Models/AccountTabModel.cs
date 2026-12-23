@@ -30,11 +30,7 @@ public sealed record MfaPanelModel(string UserId, string? ProjectId, MfaStatus? 
     public static string RecoveryText(int remaining) => remaining == 1 ? "1 recovery code left" : $"{remaining} recovery codes left";
 }
 
-public sealed record MfaRecoveryModalModel(IReadOnlyList<string> RecoveryCodes)
-{
-    public string CopyExpression =>
-        DashboardResponses.CopyString(DashboardJson.JsString(string.Join('\n', RecoveryCodes)), "Copy codes");
-}
+public sealed record MfaRecoveryModalModel(IReadOnlyList<string> RecoveryCodes);
 
 public sealed record PasskeysPanelModel(string UserId, string? ProjectId, IReadOnlyList<PasskeyInfo>? Passkeys, AccountStepUpModel StepUp)
 {
@@ -56,13 +52,6 @@ public sealed record MfaSetupModalModel(MfaSetup Setup, string ConfirmUrl, strin
     };
 
     public string SecretGroups => string.Join(' ', Setup.Secret.Chunk(4).Select(static group => new string(group)));
-
-    public string SecretCopyExpression => DashboardResponses.CopyString(DashboardJson.JsString(Setup.Secret));
-
-    public string LinkCopyExpression => DashboardResponses.CopyString(DashboardJson.JsString(Setup.OtpauthUri));
-
-    public string RecoveryCopyExpression =>
-        DashboardResponses.CopyString(DashboardJson.JsString(string.Join('\n', Setup.RecoveryCodes)), "Copy codes");
 }
 
 public sealed record ConnectedAccountsPanelModel(string UserId, string? ProjectId, SocialIdentityList? Social)

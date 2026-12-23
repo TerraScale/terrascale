@@ -44,12 +44,6 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
         return snapshot.BySlug.TryGetValue(page.Slug, out var content) ? content : null;
     }
 
-    public async ValueTask<IReadOnlyList<DocsHeading>> HeadingsAsync(DocsPageEntry page)
-    {
-        var content = await GetAsync(page);
-        return content?.Headings ?? [];
-    }
-
     public async ValueTask<IReadOnlyList<DocsSearchHit>> SearchAsync(string? rawQuery, int maxResults = 12)
     {
         var terms = Terms(rawQuery);

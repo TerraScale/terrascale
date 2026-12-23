@@ -37,13 +37,6 @@ internal static partial class DataModelSnippets
         ts schema apply --database "$DATABASE" --yes
         """;
 
-    public const string S01 = """
-        project
-        └── database          collections replicated and backed up together
-            └── collection    Schema, Schemaless or Hybrid
-                └── document  JSON fields and a unique ID
-        """;
-
     public const string S02 = """
         /databases/{database}/collections                          API key, project inferred
         /projects/{projectId}/databases/{database}/collections     any credential

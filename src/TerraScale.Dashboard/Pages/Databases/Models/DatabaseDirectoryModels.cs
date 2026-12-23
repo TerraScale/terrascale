@@ -69,16 +69,12 @@ public sealed record DirectoryRow(DatabaseDirectoryEntry Entry)
 
 public static class StorageStates
 {
-    public const string Measured = "measured";
     public const string Remote = "remote";
     public const string Unavailable = "unavailable";
     public const string Empty = "empty";
 }
 
-public sealed record DirectoryGroup(string Environment, string Service, IReadOnlyList<DirectoryRow> Rows)
-{
-    public string Title => $"{Environment} · {Service}";
-}
+public sealed record DirectoryGroup(string Environment, string Service, IReadOnlyList<DirectoryRow> Rows);
 
 public sealed record DirectoryPage(IReadOnlyList<DirectoryRow> Rows, string? NextCursor, long? Total, DashboardError? Error)
 {

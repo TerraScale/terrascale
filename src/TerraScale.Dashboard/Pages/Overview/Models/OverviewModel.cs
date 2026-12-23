@@ -84,8 +84,6 @@ public sealed record OverviewModel(
 
     public bool CanManage => ProjectsModel.CanManageKeys(Project);
 
-    public bool CanWrite => ProjectsModel.CanCreateDatabase(Project);
-
     public string RoleLabel => System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(ProjectsModel.RoleOf(Project));
 
     public string KindLabel => ProjectsModel.KindOf(Project) + " project";

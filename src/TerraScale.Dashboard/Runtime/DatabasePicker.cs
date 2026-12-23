@@ -141,17 +141,6 @@ public static class DatabaseTargets
         };
     }
 
-    public static async Task<DatabaseTargetOutcome> FirstAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentException.ThrowIfNullOrEmpty(projectId);
-        var listed = await sdk.Tenancy(projectId).ListDatabaseDirectoryAsync(new DatabaseDirectoryQuery(Limit: 1), cancellationToken);
-        return FirstOf(listed);
-    }
-
     public static async Task<DatabaseTargetOutcome> ResolveAsync(
         TerraScaleClient sdk,
         string projectId,
@@ -192,13 +181,6 @@ public static class DatabaseTargets
             cursor,
             page.NextCursor is { Length: > 0 } next ? next : null,
             cursor is null && page.NextCursor is not { Length: > 0 } ? page.Total ?? page.Items.Count : null),
-        ApiFailure failure => failure,
-    };
-
-    private static DatabaseTargetOutcome FirstOf(ListDatabaseDirectoryOutcome outcome) => outcome switch
-    {
-        DatabaseDirectoryPage { Items: [var first, ..] } => new DatabaseTarget(first.Database, null),
-        DatabaseDirectoryPage => new DatabaseMissing(string.Empty, null),
         ApiFailure failure => failure,
     };
 

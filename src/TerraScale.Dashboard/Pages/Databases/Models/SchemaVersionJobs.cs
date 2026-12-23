@@ -8,14 +8,7 @@ public sealed record SchemaSelectorPreview(
     IReadOnlyList<DatabaseDirectoryEntry> Sample,
     long? Total,
     bool More,
-    DashboardError? Error)
-{
-    public long Matched => Total ?? Sample.Count;
-
-    public int UpToDate => Sample.Count(entry => entry.Database.Tenant is { } binding
-        && binding.Version >= Request.Version
-        && string.Equals(binding.Template, Request.Template, StringComparison.Ordinal));
-}
+    DashboardError? Error);
 
 public sealed record SchemaJobsView(
     IReadOnlyList<SchemaRolloutJob> Items,

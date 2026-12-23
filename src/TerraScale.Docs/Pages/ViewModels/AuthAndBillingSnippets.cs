@@ -77,10 +77,6 @@ internal static class AuthAndBillingSnippets
         Set-Cookie: ts_session=ts_sess_...; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax; Secure
         """;
 
-    public const string S05 = """
-        { "id": "01JF...", "name": "blog", "ownerId": "01JF...", "createdAt": "2026-12-03T10:00:05+00:00" }
-        """;
-
     public const string S06 = """
         {
           "name": "dashboard-reader",
@@ -102,13 +98,6 @@ internal static class AuthAndBillingSnippets
           },
           "secret": "ts_key_3f9a1c2..."
         }
-        """;
-
-    public const string S08 = """
-        curl -fsS "$TS_URL/oauth/revoke" \
-          --data-urlencode "client_id=$CLIENT_ID" \
-          --data-urlencode "token=$ACCESS_TOKEN" \
-          --data-urlencode "token_type_hint=access_token"
         """;
 
     public const string S09 = """

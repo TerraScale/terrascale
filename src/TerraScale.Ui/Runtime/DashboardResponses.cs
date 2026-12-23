@@ -10,24 +10,10 @@ public static class DashboardResponses
     public static DatastarResponse Toast(string tone, string message, string? title = null) =>
         DatastarResults.Stream((writer, cancellationToken) => PatchToastAsync(writer, tone, message, title, cancellationToken));
 
-    public static DatastarResponse ClearToast() =>
-        DatastarResults.Patch<Toast>(Parameters((nameof(Components.Toast.Message), string.Empty)), DashboardTabs.ToastSelector);
-
     public static DatastarResponse SignInRedirect(string returnPath, bool sessionEnded = false) =>
         DatastarResults.Redirect(DashboardUrls.LoginFor(returnPath, sessionEnded));
 
     public static DatastarResponse Unavailable(DashboardUnavailable unavailable) => DashboardErrorMapper.Toast(unavailable.Failure);
-
-    public static DatastarResponse FromSession(DashboardSessionOutcome outcome, string returnPath, Func<DashboardUser, DatastarResponse> onUser)
-    {
-        ArgumentNullException.ThrowIfNull(onUser);
-        return outcome switch
-        {
-            DashboardUser user => onUser(user),
-            DashboardAnonymous anonymous => SignInRedirect(returnPath, anonymous.SessionEnded),
-            DashboardUnavailable unavailable => Unavailable(unavailable),
-        };
-    }
 
     public static ValueTask PatchToastAsync(
         DatastarWriter writer,
@@ -109,14 +95,6 @@ public static class DashboardResponses
             await RepointStreamAsync(writer, null, cancellationToken);
         }
     }
-
-    public static DatastarResponse ThenReset(DatastarResponse response, string formId)
-    {
-        ArgumentNullException.ThrowIfNull(response);
-        return response.Then((writer, cancellationToken) => ResetFormAsync(writer, formId, cancellationToken));
-    }
-
-    public const string EscapeCloses = "evt.key === 'Escape' && el.remove()";
 
     public static ValueTask PatchTabAsync<TComponent>(
         DatastarWriter writer,

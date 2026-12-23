@@ -48,10 +48,6 @@ public sealed record AnalyticsTabModel(
 
     public string UsageUrl => DashboardTabs.PageUrl(DashboardTabs.UsageKey, ProjectId);
 
-    public string BillingUrl => DashboardTabs.PageUrl(DashboardTabs.BillingKey, ProjectId);
-
-    public static string QuickstartUrl => $"{DashboardUrls.Docs}/quickstart";
-
     public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort, Tenant);
 
     public string DatabaseUrl(string? database) => AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort, TenantFor(database));
@@ -71,8 +67,6 @@ public sealed record AnalyticsTabModel(
         "30d" => "Daily",
         _ => "Hourly",
     };
-
-    public string Scope => Database is null ? "All databases" : TenantDisplayName is { } tenant ? $"{tenant} ({Database})" : Database;
 
     public long BytesIn => Analytics?.Totals.BytesIn ?? Summary?.BytesIn ?? 0;
 

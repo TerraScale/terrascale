@@ -33,9 +33,6 @@ public static class DocsNav
 
     public const string LinkAttr = "data-docs-nav";
 
-    public static readonly string Link =
-        $"{DashboardNav.PlainClick} && (evt.preventDefault(), el.closest('details')?.removeAttribute('open'), ${NavSignal} = false, {ResetSearch}, ${LoadingSignal} = true, history.pushState(null, '', el.getAttribute('href')), {NavigateTo("el.getAttribute('href')")})";
-
     public static readonly string DelegatedLink =
         $"const a = evt.target?.closest?.('a[{LinkAttr}]');"
         + $" if (!a || evt.defaultPrevented || evt.button !== 0 || evt.metaKey || evt.ctrlKey || evt.shiftKey || evt.altKey || a.hasAttribute('download') || (a.target && a.target !== '_self')) return;"
