@@ -1,4 +1,4 @@
-<div class="@RootClass" id="@Id">
+<div class="ts-field">
     @if (Label is { Length: > 0 } || LabelAction is not null)
     {
         <div class="ts-field-head">
@@ -21,10 +21,6 @@
     <div class="ts-field-control">
         @ChildContent
     </div>
-    @if (HasError)
-    {
-        <p class="ts-field-error" id="@ErrorId" role="alert">@Error</p>
-    }
     @if (Hint is { Length: > 0 })
     {
         <p class="ts-hint" id="@HintId">@Hint</p>
@@ -42,16 +38,7 @@
     public string? Hint { get; set; }
 
     [Parameter]
-    public string? Error { get; set; }
-
-    [Parameter]
     public bool Required { get; set; }
-
-    [Parameter]
-    public string? Id { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
 
     [Parameter]
     public RenderFragment? LabelAction { get; set; }
@@ -59,19 +46,5 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private bool HasError => Error is { Length: > 0 };
-
-    private string? ErrorId => For is { Length: > 0 } ? $"{For}-error" : null;
-
     private string? HintId => For is { Length: > 0 } ? $"{For}-hint" : null;
-
-    private string RootClass
-    {
-        get
-        {
-            var errorClass = HasError ? " is-invalid" : string.Empty;
-            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
-            return $"ts-field{errorClass}{extra}";
-        }
-    }
 }

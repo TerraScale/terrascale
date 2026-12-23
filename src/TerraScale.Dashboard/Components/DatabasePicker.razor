@@ -3,7 +3,7 @@
         <summary class="ts-picker-trigger" aria-label="@TriggerLabel" title="Switch database">
             <span class="ts-context-tile ts-context-tile-empty" aria-hidden="true">@UiIcons.Svg("Database", 13)</span>
             <span class="ts-picker-text">
-                <span class="ts-picker-eyebrow">@Label</span>
+                <span class="ts-picker-eyebrow">Database</span>
                 <span class="ts-picker-name truncate">@CurrentLabel</span>
             </span>
             <span class="ts-picker-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
@@ -24,8 +24,8 @@
                        name="@DatabaseTargets.SearchQuery"
                        value="@Choices.Search"
                        maxlength="@DatabaseTargets.MaxSearchLength"
-                       placeholder="@Placeholder"
-                       aria-label="@Placeholder"
+                       placeholder="Find a database or tenant"
+                       aria-label="Find a database or tenant"
                        autocomplete="off"
                        spellcheck="false" />
             </form>
@@ -144,12 +144,6 @@
 
     [Parameter]
     public string? AllLabel { get; set; }
-
-    [Parameter]
-    public string Label { get; set; } = "Database";
-
-    [Parameter]
-    public string Placeholder { get; set; } = "Find a database or tenant";
 
     private string FormActionOrDefault => FormAction.Length > 0 ? FormAction : "#";
 

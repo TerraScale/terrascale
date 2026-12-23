@@ -1,6 +1,6 @@
-@if (IsShown)
+@if (Visible)
 {
-    <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="@Id">
+    <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="ts-past-due">
         <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
         <div class="ts-callout-body">
             <strong class="ts-callout-title">@Heading</strong>
@@ -19,31 +19,22 @@
     public static bool IsActionRequired(AccountSummary? summary) =>
         summary is { IsPastDue: true } or { IsPaymentIncomplete: true };
 
-    private bool IsShown => Visible ?? IsActionRequired(Summary);
-
-    private string EffectivePlanName => !string.IsNullOrEmpty(PlanName) ? PlanName : Summary?.PlanName ?? string.Empty;
-
-    private string EffectiveStatus => Status is { Length: > 0 } ? Status : Summary?.SubscriptionStatus ?? "past_due";
-
-    private string Heading => EffectiveStatus switch
+    private string Heading => Status switch
     {
         "incomplete" => "First payment incomplete",
-        "unpaid" => $"Your {EffectivePlanName} subscription is unpaid",
-        _ => $"Payment failed for your {EffectivePlanName} plan",
+        "unpaid" => $"Your {PlanName} subscription is unpaid",
+        _ => $"Payment failed for your {PlanName} plan",
     };
 
-    private string Body => EffectiveStatus switch
+    private string Body => Status switch
     {
         "incomplete" => "Your first payment hasn't completed yet, so Free limits apply until your payment provider confirms payment.",
-        "unpaid" => $"Free limits apply until the overdue invoice for your {EffectivePlanName} plan is paid in Billing.",
-        _ => RetryMessage(EffectivePlanName),
+        "unpaid" => $"Free limits apply until the overdue invoice for your {PlanName} plan is paid in Billing.",
+        _ => RetryMessage(PlanName),
     };
 
     [Parameter]
-    public bool? Visible { get; set; }
-
-    [Parameter]
-    public AccountSummary? Summary { get; set; }
+    public bool Visible { get; set; }
 
     [Parameter]
     public string PlanName { get; set; } = string.Empty;
@@ -53,7 +44,4 @@
 
     [Parameter]
     public string BillingUrl { get; set; } = "/app/billing";
-
-    [Parameter]
-    public string Id { get; set; } = "ts-past-due";
 }

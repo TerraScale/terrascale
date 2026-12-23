@@ -1,4 +1,4 @@
-<article class="@RootClass" id="@Id">
+<article class="ts-method-card ts-card">
     <header class="ts-method-card-head">
         <div class="ts-method-card-title-row">
             <h3 class="ts-method-card-name mono">@Name</h3>
@@ -25,17 +25,11 @@
     </header>
     @if (Signature is { Length: > 0 })
     {
-        <pre class="ts-method-card-sig mono"><code><HighlightedCode Code="@Signature" Language="@ResolvedLanguage" /></code></pre>
+        <pre class="ts-method-card-sig mono"><code><HighlightedCode Code="@Signature" Language="@InferLanguage(Signature)" /></code></pre>
     }
     @if (Description is { Length: > 0 })
     {
         <p class="ts-method-card-desc">@Description</p>
-    }
-    @if (ChildContent is not null)
-    {
-        <div class="ts-method-card-body">
-            @ChildContent
-        </div>
     }
 </article>
 
@@ -45,9 +39,6 @@
 
     [Parameter]
     public string? Signature { get; set; }
-
-    [Parameter]
-    public string? Language { get; set; }
 
     [Parameter]
     public string? Returns { get; set; }
@@ -64,15 +55,6 @@
     [Parameter]
     public string? Scope { get; set; }
 
-    [Parameter]
-    public string? Id { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    [Parameter]
-    public RenderFragment? ChildContent { get; set; }
-
     private string MethodTone => (Method ?? string.Empty).ToUpperInvariant() switch
     {
         "GET" => DashboardTones.Info,
@@ -81,13 +63,6 @@
         "DELETE" => DashboardTones.Danger,
         _ => DashboardTones.Muted,
     };
-
-    private string ResolvedLanguage =>
-        Language is { Length: > 0 }
-            ? Language
-            : Signature is { Length: > 0 } sig
-                ? InferLanguage(sig)
-                : "text";
 
     private static string InferLanguage(string signature)
     {
@@ -108,9 +83,4 @@
 
         return "C#";
     }
-
-    private string RootClass =>
-        Class is { Length: > 0 }
-            ? $"ts-method-card ts-card {Class}"
-            : "ts-method-card ts-card";
 }

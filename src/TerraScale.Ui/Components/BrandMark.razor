@@ -1,40 +1,10 @@
-@if (BadgeText is { Length: > 0 } && BadgeHref is { Length: > 0 })
-{
-    <span class="@GroupClass">
-        @if (Href is { Length: > 0 })
-        {
-            <a class="@MarkClass" href="@Href" aria-label="@ResolvedAriaLabel">
-                @RenderIcon()
-                @if (ShowWordmark)
-                {
-                    <span class="ts-brand-wordmark">@Wordmark</span>
-                }
-            </a>
-        }
-        else
-        {
-            <span class="@MarkClass">
-                @RenderIcon()
-                @if (ShowWordmark)
-                {
-                    <span class="ts-brand-wordmark">@Wordmark</span>
-                }
-            </span>
-        }
-        <a class="ts-brand-badge" href="@BadgeHref">@BadgeText</a>
-    </span>
-}
-else if (Href is { Length: > 0 })
+@if (Href is { Length: > 0 })
 {
     <a class="@MarkClass" href="@Href" aria-label="@ResolvedAriaLabel">
         @RenderIcon()
         @if (ShowWordmark)
         {
-            <span class="ts-brand-wordmark">@Wordmark</span>
-        }
-        @if (BadgeText is { Length: > 0 })
-        {
-            <span class="ts-brand-badge">@BadgeText</span>
+            <span class="ts-brand-wordmark">TerraScale</span>
         }
     </a>
 }
@@ -44,11 +14,7 @@ else
         @RenderIcon()
         @if (ShowWordmark)
         {
-            <span class="ts-brand-wordmark">@Wordmark</span>
-        }
-        @if (BadgeText is { Length: > 0 })
-        {
-            <span class="ts-brand-badge">@BadgeText</span>
+            <span class="ts-brand-wordmark">TerraScale</span>
         }
     </span>
 }
@@ -62,15 +28,6 @@ else
 
     [Parameter]
     public string Size { get; set; } = "md";
-
-    [Parameter]
-    public string Wordmark { get; set; } = "TerraScale";
-
-    [Parameter]
-    public string? BadgeText { get; set; }
-
-    [Parameter]
-    public string? BadgeHref { get; set; }
 
     [Parameter]
     public string? AriaLabel { get; set; }
@@ -102,17 +59,12 @@ else
     private string ResolvedAriaLabel =>
         AriaLabel is { Length: > 0 }
             ? AriaLabel
-            : ShowWordmark ? Wordmark : $"{Wordmark} home";
+            : ShowWordmark ? "TerraScale" : "TerraScale home";
 
     private string MarkClass =>
         Class is { Length: > 0 }
             ? $"ts-brand-mark ts-brand-mark-{SizeKey} {Class}"
             : $"ts-brand-mark ts-brand-mark-{SizeKey}";
-
-    private string GroupClass =>
-        Class is { Length: > 0 }
-            ? $"ts-brand-group ts-brand-group-{SizeKey} {Class}"
-            : $"ts-brand-group ts-brand-group-{SizeKey}";
 
     private MarkupString RenderIcon() => new(
         $"<svg class=\"ts-brand-icon\" xmlns=\"http://www.w3.org/2000/svg\" width=\"{IconWidth}\" height=\"{IconHeight}\" viewBox=\"0 0 835.29 942.25\" fill=\"currentColor\" aria-hidden=\"true\" focusable=\"false\">"

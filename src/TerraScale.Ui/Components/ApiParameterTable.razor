@@ -1,19 +1,10 @@
-<div class="@WrapClass" id="@Id" tabindex="0" role="region" aria-label="@ResolvedLabel">
+<div class="ts-table-wrap table-wrap ts-param-table" tabindex="0" role="region" aria-label="@ResolvedLabel">
     <table class="ts-table table">
         @if (Caption is { Length: > 0 })
         {
             <caption class="sr-only">@Caption</caption>
         }
-        @if (Header is not null)
-        {
-            <thead>
-                <tr>@Header</tr>
-            </thead>
-            <tbody>
-                @ChildContent
-            </tbody>
-        }
-        else if (Headers is { Count: > 0 })
+        @if (Headers is { Count: > 0 })
         {
             <thead>
                 <tr>
@@ -42,22 +33,8 @@
     public IReadOnlyList<string>? Headers { get; set; }
 
     [Parameter]
-    public RenderFragment? Header { get; set; }
-
-    [Parameter]
-    public string? Id { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
     private string ResolvedLabel =>
         Caption is { Length: > 0 } ? Caption : "Parameters";
-
-    private string WrapClass =>
-        Class is { Length: > 0 }
-            ? $"ts-table-wrap table-wrap ts-param-table {Class}"
-            : "ts-table-wrap table-wrap ts-param-table";
 }

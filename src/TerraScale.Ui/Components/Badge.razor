@@ -3,14 +3,7 @@
     {
         <span class="badge-dot" aria-hidden="true"></span>
     }
-    @if (ChildContent is not null)
-    {
-        @ChildContent
-    }
-    else
-    {
-        @Text
-    }
+    @Text
 </span>
 
 @code {
@@ -29,12 +22,6 @@
     [Parameter]
     public string? Title { get; set; }
 
-    [Parameter]
-    public string? Class { get; set; }
-
-    [Parameter]
-    public RenderFragment? ChildContent { get; set; }
-
     private string SafeTone => Tone.ToLowerInvariant() switch
     {
         "ok" or "emerald" or "success" => DashboardTones.Ok,
@@ -45,13 +32,5 @@
         _ => DashboardTones.Muted,
     };
 
-    private string CssClass
-    {
-        get
-        {
-            var mono = Mono ? " mono" : string.Empty;
-            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
-            return $"badge badge-{SafeTone}{mono}{extra}";
-        }
-    }
+    private string CssClass => Mono ? $"badge badge-{SafeTone} mono" : $"badge badge-{SafeTone}";
 }

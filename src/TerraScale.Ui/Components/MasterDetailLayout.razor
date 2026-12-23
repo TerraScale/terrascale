@@ -1,24 +1,10 @@
-<div class="@CssClass" id="@Id" style="@($"--ts-master-w: {SidebarWidth}")" data-has-selection="@(HasSelection ? "true" : "false")">
-    @if (!HasSelection && MasterContent is null && EmptyContent is not null)
-    {
-        <div class="ts-master-detail-empty">@EmptyContent</div>
-    }
-    else
-    {
-        <aside class="ts-master-pane" aria-label="@AriaLabel">
-            @MasterContent
-        </aside>
-        <section class="ts-detail-pane">
-            @if (HasSelection || EmptyContent is null)
-            {
-                @DetailContent
-            }
-            else
-            {
-                @EmptyContent
-            }
-        </section>
-    }
+<div class="ts-master-detail" id="@Id" style="@($"--ts-master-w: {SidebarWidth}")" data-has-selection="@(HasSelection ? "true" : "false")">
+    <aside class="ts-master-pane" aria-label="@AriaLabel">
+        @MasterContent
+    </aside>
+    <section class="ts-detail-pane">
+        @DetailContent
+    </section>
 </div>
 
 @code {
@@ -32,9 +18,6 @@
     public RenderFragment? DetailContent { get; set; }
 
     [Parameter]
-    public RenderFragment? EmptyContent { get; set; }
-
-    [Parameter]
     public bool HasSelection { get; set; } = true;
 
     [Parameter]
@@ -42,9 +25,4 @@
 
     [Parameter]
     public string? Id { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    private string CssClass => Class is { Length: > 0 } ? $"ts-master-detail {Class}" : "ts-master-detail";
 }

@@ -317,12 +317,6 @@
     line-height: 1.6;
   }
 
-  .ts-method-card-body {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
   .docs-diagram {
     padding: 20px;
     border: 1px solid var(--ts-line);

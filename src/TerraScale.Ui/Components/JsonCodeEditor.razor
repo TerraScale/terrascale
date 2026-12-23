@@ -9,14 +9,11 @@
             <label class="ts-label sr-only" for="@FieldId">JSON payload</label>
         }
         <div class="ts-json-editor-actions">
-            @if (!ReadOnly)
-            {
-                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
-                        data-json-format="@FieldId" aria-controls="@FieldId">
-                    @UiIcons.Svg("Braces", 14)
-                    <span>Format JSON</span>
-                </button>
-            }
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                    data-json-format="@FieldId" aria-controls="@FieldId">
+                @UiIcons.Svg("Braces", 14)
+                <span>Format JSON</span>
+            </button>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm ts-copy-btn copy-btn btn btn-ghost btn-sm"
                     data-copy-target="@($"#{FieldId}")" aria-label="Copy JSON">
                 @UiIcons.Svg("Copy", 14)
@@ -25,7 +22,7 @@
         </div>
     </div>
     <textarea class="ts-textarea ts-json-textarea mono" id="@FieldId" name="@Name" rows="@Rows"
-              placeholder="@Placeholder" required="@Required" readonly="@ReadOnly"
+              placeholder="@Placeholder" required="@Required"
               spellcheck="false" autocomplete="off" autocapitalize="off"
               aria-invalid="@(Error is { Length: > 0 } ? "true" : null)"
               aria-describedby="@DescribedBy">@Value</textarea>
@@ -61,9 +58,6 @@
 
     [Parameter]
     public bool Required { get; set; }
-
-    [Parameter]
-    public bool ReadOnly { get; set; }
 
     [Parameter]
     public string? Hint { get; set; }

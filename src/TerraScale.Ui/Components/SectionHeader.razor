@@ -1,24 +1,10 @@
-<header class="@RootClass" id="@Id">
+<header class="@RootClass">
     <div class="section-header-text">
-        @if (Count is { } count && Noun is { } noun)
-        {
-            <div class="ts-page-title-row">
-                @Heading
-                <CountBadge Count="@count" Noun="@noun" Id="@(Id is { Length: > 0 } ? $"{Id}-count" : null)" />
-            </div>
-        }
-        else
-        {
-            @Heading
-        }
-        @if (ShowDescription && ResolvedDescription is { Length: > 0 })
-        {
-            <p class="section-header-sub">@ResolvedDescription</p>
-        }
+        <h2 class="section-header-title">@Title</h2>
     </div>
-    @if (ResolvedActions is not null)
+    @if (Actions is not null)
     {
-        <div class="section-header-actions">@ResolvedActions</div>
+        <div class="section-header-actions">@Actions</div>
     }
 </header>
 
@@ -27,52 +13,10 @@
     public string Title { get; set; } = string.Empty;
 
     [Parameter]
-    public string? Subtitle { get; set; }
-
-    [Parameter]
-    public string? Description { get; set; }
-
-    [Parameter]
-    public bool ShowDescription { get; set; }
-
-    [Parameter]
-    public string? Kicker { get; set; }
-
-    [Parameter]
-    public string? Eyebrow { get; set; }
-
-    [Parameter]
-    public int Level { get; set; } = 2;
-
-    [Parameter]
-    public string? Id { get; set; }
-
-    [Parameter]
     public string? Class { get; set; }
 
     [Parameter]
     public RenderFragment? Actions { get; set; }
-
-    [Parameter]
-    public CollectionCount? Count { get; set; }
-
-    [Parameter]
-    public CountNoun? Noun { get; set; }
-
-    private RenderFragment Heading => Level switch
-    {
-        1 => @<h1 class="section-header-title">@Title</h1>,
-        3 => @<h3 class="section-header-title">@Title</h3>,
-        4 => @<h4 class="section-header-title">@Title</h4>,
-        _ => @<h2 class="section-header-title">@Title</h2>,
-    };
-
-    [Parameter]
-    public RenderFragment? ChildContent { get; set; }
-
-    private string? ResolvedDescription => Description is { Length: > 0 } ? Description : Subtitle;
-
-    private RenderFragment? ResolvedActions => Actions ?? ChildContent;
 
     private string RootClass =>
         Class is { Length: > 0 }

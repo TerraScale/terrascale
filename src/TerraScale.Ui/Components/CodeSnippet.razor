@@ -1,36 +1,24 @@
-<div class="@RootClass" id="@Id" data-language="@Language">
-    @if (ShowHeader)
-    {
-        <div class="ts-code-header code-header">
-            @if (Title is { Length: > 0 })
+<div class="ts-code-block code-snippet" id="@Id" data-language="@Language">
+    <div class="ts-code-header code-header">
+        @if (Title is { Length: > 0 })
+        {
+            <span class="code-title">@Title</span>
+        }
+        else
+        {
+            <span class="code-title" aria-hidden="true"></span>
+        }
+        <span class="row ts-code-actions">
+            @if (ShowLanguage && Language is { Length: > 0 })
             {
-                <span class="code-title">@Title</span>
+                <span class="badge badge-muted mono">@Language</span>
             }
-            else
-            {
-                <span class="code-title" aria-hidden="true"></span>
-            }
-            <span class="row ts-code-actions">
-                @if (ShowLanguage && Language is { Length: > 0 })
-                {
-                    <span class="badge badge-muted mono">@Language</span>
-                }
-                <button type="button"
-                        class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
-                        aria-label="@CopyAriaLabel"
-                        data-on:click="@CopyExpression">Copy</button>
-            </span>
-        </div>
-    }
-    else
-    {
-        <div class="ts-code-floating-actions">
             <button type="button"
                     class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
                     aria-label="@CopyAriaLabel"
                     data-on:click="@CopyExpression">Copy</button>
-        </div>
-    }
+        </span>
+    </div>
     <pre class="code-block"><code><HighlightedCode Code="@Code" Language="@Language" /></code></pre>
 </div>
 
@@ -51,18 +39,7 @@
     public string? Id { get; set; }
 
     [Parameter]
-    public bool ShowHeader { get; set; } = true;
-
-    [Parameter]
     public bool ShowLanguage { get; set; } = true;
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    private string RootClass =>
-        Class is { Length: > 0 }
-            ? $"ts-code-block code-snippet {Class}"
-            : "ts-code-block code-snippet";
 
     private string CopyAriaLabel =>
         Title is { Length: > 0 } ? $"Copy {Title}" : $"Copy {Language} code";

@@ -1,8 +1,4 @@
-<section class="@CssClass" id="@Id">
-    @if (Title is { Length: > 0 })
-    {
-        <h3 class="ts-breakdown-title">@Title</h3>
-    }
+<section class="ts-breakdown" id="@Id">
     @if (Items.Count == 0)
     {
         <p class="ts-breakdown-empty muted">@EmptyMessage</p>
@@ -43,9 +39,6 @@
 
 @code {
     [Parameter]
-    public string? Title { get; set; }
-
-    [Parameter]
     public string EmptyMessage { get; set; } = "No breakdown data available.";
 
     [Parameter, EditorRequired]
@@ -53,11 +46,6 @@
 
     [Parameter]
     public string? Id { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    private string CssClass => Class is { Length: > 0 } ? $"ts-breakdown {Class}" : "ts-breakdown";
 
     private static double ClampShare(double share) =>
         double.IsFinite(share) ? Math.Clamp(share, 0d, 100d) : 0d;

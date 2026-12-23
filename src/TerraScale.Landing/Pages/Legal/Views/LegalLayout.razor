@@ -15,12 +15,10 @@
         @LegalStyles.Markup
     </HeadContent>
     <ChildContent>
-        <SiteHeader ActiveNav="legal"
-                    CtaHref="@CtaHref"
+        <SiteHeader CtaHref="@CtaHref"
                     CtaLabel="@CtaLabel"
                     SecondaryHref="@SecondaryHref"
-                    SecondaryLabel="@SecondaryLabel"
-                    ShowThemeToggle="true" />
+                    SecondaryLabel="@SecondaryLabel" />
 
         <main id="main" class="ts-legal-main" tabindex="-1">
             <div class="ts-wrap">
@@ -175,7 +173,7 @@
             </div>
         </main>
 
-        <SiteFooter ActivePath="@Path" ShowThemeToggle="true" />
+        <SiteFooter ActivePath="@Path" />
     </ChildContent>
 </DocumentShell>
 

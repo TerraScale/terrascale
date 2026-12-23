@@ -1,4 +1,4 @@
-<button type="@Type"
+<button type="submit"
         class="@ResolvedClass"
         id="@Id"
         name="@Name"
@@ -73,9 +73,6 @@
 
     private string? ModSuffix =>
         Shortcut is { Length: > 1 } s && s.StartsWith('⌘') ? s[1..] : null;
-
-    [Parameter]
-    public string Type { get; set; } = "submit";
 
     [Parameter]
     public string? Name { get; set; }

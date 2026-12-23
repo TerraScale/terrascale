@@ -295,7 +295,6 @@ pre i{color:var(--slate);font-style:normal}
 #sdks .section-header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--ts-s-3);margin-bottom:clamp(32px,40px,48px)}
 #sdks .section-header-text{display:flex;flex:1 1 320px;flex-direction:column;gap:4px;min-width:0}
 #sdks .section-header-title{margin:0;font-weight:500;color:var(--ink)}
-#sdks .section-header-sub{margin:16px 0 0;color:var(--ts-muted);font-size:16px;max-width:55ch}
 #sdks .section-header-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:8px}
 #sdks .ts-inline-arrow{flex:none;transition:transform var(--ts-m-in) var(--ts-ease)}
 @media (hover:hover) and (pointer:fine){#sdks .ts-inline-link:hover .ts-inline-arrow{transform:translateX(3px)}}

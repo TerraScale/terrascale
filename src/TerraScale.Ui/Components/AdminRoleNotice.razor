@@ -1,13 +1,9 @@
 <div class="ts-callout ts-callout-info admin-role-notice" id="@Id" role="status">
     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
     <div class="ts-callout-body">
-        <strong class="ts-callout-title">@Title</strong>
+        <strong class="ts-callout-title">Admin access required</strong>
         <p class="ts-callout-text">@NoticeText</p>
     </div>
-    @if (ChildContent is not null)
-    {
-        <div class="ts-callout-actions">@ChildContent</div>
-    }
 </div>
 
 @code {
@@ -16,12 +12,6 @@
 
     [Parameter]
     public string? Id { get; set; }
-
-    [Parameter]
-    public string Title { get; set; } = "Admin access required";
-
-    [Parameter]
-    public RenderFragment? ChildContent { get; set; }
 
     private string NoticeText => $"{What}: restricted to project owners and admins. Ask a project owner or admin if you need access.";
 }

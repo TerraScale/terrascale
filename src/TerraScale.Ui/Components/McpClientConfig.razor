@@ -1,4 +1,4 @@
-<div class="ts-code-block ts-snippet" id="@Id" data-signals__ifmissing="@InitialSignals">
+<div class="ts-code-block ts-snippet" id="ts-mcp-config" data-signals__ifmissing="@InitialSignals">
     <div class="ts-code-header ts-snippet-head">
         <div class="ts-code-tabs" role="tablist" aria-label="MCP client configuration">
             <button type="button" class="ts-code-tab" role="tab"
@@ -42,20 +42,14 @@
     [Parameter]
     public string? ProjectId { get; set; }
 
-    [Parameter]
-    public string? ApiKey { get; set; }
+    private const string SignalName = "_mcp_ts_mcp_config";
 
-    [Parameter]
-    public string Id { get; set; } = "ts-mcp-config";
+    private const string Token = "<your-api-key>";
 
-    private string SignalName => $"_mcp_{SanitizeId(Id)}";
-
-    private string InitialSignals =>
+    private static readonly string InitialSignals =
         DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SignalName] = "mcp" });
 
     private string BaseUri => EndpointUrl.TrimEnd('/');
-
-    private string Token => ApiKey is { Length: > 0 } ? ApiKey : "<your-api-key>";
 
     private string ConfigJson
     {
@@ -77,24 +71,5 @@
                 : string.Empty;
             return $"claude mcp add --transport http terrascale {BaseUri}/mcp \\\n  --header \"Authorization: Bearer {Token}\"{projectHeader}";
         }
-    }
-
-    private static string SanitizeId(string value)
-    {
-        var chars = new char[value.Length];
-        var length = 0;
-        foreach (var ch in value)
-        {
-            if (char.IsAsciiLetterOrDigit(ch))
-            {
-                chars[length++] = char.ToLowerInvariant(ch);
-            }
-            else if (ch is '-' or '_')
-            {
-                chars[length++] = '_';
-            }
-        }
-
-        return length > 0 ? new string(chars, 0, length) : "default";
     }
 }

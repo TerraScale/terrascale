@@ -15,34 +15,13 @@ else
     public string Value { get; set; } = string.Empty;
 
     [Parameter]
-    public string? ValueExpression { get; set; }
-
-    [Parameter]
     public string? Subtitle { get; set; }
-
-    [Parameter]
-    public string? Title { get; set; }
 
     [Parameter]
     public string? Icon { get; set; }
 
     [Parameter]
-    public int? Hue { get; set; }
-
-    [Parameter]
-    public string Tone { get; set; } = DashboardTones.Muted;
-
-    [Parameter]
     public string? Id { get; set; }
-
-    [Parameter]
-    public double? Ratio { get; set; }
-
-    [Parameter]
-    public string? Delta { get; set; }
-
-    [Parameter]
-    public string DeltaTone { get; set; } = DashboardTones.Muted;
 
     [Parameter]
     public string? Href { get; set; }
@@ -59,51 +38,16 @@ else
             }
         </div>
         <div class="ts-stat-main">
-            <strong class="stat-value ts-stat-value" title="@Title" data-text="@(ValueExpression is { Length: > 0 } ? ValueExpression : null)">@Value</strong>
-            @if (!string.IsNullOrWhiteSpace(Delta))
-            {
-                <span class="@($"ts-status-pill is-{SafeTone(DeltaTone)} ts-stat-delta")">@Delta</span>
-            }
+            <strong class="stat-value ts-stat-value">@Value</strong>
         </div>
         @if (!string.IsNullOrWhiteSpace(Subtitle))
         {
             <span class="stat-sub ts-stat-sub" title="@Subtitle">@Subtitle</span>
         }
-        @if (Ratio is { } ratio && double.IsFinite(ratio))
-        {
-            <div class="progress ts-stat-progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100"
-                 aria-valuenow="@RoundedPercent(ratio)" aria-valuetext="@($"{Label}: {Percent(ratio)}%")">
-                <div class="@($"progress-bar {ProgressTone(ratio)}")" style="@($"width: {Percent(ratio)}%")"></div>
-            </div>
-        }
     </text>;
 
-    private string CardClass
-    {
-        get
-        {
-            var tone = SafeTone(Tone);
-            var link = Href is { Length: > 0 } ? " ts-card-link" : string.Empty;
-            return $"ts-stat-card stat-card stat-{tone}{link}";
-        }
-    }
-
-    private static string SafeTone(string? tone) => tone?.ToLowerInvariant() switch
-    {
-        "ok" => DashboardTones.Ok,
-        "warn" => DashboardTones.Warn,
-        "danger" => DashboardTones.Danger,
-        "info" => DashboardTones.Info,
-        "accent" => DashboardTones.Accent,
-        _ => DashboardTones.Muted,
-    };
-
-    private static string Percent(double ratio) =>
-        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
-
-    private static string RoundedPercent(double ratio) =>
-        Math.Round(Math.Clamp(ratio * 100d, 0d, 100d)).ToString("0", CultureInfo.InvariantCulture);
-
-    private static string ProgressTone(double ratio) =>
-        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;
+    private string CardClass =>
+        Href is { Length: > 0 }
+            ? "ts-stat-card stat-card stat-muted ts-card-link"
+            : "ts-stat-card stat-card stat-muted";
 }

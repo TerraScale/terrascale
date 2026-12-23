@@ -1,17 +1,14 @@
 @inject TimeProvider Clock
 @if (Visible)
 {
-    <span class="@CssClass" title="@Tooltip">@(Stage?.Label ?? Label)@if (Stage?.Spoken is { } spoken)
+    <span class="@CssClass" title="@Tooltip">@(Stage?.Label ?? "New")@if (Stage?.Spoken is { } spoken)
         {
             <span class="sr-only">, @spoken</span>
         }</span>
 }
 
 @code {
-    public static readonly TimeSpan DefaultWindow = TimeSpan.FromHours(24);
-
-    [Parameter]
-    public string Label { get; set; } = "New";
+    private static readonly TimeSpan Window = TimeSpan.FromHours(24);
 
     [Parameter]
     public DateTimeOffset? CreatedAt { get; set; }
@@ -20,35 +17,20 @@
     public DateTimeOffset? Now { get; set; }
 
     [Parameter]
-    public TimeSpan Window { get; set; } = DefaultWindow;
-
-    [Parameter]
     public bool Feature { get; set; }
 
     [Parameter]
     public ReleaseStage? Stage { get; set; }
 
-    [Parameter]
-    public string? Title { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
-
     private bool Visible =>
         CreatedAt is not { } created
         || (Now ?? Clock.GetUtcNow()) - created is var age && age >= TimeSpan.FromMinutes(-5) && age <= Window;
 
-    private string Tooltip => Title ?? Stage?.Description ?? (Feature
+    private string Tooltip => Stage?.Description ?? (Feature
         ? "New feature"
         : CreatedAt is { } created ? $"Created {DashboardFormat.Date(created)}" : "New");
 
-    private string CssClass
-    {
-        get
-        {
-            var kind = Stage is { } stage ? $" {stage.CssClass}" : Feature ? " ts-badge-new-feature" : string.Empty;
-            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
-            return $"ts-badge-new{kind}{extra}";
-        }
-    }
+    private string CssClass => Stage is { } stage
+        ? $"ts-badge-new {stage.CssClass}"
+        : Feature ? "ts-badge-new ts-badge-new-feature" : "ts-badge-new";
 }

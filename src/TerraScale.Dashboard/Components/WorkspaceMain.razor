@@ -301,9 +301,6 @@ else
     public AccountSummary? Summary { get; set; }
 
     [Parameter]
-    public string? PageWidth { get; set; }
-
-    [Parameter]
     public bool PlatformOwner { get; set; }
 
     [Parameter]
@@ -498,17 +495,10 @@ else
 
     private bool NeedsProject => (Tab.ProjectScoped || Tab.Key == DashboardTabs.DefaultKey) && ActiveProject is null;
 
-    private string PageWidthClass => PageWidth switch
+    private string PageWidthClass => Tab.Key switch
     {
-        "readable" or "ts-page-readable" => "ts-page-readable",
-        "standard" or "ts-page-standard" => "ts-page-standard",
-        "fluid" or "ts-page-fluid" => "ts-page-fluid",
-        _ => Tab.Key switch
-        {
-            "databases" or "explorer" or "files" or "webhooks" or "auth" => "ts-page-fluid",
-            "account" => "ts-page-readable",
-            "team" or "audit" or "keys" or "metrics" or "usage" or "billing" or "overview" => "ts-page-standard",
-            _ => "ts-page-standard",
-        },
+        "databases" or "explorer" or "files" or "webhooks" or "auth" => "ts-page-fluid",
+        "account" => "ts-page-readable",
+        _ => "ts-page-standard",
     };
 }

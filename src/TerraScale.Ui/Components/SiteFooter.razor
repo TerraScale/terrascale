@@ -1,23 +1,14 @@
 @inject TimeProvider Clock
-<footer class="@FooterClass">
+<footer class="ts-site-footer">
     <div class="@WrapClass">
-        @if (ChildContent is not null)
-        {
-            <div class="ts-site-footer-lead">
-                @ChildContent
-            </div>
-        }
         <div class="ts-site-footer-grid">
             <div class="ts-site-footer-brand">
                 <BrandMark Href="/" Size="md" />
                 <p class="ts-site-footer-summary">Multi-region document database with schema-full collections, live queries, files, and auth.</p>
-                @if (StatusUrl is { Length: > 0 })
-                {
-                    <a class="ts-status-pill is-muted" href="@StatusUrl" rel="noopener noreferrer">
-                        @UiIcons.Svg("Activity", 14)
-                        <span>System status</span>
-                    </a>
-                }
+                <a class="ts-status-pill is-muted" href="@DashboardUrls.Status" rel="noopener noreferrer">
+                    @UiIcons.Svg("Activity", 14)
+                    <span>System status</span>
+                </a>
             </div>
             <div class="ts-site-footer-col">
                 <h3 class="ts-site-footer-heading">Product</h3>
@@ -31,13 +22,10 @@
             <div class="ts-site-footer-col">
                 <h3 class="ts-site-footer-heading">Developers</h3>
                 <ul class="ts-site-footer-list">
-                    <li><a href="@DocsUrl" aria-current="@AriaCurrent(DocsUrl)">Documentation</a></li>
-                    <li><a href="@ApiDocsUrl" aria-current="@AriaCurrent(ApiDocsUrl)">API reference</a></li>
+                    <li><a href="@DashboardUrls.Docs" aria-current="@AriaCurrent(DashboardUrls.Docs)">Documentation</a></li>
+                    <li><a href="@DashboardUrls.ApiDocs" aria-current="@AriaCurrent(DashboardUrls.ApiDocs)">API reference</a></li>
                     <li><a href="@DashboardUrls.OpenApi">OpenAPI schema</a></li>
-                    @if (StatusUrl is { Length: > 0 })
-                    {
-                        <li><a href="@StatusUrl" rel="noopener noreferrer">Status page</a></li>
-                    }
+                    <li><a href="@DashboardUrls.Status" rel="noopener noreferrer">Status page</a></li>
                 </ul>
             </div>
             <div class="ts-site-footer-col">
@@ -60,41 +48,17 @@
         </div>
         <div class="ts-site-footer-bottom">
             <p class="ts-site-footer-copy">&copy; @Clock.GetUtcNow().Year TerraScale</p>
-            @if (ShowThemeToggle)
-            {
-                <ThemeToggle Variant="segmented" Compact="false" />
-            }
+            <ThemeToggle Variant="segmented" Compact="false" />
         </div>
     </div>
 </footer>
 
 @code {
     [Parameter]
-    public string StatusUrl { get; set; } = DashboardUrls.Status;
-
-    [Parameter]
-    public string DocsUrl { get; set; } = DashboardUrls.Docs;
-
-    [Parameter]
-    public string ApiDocsUrl { get; set; } = DashboardUrls.ApiDocs;
-
-    [Parameter]
     public string? ActivePath { get; set; }
 
     [Parameter]
-    public bool ShowThemeToggle { get; set; } = true;
-
-    [Parameter]
     public bool Wide { get; set; }
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    [Parameter]
-    public RenderFragment? ChildContent { get; set; }
-
-    private string FooterClass =>
-        Class is { Length: > 0 } ? $"ts-site-footer {Class}" : "ts-site-footer";
 
     private string WrapClass => Wide ? "ts-wrap-wide" : "ts-wrap";
 

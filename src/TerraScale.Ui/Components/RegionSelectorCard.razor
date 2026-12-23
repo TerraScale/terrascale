@@ -4,7 +4,7 @@
     <input type="@(SingleSelect ? "radio" : "checkbox")" id="@InputId" name="@Name" value="@Code"
            checked="@Checked" disabled="@Disabled" class="ts-region-card-input" />
     <span class="ts-region-card-leading" aria-hidden="true">
-        @if (ResolvedFlagPath is { Length: > 0 } flagPath)
+        @if (RegionCatalog.Resolve(Code).FlagPath is { Length: > 0 } flagPath)
         {
             <img class="ts-region-flag" src="@StaticAssets[flagPath]" alt="" width="20" height="15" />
         }
@@ -40,9 +40,6 @@
     public string DisplayName { get; set; } = string.Empty;
 
     [Parameter]
-    public string? CountryCode { get; set; }
-
-    [Parameter]
     public bool Checked { get; set; }
 
     [Parameter]
@@ -69,20 +66,6 @@
             var selected = Checked ? " is-selected" : string.Empty;
             var disabled = Disabled ? " is-disabled" : string.Empty;
             return $"ts-region-card{selected}{disabled}";
-        }
-    }
-
-    private string? ResolvedFlagPath
-    {
-        get
-        {
-            var country = CountryCode?.Trim().ToLowerInvariant();
-            if (country is "br" or "de" or "us")
-            {
-                return $"assets/flags/{country}.svg";
-            }
-
-            return RegionCatalog.Resolve(Code).FlagPath;
         }
     }
 }

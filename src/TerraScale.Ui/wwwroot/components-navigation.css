@@ -640,13 +640,6 @@
     min-width: 0;
   }
 
-  .ts-breakdown-title {
-    margin: 0;
-    color: var(--ts-ink);
-    font-size: 1rem;
-    font-weight: var(--ts-w-medium);
-  }
-
   .ts-breakdown-list {
     display: flex;
     flex-direction: column;

@@ -1,5 +1,5 @@
 @inject TimeProvider Clock
-<footer class="@FooterClass">
+<footer class="auth-foot">
     <div class="auth-foot-brand-group">
         <BrandMark ShowWordmark="true" Href="/" Size="sm" Class="auth-foot-brand" />
         <span class="auth-foot-copy">&copy; @Clock.GetUtcNow().Year TerraScale</span>
@@ -11,19 +11,5 @@
         <a href="@DashboardUrls.Privacy">Privacy</a>
         <a href="@DashboardUrls.Terms">Terms</a>
     </nav>
-    @if (ShowThemeToggle)
-    {
-        <ThemeToggle Variant="icon" Compact="true" Class="auth-foot-theme" />
-    }
+    <ThemeToggle Variant="icon" Compact="true" Class="auth-foot-theme" />
 </footer>
-
-@code {
-    [Parameter]
-    public bool ShowThemeToggle { get; set; } = true;
-
-    [Parameter]
-    public string? Class { get; set; }
-
-    private string FooterClass =>
-        Class is { Length: > 0 } ? $"auth-foot {Class}" : "auth-foot";
-}
