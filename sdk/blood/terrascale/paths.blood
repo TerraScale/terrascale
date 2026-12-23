@@ -1,0 +1,30 @@
+namespace terrascale
+
+fn push_segment(mut path: str, segment: str) fails { Error } {
+    if segment.len() == 0 { fail invalid("validation_error", "Path segments must not be empty.") }
+    if segment == "." || segment == ".." { fail invalid("validation_error", "Path segments must not be '.' or '..'.") }
+    for i in 0..segment.len() {
+        let b = segment.byte(i)
+        if b < ' ' || b == 127 || b == '\\' {
+            fail invalid("validation_error", "Path segments must not contain control characters or backslashes.")
+        }
+    }
+    path.push("/")
+    std.enc.push_percent(mut path, segment, .Component)
+}
+
+fn push_param(mut query: str, name: str, value: str) {
+    if query.len() > 0 { query.push("&") }
+    query.push(name)
+    query.push("=")
+    std.enc.push_percent(mut query, value, .Component)
+}
+
+fn scoped(project: Option<str>) -> str fails { Error } {
+    let path = ""
+    if project is .Some(id) {
+        path.push("/projects")
+        push_segment(mut path, id)?
+    }
+    path
+}

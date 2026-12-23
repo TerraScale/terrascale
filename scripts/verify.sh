@@ -80,7 +80,7 @@ files=()
 if ((${#roots[@]} > 0)); then
   mapfile -d '' files < <(
     find "${roots[@]}" \
-      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache -o -name .terrascale-data \) -prune \
+      \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache -o -name .blood -o -name .terrascale-data \) -prune \
       -o -type f -print0
   )
 fi

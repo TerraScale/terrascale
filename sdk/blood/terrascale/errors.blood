@@ -1,0 +1,234 @@
+namespace terrascale
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    Invalid
+    Http
+    Network
+    Timeout
+    Parse
+    Live
+}
+
+@derive(Copy, Eq, Show)
+pub enum ErrorCategory {
+    Invalid
+    Validation
+    Unauthorized
+    PlanLimitExceeded
+    Forbidden
+    NotFound
+    Conflict
+    PayloadTooLarge
+    RateLimited
+    ServiceUnavailable
+    Server
+    Unexpected
+    Network
+    Timeout
+    Parse
+    Live
+}
+
+@derive(Eq, Show)
+pub struct Error {
+    pub kind: ErrorKind
+    pub code: str
+    pub message: str
+    pub status: Option<u16> = .None
+    pub request_id: Option<str> = .None
+    pub served_by: Option<str> = .None
+    pub retry_after_ms: Option<u64> = .None
+    pub retryable: bool = false
+    pub outcome_unknown: bool = false
+}
+
+pub fn Error.category(e: Error) -> ErrorCategory {
+    match e.kind {
+        .Invalid => .Invalid
+        .Network => .Network
+        .Timeout => .Timeout
+        .Parse => .Parse
+        .Live => .Live
+        .Http => status_category(e.status ?? 0)
+    }
+}
+
+pub fn Error.is_not_found(e: Error) -> bool { e.category() == .NotFound }
+
+pub fn Error.is_conflict(e: Error) -> bool { e.category() == .Conflict }
+
+pub fn Error.describe(e: Error) -> str {
+    let out = "${e.code}: ${e.message}"
+    if e.status is .Some(status) { out.push(" (HTTP $status)") }
+    if e.request_id is .Some(id) { out.push(" [requestId=$id]") }
+    out
+}
+
+fn status_category(status: u16) -> ErrorCategory {
+    match status {
+        400 | 416 | 422 => .Validation
+        401 => .Unauthorized
+        402 => .PlanLimitExceeded
+        403 => .Forbidden
+        404 => .NotFound
+        409 | 412 => .Conflict
+        413 => .PayloadTooLarge
+        429 => .RateLimited
+        503 => .ServiceUnavailable
+        s if s >= 500 => .Server
+        _ => .Unexpected
+    }
+}
+
+fn fallback_code(status: u16) -> str {
+    match status {
+        400 => "bad_request"
+        401 => "unauthorized"
+        402 => "plan_limit_exceeded"
+        403 => "forbidden"
+        404 => "not_found"
+        409 => "conflict"
+        412 => "precondition_failed"
+        413 => "payload_too_large"
+        416 => "invalid_range"
+        429 => "rate_limited"
+        503 => "service_unavailable"
+        s if s >= 500 => "server_error"
+        _ => "http_error"
+    }
+}
+
+fn invalid(code: str, message: str) -> Error {
+    Error { kind: .Invalid, code: code.clone(), message: message.clone() }
+}
+
+fn parse_error(message: str, status: Option<u16>, request_id: Option<str>) -> Error {
+    Error { kind: .Parse, code: "parse_error", message: message.clone(), status, request_id: request_id.clone() }
+}
+
+fn never_retry(code: str) -> bool {
+    match code {
+        "feature_unavailable" | "billing_not_configured" | "provider_not_configured" | "tiering_disabled" | "query_timeout" => true
+        _ => false
+    }
+}
+
+fn text_field(body: std.json.Value, key: str) -> Option<str> {
+    if body.get_view(key) is .Some(v) && v.as_str() is .Some(s) && s.len() > 0 { .Some(s) } else { .None }
+}
+
+fn first_text(body: std.json.Value, keys: [str]) -> Option<str> {
+    for key in keys {
+        if text_field(body, key) is .Some(s) { return .Some(s) }
+    }
+    .None
+}
+
+fn error_body(bytes: [u8]) -> Option<std.json.Value> {
+    let outer = (try std.json.Value.parse_bytes(bytes)).ok()?
+    if !outer.is_object() { return .None }
+    if outer.get_view("error") is .Some(nested) && nested.is_object() { return .Some(nested.to_owned()) }
+    .Some(outer)
+}
+
+fn retry_after_ms(raw: Option<str>, now: std.time.Timestamp) -> Option<u64> {
+    let text = raw.clone()?
+    if http.parse_retry_after_secs(text) is .Some(secs) { return .Some(if secs > 86_400 { 86_400_000 } else { secs * 1000 }) }
+    let at = http.parse_date_at(text, now)?
+    let ns = std.time.between(now, at).ns
+    .Some(if ns <= 0 { 0 } else { ns.to_u64() / 1_000_000 })
+}
+
+fn is_redirect(status: u16) -> bool {
+    match status {
+        301 | 302 | 303 | 307 | 308 => true
+        _ => false
+    }
+}
+
+fn path_start(url: str) -> u64 {
+    let scheme = url.find("://") ?? { return 0 }
+    url.find_from("/", scheme + 3) ?? url.len()
+}
+
+fn without_query(url: str) -> str {
+    let end = url.find("?") ?? url.len()
+    url[0..end].clone()
+}
+
+fn redirect_error(resp: http.ClientResponse) -> Error {
+    let message = "This address redirects to another address. Use the final address as Config.url."
+    let target = without_query(resp.header("location") ?? "")
+    if target.starts_with("https://") || target.starts_with("http://") {
+        let sent = without_query(resp.url)
+        let route: view str = sent[path_start(sent)..sent.len()]
+        let end = if route.len() > 0 && target.ends_with(route) { target.len() - route.len() } else { path_start(target) }
+        message = "This address redirects to ${target[0..end]}. Use that as Config.url."
+    }
+    Error { kind: .Http, code: "redirected", message, status: .Some(resp.status) }
+}
+
+fn response_error(resp: http.ClientResponse, idempotent: bool, now: std.time.Timestamp) -> Error {
+    if is_redirect(resp.status) { return redirect_error(resp) }
+    let body = error_body(resp.bytes())
+    let code: Option<str> = .None
+    let message: Option<str> = .None
+    let request_id = resp.header("x-request-id")
+    if body is .Some(b) {
+        code = first_text(b, ["code", "error"])
+        message = first_text(b, ["message", "error_description", "detail", "title"])
+        if text_field(b, "requestId") is .Some(id) { request_id = .Some(id) }
+    }
+    let status = resp.status
+    let known = code ?? fallback_code(status)
+    let gateway = status == 502 || status == 503 || status == 504
+    let final_code = never_retry(known)
+    Error {
+        kind: .Http
+        code: known
+        message: message ?? "Request failed with status $status."
+        status: .Some(status)
+        request_id
+        served_by: resp.header("x-terrascale-region")
+        retry_after_ms: retry_after_ms(resp.header("retry-after"), now)
+        retryable: !final_code && (status == 429 || (gateway && idempotent))
+        outcome_unknown: !final_code && gateway && !idempotent
+    }
+}
+
+fn client_error(err: http.ClientError, idempotent: bool) -> Error {
+    match err {
+        .Request { kind, .. } => request_error(kind, err.describe(), idempotent)
+        .Response { status, kind, .. } => Error {
+            kind: .Parse
+            code: if kind is .BodyTooLarge { .. } { "response_too_large" } else { "invalid_response" }
+            message: err.describe()
+            status: if status == 0 { .None } else { .Some(status) }
+            retryable: idempotent && kind is .Malformed { .. }
+            outcome_unknown: !idempotent
+        }
+    }
+}
+
+fn request_error(kind: http.RequestError, message: str, idempotent: bool) -> Error {
+    match kind {
+        .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .Downgrade { .. } | .BadRedirect { .. } | .TooManyRedirects { .. } =>
+            invalid("invalid_request", message)
+        .Connect { .. } | .Dns { .. } =>
+            Error { kind: .Network, code: "network_error", message: message.clone(), retryable: true }
+        .Tls { kind: tls, .. } => match tls {
+            .Disabled | .BadCert | .UnknownCa | .HostnameMismatch | .Expired =>
+                Error { kind: .Network, code: "tls_error", message: message.clone() }
+            .Handshake | .Protocol | .Closed =>
+                Error { kind: .Network, code: "tls_error", message: message.clone(), retryable: idempotent, outcome_unknown: !idempotent }
+        }
+        .Timeout { phase } => {
+            let unsent = phase == .Connect
+            Error { kind: .Timeout, code: "timeout", message: message.clone(), retryable: unsent || idempotent, outcome_unknown: !unsent && !idempotent }
+        }
+        .Cancelled => Error { kind: .Network, code: "cancelled", message: message.clone(), outcome_unknown: !idempotent }
+        .Transport { .. } | .BodyRead { .. } =>
+            Error { kind: .Network, code: "network_error", message: message.clone(), retryable: idempotent, outcome_unknown: !idempotent }
+    }
+}

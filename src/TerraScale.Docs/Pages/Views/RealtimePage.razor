@@ -47,11 +47,12 @@
     <tr><td>Swift</td><td><code>for try await</code> over <code>watch()</code></td><td>Cancel the task</td></tr>
     <tr><td>Kotlin</td><td><code>watch()</code> returns a <code>Flow</code></td><td>Cancel the collecting coroutine</td></tr>
     <tr><td>Dart and Flutter</td><td><code>watch()</code> returns a <code>Stream</code>; use <code>StreamBuilder</code> in Flutter</td><td><code>cancel()</code> the subscription, or dispose the widget</td></tr>
+    <tr><td>Blood</td><td><code>watch</code> runs a closure for each result and blocks</td><td>Return <code>.Stop</code> from the closure</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Source checkout required</strong>
-        <p>SDK 0.1.0 does not include watched query builders. Follow the <DocsLink Href="/docs/quickstart#integrations">source installation guide</DocsLink> to use <code>watch</code> today. The Python, Swift, Kotlin and Dart SDKs are available from source only. With 0.1.0, use the Live sessions listed under <a href="#sdks">SDKs</a>.</p>
+        <p>SDK 0.1.0 does not include watched query builders. Follow the <DocsLink Href="/docs/quickstart#integrations">source installation guide</DocsLink> to use <code>watch</code> today. The Python, Swift, Kotlin, Dart and Blood SDKs are available from source only. With 0.1.0, use the Live sessions listed under <a href="#sdks">SDKs</a>.</p>
     </div>
 </div>
 
@@ -59,7 +60,7 @@
 <ul>
     <li>A watched query accepts <code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code> (up to 500) and <code>total</code>. Omit <code>offset</code> and <code>cursor</code>. The <a href="#consistency-and-change-tracking">memory cap</a> of 5,000 rows and 4 MiB per stream applies.</li>
     <li>The SDK retries temporary network failures and server restarts with backoff. Keep the last result visible while reconnecting. Clear the rows when you receive an empty result.</li>
-    <li>Check the watch status or catch stream errors. In Python, Swift, Kotlin and Dart, a query error can end the stream. Fix the cause before starting a new watch. Revoked credentials, database deletion and exhausted monthly allowances end the connection. See <a href="#lifecycle-events">Lifecycle events</a>.</li>
+    <li>Check the watch status or catch stream errors. In Python, Swift, Kotlin, Dart and Blood, a query error can end the stream. Fix the cause before starting a new watch. Revoked credentials, database deletion and exhausted monthly allowances end the connection. See <a href="#lifecycle-events">Lifecycle events</a>.</li>
     <li>A watch uses the client's credentials and needs the <code>read</code> scope. In a browser, sign the user in and use their session. Never ship a project API key to a browser.</li>
     <li>Each connection or reconnect counts as one database operation. Result updates cost no additional operations. A Live session carries up to 16 queries on one connection. React and TypeScript subscriptions can share a session through a cache. Close unused watches to stay within the limits of 50 connections per caller and 500 per project per node.</li>
 </ul>

@@ -1,0 +1,277 @@
+namespace terrascale
+
+const MAX_BULK_DOCUMENTS: u64 = 250
+
+const MAX_GET_MANY: u64 = 500
+
+pub struct WriteOptions {
+    pub unset: Vec<str> = []
+    pub expected_updated_at: Option<str> = .None
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum AggregateFunction {
+    Count
+    Sum
+    Avg
+    Min
+    Max
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Metric {
+    @std.Json(rename: "as") pub name: str
+    pub function: AggregateFunction
+    @std.Json(omit_empty: true) pub field: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct AggregateBody {
+    @std.Json(raw: true, omit_empty: true, rename: "where") priv filter: str
+    @std.Json(omit_empty: true) priv group_by: Vec<str>
+    @std.Json(omit_empty: true) priv metrics: Vec<Metric>
+}
+
+@derive(std.Json)
+struct Rows<R> {
+    priv rows: Vec<R>
+}
+
+@derive(std.Json, Copy)
+struct CountRow {
+    priv count: u64
+}
+
+@derive(std.Json)
+struct VectorBody {
+    priv field: str
+    priv vector: Vec<f64>
+    @std.Json(raw: true, omit_empty: true, rename: "where") priv filter: str
+    priv limit: u64
+}
+
+pub fn Metric.count(name: str) -> Metric { Metric { name: name.clone(), function: .Count } }
+
+pub fn Metric.sum(name: str, field: str) -> Metric { metric(name, .Sum, field) }
+
+pub fn Metric.avg(name: str, field: str) -> Metric { metric(name, .Avg, field) }
+
+pub fn Metric.min(name: str, field: str) -> Metric { metric(name, .Min, field) }
+
+pub fn Metric.max(name: str, field: str) -> Metric { metric(name, .Max, field) }
+
+fn metric(name: str, function: AggregateFunction, field: str) -> Metric {
+    Metric { name: name.clone(), function, field: .Some(field.clone()) }
+}
+
+fn filter_json(filter: Option<Filter>) -> str { if filter is .Some(f) { f.json.clone() } else { "" } }
+
+fn Collection.path<T>(c: Collection<T>, suffix: str) -> str fails { Error } {
+    let path = "${c.database.path()?}/collections"
+    push_segment(mut path, c.name)?
+    path.push(suffix)
+    path
+}
+
+fn Collection.document_path<T>(c: Collection<T>, id: str) -> str fails { Error } {
+    let path = c.path("/documents")?
+    push_segment(mut path, id)?
+    path
+}
+
+fn Collection.get_call<T>(c: Collection<T>, suffix: str) -> Call fails { Error } {
+    Call { method: .Get, path: c.path(suffix)?, scope: c.database.scope(), idempotent: true }
+}
+
+fn Collection.post_call<T>(c: Collection<T>, suffix: str, move body: str, idempotent: bool) -> Call fails { Error } {
+    Call { method: .Post, path: c.path(suffix)?, scope: c.database.scope(), body: .Some(body), idempotent }
+}
+
+pub fn Collection.insert<T: std.Json>(c: Collection<T>, data: T) -> Document<T> needs { Api } fails { Error } {
+    fetch<Document<T>>(c.post_call("/documents", object_json(data, "The document")?, false)?)?
+}
+
+pub fn Collection.get<T: std.Json>(c: Collection<T>, id: str) -> Document<T> needs { Api } fails { Error } {
+    fetch<Document<T>>(Call { method: .Get, path: c.document_path(id)?, scope: c.database.scope(), idempotent: true })?
+}
+
+pub fn Collection.find<T: std.Json>(c: Collection<T>, id: str) -> Option<Document<T>> needs { Api } fails { Error } {
+    let answer = try c.get(id)
+    match move answer {
+        .Ok(doc) => .Some(doc)
+        .Err(err) => if err.code == "document_not_found" { .None } else { fail err }
+    }
+}
+
+pub fn Collection.get_many<T: std.Json>(c: Collection<T>, ids: Vec<str>) -> Vec<Document<T>> needs { Api } fails { Error } {
+    if ids.len() == 0 { return [] }
+    if ids.len() > MAX_GET_MANY { fail invalid("validation_error", "get_many accepts at most $MAX_GET_MANY ids.") }
+    let page = c.query().filter(Filter.any_of("id", ids)).limit(ids.len()).run()?
+    move page.items
+}
+
+fn write_query(options: WriteOptions) -> str {
+    let query = ""
+    if options.expected_updated_at is .Some(at) { push_param(mut query, "expectedUpdatedAt", at) }
+    query
+}
+
+fn merge_unset(move patch: str, unset: Vec<str>) -> str fails { Error } {
+    if unset.len() == 0 { return patch }
+    for name in unset {
+        if name.trim().len() == 0 { fail invalid("validation_error", "unset entries must be field names.") }
+    }
+    let out = patch[0..patch.len() - 1].clone()
+    if out.len() > 1 { out.push(",") }
+    out.push("\"$$unset\":")
+    out.push(std.json.encode(unset))
+    out.push("}")
+    out
+}
+
+pub fn Collection.update<T: std.Json, P: std.Json>(
+    c: Collection<T>,
+    id: str,
+    patch: P,
+    options: WriteOptions = WriteOptions {},
+) -> Document<T> needs { Api } fails { Error } {
+    let body = merge_unset(object_json(patch, "The patch")?, options.unset)?
+    fetch<Document<T>>(Call {
+        method: .Patch
+        path: c.document_path(id)?
+        query: write_query(options)
+        scope: c.database.scope()
+        body: .Some(body)
+    })?
+}
+
+pub fn Collection.upsert<T: std.Json>(
+    c: Collection<T>,
+    id: str,
+    data: T,
+    options: WriteOptions = WriteOptions {},
+) -> Document<T> needs { Api } fails { Error } {
+    if options.unset.len() > 0 { fail invalid("validation_error", "upsert replaces the document; unset applies to update.") }
+    fetch<Document<T>>(Call {
+        method: .Put
+        path: c.document_path(id)?
+        query: write_query(options)
+        scope: c.database.scope()
+        body: .Some(object_json(data, "The document")?)
+        idempotent: options.expected_updated_at is .None
+    })?
+}
+
+pub fn Collection.delete<T>(
+    c: Collection<T>,
+    id: str,
+    options: WriteOptions = WriteOptions {},
+) needs { Api } fails { Error } {
+    let _ = Api.send(Call {
+        method: .Delete
+        path: c.document_path(id)?
+        query: write_query(options)
+        scope: c.database.scope()
+        idempotent: options.expected_updated_at is .None
+    })?
+}
+
+pub fn Collection.insert_many<T: std.Json>(c: Collection<T>, documents: Vec<T>) -> BulkInserted<T> needs { Api } fails { Error } {
+    if documents.len() == 0 || documents.len() > MAX_BULK_DOCUMENTS {
+        fail invalid("validation_error", "insert_many takes 1 to $MAX_BULK_DOCUMENTS documents; got ${documents.len()}.")
+    }
+    fetch<BulkInserted<T>>(c.post_call("/bulk/insert", "{\"documents\":${std.json.encode(documents)}}", false)?)?
+}
+
+pub fn Collection.update_where<T, P: std.Json>(c: Collection<T>, filter: Filter, patch: P) -> BulkWritten needs { Api } fails { Error } {
+    let body = "{\"where\":${filter.json},\"set\":${object_json(patch, "The patch")?}}"
+    fetch<BulkWritten>(c.post_call("/bulk/update", body, false)?)?
+}
+
+pub fn Collection.delete_where<T>(c: Collection<T>, filter: Filter) -> BulkWritten needs { Api } fails { Error } {
+    fetch<BulkWritten>(c.post_call("/bulk/delete", "{\"where\":${filter.json}}", false)?)?
+}
+
+pub fn Collection.count<T>(c: Collection<T>, filter: Option<Filter> = .None) -> u64 needs { Api } fails { Error } {
+    let body = std.json.encode(AggregateBody { filter: filter_json(filter), group_by: [], metrics: [] })
+    let page = fetch<Rows<CountRow>>(c.post_call("/aggregate", body, true)?)?
+    if page.rows.len() == 0 { 0 } else { page.rows[0].count }
+}
+
+pub fn Collection.aggregate<T, R: std.Json>(
+    c: Collection<T>,
+    metrics: Vec<Metric>,
+    group_by: Vec<str> = [],
+    filter: Option<Filter> = .None,
+) -> Vec<R> needs { Api } fails { Error } {
+    let body = std.json.encode(AggregateBody { filter: filter_json(filter), group_by: group_by.clone(), metrics: metrics.clone() })
+    let page = fetch<Rows<R>>(c.post_call("/aggregate", body, true)?)?
+    move page.rows
+}
+
+pub fn Collection.vector_search<T>(
+    c: Collection<T>,
+    field: str,
+    vector: Vec<f64>,
+    limit: u64 = 10,
+    filter: Option<Filter> = .None,
+) -> Vec<VectorHit> needs { Api } fails { Error } {
+    if vector.len() == 0 { fail invalid("validation_error", "vector must not be empty.") }
+    for x in vector {
+        if !x.is_finite() { fail invalid("validation_error", "vector must contain only finite numbers.") }
+    }
+    if limit == 0 || limit > 100 { fail invalid("validation_error", "limit must be between 1 and 100.") }
+    let body = std.json.encode(VectorBody { field: field.clone(), vector: vector.clone(), filter: filter_json(filter), limit })
+    let page = fetch<Items<VectorHit>>(c.post_call("/vector-search", body, true)?)?
+    move page.items
+}
+
+pub fn Collection.describe<T>(c: Collection<T>) -> CollectionDefinition needs { Api } fails { Error } {
+    fetch<CollectionDefinition>(c.get_call("")?)?
+}
+
+pub fn Collection.drop<T>(c: Collection<T>) needs { Api } fails { Error } {
+    let _ = Api.send(Call { method: .Delete, path: c.path("")?, scope: c.database.scope(), idempotent: true })?
+}
+
+pub fn Collection.add_field<T>(c: Collection<T>, field: Field) -> CollectionDefinition needs { Api } fails { Error } {
+    fetch<CollectionDefinition>(c.post_call("/fields", "{\"field\":${std.json.encode(field)}}", false)?)?
+}
+
+pub fn Collection.drop_field<T>(c: Collection<T>, name: str) needs { Api } fails { Error } {
+    drop_named(c, "/fields", name)?
+}
+
+pub fn Collection.add_relation<T>(c: Collection<T>, relation: Relation) -> CollectionDefinition needs { Api } fails { Error } {
+    fetch<CollectionDefinition>(c.post_call("/relations", "{\"relation\":${std.json.encode(relation)}}", false)?)?
+}
+
+pub fn Collection.drop_relation<T>(c: Collection<T>, name: str) needs { Api } fails { Error } {
+    drop_named(c, "/relations", name)?
+}
+
+pub fn Collection.list_indexes<T>(c: Collection<T>) -> Vec<Index> needs { Api } fails { Error } {
+    let page = fetch<Items<Index>>(c.get_call("/indexes")?)?
+    move page.items
+}
+
+pub fn Collection.create_index<T>(
+    c: Collection<T>,
+    name: str,
+    fields: Vec<str>,
+    unique: bool = false,
+) -> CollectionDefinition needs { Api } fails { Error } {
+    let body = std.json.encode(Index { name: name.clone(), fields: fields.clone(), unique })
+    fetch<CollectionDefinition>(c.post_call("/indexes", body, false)?)?
+}
+
+pub fn Collection.drop_index<T>(c: Collection<T>, name: str) needs { Api } fails { Error } {
+    drop_named(c, "/indexes", name)?
+}
+
+fn drop_named<T>(c: Collection<T>, suffix: str, name: str) needs { Api } fails { Error } {
+    let path = c.path(suffix)?
+    push_segment(mut path, name)?
+    let _ = Api.send(Call { method: .Delete, path, scope: c.database.scope(), idempotent: true })?
+}

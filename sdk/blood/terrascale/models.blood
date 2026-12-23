@@ -1,0 +1,188 @@
+namespace terrascale
+
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    pub status: str
+    @std.Json(rename: "region") pub served_by: str = ""
+    pub node: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Document<T> {
+    pub id: str
+    pub created_at: str
+    pub updated_at: str
+    pub data: T
+}
+
+@derive(Eq, Show)
+pub struct Page<T> {
+    pub items: Vec<Document<T>>
+    pub total: Option<u64>
+    pub next_cursor: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PageBody<T> {
+    priv items: Vec<Document<T>>
+    @std.Json(default: true) priv total: Option<i64>
+    priv next_cursor: Option<str>
+}
+
+fn known_total(total: Option<i64>) -> Option<u64> {
+    if total is .Some(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
+}
+
+fn PageBody.into_page<T>(move p: PageBody<T>) -> Page<T> {
+    let cursor = if p.next_cursor is .Some(c) && c.len() == 0 { Option<str>.None } else { p.next_cursor.clone() }
+    Page { items: move p.items, total: known_total(p.total), next_cursor: cursor }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Deleted {
+    pub id: str = ""
+    pub deleted: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BulkInserted<T> {
+    pub items: Vec<Document<T>>
+    pub count: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BulkWritten {
+    pub matched: u64 = 0
+    pub affected: u64 = 0
+    pub ids: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VectorHit {
+    pub id: str
+    pub score: f64
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum WriteOp {
+    Create
+    Update
+    Upsert
+    Delete
+}
+
+@derive(std.Json, Eq)
+pub struct TransactionResult {
+    pub op: WriteOp
+    pub collection: str
+    pub id: str
+    pub document: Option<Document<std.json.Value>>
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct DatabaseInfo {
+    pub id: str
+    pub project_id: str
+    pub name: str
+    pub created_at: str
+    pub regions: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct DatabasePage {
+    pub items: Vec<DatabaseInfo>
+    pub next_cursor: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct DatabaseDetails {
+    pub id: str
+    pub project_id: str
+    pub name: str
+    pub created_at: str
+    pub collection_count: u64 = 0
+    pub tier: str = ""
+    pub hot: bool = false
+    pub local_bytes: u64 = 0
+    pub regions: Vec<str> = []
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum CollectionMode {
+    Schemaless
+    Schema
+    Hybrid
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum FieldType {
+    Text
+    Whole
+    Real
+    Bool
+    DateTime
+    Json
+    Ref
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum OnDelete {
+    Restrict
+    Cascade
+    SetNull
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Field {
+    pub name: str
+    @std.Json(rename: "type") pub kind: FieldType
+    @std.Json(omit_empty: true) pub required: Option<bool> = .None
+    @std.Json(omit_empty: true) pub unique: Option<bool> = .None
+    @std.Json(omit_empty: true) pub ref_collection: Option<str> = .None
+    @std.Json(omit_empty: true) pub on_delete: Option<OnDelete> = .None
+    @std.Json(omit_empty: true) pub default_value: Option<str> = .None
+    @std.Json(omit_empty: true) pub searchable: Option<bool> = .None
+    @std.Json(omit_empty: true) pub min: Option<f64> = .None
+    @std.Json(omit_empty: true) pub max: Option<f64> = .None
+    @std.Json(omit_empty: true) pub min_length: Option<u64> = .None
+    @std.Json(omit_empty: true) pub max_length: Option<u64> = .None
+    @std.Json(omit_empty: true) pub allowed_values: Option<Vec<str>> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Index {
+    pub name: str
+    pub fields: Vec<str>
+    pub unique: bool = false
+    @std.Json(omit_empty: true) pub implicit: Option<bool> = .None
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Relation {
+    pub name: str
+    pub target_collection: str
+    pub local_field: str
+    @std.Json(omit_empty: true) pub target_field: Option<str> = .None
+    @std.Json(omit_empty: true) pub many: Option<bool> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CollectionDefinition {
+    pub name: str
+    pub mode: CollectionMode = .Schemaless
+    @std.Json(omit_empty: true) pub fields: Vec<Field> = []
+    @std.Json(omit_empty: true) pub indexes: Vec<Index> = []
+    @std.Json(omit_empty: true) pub relations: Vec<Relation> = []
+}
+
+@derive(std.Json)
+struct Items<T> {
+    priv items: Vec<T>
+}

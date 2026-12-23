@@ -1,0 +1,77 @@
+namespace terrascale
+
+@derive(Eq, Show)
+pub struct Filter {
+    priv json: str
+}
+
+fn compare<V: std.Json>(op: str, field: str, value: V) -> Filter {
+    Filter { json: "{\"field\":${std.json.encode(field)},\"op\":\"$op\",\"value\":${std.json.encode(value)}}" }
+}
+
+fn compare_list<V: std.Json>(op: str, field: str, values: [V]) -> Filter {
+    let list = "["
+    for i in 0..values.len() {
+        if i > 0 { list.push(",") }
+        list.push(std.json.encode(values[i]))
+    }
+    Filter { json: "{\"field\":${std.json.encode(field)},\"op\":\"$op\",\"value\":$list]}" }
+}
+
+fn group(op: str, filters: [Filter]) -> Filter {
+    let json = "{\"children\":["
+    for i in 0..filters.len() {
+        if i > 0 { json.push(",") }
+        json.push(filters[i].json)
+    }
+    json.push("],\"op\":\"$op\"}")
+    Filter { json }
+}
+
+pub fn Filter.eq<V: std.Json>(field: str, value: V) -> Filter { compare("Eq", field, value) }
+
+pub fn Filter.neq<V: std.Json>(field: str, value: V) -> Filter { compare("Neq", field, value) }
+
+pub fn Filter.gt<V: std.Json>(field: str, value: V) -> Filter { compare("Gt", field, value) }
+
+pub fn Filter.gte<V: std.Json>(field: str, value: V) -> Filter { compare("Gte", field, value) }
+
+pub fn Filter.lt<V: std.Json>(field: str, value: V) -> Filter { compare("Lt", field, value) }
+
+pub fn Filter.lte<V: std.Json>(field: str, value: V) -> Filter { compare("Lte", field, value) }
+
+pub fn Filter.any_of<V: std.Json>(field: str, values: [V]) -> Filter { compare_list("In", field, values) }
+
+pub fn Filter.none_of<V: std.Json>(field: str, values: [V]) -> Filter { compare_list("NotIn", field, values) }
+
+pub fn Filter.contains(field: str, text: str) -> Filter { compare("Contains", field, text) }
+
+pub fn Filter.icontains(field: str, text: str) -> Filter { compare("IContains", field, text) }
+
+pub fn Filter.starts_with(field: str, text: str) -> Filter { compare("StartsWith", field, text) }
+
+pub fn Filter.ends_with(field: str, text: str) -> Filter { compare("EndsWith", field, text) }
+
+pub fn Filter.array_contains<V: std.Json>(field: str, value: V) -> Filter { compare("ArrayContains", field, value) }
+
+pub fn Filter.is_null(field: str) -> Filter { compare("IsNull", field, true) }
+
+pub fn Filter.is_not_null(field: str) -> Filter { compare("IsNull", field, false) }
+
+pub fn Filter.exists(field: str, present: bool = true) -> Filter { compare("Exists", field, present) }
+
+pub fn Filter.all(filters: [Filter]) -> Filter { group("And", filters) }
+
+pub fn Filter.any(filters: [Filter]) -> Filter { group("Or", filters) }
+
+pub fn Filter.negate(filter: Filter) -> Filter {
+    Filter { json: "{\"children\":[${filter.json}],\"op\":\"Not\"}" }
+}
+
+pub fn Filter.relation(name: str) -> Filter {
+    Filter { json: "{\"op\":\"Relation\",\"relationName\":${std.json.encode(name)}}" }
+}
+
+pub fn Filter.relation_where(name: str, filter: Filter) -> Filter {
+    Filter { json: "{\"op\":\"Relation\",\"relationFilter\":${filter.json},\"relationName\":${std.json.encode(name)}}" }
+}

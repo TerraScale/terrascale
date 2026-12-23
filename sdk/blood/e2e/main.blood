@@ -1,0 +1,257 @@
+namespace e2e
+
+@derive(std.Json, Eq, Show)
+struct Post {
+    title: str
+    body: str = ""
+    stars: i64 = 0
+    author_id: str = ""
+    @std.Json(omit_empty: true) note: Option<str> = .None
+}
+
+@derive(std.Json, Copy)
+struct StarsPatch {
+    stars: i64
+}
+
+@derive(std.Json)
+struct AuthorTotals {
+    author_id: str
+    posts: u64
+    stars: f64
+}
+
+@derive(std.Json)
+struct Point {
+    label: str
+    embedding: Vec<f64>
+}
+
+@derive(std.Json)
+struct Author {
+    name: str
+}
+
+@derive(std.Json)
+struct PostWithAuthor {
+    title: str
+    author: Option<std.json.Value>
+}
+
+fn failed(what: str) -> terrascale.Error {
+    terrascale.Error { kind: .Parse, code: "check_failed", message: what.clone() }
+}
+
+fn check(ok: bool, what: str) needs { std.sys.Stdio } fails { terrascale.Error } {
+    if !ok { fail failed(what) }
+    std.sys.Stdio.eprintln("ok   $what")
+}
+
+fn expect_code<T>(answer: Result<T, terrascale.Error>, code: str, what: str) needs { std.sys.Stdio } fails { terrascale.Error } {
+    match answer {
+        .Err(e) => {
+            if e.code != code { std.sys.Stdio.eprintln(e.describe()) }
+            check(e.code == code, what)?
+        }
+        .Ok(_) => fail failed("$what: expected $code")
+    }
+}
+
+fn post(title: str, stars: i64, author: str) -> Post {
+    Post { title: title.clone(), body: "body of $title", stars, author_id: author.clone() }
+}
+
+fn documents(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    let posts: terrascale.Collection<Post> = db.collection("posts")
+    let created = posts.insert(Post { note: .Some("draft"), ..post("caf\u{e9} \"quoted\" \\ \u{1F680}", 5, "ana") })?
+    let loaded = posts.get(created.id)?
+    check(loaded == created && loaded.data.note == .Some("draft"), "insert and read back the same document")?
+
+    let patched = posts.update(created.id, StarsPatch { stars: 9 }, terrascale.WriteOptions { unset: ["note"] })?
+    check(patched.data.stars == 9 && patched.data.note is .None && patched.data.title == created.data.title, "patch keeps other fields and unsets one")?
+
+    let stale = terrascale.WriteOptions { expected_updated_at: .Some(created.updated_at.clone()) }
+    let conflict = try posts.update(created.id, StarsPatch { stars: 1 }, stale)
+    check(conflict is .Err(e) && e.is_conflict(), "a stale expected_updated_at is a conflict")?
+    let fresh = terrascale.WriteOptions { expected_updated_at: .Some(patched.updated_at.clone()) }
+    check(posts.update(created.id, StarsPatch { stars: 10 }, fresh)?.data.stars == 10, "a current expected_updated_at is accepted")?
+
+    let kept = posts.upsert("fixed_id-1", post("upserted", 3, "bob"))?
+    check(kept.id == "fixed_id-1" && posts.get("fixed_id-1")?.data.title == "upserted", "upsert under a chosen id")?
+    posts.delete("fixed_id-1")?
+    check(posts.find("fixed_id-1")? is .None, "find answers None after a delete")?
+    expect_code(try posts.get("missing"), "document_not_found", "get reports a missing document")?
+    expect_code(try posts.get(".."), "validation_error", "a path traversal id is refused before sending")?
+}
+
+fn queries(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    let posts: terrascale.Collection<Post> = db.collection("posts")
+    let batch: Vec<Post> = []
+    for i in 0..23 { batch.push(post("bulk $i", i.to_i64(), if i % 2 == 0 { "ana" } else { "bob" })) }
+    let added = posts.insert_many(batch)?
+    check(added.count == 23 && added.items.len() == 23, "insert_many stores every document")?
+
+    let bulk = terrascale.Filter.starts_with("title", "bulk ")
+    let page = posts.query().filter(bulk).filter(terrascale.Filter.gte("stars", 10i64)).sort("stars", .Desc).limit(5).include_total().run()?
+    check(page.total == .Some(13) && page.items.len() == 5 && page.items[0].data.stars == 22, "filter, sort, limit and total")?
+
+    let either = terrascale.Filter.any([terrascale.Filter.eq("stars", 1i64), terrascale.Filter.any_of("stars", [2i64, 3i64])])
+    check(posts.count(.Some(terrascale.Filter.all([bulk.clone(), either])))? == 3, "count with nested groups")?
+
+    let pager = posts.query().filter(bulk).sort("stars").limit(10).pages()
+    let seen: Vec<i64> = []
+    let pages: u64 = 0
+    while true {
+        let .Some(next) = pager.next()? else { break }
+        pages = pages + 1
+        for doc in next.items { seen.push(doc.data.stars) }
+    }
+    let ordered = seen.len() == 23
+    for i in 0..seen.len() { if seen[i] != i.to_i64() { ordered = false } }
+    check(pages == 3 && ordered, "pages visits every document once, in order")?
+
+    let first = posts.query().filter(bulk).sort("stars").first()?
+    check(first is .Some(doc) && doc.data.stars == 0, "first")?
+    check(posts.get_many([added.items[0].id.clone(), added.items[1].id.clone(), "missing"])?.len() == 2, "get_many skips missing ids")?
+
+    let totals: Vec<AuthorTotals> = posts.aggregate(
+        [terrascale.Metric.count("posts"), terrascale.Metric.sum("stars", "stars")],
+        ["author_id"],
+        .Some(bulk.clone()),
+    )?
+    let ana: f64 = 0.0
+    for row in totals { if row.author_id == "ana" && row.posts == 12 { ana = row.stars } }
+    check(totals.len() == 2 && ana == 132.0, "grouped aggregate")?
+
+    check(posts.update_where(terrascale.Filter.eq("author_id", "bob"), StarsPatch { stars: 100 })?.affected == 11, "update_where")?
+    check(posts.delete_where(terrascale.Filter.eq("author_id", "bob"))?.affected == 11, "delete_where")?
+}
+
+fn schema(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    let made = db.create_collection(terrascale.CollectionDefinition {
+        name: "articles"
+        mode: .Hybrid
+        fields: [
+            terrascale.Field { name: "title", kind: .Text, required: .Some(true), searchable: .Some(true) }
+            terrascale.Field { name: "stars", kind: .Whole, min: .Some(0.0) }
+        ]
+    })?
+    check(made.mode == .Hybrid && made.fields.len() == 2, "create a hybrid collection")?
+    let articles: terrascale.Collection<Post> = db.collection("articles")
+    articles.create_index("by_stars", ["stars"])?
+    check(articles.list_indexes()?.len() > 0, "create and list an index")?
+    articles.add_field(terrascale.Field { name: "slug", kind: .Text })?
+    check(articles.describe()?.fields.len() == 3, "add a field")?
+    articles.drop_field("slug")?
+    articles.drop_index("by_stars")?
+    let _ = articles.insert(post("Rockets reach orbit", 1, "ana"))?
+    let _ = articles.insert(post("Gardening at home", 1, "ana"))?
+    let hits = articles.search("rockets")?
+    check(hits.items.len() == 1 && hits.items[0].data.title == "Rockets reach orbit", "full-text search")?
+    let refused = try articles.insert(post("negative", -1, "ana"))
+    check(refused is .Err(e) && e.category() == .Validation, "the schema refuses a bad value")?
+
+    let points: terrascale.Collection<Point> = db.collection("points")
+    let _ = points.insert_many([Point { label: "x", embedding: [1.0, 0.0] }, Point { label: "y", embedding: [0.0, 1.0] }])?
+    let near = points.vector_search("embedding", [0.9, 0.1], 1)?
+    check(near.len() == 1 && points.get(near[0].id)?.data.label == "x", "vector search")?
+    articles.drop()?
+    let left = db.list_collections()?
+    let gone = true
+    for c in left { if c.name == "articles" { gone = false } }
+    check(gone, "drop a collection")?
+}
+
+fn relations(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    let _ = db.create_collection(terrascale.CollectionDefinition { name: "authors" })?
+    let authors: terrascale.Collection<Author> = db.collection("authors")
+    let ana = authors.insert(Author { name: "Ana" })?
+    let posts: terrascale.Collection<Post> = db.collection("posts")
+    posts.add_relation(terrascale.Relation { name: "author", target_collection: "authors", local_field: "author_id" })?
+    let _ = posts.insert(post("related", 1, ana.id))?
+    let joined: terrascale.Collection<PostWithAuthor> = db.collection("posts")
+    let by_author = terrascale.Filter.relation_where("author", terrascale.Filter.eq("name", "Ana"))
+    let page = joined.query().filter(by_author).include(terrascale.Include.new("author")).run()?
+    check(page.items.len() == 1 && page.items[0].data.title == "related", "filter by a relation")?
+    check(page.items[0].data.author is .Some, "include a relation")?
+}
+
+fn transactions(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    let posts: terrascale.Collection<Post> = db.collection("posts")
+    let tx = db.transaction()
+    tx.create("posts", post("tx", 1, "tx"), "tx-1")?
+    tx.update("posts", "tx-1", StarsPatch { stars: 2 })?
+    tx.upsert("posts", "tx-2", post("tx two", 2, "tx"))?
+    let results = tx.commit()?
+    check(results.len() == 3 && results[0].op == .Create && posts.get("tx-1")?.data.stars == 2, "a transaction applies in order")?
+    let bad = db.transaction()
+    bad.upsert("posts", "tx-3", post("never", 1, "tx"))?
+    bad.update("posts", "does-not-exist", StarsPatch { stars: 1 })?
+    let refused = try bad.commit()
+    check(refused is .Err, "a failing transaction is an error")?
+    check(posts.find("tx-3")? is .None, "a failing transaction stores nothing")?
+}
+
+fn live(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    let feed: terrascale.Collection<Post> = db.collection("feed")
+    let _ = feed.insert(post("one", 1, "live"))?
+    let snapshots: u64 = 0
+    let last: u64 = 0
+    feed.query().sort("stars").watch { snapshot =>
+        snapshots = snapshots + 1
+        last = snapshot.items.len()
+        if snapshots == 1 { let _ = feed.insert(post("two", 2, "live"))? }
+        if last >= 2 { .Stop } else { .Continue }
+    }?
+    check(last == 2, "watch delivers the first snapshot and then a change")?
+}
+
+fn scenario(db: terrascale.Database) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    for name in ["posts", "points", "feed"] {
+        let _ = db.create_collection(terrascale.CollectionDefinition { name: name.clone() })?
+    }
+    documents(db)?
+    queries(db)?
+    schema(db)?
+    relations(db)?
+    transactions(db)?
+    live(db)?
+}
+
+fn run(name: str, project: str) needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+    check(terrascale.health()?.status == "ok", "health")?
+    let db = if project.len() > 0 { terrascale.project(project).db(name) } else { terrascale.db(name) }
+    let made = db.create()?
+    check(made.name == name, "create database $name")?
+    let outcome = try scenario(db)
+    let cleanup = try db.delete()
+    if outcome is .Err(e) { fail e }
+    if cleanup is .Err(e) { fail e }
+    let gone = try db.get()
+    check(gone is .Err(e) && e.is_not_found(), "delete the database")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let url = std.sys.Env.var("TERRASCALE_URL") ?? "https://terrascale.tech"
+        let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")
+        let .Some(key) = std.sys.Env.var("TERRASCALE_API_KEY") else {
+            std.sys.Stdio.eprintln("Set TERRASCALE_API_KEY.")
+            return 2
+        }
+        let project = std.sys.Env.var("TERRASCALE_PROJECT") ?? ""
+        let name = "blood_e2e_${std.sys.Clock.wall().ns / 1_000_000}"
+        try {
+            provide {
+                http.Client.Reactor(http.ClientReactorConfig { allow_http: local, allow_private_ips: local })
+                terrascale.Live(terrascale.Config.new(key).with_url(url))
+            } {
+                run(name, project)?
+            }
+            std.sys.Stdio.eprintln("PASS")
+            0
+        } catch {
+            e => { std.sys.Stdio.eprintln("FAIL $name ${e.describe()}"); 1 }
+        }
+    }
+}

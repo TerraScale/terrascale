@@ -1,0 +1,60 @@
+namespace terrascale
+
+@derive(std.Json, Eq, Show)
+struct Operation {
+    priv op: WriteOp
+    priv collection: str
+    @std.Json(omit_empty: true) priv id: str = ""
+    @std.Json(omit_empty: true, raw: true) priv data: str = ""
+}
+
+pub struct Transaction {
+    priv database: Database
+    priv operations: Vec<Operation>
+}
+
+@derive(std.Json)
+struct Results {
+    priv results: Vec<TransactionResult>
+}
+
+pub fn Database.transaction(d: Database) -> Transaction { Transaction { database: d.clone(), operations: [] } }
+
+pub fn Transaction.create<V: std.Json>(mut t: Transaction, collection: str, data: V, id: str = "") fails { Error } {
+    t.operations.push(Operation { op: .Create, collection: collection.clone(), id: id.clone(), data: object_json(data, "The document")? })
+}
+
+pub fn Transaction.update<V: std.Json>(
+    mut t: Transaction,
+    collection: str,
+    id: str,
+    patch: V,
+    unset: Vec<str> = [],
+) fails { Error } {
+    let data = merge_unset(object_json(patch, "The patch")?, unset)?
+    t.operations.push(Operation { op: .Update, collection: collection.clone(), id: checked_id(id)?, data })
+}
+
+pub fn Transaction.upsert<V: std.Json>(mut t: Transaction, collection: str, id: str, data: V) fails { Error } {
+    t.operations.push(Operation { op: .Upsert, collection: collection.clone(), id: checked_id(id)?, data: object_json(data, "The document")? })
+}
+
+pub fn Transaction.delete(mut t: Transaction, collection: str, id: str) fails { Error } {
+    t.operations.push(Operation { op: .Delete, collection: collection.clone(), id: checked_id(id)? })
+}
+
+pub fn Transaction.commit(move t: Transaction) -> Vec<TransactionResult> needs { Api } fails { Error } {
+    if t.operations.len() == 0 { fail invalid("validation_error", "A transaction needs at least one operation.") }
+    let answer = fetch<Results>(Call {
+        method: .Post
+        path: "${t.database.path()?}/transactions"
+        scope: t.database.scope()
+        body: .Some("{\"operations\":${std.json.encode(t.operations)}}")
+    })?
+    move answer.results
+}
+
+fn checked_id(id: str) -> str fails { Error } {
+    if id.len() == 0 { fail invalid("validation_error", "This operation needs a document id.") }
+    id.clone()
+}

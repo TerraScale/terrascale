@@ -1,0 +1,9 @@
+Package {
+    name: "e2e"
+    version: "0.1.0"
+    entry: "e2e.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "terrascale", source: .Workspace, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

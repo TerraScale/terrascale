@@ -1,0 +1,92 @@
+namespace terrascale
+
+@derive(Eq, Show)
+pub struct Project {
+    priv id: str
+}
+
+@derive(Eq, Show)
+pub struct Database {
+    priv project: Option<str>
+    priv name: str
+}
+
+@derive(Eq, Show)
+pub struct Collection<T> {
+    priv database: Database
+    priv name: str
+}
+
+@derive(std.Json)
+struct DatabaseName {
+    priv name: str
+}
+
+pub fn health() -> Health needs { Api } fails { Error } {
+    fetch<Health>(Call { method: .Get, path: "/health", idempotent: true })?
+}
+
+pub fn project(id: str) -> Project { Project { id: id.clone() } }
+
+pub fn db(name: str) -> Database { Database { project: .None, name: name.clone() } }
+
+pub fn Project.db(p: Project, name: str) -> Database { Database { project: .Some(p.id.clone()), name: name.clone() } }
+
+pub fn list_databases(limit: u64 = 50, cursor: str = "") -> DatabasePage needs { Api } fails { Error } {
+    databases_page(.None, limit, cursor)?
+}
+
+pub fn Project.list_databases(p: Project, limit: u64 = 50, cursor: str = "") -> DatabasePage needs { Api } fails { Error } {
+    databases_page(.Some(p.id.clone()), limit, cursor)?
+}
+
+fn databases_page(project: Option<str>, limit: u64, cursor: str) -> DatabasePage needs { Api } fails { Error } {
+    let query = "limit=$limit"
+    if cursor.len() > 0 { push_param(mut query, "cursor", cursor) }
+    fetch<DatabasePage>(Call { method: .Get, path: "${scoped(project)?}/databases", query, idempotent: true })?
+}
+
+fn Database.path(d: Database) -> str fails { Error } {
+    let path = "${scoped(d.project)?}/databases"
+    push_segment(mut path, d.name)?
+    path
+}
+
+fn Database.scope(d: Database) -> str { "${d.project ?? ""}/${d.name}" }
+
+pub fn Database.create(d: Database) -> DatabaseInfo needs { Api } fails { Error } {
+    let path = "${scoped(d.project)?}/databases"
+    let body = std.json.encode(DatabaseName { name: d.name.clone() })
+    fetch<DatabaseInfo>(Call { method: .Post, path, body: .Some(body) })?
+}
+
+pub fn Database.get(d: Database) -> DatabaseDetails needs { Api } fails { Error } {
+    fetch<DatabaseDetails>(Call { method: .Get, path: d.path()?, scope: d.scope(), idempotent: true })?
+}
+
+pub fn Database.delete(d: Database) needs { Api } fails { Error } {
+    let _ = Api.send(Call { method: .Delete, path: d.path()?, scope: d.scope(), idempotent: true })?
+}
+
+pub fn Database.collection<T>(d: Database, name: str) -> Collection<T> {
+    Collection { database: d.clone(), name: name.clone() }
+}
+
+pub fn Database.list_collections(d: Database) -> Vec<CollectionDefinition> needs { Api } fails { Error } {
+    let page = fetch<Items<CollectionDefinition>>(Call {
+        method: .Get
+        path: "${d.path()?}/collections"
+        scope: d.scope()
+        idempotent: true
+    })?
+    move page.items
+}
+
+pub fn Database.create_collection(d: Database, definition: CollectionDefinition) -> CollectionDefinition needs { Api } fails { Error } {
+    fetch<CollectionDefinition>(Call {
+        method: .Post
+        path: "${d.path()?}/collections"
+        scope: d.scope()
+        body: .Some(std.json.encode(definition))
+    })?
+}

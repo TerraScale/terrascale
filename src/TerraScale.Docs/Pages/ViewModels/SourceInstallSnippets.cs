@@ -27,5 +27,10 @@ internal static class SourceInstallSnippets
             dependencies { implementation("tech.terrascale:terrascale-sdk:0.1.0") }
             """),
         new("Swift", "Ruby", "pod 'TerraScale', :path => '../terrascale/sdk/swift'"),
+        new("Blood", "Shell", """
+            blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
+            blood pkg add github:TerraScale/terrascale@$(git -C ../terrascale rev-parse HEAD) --path sdk/blood/terrascale --caps Clock,Fs,Net,Process,Random,Scheduler
+            blood pkg lock
+            """),
     ];
 }

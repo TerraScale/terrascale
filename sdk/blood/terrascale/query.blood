@@ -1,0 +1,145 @@
+namespace terrascale
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Direction {
+    Asc
+    Desc
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Sort {
+    pub field: str
+    pub direction: Direction = .Asc
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Include {
+    pub relation: str
+    @std.Json(omit_empty: true, rename: "as") pub name: Option<str> = .None
+    @std.Json(omit_empty: true, raw: true, rename: "where") priv filter: str = ""
+    @std.Json(omit_empty: true) pub sort: Vec<Sort> = []
+    @std.Json(omit_empty: true) pub limit: Option<u64> = .None
+    @std.Json(omit_empty: true) pub include: Vec<Include> = []
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+struct QueryBody {
+    @std.Json(omit_empty: true) priv collection: str = ""
+    @std.Json(omit_empty: true) priv query: str = ""
+    @std.Json(omit_empty: true, raw: true, rename: "where") priv filter: str = ""
+    @std.Json(omit_empty: true) priv sort: Vec<Sort> = []
+    @std.Json(omit_empty: true) priv include: Vec<Include> = []
+    @std.Json(omit_empty: true) priv select: Vec<str> = []
+    @std.Json(omit_empty: true) priv limit: Option<u64> = .None
+    @std.Json(omit_empty: true) priv offset: Option<u64> = .None
+    @std.Json(omit_empty: true) priv cursor: Option<str> = .None
+    @std.Json(omit_empty: true) priv include_total: Option<bool> = .None
+}
+
+@derive(Eq, Show)
+pub struct Query<T> {
+    priv collection: Collection<T>
+    priv body: QueryBody
+}
+
+pub struct Pager<T> {
+    priv query: Query<T>
+    priv seen: Vec<str>
+    priv done: bool
+}
+
+pub fn Include.new(relation: str) -> Include { Include { relation: relation.clone() } }
+
+pub fn Include.named(move i: Include, name: str) -> Include { Include { name: .Some(name.clone()), ..i } }
+
+pub fn Include.filter(move i: Include, filter: Filter) -> Include { Include { filter: filter.json.clone(), ..i } }
+
+pub fn Collection.query<T>(c: Collection<T>) -> Query<T> { Query { collection: c.clone(), body: QueryBody {} } }
+
+pub fn Query.filter<T>(move q: Query<T>, filter: Filter) -> Query<T> {
+    q.body.filter = if q.body.filter.len() == 0 { filter.json.clone() } else {
+        Filter.all([Filter { json: q.body.filter.clone() }, filter.clone()]).json
+    }
+    q
+}
+
+pub fn Query.sort<T>(move q: Query<T>, field: str, direction: Direction = .Asc) -> Query<T> {
+    q.body.sort.push(Sort { field: field.clone(), direction })
+    q
+}
+
+pub fn Query.include<T>(move q: Query<T>, include: Include) -> Query<T> {
+    q.body.include.push(include.clone())
+    q
+}
+
+pub fn Query.select<T>(move q: Query<T>, fields: Vec<str>) -> Query<T> {
+    q.body.select = fields.clone()
+    q
+}
+
+pub fn Query.limit<T>(move q: Query<T>, limit: u64) -> Query<T> {
+    q.body.limit = .Some(limit)
+    q
+}
+
+pub fn Query.offset<T>(move q: Query<T>, offset: u64) -> Query<T> {
+    q.body.offset = .Some(offset)
+    q
+}
+
+pub fn Query.cursor<T>(move q: Query<T>, cursor: str) -> Query<T> {
+    q.body.cursor = if cursor.len() == 0 { .None } else { .Some(cursor.clone()) }
+    q
+}
+
+pub fn Query.include_total<T>(move q: Query<T>, include: bool = true) -> Query<T> {
+    q.body.include_total = .Some(include)
+    q
+}
+
+pub fn Query.run<T: std.Json>(q: Query<T>) -> Page<T> needs { Api } fails { Error } {
+    fetch<PageBody<T>>(q.collection.post_call("/query", std.json.encode(q.body), true)?)?.into_page()
+}
+
+pub fn Query.first<T: std.Json>(q: Query<T>) -> Option<Document<T>> needs { Api } fails { Error } {
+    let page = q.clone().limit(1).include_total(false).run()?
+    (try page.items.pop()).ok()
+}
+
+pub fn Collection.search<T: std.Json>(
+    c: Collection<T>,
+    text: str,
+    limit: u64 = 20,
+    offset: u64 = 0,
+    filter: Option<Filter> = .None,
+) -> Page<T> needs { Api } fails { Error } {
+    let body = QueryBody { query: text.clone(), filter: filter_json(filter), limit: .Some(limit), offset: .Some(offset) }
+    fetch<PageBody<T>>(c.post_call("/search", std.json.encode(body), true)?)?.into_page()
+}
+
+pub fn Query.pages<T>(q: Query<T>) -> Pager<T> {
+    Pager { query: q.clone(), seen: if q.body.cursor is .Some(c) { [c.clone()] } else { [] }, done: false }
+}
+
+pub fn Pager.next<T: std.Json>(mut p: Pager<T>) -> Option<Page<T>> needs { Api } fails { Error } {
+    if p.done { return .None }
+    let page = p.query.run()?
+    match page.next_cursor {
+        .Some(cursor) => {
+            for old in p.seen {
+                if old == cursor {
+                    p.done = true
+                    fail Error { kind: .Parse, code: "invalid_cursor", message: "The server returned a cursor that was already used; paging stopped." }
+                }
+            }
+            p.seen.push(cursor.clone())
+            p.query.body.cursor = .Some(cursor.clone())
+            p.query.body.offset = .None
+            p.query.body.include_total = .Some(false)
+        }
+        .None => p.done = true
+    }
+    .Some(page)
+}

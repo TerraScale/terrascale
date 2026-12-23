@@ -82,6 +82,15 @@ internal static class VectorSearchSnippets
         }
         """;
 
+    public const string Blood = """
+        fn similar_posts() needs { terrascale.Api, std.sys.Stdio } fails { terrascale.Error } {
+            let posts: terrascale.Collection<Post> = terrascale.db("main").collection("posts")
+            let published = terrascale.Filter.eq("published", true)
+            let hits = posts.vector_search("embedding", [0.12, -0.04, 0.33], 5, .Some(published))?
+            for hit in hits { std.sys.Stdio.eprintln("${hit.id} ${hit.score}") }
+        }
+        """;
+
     public static readonly DocsCodeTab[] Tabs =
     [
         new("TypeScript", "TypeScript", SdkTypeScriptSnippets.VectorSearch),
@@ -93,5 +102,6 @@ internal static class VectorSearchSnippets
         new("Kotlin", "Kotlin", Kotlin),
         new("Swift", "Swift", Swift),
         new("Dart", "Dart", Dart),
+        new("Blood", "Blood", Blood),
     ];
 }

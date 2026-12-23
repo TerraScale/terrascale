@@ -328,6 +328,12 @@ internal static class RealtimeSnippets
               return subscription.cancel;
             }
             """),
+        new("Blood", "Blood", """
+            tickets.query().filter(terrascale.Filter.eq("status", "open")).sort("dueAt").limit(50).watch { result =>
+                render(result.items)
+                if is_closed() { .Stop } else { .Continue }
+            }?
+            """),
     ];
 
     public const string S16 = """

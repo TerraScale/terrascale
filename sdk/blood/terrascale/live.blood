@@ -1,0 +1,162 @@
+namespace terrascale
+
+const MAX_RECONNECTS: u64 = 8
+
+@derive(Eq, Show)
+pub struct Snapshot<T> {
+    pub items: Vec<Document<T>>
+    pub total: Option<u64>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Watch {
+    Continue
+    Stop
+}
+
+@derive(std.Json)
+struct LiveQuery<T> {
+    @std.Json(default: true) priv reset: bool
+    @std.Json(default: true) priv put: Vec<Document<T>>
+    priv total: Option<i64>
+}
+
+@derive(std.Json)
+struct LiveQueries<T> {
+    priv watch: Option<LiveQuery<T>>
+}
+
+@derive(std.Json)
+struct LiveFrame<T> {
+    priv q: Option<LiveQueries<T>>
+}
+
+enum Signal<T> {
+    Ignore
+    Snapshot { value: Snapshot<T> }
+    Reconnect { hint_ms: Option<u64> }
+}
+
+
+fn live_error(code: str, message: str) -> Error { Error { kind: .Live, code: code.clone(), message: message.clone() } }
+
+fn payload_text(data: str, key: str, fallback: str) -> str {
+    let body = (try std.json.Value.parse(data)).ok() ?? { return fallback.clone() }
+    text_field(body, key) ?? fallback.clone()
+}
+
+fn read_signal<T: std.Json>(event: http.SseEvent) -> Signal<T> fails { Error } {
+    let data = event.data
+    match event.event {
+        "live" => {
+            let frame = try { std.json.decode<LiveFrame<T>>(data)? } catch {
+                bad => fail parse_error("The live update does not match the expected type: ${bad.format()}", .None, .None)
+            }
+            let .Some(queries) = move frame.q else { return .Ignore }
+            let .Some(entry) = move queries.watch else { return .Ignore }
+            if !entry.reset { fail Error { kind: .Parse, code: "live_delta_unsupported", message: "The server sent an incremental live update; watch needs full snapshots." } }
+            .Snapshot { value: Snapshot { items: move entry.put, total: known_total(entry.total) } }
+        }
+        "shutdown" => .Reconnect { hint_ms: event.retry }
+        "error" => fail live_error(payload_text(data, "code", "live_query_error"), payload_text(data, "message", "The live query failed."))
+        "revoked" => fail live_error(payload_text(data, "reason", "revoked"), "The live query was revoked.")
+        "closed" => fail live_error(payload_text(data, "reason", "closed"), "The server closed the live query.")
+        _ => .Ignore
+    }
+}
+
+fn reconnect_delay_ms(failures: u64, hint_ms: Option<u64>) -> u64 needs { Api } {
+    if hint_ms is .Some(ms) { return std.num.min(ms, 10_000) }
+    let cap: u64 = 250
+    for _ in 1..failures { cap = std.num.min(cap * 2, 10_000) }
+    cap / 2 + Api.jitter(cap / 2)
+}
+
+fn require_event_stream(opened: http.OpenedResponse) -> Option<Error> {
+    let kind = opened.header("content-type") ?? ""
+    if kind.starts_with("text/event-stream") { return .None }
+    .Some(Error {
+        kind: .Parse
+        code: "invalid_content_type"
+        message: "The live query endpoint did not answer with an event stream."
+        request_id: opened.header("x-request-id")
+    })
+}
+
+pub fn Query.watch<T: std.Json>(
+    q: Query<T>,
+    on_snapshot: Snapshot<T> -> Watch fails E,
+) needs { Api } fails { Error, E } {
+    let request = QueryBody { collection: q.collection.name.clone(), ..q.body.clone() }
+    let call = Call {
+        method: .Post
+        path: "${q.collection.database.path()?}/live"
+        scope: q.collection.database.scope()
+        body: .Some("{\"snapshots\":true,\"queries\":{\"watch\":${std.json.encode(request)}}}")
+        idempotent: true
+    }
+    let failures: u64 = 0
+    while true {
+        let hint: Option<u64> = .None
+        let last: Option<Error> = .None
+        let counted = true
+        let answer = try Api.open_stream(call)
+        match move answer {
+            .Err(err) => {
+                if !err.retryable { fail err }
+                hint = err.retry_after_ms
+                last = .Some(err)
+            }
+            .Ok(opened) => {
+                if require_event_stream(opened) is .Some(err) {
+                    let (_, _, body) = opened.into_parts()
+                    Api.close_stream(move body)
+                    fail err
+                }
+                let (_, _, body) = opened.into_parts()
+                defer Api.close_stream(move body)
+                let parser = http.SseParser.new()
+                let open = true
+                while open {
+                    let part = try Api.read_stream(mut body)
+                    match move part {
+                        .Err(err) => {
+                            last = .Some(err)
+                            open = false
+                        }
+                        .Ok(chunk) => {
+                            let at: u64 = 0
+                            while open {
+                                let next = parser.step(chunk.data, mut at) ?? {
+                                    fail parse_error("The live stream carried an invalid event.", .None, .None)
+                                }
+                                let .Some(event) = next else { break }
+                                match read_signal<T>(event)? {
+                                    .Ignore => {}
+                                    .Snapshot { value } => {
+                                        failures = 0
+                                        if on_snapshot(value)? == .Stop { return }
+                                    }
+                                    .Reconnect { hint_ms } => {
+                                        hint = hint_ms
+                                        counted = false
+                                        open = false
+                                    }
+                                }
+                            }
+                            if chunk.done { open = false }
+                        }
+                    }
+                }
+            }
+        }
+        if counted {
+            failures = failures + 1
+            if failures > MAX_RECONNECTS {
+                let detail = if last is .Some(err) { ": ${err.message}" } else { "" }
+                fail Error { kind: .Network, code: "live_disconnected", message: "The live query could not reconnect after $MAX_RECONNECTS attempts$detail" }
+            }
+        }
+        Api.pause(reconnect_delay_ms(failures, hint))
+    }
+}
