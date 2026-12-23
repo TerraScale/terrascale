@@ -99,7 +99,7 @@ public static class DashboardConfirm
 
     private static readonly string RestoreFocus =
         "const back = [pending?.submitter, pending?.opener].find(item => item && item.isConnected && item.getClientRects().length); "
-        + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
+        + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : window.tsFocusSettle ? null : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
 
     private static readonly string Close = $"${OpenSignal} = false; ${BusySignal} = false; window.__tsConfirmForm = null; window.__tsPending = null";
 
@@ -191,7 +191,7 @@ public static class DashboardDialog
 
     private static readonly string Restore =
         $"const back = window.__tsDialogReturn; window.__tsDialogReturn = null; "
-        + $"requestAnimationFrame(() => (back && back.isConnected ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
+        + $"requestAnimationFrame(() => (back && back.isConnected ? back : window.tsFocusSettle ? null : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
 
     public const string TrackFocus = "window.__tsLastFocus = evt.target";
 

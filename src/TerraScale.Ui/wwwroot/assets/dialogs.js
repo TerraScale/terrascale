@@ -28,7 +28,7 @@
       const dialog = stack[i];
       if (isOpen(dialog)) return dialog;
       stack.splice(i, 1);
-      if (!(dialog instanceof HTMLDialogElement)) onClose(dialog);
+      if (!(dialog instanceof HTMLDialogElement) || !dialog.isConnected) onClose(dialog);
     }
     return null;
   }
@@ -226,6 +226,7 @@
     states.set(dialog, state);
     stack.push(dialog);
     lastPointer = null;
+    document.dispatchEvent(new CustomEvent('ts-dialog-open', { detail: { dialog, opener } }));
     requestAnimationFrame(() => {
       if (!isOpen(dialog)) return;
       focusInitial(dialog);
@@ -259,6 +260,7 @@
     dialog.removeAttribute('data-more-below');
     for (const field of dialog.querySelectorAll('[data-dialog-invalid]')) clearFieldError(field);
     const top = topDialog();
+    document.dispatchEvent(new CustomEvent('ts-dialog-close', { detail: { dialog, top: top && top !== dialog ? top : null } }));
     if (top && top !== dialog) {
       const above = states.get(top);
       if (above && state && (!above.opener?.isConnected || dialog.contains(above.opener))) {
@@ -491,15 +493,17 @@
 
   document.addEventListener('focusin', e => {
     const owner = e.target.closest?.(openSelector);
-    if (!owner) lastFocus = e.target;
-    else {
+    if (!owner) {
+      lastFocus = e.target;
+      if (lastPointer && !lastPointer.contains(e.target) && !e.target.contains?.(lastPointer)) lastPointer = null;
+    } else {
       const state = states.get(owner);
       if (state && e.target !== owner) state.lastInside = e.target;
     }
   }, true);
 
   document.addEventListener('pointerdown', e => {
-    const target = e.target.closest?.('button, a[href], [role="button"], [tabindex]');
+    const target = e.target.closest?.('button, a[href], summary, input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="link"]');
     if (target && !target.closest(openSelector)) lastPointer = target;
   }, true);
 
