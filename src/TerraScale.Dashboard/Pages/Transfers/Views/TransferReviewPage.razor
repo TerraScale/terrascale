@@ -82,6 +82,7 @@
                         </table>
                     </div>
                     <p class="ts-hint tabular-nums">The project used @review.Fit.ProjectOperationsLast30Days.ToString("N0", CultureInfo.InvariantCulture) operations in the last 30 days. About @review.Fit.ExpectedOperationsRestOfMonth.ToString("N0", CultureInfo.InvariantCulture) more are expected this month, billed to you after the move.</p>
+                    <p class="ts-hint">The plan check runs again at the moment of the switch. If the project no longer fits then, for example because it grew during the hold, nothing moves: both of you get an email saying what is missing, TerraScale tries again every few minutes for about a day after the hold, and then the transfer is cancelled and the project stays with the sender.</p>
                     @foreach (var blocker in review.Fit.Blockers)
                     {
                         <div class="ts-callout ts-callout-warn" role="status">
@@ -159,6 +160,26 @@
                 }
             }
 
+            @if (transfer.State == "scheduled" && transfer.RescheduleReason?.StartsWith("no_room:", StringComparison.Ordinal) == true)
+            {
+                <div class="ts-callout ts-callout-warn" role="status" id="transfer-no-room">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                    <div class="ts-callout-body"><p class="ts-callout-text">The switch is waiting: the project no longer fits the receiver's plan. Nothing moved and the project keeps working. The email about it says what is missing. TerraScale tries again every few minutes; if there is still no room about a day after the hold, the transfer is cancelled and the project stays with the sender.</p></div>
+                </div>
+            }
+
+            @if (transfer.State == "completed" && transfer.LaggingRegions is { Count: > 0 } lagging)
+            {
+                <div class="ts-callout ts-callout-warn" role="status" id="transfer-lagging">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                    <div class="ts-callout-body"><p class="ts-callout-text">@LagText(transfer, lagging)</p></div>
+                </div>
+            }
+            else if (transfer.State == "completed" && transfer.CaughtUpAt is { } caughtUp)
+            {
+                <p class="ts-hint" id="transfer-caught-up">Every server has had the new owner since @caughtUp.UtcDateTime.ToString("d MMMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture).</p>
+            }
+
             @if (!Incoming(transfer) && transfer.State is "pending" or "accepting" or "scheduled")
             {
                 <p class="ts-hint">During the hold you can use the project as before, except renaming or deleting it. Cancelling keeps everything as it is.</p>
@@ -232,4 +253,9 @@ else
 
     private static string Count(int value, string noun) =>
         value == 1 ? $"1 {noun}" : $"{value.ToString("N0", CultureInfo.InvariantCulture)} {noun}s";
+
+    private static string LagText(ProjectTransferInfo transfer, IReadOnlyList<string> regions) =>
+        regions.Count == 1
+            ? $"The server in {regions[0]} has not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. You get an email when every server has the new owner."
+            : $"The servers in {string.Join(", ", regions)} have not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. You get an email when every server has the new owner.";
 }

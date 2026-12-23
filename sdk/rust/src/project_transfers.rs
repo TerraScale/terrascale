@@ -31,6 +31,8 @@ pub struct ProjectTransferInfo {
     pub reschedule_reason: Option<String>,
     pub new_name: Option<String>,
     pub fence_start: Option<String>,
+    pub lagging_regions: Vec<String>,
+    pub caught_up_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

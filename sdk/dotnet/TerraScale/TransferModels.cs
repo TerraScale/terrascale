@@ -30,7 +30,9 @@ public sealed record ProjectTransferInfo(
     int Reschedules,
     string? RescheduleReason,
     string? NewName,
-    DateTimeOffset? FenceStart);
+    DateTimeOffset? FenceStart,
+    IReadOnlyList<string> LaggingRegions,
+    DateTimeOffset? CaughtUpAt);
 
 public sealed record ProjectTransferList(IReadOnlyList<ProjectTransferInfo> Incoming, IReadOnlyList<ProjectTransferInfo> Outgoing);
 

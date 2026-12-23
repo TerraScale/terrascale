@@ -62,6 +62,7 @@ public sealed partial class TransferSwitch(
 {
     public const int QuietReschedules = 6;
     public const string PersonalName = "personal";
+    public const string NoRoomPrefix = "no_room:";
 
     private const string FollowupMail = "mail";
 
@@ -108,7 +109,7 @@ public sealed partial class TransferSwitch(
         switch (await fit.EvaluateAsync(current, transfer.ToUserId!, transfer, cancellationToken))
         {
             case TransferFitReport { Fits: false } report:
-                return await CancelAsync(transfer, "no_longer_fits:" + report.Blockers[0].Code, cancellationToken);
+                return await RescheduleAsync(transfer, NoRoomPrefix + report.Blockers[0].Code, cancellationToken, report.Blockers[0]);
             case TransferFitReport:
                 break;
             case SystemStorageError s:
@@ -236,7 +237,8 @@ public sealed partial class TransferSwitch(
         await fence.ReloadAsync(cancellationToken);
         LogCompleted(logger, transfer.Id, transfer.ProjectId);
         var completed = await store.GetAsync(transfer.Id, cancellationToken);
-        var done = completed is ProjectTransfer value ? value : transfer with { State = TransferStates.Completed, SwitchedAt = now };
+        var switched = completed is ProjectTransfer value ? value : transfer with { State = TransferStates.Completed, SwitchedAt = now };
+        var done = await RecordLagAsync(switched, cancellationToken);
         await FollowUpAsync(done, cancellationToken);
         return new SwitchCompleted(done);
     }
@@ -246,6 +248,11 @@ public sealed partial class TransferSwitch(
         var done = (transfer.Followups ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
         if (done.Contains(FollowupMail, StringComparer.Ordinal))
         {
+            if (transfer.LaggingNodes is { Length: > 0 })
+            {
+                await CheckCatchUpAsync(transfer, cancellationToken);
+            }
+
             return;
         }
 
@@ -262,14 +269,19 @@ public sealed partial class TransferSwitch(
         await store.UpdateAsync(transfer, new Dictionary<string, object?> { ["followups"] = string.Join(',', done.Append(FollowupMail)) }, cancellationToken);
     }
 
-    private async ValueTask<SwitchOutcome> RescheduleAsync(ProjectTransfer transfer, string reason, CancellationToken cancellationToken)
+    public static DateTimeOffset SwitchDeadline(ProjectTransfer transfer)
+    {
+        ArgumentNullException.ThrowIfNull(transfer);
+        var acceptedAt = transfer.AcceptedAt ?? transfer.CreatedAt;
+        return Max(transfer.ExpiresAt, acceptedAt + TimeSpan.FromHours(transfer.HoldHours) + TimeSpan.FromDays(1));
+    }
+
+    private async ValueTask<SwitchOutcome> RescheduleAsync(ProjectTransfer transfer, string reason, CancellationToken cancellationToken, TransferBlocker? noRoom = null)
     {
         var now = time.GetUtcNow();
-        var acceptedAt = transfer.AcceptedAt ?? transfer.CreatedAt;
-        var limit = Max(transfer.ExpiresAt, acceptedAt + TimeSpan.FromHours(transfer.HoldHours) + TimeSpan.FromDays(1));
-        if (now >= limit)
+        if (now >= SwitchDeadline(transfer))
         {
-            return await CancelAsync(transfer, "switch_unconfirmed", cancellationToken);
+            return await CancelAsync(transfer, noRoom is null ? "switch_unconfirmed" : reason, cancellationToken);
         }
 
         var moves = transfer.Reschedules + 1;
@@ -294,7 +306,14 @@ public sealed partial class TransferSwitch(
 
         await fence.ReloadAsync(cancellationToken);
         await audit.RescheduledAsync(moved, reason, cancellationToken);
-        if (moves > QuietReschedules)
+        if (noRoom is { } blocker)
+        {
+            if (!string.Equals(transfer.RescheduleReason, reason, StringComparison.Ordinal))
+            {
+                await mail.NoRoomAsync(moved, blocker, SwitchDeadline(moved), cancellationToken);
+            }
+        }
+        else if (moves > QuietReschedules)
         {
             await mail.StuckAsync(moved, cancellationToken);
         }

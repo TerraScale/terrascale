@@ -507,7 +507,9 @@ public sealed partial class TransferService(
             transfer.Reschedules,
             transfer.RescheduleReason,
             transfer.NewName,
-            transfer.FenceStart);
+            transfer.FenceStart,
+            transfer.LaggingRegions,
+            transfer.CaughtUpAt);
 
     internal static ProjectAuthorityReply NotFound() =>
         ProjectRouter.Error(StatusCodes.Status404NotFound, "transfer_not_found", "Transfer not found.");

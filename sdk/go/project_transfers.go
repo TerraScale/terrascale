@@ -46,6 +46,8 @@ type ProjectTransferInfo struct {
 	RescheduleReason  string            `json:"rescheduleReason,omitempty"`
 	NewName           string            `json:"newName,omitempty"`
 	FenceStart        string            `json:"fenceStart,omitempty"`
+	LaggingRegions    []string          `json:"laggingRegions"`
+	CaughtUpAt        string            `json:"caughtUpAt,omitempty"`
 }
 
 type ProjectTransferList struct {

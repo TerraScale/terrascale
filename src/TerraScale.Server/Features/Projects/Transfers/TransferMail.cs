@@ -211,6 +211,8 @@ public sealed partial class TransferMail(
                 ? ($"The offer for '{transfer.ProjectName}' ended", $"Nobody accepted the project '{transfer.ProjectName}' in time. It stays in the sender's account.")
                 : transfer.RescheduleReason == TransferService.SenderDeletedReason
                     ? ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The sender deleted their account, so the transfer of '{transfer.ProjectName}' was cancelled and the project was deleted with that account.")
+                    : transfer.RescheduleReason?.StartsWith(TransferSwitch.NoRoomPrefix, StringComparison.Ordinal) == true
+                        ? ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The project '{transfer.ProjectName}' still did not fit the plan of {transfer.ToEmail} when time ran out, so the transfer was cancelled. It stays in the sender's account. You can offer it again once there is room.")
                     : transfer.RescheduleReason == TransferService.ReceiverDeletedReason
                         ? ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The account the project '{transfer.ProjectName}' was offered to was deleted, so the transfer was cancelled. It stays in the sender's account.")
                         : ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The transfer of '{transfer.ProjectName}' was cancelled. It stays in the sender's account.");
@@ -283,6 +285,7 @@ public sealed partial class TransferMail(
             [
                 $"The project '{name}' now belongs to your account and follows your plan.",
                 "Keys, apps and sign-in settings made by the previous owner still work. Review them and replace what you do not want to keep.",
+                .. LagParagraphs(transfer),
             ],
             [new("Project", name), new("Previous owner", transfer.FromName)],
             null,
@@ -312,6 +315,71 @@ public sealed partial class TransferMail(
                 Footnote,
                 MailPriority.Bulk,
                 $"transfer:{transfer.Id}:completed:member:{email}"), cancellationToken);
+        }
+    }
+
+    public static string? LagNotice(ProjectTransfer transfer) =>
+        transfer.LaggingRegions.Count == 0
+            ? null
+            : transfer.LaggingRegions.Count == 1
+                ? $"The server in {transfer.LaggingRegions[0]} had not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. We will email you when every server has the new owner."
+                : $"The servers in {string.Join(", ", transfer.LaggingRegions)} had not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. We will email you when every server has the new owner.";
+
+    private static string[] LagParagraphs(ProjectTransfer transfer) => LagNotice(transfer) is { } notice ? [notice] : [];
+
+    private static string Capitalize(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    public async ValueTask CaughtUpAsync(ProjectTransfer transfer, IReadOnlyList<string> regions, CancellationToken cancellationToken)
+    {
+        var name = transfer.NewName ?? transfer.ProjectName;
+        var when = Moment(transfer.CaughtUpAt ?? transfer.SwitchedAt ?? transfer.CreatedAt);
+        await SendAsync(new TransferNoticeMail(
+            transfer.ToEmail,
+            $"Every server now has '{name}' under your account",
+            $"Every server now has '{name}' under your account",
+            "The switch is complete everywhere.",
+            "Switch complete",
+            MailBannerTone.Success,
+            await NameAsync(transfer.ToUserId, transfer.ToEmail, cancellationToken),
+            [$"{Capitalize(TransferLag.Describe(regions))} confirmed the switch at {when}. From now on the previous owner's access and any keys you revoked stop working there too."],
+            [new("Project", name), new("Confirmed", when)],
+            null,
+            "Review inherited access",
+            Url(ReviewPath + transfer.Id + AccessSuffix),
+            [],
+            Footnote,
+            MailPriority.Normal,
+            $"transfer:{transfer.Id}:caught-up"), cancellationToken);
+    }
+
+    public async ValueTask NoRoomAsync(ProjectTransfer transfer, TransferBlocker blocker, DateTimeOffset deadline, CancellationToken cancellationToken)
+    {
+        var by = Moment(deadline);
+        string[] paragraphs =
+        [
+            $"The project '{transfer.ProjectName}' no longer fits the plan of {transfer.ToEmail}, for example because it grew during the hold. What is missing: {blocker.Message}",
+            $"Nothing moved: the project stays with {transfer.FromName} and keeps working. TerraScale tries the switch again every few minutes until {by}. A larger plan for {transfer.ToEmail}, or less data in the project, lets it go ahead.",
+            "If it still does not fit by then, the transfer is cancelled and the project stays with the sender.",
+        ];
+        foreach (var (email, userId) in await PartiesAsync(transfer, cancellationToken))
+        {
+            await SendAsync(new TransferNoticeMail(
+                email,
+                $"The switch of '{transfer.ProjectName}' is waiting for room",
+                $"The switch of '{transfer.ProjectName}' is waiting for room",
+                $"It no longer fits the plan of {transfer.ToEmail}.",
+                "Switch waiting",
+                MailBannerTone.Warning,
+                await NameAsync(userId, email, cancellationToken),
+                paragraphs,
+                [new("Project", transfer.ProjectName), new("Missing", blocker.Message), new("Deadline", by)],
+                null,
+                "View transfer",
+                Url(ReviewPath + transfer.Id),
+                [],
+                Footnote,
+                MailPriority.High,
+                $"transfer:{transfer.Id}:no-room:{blocker.Code}:{userId}"), cancellationToken);
         }
     }
 

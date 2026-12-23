@@ -74,6 +74,12 @@ public sealed record ProjectTransfer(
 {
     public string? Reminded { get; init; }
 
+    public string? LaggingNodes { get; init; }
+
+    public DateTimeOffset? CaughtUpAt { get; init; }
+
+    public IReadOnlyList<string> LaggingRegions => TransferLag.Regions(LaggingNodes);
+
     public bool IsOpen => TransferStates.IsOpen(State);
 
     public bool IsFencing => TransferStates.IsFencing(State);
@@ -140,7 +146,9 @@ public sealed record TransferView(
     int Reschedules,
     string? RescheduleReason,
     string? NewName,
-    DateTimeOffset? FenceStart);
+    DateTimeOffset? FenceStart,
+    IReadOnlyList<string> LaggingRegions,
+    DateTimeOffset? CaughtUpAt);
 
 public sealed record TransferReview(
     TransferView Transfer,

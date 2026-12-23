@@ -248,8 +248,12 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     }
     expectStatus(await h2Now.send("PATCH", `/projects/${projectId}`, { token: from.token, json: { name: "renamed" } }), 403, "sender cannot rename");
     expectJson(await h2Now.send("PATCH", `/projects/${projectId}`, { token: to.token, json: { name: "store" } }), 200, "receiver renames through gru-1");
-    await waitForMail(mailDir, to.email, "is now yours", seen, 10_000);
+    const yours = await waitForMail(mailDir, to.email, "is now yours", seen, 10_000);
+    ok(!yours.text.includes("had not confirmed the switch"), "no server is reported behind when both confirmed");
     await waitForMail(mailDir, from.email, "now belongs to", seen, 10_000);
+    const moved = expectJson(await h1.get(`/ownership-transfers/${transferId}`, { token: to.token }), 200, "transfer after the switch");
+    equal(JSON.stringify(moved["laggingRegions"]), "[]", "every server has the switch");
+    ok(typeof moved["caughtUpAt"] === "string", "the time every server had the new owner is shown");
     const audit = expectJson(await h1.get(`/projects/${projectId}/audit?action=transfer.completed`, { token: to.token }), 200, "audit");
     ok(JSON.stringify(audit).includes("transfer.completed"), "switch is in the audit log");
     const personal = expectJson(await h1.get("/projects", { token: from.token }), 200, "sender projects");

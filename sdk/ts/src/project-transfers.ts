@@ -30,6 +30,8 @@ export interface ProjectTransferInfo {
   readonly rescheduleReason?: string;
   readonly newName?: string;
   readonly fenceStart?: string;
+  readonly laggingRegions: readonly string[];
+  readonly caughtUpAt?: string;
 }
 
 export interface ProjectTransferList {

@@ -73,6 +73,8 @@ public sealed partial class TransferStore(DocumentEngine engine, TimeProvider ti
                 new FieldDefinition("switch_at", FieldType.DateTime),
                 new FieldDefinition("fence_start", FieldType.DateTime),
                 new FieldDefinition("switched_at", FieldType.DateTime),
+                Text("lagging_nodes"),
+                new FieldDefinition("caught_up_at", FieldType.DateTime),
                 new FieldDefinition("ended_at", FieldType.DateTime),
                 new FieldDefinition("hold_hours", FieldType.Whole),
                 new FieldDefinition("reschedules", FieldType.Whole),
@@ -332,6 +334,8 @@ public sealed partial class TransferStore(DocumentEngine engine, TimeProvider ti
             SystemDocuments.ReadString(doc, "followups"))
         {
             Reminded = SystemDocuments.ReadString(doc, "reminded"),
+            LaggingNodes = SystemDocuments.ReadString(doc, "lagging_nodes"),
+            CaughtUpAt = SystemDocuments.ReadTimestamp(doc, "caught_up_at"),
         };
     }
 
