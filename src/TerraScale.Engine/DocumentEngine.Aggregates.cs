@@ -306,7 +306,7 @@ public sealed partial class DocumentEngine
             return validationError;
         }
 
-        var result = RunAggregateSql(db, state, compiledWhere, columns, sql, request.Numbers == AggregateNumbers.Text, cancellationToken, paging);
+        var result = RunAggregateSql(db, state, compiledWhere, columns, sql, request.Numbers == AggregateNumbers.Text, cancellationToken, paging, request.UsesExpressions());
         if (result is AggregateResponse plain && request.Numbers == AggregateNumbers.Text) { result = plain with { Numbers = AggregateNumbers.Text }; }
         return request.Explain && result is AggregateResponse answered ? AttachExplain(db, schema, request, sql, answered) : result;
     }

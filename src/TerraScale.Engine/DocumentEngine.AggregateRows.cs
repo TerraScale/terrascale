@@ -15,7 +15,7 @@ public sealed partial class DocumentEngine
 {
     private static AggregateDocumentsOutcome RunAggregateSql(
         sqlite3 db, RawHandleState? state, CompiledWhere compiled,
-        List<AggregateColumn> columns, string sql, bool wholeAsText, CancellationToken cancellationToken, AggregatePaging? paging = null)
+        List<AggregateColumn> columns, string sql, bool wholeAsText, CancellationToken cancellationToken, AggregatePaging? paging = null, bool expressions = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var prepErr = SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: compiled.Parameters.Count == 0);
@@ -58,7 +58,10 @@ public sealed partial class DocumentEngine
                 {
                     if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
                     var mapped = SqliteRaw.MapError(db, rc);
-                    if (IsAggregateIntegerOverflow(rc, mapped)) { return AggregateOverflow(); }
+                    if (IsAggregateIntegerOverflow(rc, mapped))
+                    {
+                        return expressions ? new EngineValidationFailure(ExpressionOverflowMessage, new ExpressionOverflow()) : AggregateOverflow();
+                    }
                     return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
                 }
                 healthy = true;

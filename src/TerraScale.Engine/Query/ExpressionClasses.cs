@@ -25,6 +25,9 @@ public static class ExpressionClasses
         request is not null && (UsesClock(request.Where) || UsesClock(request.Sort) || UsesClock(request.Include)
             || (request.Select is SelectEntries entries && entries.Computed.Any(static c => UsesClock(c.Expr))));
 
+    public static bool UsesClock(SearchRequest? request) =>
+        request is not null && (UsesClock(request.Where) || UsesClock(request.Include));
+
     public static bool UsesClock(IReadOnlyList<SortSpec>? sorts)
     {
         if (sorts is null)

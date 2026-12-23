@@ -82,6 +82,32 @@ public static class LiveDependencyAnalyzer
         walk.Includes(root, spec.Query?.Include, 0, ref budget);
         walk.Includes(root, spec.Search?.Include, 0, ref budget);
         walk.Includes(root, spec.Include, 0, ref budget);
+        if (spec.Query?.Sort is { } sorts)
+        {
+            for (var i = 0; i < sorts.Count; i++)
+            {
+                walk.Expression(root, sorts[i]?.Expr, 0, ref budget);
+            }
+        }
+
+        if (spec.Aggregate is { } aggregate)
+        {
+            if (aggregate.GroupBy is GroupByEntries groups)
+            {
+                for (var i = 0; i < groups.Expressions.Count; i++)
+                {
+                    walk.Expression(root, groups.Expressions[i], 0, ref budget);
+                }
+            }
+
+            if (aggregate.Metrics is { } metrics)
+            {
+                for (var i = 0; i < metrics.Count; i++)
+                {
+                    walk.Expression(root, metrics[i]?.Expr, 0, ref budget);
+                }
+            }
+        }
         return budget >= 0;
     }
 
@@ -189,7 +215,7 @@ public static class LiveDependencyAnalyzer
             }
         }
 
-        private void Expression(CollectionDefinition schema, ExprNode? node, int depth, ref int budget)
+        public void Expression(CollectionDefinition schema, ExprNode? node, int depth, ref int budget)
         {
             if (node is null || depth > MaxWalkDepth || --budget < 0)
             {

@@ -24,6 +24,8 @@ public sealed class SearchDocumentsGetEndpoint(
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 
+    protected override bool UsesClock(SearchRequest request) => ExpressionClasses.UsesClock(request);
+
     protected override ReadCacheKind CacheKind => ReadCacheKind.SearchGet;
 
     protected override ValueTask<IResult> ReadAsync(AuthorizedDocumentRead db, SearchDocumentsGetRequest request, CancellationToken cancellationToken) =>

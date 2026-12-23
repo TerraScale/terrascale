@@ -97,7 +97,7 @@ internal static class SortJson
         if (expr is not null)
         {
             return field is not null
-                ? throw new JsonException("A sort entry takes 'field' or 'expr', not both.")
+                ? throw new RequestShapeException("A sort entry takes 'field' or 'expr', not both.")
                 : new SortSpec(ExpressionKey(expr), direction, expr);
         }
 

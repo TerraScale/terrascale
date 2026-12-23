@@ -388,10 +388,26 @@ internal static partial class QueryCompiler
         {
             ExprType.Whole => new CompiledExpr(sql, ExprType.Whole, Unsealed: true),
             ExprType.Real => new CompiledExpr($"({string.Join(symbol, operands.Select(static o => $"CAST({Seal(o).Sql} AS REAL)"))})", ExprType.Real),
-            ExprType.Number => new CompiledExpr($"({string.Join(symbol, operands.Select(static o => Seal(o).Sql))})", ExprType.Number),
+            ExprType.Number => new CompiledExpr(GuardWhole(symbol, [.. operands.Select(static o => Seal(o).Sql)]), ExprType.Number),
             ExprType.Null or ExprType.Any or ExprType.Text or ExprType.Bool or ExprType.DateTime => new CompiledExpr(sql, resultType),
             _ => throw new UnreachableException(),
         };
+    }
+
+    private static string GuardWhole(string symbol, string[] operands)
+    {
+        var names = new string[operands.Length];
+        var inputs = new string[operands.Length];
+        var checks = new string[operands.Length];
+        for (var i = 0; i < operands.Length; i++)
+        {
+            names[i] = $"_xa{i}";
+            inputs[i] = $"{operands[i]} AS _xa{i}";
+            checks[i] = $"typeof(_xa{i}) = 'integer'";
+        }
+
+        var result = operands.Length == 1 ? $"({symbol}{names[0]})" : $"({string.Join(symbol, names)})";
+        return $"(SELECT CASE WHEN typeof(_xr) = 'real' AND {string.Join(" AND ", checks)} THEN {OverflowSql} ELSE _xr END FROM (SELECT {result} AS _xr, {string.Join(", ", names)} FROM (SELECT {string.Join(", ", inputs)})))";
     }
 
     private static ExprOutcome CompileNeg(CompiledExpr arg, string path)
@@ -399,6 +415,7 @@ internal static partial class QueryCompiler
         var numeric = AsNumber(arg, $"{path}.args[0]", "Neg");
         return numeric switch
         {
+            CompiledExpr n when n.Type == ExprType.Number => new CompiledExpr(GuardWhole("- ", [Seal(n).Sql]), ExprType.Number),
             CompiledExpr n => new CompiledExpr($"(- {n.Sql})", n.Type, Unsealed: n.Type == ExprType.Whole),
             QueryCompileError err => err,
         };

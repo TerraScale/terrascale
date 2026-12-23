@@ -394,7 +394,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         ErrorResult(StatusCodes.Status409Conflict, "foreign_key_violation", SanitizeForeignKeyMessage(fk.Detail));
 
     public static IResult MapEngineError(StorageFailure s) =>
-        new StorageFailureResult(s);
+        DocumentEngine.AsExpressionOverflow(s) is { } overflow ? MapEngineError(overflow) : new StorageFailureResult(s);
 
     internal static string SanitizeValidationMessage(string? message)
     {

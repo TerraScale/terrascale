@@ -379,6 +379,10 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(firstDocs.map((d) => [d.data["sku"], d.data["revenue"], d.data["qty"]]), byRevenue.slice(0, 5).map((l) => [l.sku, l.qty * l.price, undefined]), "select keeps the named field and adds the computed one");
     const overflow = expectJson(await post("/collections/lines/query", { where: { op: "Gt", args: [{ op: "Mul", args: [{ field: "qty" }, { value: 4611686018427387904 }] }, { value: 0 }] } }), 422, "whole overflow");
     equal(overflow["code"], "expression_overflow", "overflow code");
+    const half = 4611686018427387904;
+    const untyped = { op: "Add", args: [{ op: "Mul", args: [{ field: "v" }, { value: half }] }, { value: half }] };
+    equal(expectJson(await post("/collections/flags/query", { where: { op: "Eq", field: "id", value: "one" }, select: [{ as: "big", expr: untyped }] }), 422, "untyped overflow")["code"], "expression_overflow", "untyped whole overflow is not rounded");
+    equal(expectJson(await post("/collections/lines/aggregate", { metrics: [{ as: "big", function: "Sum", expr: { op: "Mul", args: [{ field: "qty" }, { value: half }] } }] }), 422, "aggregate overflow")["code"], "expression_overflow", "aggregate expression overflow");
     equal(expectJson(await post("/collections/lines/query", { where: { op: "Eq", field: "qty", args: [{ field: "cap" }] } }), 400, "mixed forms")["code"], "validation_error", "mixed short form and args");
     equal(expectJson(await post("/collections/lines/query", { where: { op: "Eq", args: [{ field: "sku" }, { field: "qty" }] } }), 400, "text against whole")["code"], "validation_error", "type check names the mismatch");
     const month = { op: "Month", args: [{ field: "sold_at" }, { value: "America/Sao_Paulo" }] };

@@ -24,6 +24,8 @@ public sealed class SearchDocumentsEndpoint(
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 
+    protected override bool UsesClock(SearchRequest request) => ExpressionClasses.UsesClock(request);
+
     protected override ReadCacheKind CacheKind => ReadCacheKind.SearchPost;
 
     protected override ValueTask<DirectJsonReadOutcome> WriteAsync(

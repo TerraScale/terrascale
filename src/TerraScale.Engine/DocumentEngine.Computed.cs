@@ -14,6 +14,11 @@ public sealed partial class DocumentEngine
     private static bool IsExpressionOverflow(StorageFailure failure) =>
         failure.Detail is "integer overflow";
 
+    public static EngineValidationFailure? AsExpressionOverflow(StorageFailure failure) =>
+        failure.Kind is StorageFault && IsExpressionOverflow(failure)
+            ? new EngineValidationFailure(ExpressionOverflowMessage, new ExpressionOverflow())
+            : null;
+
     private static QueryDocumentsOutcome ExpressionFailureOr(StorageFailure failure) =>
         IsExpressionOverflow(failure) ? new EngineValidationFailure(ExpressionOverflowMessage, new ExpressionOverflow()) : failure;
 
