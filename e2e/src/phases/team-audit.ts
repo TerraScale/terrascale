@@ -61,7 +61,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(page, 200, "accept page");
     equal(page.headers.get("x-frame-options"), "DENY", "accept page frame protection");
     ok(page.text.includes('action="/invites/accept"'), "accept page posts back");
-    ok(page.text.includes(">team_owner</strong>") && page.text.includes(">Viewer</dd>") && page.text.includes("<time datetime="), "accept page shows project, role and expiry");
+    ok(page.text.includes(">Join team_owner</h1>") && page.text.includes(">Viewer</dd>") && page.text.includes("<time datetime="), "accept page shows project, role and expiry");
     const before = expectJson(await http.get(`${base}/members`, { token: owner.userToken }), 200, "team after preview");
     equal(arr(before["members"], "members after preview").length, 1, "preview leaves membership unchanged");
     equal(arr(before["invites"], "invites after preview").length, 1, "preview leaves invitation pending");

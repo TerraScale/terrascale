@@ -183,6 +183,47 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     }
   });
 
+  await step("console first steps: sign up, find the way back, create the first project and database, verify the email address", async () => {
+    const email = `first-${randomUUID().slice(0, 8)}@example.com`;
+    const wrong = await http.form("/register", { name: "", email: "no-at-sign", password: "short" }, { headers: { origin: http.baseUrl } });
+    ok(["auth-name-error", "auth-email-error", "auth-password-error"].every((id) => wrong.text.includes(`id="${id}"`)), "sign-up names every wrong field at once");
+    const signUp = await http.form("/register", { name: "First Steps", email, password: "first-steps-password-1234" }, { headers: { origin: http.baseUrl }, redirect: "manual" });
+    expectStatus(signUp, 303, "sign up on the page");
+    const token = /ts_session=([^;]+)/.exec(signUp.headers.get("set-cookie") ?? "")?.[1] ?? "";
+    ok(token.length > 0, "sign-up signs the new customer in");
+    const headers = { cookie: `ts_session=${token}`, origin: http.baseUrl };
+    const open = async (path: string): Promise<string> => {
+      const page = await http.get(path, { headers });
+      expectStatus(page, 200, `GET ${path}`);
+      return page.text;
+    };
+    const setupOpen = (html: string): boolean => !/<a [^>]*id="nav-setup"[^>]*display: none/.test(html);
+    const act = async (action: string, fields: Readonly<Record<string, string>>): Promise<string> => {
+      const answer = await http.form(`/app/_/${action}`, fields, { headers: { ...headers, "datastar-request": "true" } });
+      expectStatus(answer, 200, action);
+      return answer.text;
+    };
+    const start = await open("/app");
+    ok(start.includes('id="setup-plan"') && setupOpen(start), "a new customer starts with the first steps");
+    ok(start.includes('id="verify-email-resend"') && !start.includes("stop working when you verify"), "a new customer is not warned about keys they do not have");
+    ok((await open("/app/files")).includes('id="setup-start"'), "a page without a project leads back to the first steps");
+    await act("setup/project", { name: "first_project", plan: "free" });
+    const projects = arr(expectJson(await http.get("/projects", { token }), 200, "own projects")["items"], "own projects");
+    const projectId = str(obj(projects[0], "first project")["id"], "first project id");
+    ok(setupOpen(await open(`/app/keys?projectId=${projectId}`)), "the first steps stay in the menu until there is a database");
+    const regions = /name="regions"[^>]*value="([^"]+)"/.exec(await open(`/app/setup?projectId=${projectId}&step=database&plan=free`))?.[1] ?? "";
+    ok(regions.length > 0, "the database step offers a region");
+    await act(`setup/database?projectId=${projectId}`, { name: "main", plan: "free", regions });
+    const keys = await open(`/app/keys?projectId=${projectId}`);
+    ok(!setupOpen(keys) && keys.includes('id="keys-api-unverified"'), "the menu entry goes, and the key dialog says what verifying does to a key");
+    const overview = await http.get(`/app/_/tabs/overview?projectId=${projectId}`, { headers });
+    ok(/id="overview-start-key" aria-current="step"/.test(overview.text) && !overview.text.includes('id="overview-metrics"'), "an empty project shows one next step");
+    const verify = linkToken(await waitForMail(ctx.mailDir, email, "Verify", new Set<string>()), "/verify-email");
+    expectStatus(await http.form("/verify-email", { token: verify }, { headers }), 200, "verify on the page");
+    const verified = await open(`/app/keys?projectId=${projectId}`);
+    ok(!verified.includes('id="verify-email"') && !verified.includes('id="keys-api-unverified"'), "nothing asks a verified customer to verify");
+  });
+
   await step("email sign-in code, magic link, verified email change, MFA recovery rotation and passkeys", async () => {
     const seen = new Set<string>();
     const email = `pwless-${randomUUID().slice(0, 8)}@example.com`;
