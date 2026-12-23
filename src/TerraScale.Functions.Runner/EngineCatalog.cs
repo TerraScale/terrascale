@@ -8,7 +8,7 @@ internal static class EngineCatalog
     {
         FunctionLanguage.JavaScript => "export default async (ctx, event) => ({ ok: true, size: JSON.stringify(event).length });"u8.ToArray(),
         FunctionLanguage.CSharp => ReadOnlyMemory<byte>.Empty,
-        _ => ReadOnlyMemory<byte>.Empty,
+        _ => throw new ArgumentOutOfRangeException(nameof(language)),
     };
 
     public static IFunctionEngine? Create(FunctionLanguage language, bool roundTrip)
@@ -22,7 +22,7 @@ internal static class EngineCatalog
         {
             FunctionLanguage.JavaScript => null,
             FunctionLanguage.CSharp => null,
-            _ => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(language)),
         };
     }
 }

@@ -4,6 +4,7 @@ public sealed record FunctionsSettings(
     bool Enabled,
     string SocketPath,
     int SocketOwner,
+    bool Production,
     IReadOnlyList<string> CanaryFiles,
     IReadOnlyList<string> CanaryAddresses)
 {
@@ -23,12 +24,12 @@ public sealed record FunctionsSettings(
 
     public TimeSpan CanaryInterval { get; init; } = TimeSpan.FromHours(6);
 
-    public static FunctionsSettings FromEnvironment(string dataDirectory, IReadOnlyList<int> serverPorts)
+    public static FunctionsSettings FromEnvironment(string dataDirectory, IReadOnlyList<int> serverPorts, bool production)
     {
         var enabled = Environment.GetEnvironmentVariable(EnabledVariable)?.Trim().ToLowerInvariant() is "1" or "true" or "on";
         var socket = Environment.GetEnvironmentVariable(SocketVariable)?.Trim() is { Length: > 0 } configured ? configured : DefaultSocketPath;
         var owner = int.TryParse(Environment.GetEnvironmentVariable(SocketOwnerVariable), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var uid) ? uid : DefaultSocketOwner;
-        return new FunctionsSettings(enabled, socket, owner, CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts));
+        return new FunctionsSettings(enabled, socket, owner, production, CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts));
     }
 
     private static string[] CanaryFilesFor(string dataDirectory)

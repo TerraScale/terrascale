@@ -71,49 +71,44 @@ public static partial class ManifestReader
 
     private static TriggerRead Trigger(JsonElement handler)
     {
-        var trigger = Text(handler, "trigger");
-        var access = Text(handler, "access") switch
+        var fields = new Fields(handler);
+        var trigger = fields.Text("trigger");
+        HandlerTrigger? read = trigger switch
         {
-            "public" => HandlerAccess.Public,
-            "signed-in" => HandlerAccess.SignedIn,
-            _ => HandlerAccess.ApiKey,
+            "call" => new CallTrigger(fields.Access(HandlerAccess.ApiKey)),
+            "http" => new HttpTrigger(fields.Required("path", static path => path.StartsWith('/') && path.Length <= 256), fields.Methods(), fields.Access(HandlerAccess.Public)),
+            "schedule" => new ScheduleTrigger(
+                fields.Required("cron", static cron => cron.Length is > 0 and <= 128),
+                fields.Text("timezone") ?? "UTC",
+                fields.Choice("overlap", ScheduleOverlap.Skip, ("skip", ScheduleOverlap.Skip), ("queue", ScheduleOverlap.Queue), ("allow", ScheduleOverlap.Allow)),
+                fields.Choice("catchUp", ScheduleCatchUp.Latest, ("latest", ScheduleCatchUp.Latest), ("all", ScheduleCatchUp.All), ("none", ScheduleCatchUp.None))),
+            "change" => new ChangeTrigger(
+                fields.Required("database", static database => database.Length is > 0 and <= 128),
+                fields.Text("collection"),
+                fields.Ops(),
+                fields.Number("batch", 100, 1, 1000),
+                TimeSpan.FromMilliseconds(fields.Number("maxWaitMs", 200, 0, 1000)),
+                fields.Number("concurrency", 1, 1, 16),
+                fields.Choice("onFailure", ChangeFailureMode.Skip, ("skip", ChangeFailureMode.Skip), ("block", ChangeFailureMode.Block)),
+                fields.Choice("consistency", ChangeConsistency.Available, ("available", ChangeConsistency.Available), ("strict", ChangeConsistency.Strict)),
+                fields.Choice("mode", ChangeDeliveryMode.All, ("all", ChangeDeliveryMode.All), ("latest", ChangeDeliveryMode.Latest)),
+                fields.Choice("onEpochChange", ChangeEpochMode.Resync, ("resync", ChangeEpochMode.Resync), ("block", ChangeEpochMode.Block)),
+                fields.Flag("includeOwnWrites"),
+                fields.Number("maxAttempts", 10, 1, 50)),
+            "queue" => new QueueTrigger(fields.Required("queue", static queue => queue.Length is > 0 and <= 128), fields.Number("concurrency", 1, 1, 16)),
+            "job" => new JobTrigger(),
+            _ => null,
         };
-        return trigger switch
+        if (read is not { } value)
         {
-            "call" => (HandlerTrigger)new CallTrigger(access),
-            "http" => Text(handler, "path") is { } path && path.StartsWith('/')
-                ? (HandlerTrigger)new HttpTrigger(path, Strings(handler, "methods") is { Count: > 0 } methods ? methods : ["GET"], Text(handler, "access") is null ? HandlerAccess.Public : access)
-                : new ManifestInvalid("an http handler needs a path starting with /"),
-            "schedule" => Text(handler, "cron") is { Length: > 0 } cron
-                ? (HandlerTrigger)new ScheduleTrigger(
-                    cron,
-                    Text(handler, "timezone") ?? "UTC",
-                    Text(handler, "overlap") switch { "queue" => ScheduleOverlap.Queue, "allow" => ScheduleOverlap.Allow, _ => ScheduleOverlap.Skip },
-                    Text(handler, "catchUp") switch { "all" => ScheduleCatchUp.All, "none" => ScheduleCatchUp.None, _ => ScheduleCatchUp.Latest })
-                : new ManifestInvalid("a schedule handler needs a cron expression"),
-            "change" => Text(handler, "database") is { Length: > 0 } database
-                ? (HandlerTrigger)new ChangeTrigger(
-                    database,
-                    Text(handler, "collection"),
-                    Strings(handler, "ops") is { Count: > 0 } ops ? ops : ["insert", "update", "delete"],
-                    Math.Clamp(Number(handler, "batch") ?? 100, 1, 1000),
-                    TimeSpan.FromMilliseconds(Math.Clamp(Number(handler, "maxWaitMs") ?? 200, 0, 1000)),
-                    Math.Clamp(Number(handler, "concurrency") ?? 1, 1, 16),
-                    Text(handler, "onFailure") == "block" ? ChangeFailureMode.Block : ChangeFailureMode.Skip)
-                : new ManifestInvalid("a change handler needs a database"),
-            "queue" => Text(handler, "queue") is { Length: > 0 } queue
-                ? (HandlerTrigger)new QueueTrigger(queue, Math.Clamp(Number(handler, "concurrency") ?? 1, 1, 16))
-                : new ManifestInvalid("a queue handler needs a queue"),
-            "job" => (HandlerTrigger)new JobTrigger(),
-            _ => new ManifestInvalid($"trigger {trigger ?? "(missing)"} is not known"),
-        };
+            return new ManifestInvalid($"trigger {trigger ?? "(missing)"} is not known");
+        }
+
+        return fields.Problem is { } problem ? new ManifestInvalid(problem) : value;
     }
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private static int? Number(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
 
     private static List<string> Strings(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
@@ -124,4 +119,135 @@ public static partial class ManifestReader
     private static partial Regex HandlerName();
 
     private readonly union TriggerRead(HandlerTrigger, ManifestInvalid);
+
+    private sealed class Fields(JsonElement element)
+    {
+        private static readonly string[] AllOps = ["insert", "update", "delete"];
+        private static readonly string[] AllMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+        public string? Problem { get; private set; }
+
+        public string? Text(string name)
+        {
+            if (!element.TryGetProperty(name, out var value))
+            {
+                return null;
+            }
+
+            if (value.ValueKind != JsonValueKind.String)
+            {
+                Fail($"{name} must be a string");
+                return null;
+            }
+
+            return value.GetString();
+        }
+
+        public string Required(string name, Func<string, bool> valid)
+        {
+            var text = Text(name);
+            if (text is null || !valid(text))
+            {
+                Fail(text is null ? $"{name} is required" : $"{name} {Quote(text)} is not valid");
+                return string.Empty;
+            }
+
+            return text;
+        }
+
+        public T Choice<T>(string name, T absent, params (string Text, T Value)[] options)
+        {
+            var text = Text(name);
+            if (text is null)
+            {
+                return absent;
+            }
+
+            foreach (var option in options)
+            {
+                if (string.Equals(option.Text, text, StringComparison.Ordinal))
+                {
+                    return option.Value;
+                }
+            }
+
+            Fail($"{name} {Quote(text)} is not one of {string.Join(", ", options.Select(static option => option.Text))}");
+            return absent;
+        }
+
+        public HandlerAccess Access(HandlerAccess absent) =>
+            Choice("access", absent, ("public", HandlerAccess.Public), ("signed-in", HandlerAccess.SignedIn), ("api-key", HandlerAccess.ApiKey));
+
+        public int Number(string name, int absent, int minimum, int maximum)
+        {
+            if (!element.TryGetProperty(name, out var value))
+            {
+                return absent;
+            }
+
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number) || number < minimum || number > maximum)
+            {
+                Fail($"{name} must be a whole number from {minimum} to {maximum}");
+                return absent;
+            }
+
+            return number;
+        }
+
+        public bool Flag(string name)
+        {
+            if (!element.TryGetProperty(name, out var value))
+            {
+                return false;
+            }
+
+            if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                Fail($"{name} must be true or false");
+                return false;
+            }
+
+            return value.GetBoolean();
+        }
+
+        public List<string> Ops() => List("ops", AllOps, AllOps);
+
+        public List<string> Methods() => List("methods", ["GET"], AllMethods);
+
+        private List<string> List(string name, IReadOnlyList<string> absent, string[] allowed)
+        {
+            if (!element.TryGetProperty(name, out var value))
+            {
+                return [.. absent];
+            }
+
+            if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is 0 or > 16)
+            {
+                Fail($"{name} must be a list of 1 to 16 of {string.Join(", ", allowed)}");
+                return [.. absent];
+            }
+
+            var list = new List<string>();
+            foreach (var item in value.EnumerateArray())
+            {
+                var text = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                if (text is null || !allowed.Contains(text, StringComparer.Ordinal))
+                {
+                    Fail($"{name} contains {Quote(text ?? item.GetRawText())}, which is not one of {string.Join(", ", allowed)}");
+                    return [.. absent];
+                }
+
+                if (!list.Contains(text, StringComparer.Ordinal))
+                {
+                    list.Add(text);
+                }
+            }
+
+            return list;
+        }
+
+        private void Fail(string problem) => Problem ??= problem;
+
+        private static string Quote(string text) => "\"" + (text.Length > 64 ? text[..64] + "..." : text) + "\"";
+    }
 }

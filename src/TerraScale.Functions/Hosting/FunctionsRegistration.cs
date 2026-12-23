@@ -19,6 +19,7 @@ public static class FunctionsRegistration
         _ = services.AddSingleton(static provider => new LauncherLink(
             provider.GetRequiredService<FunctionsSettings>().SocketPath,
             provider.GetRequiredService<FunctionsSettings>().SocketOwner,
+            provider.GetRequiredService<FunctionsSettings>().Production,
             provider.GetRequiredService<TimeProvider>(),
             provider.GetRequiredService<ILogger<LauncherLink>>()));
         _ = services.AddSingleton<LocalRunnerPool>();
