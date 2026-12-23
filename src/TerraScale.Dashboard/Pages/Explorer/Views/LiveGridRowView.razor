@@ -33,7 +33,7 @@
                 }
             </button>
         </th>
-        <th scope="col"><span class="sr-only">Actions</span></th>
+        <th scope="col" class="ts-col-actions"><span class="sr-only">Actions</span></th>
     </tr>
 }
 else if (Items.Count == 0)
@@ -89,17 +89,17 @@ else
                 }
             }
             <td class="muted mono ts-nowrap">@updatedText</td>
-            <td class="ts-nowrap">
+            <td class="ts-nowrap ts-col-actions">
                 <div class="ts-row-actions">
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-label="@($"Inspect document {doc.Id}")" aria-controls="explorer-inspector" aria-expanded="false" data-inspect>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Inspect" aria-label="@($"Inspect document {doc.Id}")" aria-controls="explorer-inspector" aria-expanded="false" data-inspect>
                         @UiIcons.Svg("Eye", 13)
                         <span>Inspect</span>
                     </button>
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Edit" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">
                         @UiIcons.Svg("Pencil", 13)
                         <span>Edit</span>
                     </button>
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson">
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" title="Copy JSON" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson">
                         @UiIcons.Svg("Copy", 13)
                         <span data-copy-label>Copy</span>
                     </button>

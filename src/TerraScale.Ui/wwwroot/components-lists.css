@@ -48,6 +48,49 @@
     display: none;
   }
 
+  @media (min-width: 641px) {
+    .ts-table-scroll > table:has(.ts-col-actions) {
+      border-collapse: separate;
+      border-spacing: 0;
+    }
+
+    .ts-table-scroll > table > :is(thead, tbody) > tr > .ts-col-actions {
+      position: sticky;
+      right: 0;
+      z-index: 1;
+      background: var(--ts-bg);
+    }
+
+    .ts-table-scroll > table:has(.ts-col-actions) > :is(thead, tbody) > tr > :first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      background: var(--ts-bg);
+    }
+
+    .ts-table-scroll > table:has(.ts-col-actions) > tbody > tr:hover > :is(:first-child, .ts-col-actions) {
+      background: color-mix(in oklab, var(--ts-ink) 5%, var(--ts-bg));
+    }
+
+    .ts-table-scroll:is([data-scroll="middle"], [data-scroll="end"]) > table:has(.ts-col-actions) > :is(thead, tbody) > tr > :first-child {
+      box-shadow: 1px 0 0 var(--ts-line-strong), 8px 0 12px -8px var(--ts-line-strong);
+    }
+
+    .ts-table-scroll:is([data-scroll="start"], [data-scroll="middle"]) > table > :is(thead, tbody) > tr > .ts-col-actions {
+      box-shadow: -1px 0 0 var(--ts-line-strong), -8px 0 12px -8px var(--ts-line-strong);
+    }
+  }
+
+  @media (min-width: 641px) and (max-width: 1679px) {
+    .ts-col-actions .ts-btn > span:not(.sr-only) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+
   @media (max-width: 640px) {
     .ts-table-cards {
       overflow: visible;
