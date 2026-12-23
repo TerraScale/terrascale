@@ -625,6 +625,7 @@
     display: inline-block;
     padding: 6px 0;
     color: var(--ts-muted);
+    white-space: nowrap;
     font-size: 13px;
   }
 
@@ -634,6 +635,7 @@
 
   .ts-se-cell-rules {
     min-width: 140px;
+    max-width: 240px;
   }
 
   .ts-se-cell-rules:empty::after {
