@@ -208,6 +208,14 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     expectJson(await http.get(`/projects/${projectId}`, { token: owner.userToken }), 200, "the project survives both refused deletes");
 
     assertDialogContract(await tab("team"), "team-invite-drawer", { kind: "form", size: "panel", busyLabel: "Inviting member…" });
+    const preview = await http.form(`/app/_/team/members/remove-preview?projectId=${projectId}`, { userId: viewer.userId, email: viewer.email }, { headers });
+    expectStatus(preview, 200, "remove member preview");
+    const removal = dialogMarkup(decode(preview.text), "team-remove-dialog");
+    const removalOpening = removal.slice(0, removal.indexOf(">") + 1);
+    ok(removalOpening.includes("ts-dialog-compact") && removalOpening.includes('role="alertdialog"') && removalOpening.includes("data-dialog-close-on-success") && removalOpening.includes("tsDialogs.open(el)"), `remove member is a compact confirmation that opens when patched in and closes after success: ${removalOpening}`);
+    ok(removal.includes(`ts-dialog-target-name">${viewer.email}<`), "remove member names the member by email on its own line");
+    ok(/data-busy-label="Removing member(…|&#x2026;)"/.test(removal), "remove member shows Removing member… while the request runs");
+    ok(!removal.includes("allowDismiss") && !removal.includes(".remove(); $"), "remove member stays open until the removal finishes");
 
     const audit = await tab("audit");
     const inspector = dialogMarkup(audit, "audit-event-inspector");
