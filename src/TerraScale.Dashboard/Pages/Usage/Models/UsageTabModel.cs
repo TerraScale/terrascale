@@ -19,8 +19,6 @@ public sealed record UsageTabModel(
 {
     public IReadOnlyList<UsageDailyPoint> ProjectDailyPoints { get; init; } = [];
 
-    public bool HasAccountAnalytics { get; init; }
-
     public bool HasProjectAnalytics { get; init; }
 
     public int AccountTrendProjectCount { get; init; }

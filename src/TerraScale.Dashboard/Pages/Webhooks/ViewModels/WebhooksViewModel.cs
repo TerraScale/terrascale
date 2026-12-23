@@ -18,20 +18,12 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         var client = sdk.Webhooks(projectId);
         var targetTask = database is null ? null : DatabaseTargets.ResolveAsync(sdk, projectId, database, tenant, cancellationToken);
-        var storageTask = database is null ? null : sdk.Database(projectId, database).GetStorageAsync(cancellationToken);
         var listTask = client.ListAsync(cancellationToken);
         var speculativeDeliveriesTask = selectedId is { Length: > 0 }
             ? client.ListDeliveriesPageAsync(selectedId, WebhooksRoutes.DeliveryLimit, before, cancellationToken)
             : null;
-        await Task.WhenAll(new Task?[] { targetTask, storageTask, listTask, speculativeDeliveriesTask }.OfType<Task>());
+        await Task.WhenAll(new Task?[] { targetTask, listTask, speculativeDeliveriesTask }.OfType<Task>());
         var (target, targetError) = targetTask is null ? (null, null) : TargetOf(await targetTask);
-        var storageTier = storageTask is null
-            ? null
-            : await storageTask switch
-            {
-                DatabaseStorageStatus status => status.Tier,
-                ApiFailure => null,
-            };
         var (all, error) = UnwrapList(await listTask);
         IReadOnlyList<WebhookInfo> webhooks = database is null
             ? all
@@ -47,7 +39,6 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             Database = database,
             Tenant = scopedTenant,
             Info = target?.Info,
-            StorageTier = storageTier,
             TenantDisplayName = target?.TenantDisplayName,
             DatabaseError = targetError,
             ProjectWideCount = all.Count(static webhook => webhook.Database is null && webhook.Events.Any(static name => WebhooksRoutes.DatabaseEvents.Contains(name, StringComparer.Ordinal))),

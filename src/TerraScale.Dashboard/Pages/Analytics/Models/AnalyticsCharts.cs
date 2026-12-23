@@ -4,8 +4,6 @@ namespace TerraScale.Dashboard.Pages.Analytics.Models;
 
 public sealed class AnalyticsCharts
 {
-    public const string ServedLabel = "Served without 5xx";
-
     public const string ServedSuffix = "served without 5xx";
 
     public AnalyticsCharts(IReadOnlyList<AnalyticsBucket> buckets, string range)
@@ -28,8 +26,6 @@ public sealed class AnalyticsCharts
         var err5xx = new double[size];
         var closed = new double[size];
         var errors = new double[size];
-        var errorRate = new double[size];
-        var servedRate = new double[size];
         var p50 = new double[size];
         var p95 = new double[size];
         var p99 = new double[size];
@@ -59,8 +55,6 @@ public sealed class AnalyticsCharts
             err5xx[i] = server;
             closed[i] = abandoned;
             errors[i] = failed;
-            errorRate[i] = requests > 0L ? Math.Clamp((double)failed / requests, 0d, 1d) : double.NaN;
-            servedRate[i] = requests > 0L && split ? Math.Clamp((double)(requests - server) / requests * 100d, 0d, 100d) : double.NaN;
             var timed = requests > 0L && (bucket.P50Ms > 0d || bucket.P95Ms > 0d || bucket.P99Ms > 0d);
             p50[i] = timed ? bucket.P50Ms : double.NaN;
             p95[i] = timed ? bucket.P95Ms : double.NaN;
@@ -95,8 +89,6 @@ public sealed class AnalyticsCharts
                 new ChartSeries("Errors", err4xx, DashboardTones.Danger),
             ];
         Errors = [new ChartSeries("Errors", errors, DashboardTones.Danger)];
-        ErrorRate = [new ChartSeries("Error rate", errorRate, DashboardTones.Danger)];
-        SuccessRate = [new ChartSeries(ServedLabel, servedRate, "emerald")];
         Latency =
         [
             new ChartSeries("p50", p50, "sky"),
@@ -216,8 +208,6 @@ public sealed class AnalyticsCharts
     public IReadOnlyList<string> Times { get; }
     public IReadOnlyList<ChartSeries> Requests { get; }
     public IReadOnlyList<ChartSeries> Errors { get; }
-    public IReadOnlyList<ChartSeries> ErrorRate { get; }
-    public IReadOnlyList<ChartSeries> SuccessRate { get; }
     public IReadOnlyList<ChartSeries> Latency { get; }
     public IReadOnlyList<ChartSeries> Bandwidth { get; }
     public long PeakRequests { get; }

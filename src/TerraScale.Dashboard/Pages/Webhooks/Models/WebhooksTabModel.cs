@@ -57,8 +57,6 @@ public sealed record WebhooksTabModel(
 
     public DatabaseInfo? Info { get; init; }
 
-    public string? StorageTier { get; init; }
-
     public string? TenantDisplayName { get; init; }
 
     public DashboardError? DatabaseError { get; init; }

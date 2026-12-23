@@ -94,7 +94,6 @@ public sealed class UsageViewModel(BillingViewModel billingViewModel, TimeProvid
         return new UsageTabModel(scope.ProjectId, billing, accountDailyPoints, now)
         {
             ProjectDailyPoints = projectDailyPoints,
-            HasAccountAnalytics = ownedAnalytics.Count > 0,
             HasProjectAnalytics = selectedAnalytics.Count > 0,
             AccountTrendProjectCount = ownedProjectIds.Count,
             AccountTotalProjectCount = billing.Account?.Items.Count ?? 0,
