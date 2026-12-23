@@ -87,19 +87,19 @@
   }
 
   .ts-keys-kpi-label.is-ok .ts-keys-dot {
-    color: var(--ts-ok);
+    color: var(--ts-fill-ok);
   }
 
   .ts-keys-kpi-label.is-warn .ts-keys-dot {
-    color: var(--ts-warn);
+    color: var(--ts-fill-warn);
   }
 
   .ts-keys-kpi-label.is-danger .ts-keys-dot {
-    color: var(--ts-danger);
+    color: var(--ts-fill-danger);
   }
 
   .ts-keys-kpi-label.is-info .ts-keys-dot {
-    color: var(--ts-info);
+    color: var(--ts-fill-info);
   }
 
   .ts-keys-kpi-label.is-muted .ts-keys-dot {
@@ -172,7 +172,7 @@
   }
 
   .ts-keys-filter-chip:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
@@ -183,7 +183,7 @@
   }
 
   .ts-keys-filter-chip[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-accent) 56%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 56%, transparent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
@@ -193,7 +193,7 @@
   }
 
   .ts-keys-filter-chip.is-ok[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-ok) 50%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-ok) 50%, transparent);
     background: var(--ts-ok-soft);
     color: var(--ts-ok);
   }
@@ -203,7 +203,7 @@
   }
 
   .ts-keys-filter-chip.is-warn[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-warn) 52%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-warn) 52%, transparent);
     background: var(--ts-warn-soft);
     color: var(--ts-warn);
   }
@@ -236,7 +236,7 @@
   }
 
   .ts-keys-search .ts-table-filter-input:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 1px;
   }
 
@@ -331,20 +331,20 @@
   }
 
   .ts-keys-scope-badge.is-amber {
-    border-color: color-mix(in oklab, var(--ts-warn) 36%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-warn) 36%, transparent);
     background: var(--ts-warn-soft);
     color: var(--ts-warn);
   }
 
   .ts-keys-scope-badge.is-cobalt {
-    border-color: color-mix(in oklab, var(--ts-accent) 36%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 36%, transparent);
     background: var(--ts-accent-soft);
     color: var(--ts-accent);
   }
 
   .ts-keys-scope-badge.is-teal {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 36%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-teal) 14%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 36%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-teal) 14%, transparent);
     color: var(--ts-cat-teal);
   }
 
@@ -388,10 +388,10 @@
     width: 44px;
     height: 44px;
     margin-bottom: 4px;
-    border: 1px solid color-mix(in oklab, var(--ts-accent) 34%, transparent);
+    border: 1px solid color-mix(in oklab, var(--ts-fill-accent) 34%, transparent);
     border-radius: var(--ts-r-lg);
     background: var(--ts-accent-soft);
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   .ts-keys-empty-title {

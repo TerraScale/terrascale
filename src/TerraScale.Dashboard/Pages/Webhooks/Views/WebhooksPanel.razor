@@ -113,7 +113,7 @@
                                 var selected = Model.IsSelected(webhook);
                                 var failureCount = Model.KnownFailureCount(webhook);
                                 <a class="ts-settings-row"
-                                   style="@(selected ? "align-items: flex-start; padding: 12px 10px; color: inherit; background: var(--ts-selected); box-shadow: inset 2px 0 0 var(--ts-accent)" : "align-items: flex-start; padding: 12px 10px; color: inherit")"
+                                   style="@(selected ? "align-items: flex-start; padding: 12px 10px; color: inherit; background: var(--ts-selected); box-shadow: inset 2px 0 0 var(--ts-fill-accent)" : "align-items: flex-start; padding: 12px 10px; color: inherit")"
                                    href="@Model.DeliveriesUrl(webhook.Id)"
                                    data-webhook-id="@webhook.Id"
                                    aria-current="@(selected ? "true" : null)"

@@ -1,7 +1,7 @@
 @layer surface {
   .ts-se {
-    --se-new: var(--ts-accent);
-    --se-danger: var(--ts-danger);
+    --se-new: var(--ts-fill-accent);
+    --se-danger: var(--ts-fill-danger);
     --se-row-pad: 8px;
     display: block;
     min-width: 0;
@@ -76,13 +76,13 @@
   }
 
   .ts-se-rail-item:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 1px;
   }
 
   .ts-se-rail-item.is-current {
     background: var(--ts-bg-alt);
-    border-left-color: var(--ts-accent);
+    border-left-color: var(--ts-fill-accent);
     border-top-left-radius: 0;
     border-bottom-left-radius: 0;
   }
@@ -260,42 +260,42 @@
   }
 
   .ts-se-notice.is-info {
-    border-left-color: var(--ts-info);
+    border-left-color: var(--ts-fill-info);
   }
 
   .ts-se-notice.is-info > svg {
-    color: var(--ts-info);
+    color: var(--ts-fill-info);
   }
 
   .ts-se-notice.is-ok {
-    border-left-color: var(--ts-ok);
+    border-left-color: var(--ts-fill-ok);
   }
 
   .ts-se-notice.is-ok > svg {
-    color: var(--ts-ok);
+    color: var(--ts-fill-ok);
   }
 
   .ts-se-notice:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
   .ts-se-notice.is-warn {
-    border-left-color: var(--ts-warn);
-    background: color-mix(in oklab, var(--ts-warn) 6%, transparent);
+    border-left-color: var(--ts-fill-warn);
+    background: color-mix(in oklab, var(--ts-fill-warn) 6%, transparent);
   }
 
   .ts-se-notice.is-warn > svg {
-    color: var(--ts-warn);
+    color: var(--ts-fill-warn);
   }
 
   .ts-se-notice.is-danger {
-    border-left-color: var(--ts-danger);
-    background: color-mix(in oklab, var(--ts-danger) 7%, transparent);
+    border-left-color: var(--ts-fill-danger);
+    background: color-mix(in oklab, var(--ts-fill-danger) 7%, transparent);
   }
 
   .ts-se-notice.is-danger > svg {
-    color: var(--ts-danger);
+    color: var(--ts-fill-danger);
   }
 
   .ts-se-toolbar {
@@ -606,11 +606,11 @@
   }
 
   .ts-se .is-invalid {
-    border-color: var(--ts-danger);
+    border-color: var(--ts-fill-danger);
   }
 
   .ts-se .is-invalid:focus-visible {
-    outline-color: var(--ts-danger);
+    outline-color: var(--ts-fill-danger);
   }
 
   .ts-se-check {
@@ -626,11 +626,11 @@
     width: 16px;
     height: 16px;
     margin: 0;
-    accent-color: var(--ts-accent);
+    accent-color: var(--ts-fill-accent);
   }
 
   .ts-se-check input:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
@@ -693,11 +693,11 @@
   }
 
   .ts-se-chip.is-index {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 45%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 45%, transparent);
   }
 
   .ts-se-chip.is-link {
-    border-color: color-mix(in oklab, var(--ts-cat-sky) 45%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-sky) 45%, transparent);
   }
 
   .ts-se-cell-actions {

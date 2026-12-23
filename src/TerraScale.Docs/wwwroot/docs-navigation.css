@@ -60,7 +60,7 @@
 
   .docs-pager-icon {
     display: inline-flex;
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
     transition: transform var(--ts-m-in) var(--ts-ease);
   }
 
@@ -114,7 +114,7 @@
 
   .docs-toc-link.is-active,
   .docs-toc-link[aria-current="location"] {
-    border-left-color: var(--ts-accent);
+    border-left-color: var(--ts-fill-accent);
     color: var(--ts-ink);
     font-weight: var(--ts-w-medium);
   }
@@ -164,8 +164,8 @@
   }
 
   .docs-search-input-row:focus-within {
-    border-bottom-color: var(--ts-accent);
-    box-shadow: inset 0 0 0 2px var(--ts-accent);
+    border-bottom-color: var(--ts-fill-accent);
+    box-shadow: inset 0 0 0 2px var(--ts-fill-accent);
   }
 
   .docs-search-icon {
@@ -361,22 +361,22 @@
     height: 52px;
     border-radius: var(--ts-r-lg);
     background: var(--ts-info-soft);
-    color: var(--ts-info);
+    color: var(--ts-fill-info);
   }
 
   .ts-status-page-icon.is-ok {
     background: var(--ts-ok-soft);
-    color: var(--ts-ok);
+    color: var(--ts-fill-ok);
   }
 
   .ts-status-page-icon.is-warn {
     background: var(--ts-warn-soft);
-    color: var(--ts-warn);
+    color: var(--ts-fill-warn);
   }
 
   .ts-status-page-icon.is-danger {
     background: var(--ts-danger-soft);
-    color: var(--ts-danger);
+    color: var(--ts-fill-danger);
   }
 
   .ts-status-page-title {

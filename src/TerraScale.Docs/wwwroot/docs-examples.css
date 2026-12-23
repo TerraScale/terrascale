@@ -87,19 +87,19 @@
   }
 
   .ts-callout-info .docs-callout-icon {
-    color: var(--ts-info);
+    color: var(--ts-fill-info);
   }
 
   .ts-callout-ok .docs-callout-icon {
-    color: var(--ts-ok);
+    color: var(--ts-fill-ok);
   }
 
   .ts-callout-warn .docs-callout-icon {
-    color: var(--ts-warn);
+    color: var(--ts-fill-warn);
   }
 
   .ts-callout-danger .docs-callout-icon {
-    color: var(--ts-danger);
+    color: var(--ts-fill-danger);
   }
 
   .docs-callout-body {
@@ -216,7 +216,7 @@
     border: 1px solid var(--ts-line);
     border-radius: var(--ts-r-md);
     background: var(--ts-surface-raised);
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   .ts-sdk-header-titles {
@@ -578,25 +578,25 @@
     width: 40px;
     height: 40px;
     border-radius: var(--ts-r-md);
-    background: color-mix(in oklab, var(--docs-tile-tone, var(--ts-tone-blue)) 14%, transparent);
+    background: color-mix(in oklab, var(--docs-tile-tone-fill, var(--ts-fill-cobalt)) 14%, transparent);
     color: var(--docs-tile-tone, var(--ts-tone-blue));
   }
 
   .docs-card[data-tone="blue"] {
-    --docs-tile-tone: var(--ts-tone-blue);
+    --docs-tile-tone: var(--ts-tone-blue); --docs-tile-tone-fill: var(--ts-fill-cobalt);
   }
 
   .docs-card[data-tone="sky"],
   .docs-card[data-tone="cyan"] {
-    --docs-tile-tone: var(--ts-tone-sky);
+    --docs-tile-tone: var(--ts-tone-sky); --docs-tile-tone-fill: var(--ts-fill-sky);
   }
 
   .docs-card[data-tone="teal"] {
-    --docs-tile-tone: var(--ts-tone-teal);
+    --docs-tile-tone: var(--ts-tone-teal); --docs-tile-tone-fill: var(--ts-fill-teal);
   }
 
   .docs-card[data-tone="emerald"] {
-    --docs-tile-tone: var(--ts-tone-emerald);
+    --docs-tile-tone: var(--ts-tone-emerald); --docs-tile-tone-fill: var(--ts-fill-emerald);
   }
 
   .docs-sdk-strip {

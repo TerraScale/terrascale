@@ -222,6 +222,13 @@ for ui_project in "${ui_projects[@]}"; do
 done
 echo "ok"
 
+step "color contrast check"
+if ((only_packages)); then
+  echo "skipped: the checks without --only-packages run it"
+else
+  bun scripts/contrast.ts
+fi
+
 step "console page consistency check"
 console_issues=""
 console_renderer=src/TerraScale.Dashboard/Runtime/WorkspaceTabRenderer.cs

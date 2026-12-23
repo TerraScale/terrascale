@@ -99,17 +99,17 @@
     border: 0;
     border-radius: 0;
     background: transparent;
-    color: var(--ts-cat-emerald);
+    color: var(--ts-fill-emerald);
   }
 
   #analytics-latency-chart .ts-chart-icon,
   #overview-latency-chart .ts-chart-icon {
-    color: var(--ts-cat-sky);
+    color: var(--ts-fill-sky);
   }
 
   #analytics-bandwidth-chart .ts-chart-icon,
   #overview-bandwidth-chart .ts-chart-icon {
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   #analytics-errors-chart .ts-chart-icon,
@@ -119,7 +119,7 @@
 
   #analytics-errors-chart.ts-chart-is-zero .ts-chart-icon,
   #overview-errors-chart.ts-chart-is-zero .ts-chart-icon {
-    color: var(--ts-cat-emerald);
+    color: var(--ts-fill-emerald);
   }
 
   .ts-chart .ts-chart-summary {
@@ -146,7 +146,7 @@
   }
 
   .ts-chart .ts-chart-zero-icon {
-    color: var(--ts-cat-emerald);
+    color: var(--ts-fill-emerald);
   }
 
   .ts-chart .ts-chart-zero-text {
@@ -216,40 +216,40 @@
 
   #analytics-errors-chart.ts-chart-is-zero .chart-zero-line,
   #overview-errors-chart.ts-chart-is-zero .chart-zero-line {
-    color: var(--ts-cat-emerald);
+    color: var(--ts-fill-emerald);
   }
 
   .ts-chart .chart-tone-emerald,
   .ts-chart .chart-tone-ok {
-    color: var(--ts-cat-emerald);
+    color: var(--ts-fill-emerald);
   }
 
   .ts-chart .chart-tone-sky,
   .ts-chart .chart-tone-info {
-    color: var(--ts-cat-sky);
+    color: var(--ts-fill-sky);
   }
 
   .ts-chart .chart-tone-teal {
-    color: var(--ts-cat-teal);
+    color: var(--ts-fill-teal);
   }
 
   .ts-chart .chart-tone-accent,
   .ts-chart .chart-tone-cobalt,
   .ts-chart .chart-tone-blue {
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   .ts-chart .chart-tone-slate,
   .ts-chart .chart-tone-muted {
-    color: var(--ts-cat-slate);
+    color: var(--ts-fill-slate);
   }
 
   .ts-chart .chart-tone-warn {
-    color: var(--ts-warn);
+    color: var(--ts-fill-warn);
   }
 
   .ts-chart .chart-tone-danger {
-    color: var(--ts-danger);
+    color: var(--ts-fill-danger);
   }
 
   .ts-chart .chart-bar {
@@ -308,7 +308,7 @@
   }
 
   ts-chart-group[data-inspecting] .ts-chart-reading {
-    border-top-color: color-mix(in oklab, var(--ts-accent) 48%, var(--ts-line));
+    border-top-color: color-mix(in oklab, var(--ts-fill-accent) 48%, var(--ts-line));
     background: transparent;
   }
 
@@ -377,12 +377,12 @@
 
   #analytics-requests .stat-label svg,
   #overview-requests .stat-label svg {
-    color: var(--ts-cat-emerald);
+    color: var(--ts-fill-emerald);
   }
 
   #analytics-error-rate .stat-label svg,
   #overview-success .stat-label svg {
-    color: var(--ts-cat-teal);
+    color: var(--ts-fill-teal);
   }
 
   #overview-errors .stat-label svg {
@@ -391,12 +391,12 @@
 
   #analytics-p95 .stat-label svg,
   #overview-latency .stat-label svg {
-    color: var(--ts-cat-sky);
+    color: var(--ts-fill-sky);
   }
 
   #analytics-bandwidth .stat-label svg,
   #overview-storage .stat-label svg {
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   #overview-identity {
@@ -500,11 +500,11 @@
   }
 
   .ts-overview-resources .ts-stat-card:hover .stat-icon {
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   .ts-overview-resources .ts-stat-card:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: -2px;
   }
 

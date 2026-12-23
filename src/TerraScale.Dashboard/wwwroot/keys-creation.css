@@ -27,20 +27,20 @@
   }
 
   .ts-keys-starter:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
   .ts-keys-starter.is-cobalt:hover {
-    border-color: color-mix(in oklab, var(--ts-accent) 52%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 52%, transparent);
   }
 
   .ts-keys-starter.is-sky:hover {
-    border-color: color-mix(in oklab, var(--ts-info) 52%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-info) 52%, transparent);
   }
 
   .ts-keys-starter.is-teal:hover {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 52%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 52%, transparent);
   }
 
   .ts-keys-starter-top {
@@ -60,21 +60,21 @@
   }
 
   .ts-keys-starter-icon.is-cobalt {
-    border-color: color-mix(in oklab, var(--ts-accent) 30%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 30%, transparent);
     background: var(--ts-accent-soft);
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   .ts-keys-starter-icon.is-sky {
-    border-color: color-mix(in oklab, var(--ts-info) 30%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-info) 30%, transparent);
     background: var(--ts-info-soft);
-    color: var(--ts-info);
+    color: var(--ts-fill-info);
   }
 
   .ts-keys-starter-icon.is-teal {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 30%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-teal) 14%, transparent);
-    color: var(--ts-cat-teal);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 30%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-teal) 14%, transparent);
+    color: var(--ts-fill-teal);
   }
 
   .ts-keys-starter-arrow {
@@ -158,12 +158,12 @@
   }
 
   .ts-keys-expiry-chip:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
   .ts-keys-expiry-chip[aria-pressed="true"] {
-    border-color: var(--ts-accent);
+    border-color: var(--ts-fill-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
@@ -211,30 +211,30 @@
   }
 
   .ts-keys-preset:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
   .ts-keys-preset.is-cobalt[aria-pressed="true"] {
-    border-color: var(--ts-accent);
+    border-color: var(--ts-fill-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
   .ts-keys-preset.is-sky[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-info) 62%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-info) 62%, transparent);
     background: var(--ts-info-soft);
     color: var(--ts-info);
   }
 
   .ts-keys-preset.is-teal[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 58%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-teal) 14%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 58%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-teal) 14%, transparent);
     color: var(--ts-cat-teal);
   }
 
   .ts-keys-preset.is-amber[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-warn) 62%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-warn) 62%, transparent);
     background: var(--ts-warn-soft);
     color: var(--ts-warn);
   }
@@ -280,7 +280,7 @@
   }
 
   .ts-keys-domain-head:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: -2px;
   }
 
@@ -369,7 +369,7 @@
   }
 
   .ts-keys-pill:has(> .ts-keys-pill-input:focus-visible) {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
@@ -400,14 +400,14 @@
   }
 
   .ts-keys-pill.is-teal:has(> .ts-keys-pill-input:checked) {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 56%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-teal) 12%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 56%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-teal) 12%, transparent);
     color: var(--ts-ink);
   }
 
   .ts-keys-pill.is-teal:has(> .ts-keys-pill-input:checked) .ts-keys-pill-check {
-    border-color: var(--ts-cat-teal);
-    background: var(--ts-cat-teal);
+    border-color: var(--ts-fill-teal);
+    background: var(--ts-fill-teal);
     color: #050608;
   }
 
@@ -416,14 +416,14 @@
   }
 
   .ts-keys-pill.is-cobalt:has(> .ts-keys-pill-input:checked) {
-    border-color: color-mix(in oklab, var(--ts-accent) 60%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 60%, transparent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
   .ts-keys-pill.is-cobalt:has(> .ts-keys-pill-input:checked) .ts-keys-pill-check {
-    border-color: var(--ts-accent);
-    background: var(--ts-accent);
+    border-color: var(--ts-fill-accent);
+    background: var(--ts-fill-accent);
     color: #ffffff;
   }
 
@@ -432,14 +432,14 @@
   }
 
   .ts-keys-pill.is-danger:has(> .ts-keys-pill-input:checked) {
-    border-color: color-mix(in oklab, var(--ts-warn) 60%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-warn) 60%, transparent);
     background: var(--ts-warn-soft);
     color: var(--ts-ink);
   }
 
   .ts-keys-pill.is-danger:has(> .ts-keys-pill-input:checked) .ts-keys-pill-check {
-    border-color: var(--ts-warn);
-    background: var(--ts-warn);
+    border-color: var(--ts-fill-warn);
+    background: var(--ts-fill-warn);
     color: #050608;
   }
 
@@ -496,7 +496,7 @@
   }
 
   .ts-keys-summary-expiry svg {
-    color: var(--ts-info);
+    color: var(--ts-fill-info);
   }
 
   .ts-keys-caution {
@@ -505,7 +505,7 @@
     gap: 10px;
     padding: 10px 12px;
     border: 0;
-    border-left: 2px solid var(--ts-warn);
+    border-left: 2px solid var(--ts-fill-warn);
     border-radius: 0;
     background: var(--ts-warn-soft);
     color: var(--ts-ink-body);
@@ -517,7 +517,7 @@
     display: inline-flex;
     flex: none;
     margin-top: 1px;
-    color: var(--ts-warn);
+    color: var(--ts-fill-warn);
   }
 
   .ts-keys-caution-copy {
@@ -590,19 +590,19 @@
   }
 
   .ts-keys-summary-chip.is-teal {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 36%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-teal) 13%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 36%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-teal) 13%, transparent);
     color: var(--ts-cat-teal);
   }
 
   .ts-keys-summary-chip.is-cobalt {
-    border-color: color-mix(in oklab, var(--ts-accent) 36%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 36%, transparent);
     background: var(--ts-accent-soft);
     color: var(--ts-accent);
   }
 
   .ts-keys-summary-chip.is-amber {
-    border-color: color-mix(in oklab, var(--ts-warn) 40%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-warn) 40%, transparent);
     background: var(--ts-warn-soft);
     color: var(--ts-warn);
   }
@@ -622,7 +622,7 @@
   .ts-keys-summary-note svg {
     flex: none;
     margin-top: 2px;
-    color: var(--ts-ok);
+    color: var(--ts-fill-ok);
   }
 
   .ts-keys-caution[hidden],

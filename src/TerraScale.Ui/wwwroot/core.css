@@ -29,7 +29,7 @@
     min-width: 320px;
     background: var(--ts-bg);
     color: var(--ts-ink);
-    accent-color: var(--ts-accent);
+    accent-color: var(--ts-fill-accent);
     font-family: var(--ts-font-sans);
     font-size: 16px;
     line-height: 1.55;
@@ -120,7 +120,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
     transition: none;
   }

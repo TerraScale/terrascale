@@ -148,17 +148,17 @@
     animation: toast-in 180ms var(--ts-ease);
   }
 
-  .toast-ok { border-left-color: var(--ts-ok); }
+  .toast-ok { border-left-color: var(--ts-fill-ok); }
 
   .toast-info,
 
   .toast-muted,
 
-  .toast-accent { border-left-color: var(--ts-accent); }
+  .toast-accent { border-left-color: var(--ts-fill-accent); }
 
-  .toast-warn { border-left-color: var(--ts-warn); }
+  .toast-warn { border-left-color: var(--ts-fill-warn); }
 
-  .toast-danger { border-left-color: var(--ts-danger); }
+  .toast-danger { border-left-color: var(--ts-fill-danger); }
 
   .toast.is-leaving { animation: toast-out 220ms var(--ts-ease) forwards; }
 
@@ -171,16 +171,16 @@
     height: 24px;
     border-radius: var(--ts-r-pill);
     background: var(--ts-accent-soft);
-    color: var(--ts-link);
+    color: var(--ts-accent);
     font-size: var(--ts-t-label);
     font-weight: var(--ts-w-emphasis);
   }
 
-  .toast-ok .toast-icon { background: var(--ts-ok-soft); color: var(--ts-ok); }
+  .toast-ok .toast-icon { background: var(--ts-ok-soft); color: var(--ts-fill-ok); }
 
-  .toast-warn .toast-icon { background: var(--ts-warn-soft); color: var(--ts-warn); }
+  .toast-warn .toast-icon { background: var(--ts-warn-soft); color: var(--ts-fill-warn); }
 
-  .toast-danger .toast-icon { background: var(--ts-danger-soft); color: var(--ts-danger); }
+  .toast-danger .toast-icon { background: var(--ts-danger-soft); color: var(--ts-fill-danger); }
 
   .toast-body {
     display: flex;
@@ -219,17 +219,17 @@
     bottom: 0;
     left: 0;
     height: 2px;
-    background: var(--ts-accent);
+    background: var(--ts-fill-accent);
     opacity: 0.65;
     transform-origin: left center;
     animation: toast-timer 4.5s linear forwards;
   }
 
-  .toast-ok .toast-timer { background: var(--ts-ok); }
+  .toast-ok .toast-timer { background: var(--ts-fill-ok); }
 
-  .toast-warn .toast-timer { background: var(--ts-warn); }
+  .toast-warn .toast-timer { background: var(--ts-fill-warn); }
 
-  .toast-danger .toast-timer { background: var(--ts-danger); }
+  .toast-danger .toast-timer { background: var(--ts-fill-danger); }
 
   .toast:hover .toast-timer,
 
@@ -258,7 +258,7 @@
     inset: 0;
     width: 44%;
     border-radius: inherit;
-    background: var(--ts-accent);
+    background: var(--ts-fill-accent);
     content: "";
     animation: ts-progress 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
@@ -351,12 +351,12 @@
   }
 
   @keyframes live-row-flash-a {
-    from { border-color: var(--ts-accent); }
+    from { border-color: var(--ts-fill-accent); }
     to { border-color: var(--ts-line); }
   }
 
   @keyframes live-row-flash-b {
-    from { border-color: var(--ts-accent); }
+    from { border-color: var(--ts-fill-accent); }
     to { border-color: var(--ts-line); }
   }
 

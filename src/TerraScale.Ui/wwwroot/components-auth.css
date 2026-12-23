@@ -77,7 +77,7 @@
 
   .ts-region-card:has(input:checked),
 
-  .ts-region-card.active { border-color: var(--ts-accent); background: color-mix(in oklab, var(--ts-accent) 12%, var(--ts-surface)); }
+  .ts-region-card.active { border-color: var(--ts-fill-accent); background: color-mix(in oklab, var(--ts-fill-accent) 12%, var(--ts-surface)); }
 
   .ts-region-callouts {
     display: grid;
@@ -104,7 +104,7 @@
 
   label.ts-region-card:not(.is-disabled) { cursor: pointer; }
 
-  .ts-region-card-input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--ts-accent); }
+  .ts-region-card-input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--ts-fill-accent); }
 
   .ts-region-card-copy { display: grid; flex: 1; gap: 2px; min-width: 0; }
 
@@ -169,25 +169,28 @@
   }
 
   body[data-accent="indigo"] {
-    --ts-accent: #4a7dff;
-    --ts-accent-hover: #6290ff;
+    --ts-accent: #5c92ff;
+    --ts-fill-accent: #5c92ff;
+    --ts-accent-hover: #75a3ff;
     --ts-accent-fill: #2158e8;
     --ts-accent-fill-hover: #1b4bd0;
-    --ts-accent-soft: rgb(74 125 255 / 0.14);
+    --ts-accent-soft: rgb(92 146 255 / 0.14);
     --ts-link: #7aa4ff;
   }
 
   :root[data-theme="light"] body[data-accent="indigo"] {
-    --ts-accent: #2158e8;
-    --ts-accent-hover: #1947c7;
+    --ts-accent: #1a4fd6;
+    --ts-fill-accent: #2158e8;
+    --ts-accent-hover: #1747bd;
     --ts-accent-fill: #2158e8;
     --ts-accent-fill-hover: #1947c7;
     --ts-accent-soft: rgb(33 88 232 / 0.10);
-    --ts-link: #1c4ed8;
+    --ts-link: #2158e8;
   }
 
   body[data-accent="teal"] {
     --ts-accent: #2dd4bf;
+    --ts-fill-accent: #2dd4bf;
     --ts-accent-hover: #5eead4;
     --ts-accent-fill: #0f766e;
     --ts-accent-fill-hover: #115e59;
@@ -196,16 +199,18 @@
   }
 
   :root[data-theme="light"] body[data-accent="teal"] {
-    --ts-accent: #0f766e;
-    --ts-accent-hover: #115e59;
+    --ts-accent: #0b6a5b;
+    --ts-fill-accent: #0d9186;
+    --ts-accent-hover: #095447;
     --ts-accent-fill: #0f766e;
     --ts-accent-fill-hover: #115e59;
     --ts-accent-soft: rgb(13 148 136 / 0.10);
-    --ts-link: #0f766e;
+    --ts-link: #0b6a5b;
   }
 
   body[data-accent="amber"] {
     --ts-accent: #fbbf24;
+    --ts-fill-accent: #fbbf24;
     --ts-accent-hover: #fcd34d;
     --ts-accent-fill: #b45309;
     --ts-accent-fill-hover: #92400e;
@@ -214,16 +219,18 @@
   }
 
   :root[data-theme="light"] body[data-accent="amber"] {
-    --ts-accent: #b45309;
-    --ts-accent-hover: #92400e;
+    --ts-accent: #944b05;
+    --ts-fill-accent: #c16d03;
+    --ts-accent-hover: #7a3d03;
     --ts-accent-fill: #b45309;
     --ts-accent-fill-hover: #92400e;
-    --ts-accent-soft: rgb(180 83 9 / 0.10);
-    --ts-link: #92400e;
+    --ts-accent-soft: rgb(201 113 3 / 0.10);
+    --ts-link: #944b05;
   }
 
   body[data-accent="rose"] {
     --ts-accent: #fb7185;
+    --ts-fill-accent: #fb7185;
     --ts-accent-hover: #fda4af;
     --ts-accent-fill: #e11d48;
     --ts-accent-fill-hover: #be123c;
@@ -232,12 +239,13 @@
   }
 
   :root[data-theme="light"] body[data-accent="rose"] {
-    --ts-accent: #e11d48;
-    --ts-accent-hover: #be123c;
+    --ts-accent: #b80f3c;
+    --ts-fill-accent: #e11d48;
+    --ts-accent-hover: #970a30;
     --ts-accent-fill: #e11d48;
     --ts-accent-fill-hover: #be123c;
     --ts-accent-soft: rgb(225 29 72 / 0.10);
-    --ts-link: #be123c;
+    --ts-link: #b80f3c;
   }
 
   .ts-auth-logo {
@@ -519,9 +527,9 @@
 
   .password-control:hover { border-color: var(--ts-control-line-hover); }
 
-  .password-control:has([aria-invalid="true"]) { border-color: var(--ts-danger); }
+  .password-control:has([aria-invalid="true"]) { border-color: var(--ts-fill-danger); }
 
-  .password-control:focus-within { outline: 2px solid var(--ts-accent); outline-offset: 0; border-color: var(--ts-accent); }
+  .password-control:focus-within { outline: 2px solid var(--ts-fill-accent); outline-offset: 0; border-color: var(--ts-fill-accent); }
 
   .password-toggle span,
 
@@ -629,7 +637,7 @@
 
   .ts-field:has(:user-invalid) .ts-field-error-native { display: block; }
 
-  .ts-field:has(:user-invalid) :is(.ts-input:not(.password-control *), .password-control) { border-color: var(--ts-danger); }
+  .ts-field:has(:user-invalid) :is(.ts-input:not(.password-control *), .password-control) { border-color: var(--ts-fill-danger); }
 
   .auth-legal {
     margin: 0;
@@ -687,7 +695,7 @@
 
   .auth-theme-picker label:hover { color: var(--ts-ink); background: var(--ts-hover); }
 
-  .auth-theme-picker label:has(:checked) { background: var(--ts-accent-soft); color: var(--ts-link); }
+  .auth-theme-picker label:has(:checked) { background: var(--ts-accent-soft); color: var(--ts-accent); }
 
-  .auth-theme-picker label:has(:focus-visible) { outline: 2px solid var(--ts-accent); outline-offset: 2px; }
+  .auth-theme-picker label:has(:focus-visible) { outline: 2px solid var(--ts-fill-accent); outline-offset: 2px; }
 }

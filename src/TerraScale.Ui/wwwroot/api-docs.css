@@ -12,7 +12,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--ts-accent);
+  outline: 2px solid var(--ts-fill-accent);
   outline-offset: 2px;
   transition: none;
 }
@@ -63,7 +63,7 @@ body {
   --scalar-sidebar-search-color: var(--ts-muted);
   --scalar-sidebar-indent-border: var(--ts-line);
   --scalar-sidebar-indent-border-hover: var(--ts-line-strong);
-  --scalar-sidebar-indent-border-active: var(--ts-accent);
+  --scalar-sidebar-indent-border-active: var(--ts-fill-accent);
 }
 
 .ts-api-header,
@@ -162,7 +162,7 @@ body {
 }
 
 .ts-api-brand-badge:hover {
-  border-color: var(--ts-accent);
+  border-color: var(--ts-fill-accent);
   color: var(--ts-ink);
 }
 
@@ -436,7 +436,7 @@ body {
 }
 
 .scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a:hover {
-  border-color: var(--ts-accent);
+  border-color: var(--ts-fill-accent);
   background: var(--ts-accent-soft);
   color: var(--ts-ink);
 }

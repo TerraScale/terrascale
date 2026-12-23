@@ -98,24 +98,24 @@
     display: block;
     height: 100%;
     border-radius: var(--ts-r-pill);
-    background: var(--ts-accent);
+    background: var(--ts-fill-accent);
     transition: width var(--ts-m-panel) var(--ts-ease);
   }
 
   .ts-bu-cycle-fill.is-prepaid {
-    background: var(--ts-cat-sky);
+    background: var(--ts-fill-sky);
   }
 
   .ts-bu-cycle-fill.is-warn {
-    background: var(--ts-warn);
+    background: var(--ts-fill-warn);
   }
 
   .ts-bu-cycle-fill.is-danger {
-    background: var(--ts-danger);
+    background: var(--ts-fill-danger);
   }
 
   .ts-bu-cycle-fill.is-ok {
-    background: var(--ts-ok);
+    background: var(--ts-fill-ok);
   }
 
   .ts-bu-cycle-meta {
@@ -192,20 +192,20 @@
 
   .ts-bu-advisory.is-warn {
     padding: 12px 16px;
-    border-top-color: color-mix(in oklab, var(--ts-warn) 42%, transparent);
-    background: color-mix(in oklab, var(--ts-warn) 7%, transparent);
+    border-top-color: color-mix(in oklab, var(--ts-fill-warn) 42%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-warn) 7%, transparent);
   }
 
   .ts-bu-advisory.is-urgent {
     padding: 12px 16px;
-    border-top-color: color-mix(in oklab, var(--ts-danger) 48%, transparent);
-    background: color-mix(in oklab, var(--ts-danger) 8%, transparent);
+    border-top-color: color-mix(in oklab, var(--ts-fill-danger) 48%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-danger) 8%, transparent);
   }
 
   .ts-bu-advisory.is-info {
     padding: 12px 16px;
-    border-top-color: color-mix(in oklab, var(--ts-info) 42%, transparent);
-    background: color-mix(in oklab, var(--ts-info) 7%, transparent);
+    border-top-color: color-mix(in oklab, var(--ts-fill-info) 42%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-info) 7%, transparent);
   }
 
   .ts-bu-scope-bar + .ts-bu-advisory,
@@ -312,13 +312,13 @@
 
   .ts-bu-rail-btn.is-active,
   .ts-bu-rail-btn[aria-pressed="true"] {
-    border-color: color-mix(in oklab, var(--ts-accent) 48%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-accent) 48%, transparent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
   .ts-bu-rail-btn:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 1px;
   }
 
@@ -389,19 +389,19 @@
   }
 
   .ts-bu-plan-table tr.is-current {
-    background: color-mix(in oklab, var(--ts-ok) 5%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-ok) 5%, transparent);
   }
 
   .ts-bu-plan-table tr.is-current:hover {
-    background: color-mix(in oklab, var(--ts-ok) 8%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-ok) 8%, transparent);
   }
 
   .ts-bu-plan-table tr.is-recommended {
-    background: color-mix(in oklab, var(--ts-accent) 6%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-accent) 6%, transparent);
   }
 
   .ts-bu-plan-table tr.is-recommended:hover {
-    background: color-mix(in oklab, var(--ts-accent) 9%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-accent) 9%, transparent);
   }
 
   .ts-bu-plan-name {
@@ -473,7 +473,7 @@
   }
 
   .ts-bu-inline-provider:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 1px;
   }
 
@@ -540,13 +540,13 @@
 
   .ts-bu-tier-btn.is-active,
   .ts-bu-tier-btn:has(input:checked) {
-    border-color: var(--ts-accent);
+    border-color: var(--ts-fill-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
   .ts-bu-tier-btn:has(input:focus-visible) {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
@@ -597,13 +597,13 @@
 
   .ts-bu-provider-option.is-active,
   .ts-bu-provider-option:has(input:checked) {
-    border-color: var(--ts-accent);
+    border-color: var(--ts-fill-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
   .ts-bu-provider-option:has(input:focus-visible) {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 

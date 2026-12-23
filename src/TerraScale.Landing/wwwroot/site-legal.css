@@ -77,7 +77,7 @@
   .ts-legal-doc-link.is-active {
     background: var(--ts-selected);
     color: var(--ts-ink);
-    box-shadow: inset 2px 0 0 var(--ts-accent);
+    box-shadow: inset 2px 0 0 var(--ts-fill-accent);
   }
 
   .ts-legal-toc {
@@ -105,12 +105,12 @@
   .ts-legal-toc-link[aria-current],
   .ts-legal-toc-mobile-link[aria-current] {
     background: var(--ts-selected);
-    box-shadow: inset 2px 0 0 var(--ts-accent);
+    box-shadow: inset 2px 0 0 var(--ts-fill-accent);
     color: var(--ts-ink);
   }
 
   .ts-legal-toc-link:hover {
-    border-left-color: var(--ts-accent);
+    border-left-color: var(--ts-fill-accent);
     background: var(--ts-hover);
     color: var(--ts-ink);
   }
@@ -172,7 +172,7 @@
   }
 
   .ts-legal-mobile-tab.is-active {
-    border-color: var(--ts-accent);
+    border-color: var(--ts-fill-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }

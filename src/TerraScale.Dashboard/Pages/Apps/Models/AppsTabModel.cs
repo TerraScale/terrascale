@@ -37,7 +37,7 @@ public sealed record AppsTabModel(
         + "const setState = (state, msg) => { "
         + "if (panel) panel.style.display = state === 'idle' ? 'none' : ''; "
         + "root.querySelectorAll('[data-wasm-pill]').forEach(p => { p.style.display = p.dataset.wasmPill === state ? '' : 'none'; }); "
-        + "if (fillEl) fillEl.style.background = state === 'error' ? 'var(--ts-danger)' : state === 'warn' ? 'var(--ts-warn)' : 'var(--ts-ok)'; "
+        + "if (fillEl) fillEl.style.background = state === 'error' ? 'var(--ts-fill-danger)' : state === 'warn' ? 'var(--ts-fill-warn)' : 'var(--ts-fill-ok)'; "
         + "if (errEl) { errEl.style.display = state === 'error' ? '' : 'none'; errEl.textContent = state === 'error' ? msg : ''; } "
         + "if (hintEl) { hintEl.style.display = state !== 'error' && state !== 'idle' ? '' : 'none'; hintEl.textContent = state !== 'error' && state !== 'idle' ? msg : ''; } "
         + "}; "

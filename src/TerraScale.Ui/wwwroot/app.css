@@ -42,7 +42,7 @@
     --font-mono: var(--ts-font-mono);
     --shadow: 0 0 0 1px var(--ts-line);
     --shadow-lg: var(--ts-shadow-overlay);
-    --ring: 0 0 0 2px var(--ts-accent);
+    --ring: 0 0 0 2px var(--ts-fill-accent);
     --transition: var(--ts-m-in) var(--ts-ease);
   }
 

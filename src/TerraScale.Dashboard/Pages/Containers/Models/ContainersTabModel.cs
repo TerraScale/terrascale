@@ -154,9 +154,9 @@ public sealed record ContainersTabModel(
         ArgumentNullException.ThrowIfNull(hour);
         return hour.State switch
         {
-            ContainerUsageHourStates.Final => ("var(--ts-ok)", "final"),
-            ContainerUsageHourStates.Provisional => ("var(--ts-info)", "provisional"),
-            _ => ("var(--ts-warn)", "missing"),
+            ContainerUsageHourStates.Final => ("var(--ts-fill-ok)", "final"),
+            ContainerUsageHourStates.Provisional => ("var(--ts-fill-info)", "provisional"),
+            _ => ("var(--ts-fill-warn)", "missing"),
         };
     }
 

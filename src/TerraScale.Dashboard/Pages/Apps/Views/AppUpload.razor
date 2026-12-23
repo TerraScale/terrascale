@@ -149,7 +149,7 @@
                 </div>
             </div>
             <div class="ts-breakdown-bar" role="progressbar" aria-label="Bundle size against 4 MiB cap" aria-valuemin="0" aria-valuemax="100" data-attr:aria-valuenow="@($"${pctSig}")">
-                <span data-style:width="@($"${pctSig} + '%'")" data-style:background="@($"${stateSig} === 'error' ? 'var(--ts-danger)' : ${stateSig} === 'warn' ? 'var(--ts-warn)' : 'var(--ts-ok)'")"></span>
+                <span data-style:width="@($"${pctSig} + '%'")" data-style:background="@($"${stateSig} === 'error' ? 'var(--ts-fill-danger)' : ${stateSig} === 'warn' ? 'var(--ts-fill-warn)' : 'var(--ts-fill-ok)'")"></span>
             </div>
             <p class="ts-field-error" role="alert" style="display: none" data-show="@($"${stateSig} === 'error'")" data-text="@($"${msgSig}")"></p>
             <p class="ts-hint" role="status" style="display: none" data-show="@($"${stateSig} !== 'error'")" data-text="@($"${msgSig}")"></p>
@@ -160,7 +160,7 @@
                 <span class="stat-label">Uploading and checking the bundle</span>
             </div>
             <div class="ts-breakdown-bar">
-                <span style="width: 100%; background: var(--ts-accent)"></span>
+                <span style="width: 100%; background: var(--ts-fill-accent)"></span>
             </div>
         </div>
 

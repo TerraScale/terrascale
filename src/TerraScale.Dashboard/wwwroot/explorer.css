@@ -11,7 +11,7 @@
   }
 
   #explorer-tab #explorer-grid-table:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
   }
 
@@ -21,7 +21,7 @@
   }
 
   #explorer-tab #explorer-grid-table tbody tr.is-inspected > td:first-child {
-    box-shadow: inset 2px 0 0 var(--ts-accent);
+    box-shadow: inset 2px 0 0 var(--ts-fill-accent);
   }
 
   #explorer-tab .ts-explorer-inspector {
@@ -73,7 +73,7 @@
   }
 
   #explorer-tab .ts-explorer-inspector-title:focus-visible {
-    outline: 2px solid var(--ts-accent);
+    outline: 2px solid var(--ts-fill-accent);
     outline-offset: 2px;
     border-radius: var(--ts-r-sm);
   }

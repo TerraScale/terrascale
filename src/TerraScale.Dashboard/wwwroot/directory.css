@@ -228,27 +228,27 @@
   .ts-db-icon-well {
     width: 34px;
     height: 34px;
-    border: 1px solid color-mix(in oklab, var(--ts-accent) 28%, transparent);
+    border: 1px solid color-mix(in oklab, var(--ts-fill-accent) 28%, transparent);
     background: var(--ts-accent-soft);
-    color: var(--ts-accent);
+    color: var(--ts-fill-accent);
   }
 
   .ts-db-icon-well.is-cold {
-    border-color: color-mix(in oklab, var(--ts-cat-sky) 30%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-sky) 30%, transparent);
     background: var(--ts-info-soft);
-    color: var(--ts-cat-sky);
+    color: var(--ts-fill-sky);
   }
 
   .ts-db-icon-well.is-tenant {
-    border-color: color-mix(in oklab, var(--ts-cat-teal) 30%, transparent);
-    background: color-mix(in oklab, var(--ts-cat-teal) 14%, transparent);
-    color: var(--ts-cat-teal);
+    border-color: color-mix(in oklab, var(--ts-fill-teal) 30%, transparent);
+    background: color-mix(in oklab, var(--ts-fill-teal) 14%, transparent);
+    color: var(--ts-fill-teal);
   }
 
   .ts-db-icon-well.is-platform {
     border-color: var(--ts-line-strong);
     background: var(--ts-surface-raised);
-    color: var(--ts-cat-slate);
+    color: var(--ts-fill-slate);
   }
 
   .ts-db-row-link strong {
@@ -313,7 +313,7 @@
   }
 
   .ts-db-spark {
-    --spark-color: var(--ts-cat-sky);
+    --spark-color: var(--ts-fill-sky);
     color: var(--spark-color);
     display: block;
     width: 100%;
@@ -328,23 +328,23 @@
   }
 
   .ts-db-spark.is-sky {
-    --spark-color: var(--ts-cat-sky);
+    --spark-color: var(--ts-fill-sky);
   }
 
   .ts-db-spark.is-emerald {
-    --spark-color: var(--ts-ok);
+    --spark-color: var(--ts-fill-ok);
   }
 
   .ts-db-spark.is-coral {
-    --spark-color: var(--ts-danger);
+    --spark-color: var(--ts-fill-danger);
   }
 
   .ts-db-spark.is-amber {
-    --spark-color: var(--ts-warn);
+    --spark-color: var(--ts-fill-warn);
   }
 
   .ts-db-spark.is-accent {
-    --spark-color: var(--ts-accent);
+    --spark-color: var(--ts-fill-accent);
   }
 
   .ts-db-spark-baseline {
@@ -403,7 +403,7 @@
   .ts-db-health-ok {
     display: block;
     height: 100%;
-    background: var(--ts-ok);
+    background: var(--ts-fill-ok);
   }
 
   .ts-db-health-cell.is-idle .ts-db-health-ok {
@@ -413,11 +413,11 @@
   .ts-db-health-err {
     display: block;
     height: 100%;
-    background: var(--ts-danger);
+    background: var(--ts-fill-danger);
   }
 
   .ts-db-health-cell.is-warn .ts-db-health-err {
-    background: var(--ts-warn);
+    background: var(--ts-fill-warn);
   }
 
   .ts-db-health-meta {
@@ -486,11 +486,11 @@
     display: block;
     height: 100%;
     border-radius: inherit;
-    background: var(--ts-cat-teal);
+    background: var(--ts-fill-teal);
   }
 
   .ts-db-storage-fill.is-cold {
-    background: var(--ts-cat-sky);
+    background: var(--ts-fill-sky);
   }
 
   .ts-db-region-pill {
@@ -549,7 +549,7 @@
 
   .ts-db-row:hover .ts-db-row-open {
     background: var(--ts-accent-soft);
-    color: var(--ts-link);
+    color: var(--ts-accent);
   }
 
   .ts-db-filters dialog .ts-input { padding-left: 12px; }

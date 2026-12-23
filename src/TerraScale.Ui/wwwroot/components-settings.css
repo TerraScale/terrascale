@@ -1,9 +1,9 @@
 @layer components {
-  .ts-breakdown-bar-fill.is-ok { background: var(--ts-ok); }
+  .ts-breakdown-bar-fill.is-ok { background: var(--ts-fill-ok); }
 
-  .ts-breakdown-bar-fill.is-warn { background: var(--ts-warn); }
+  .ts-breakdown-bar-fill.is-warn { background: var(--ts-fill-warn); }
 
-  .ts-breakdown-bar-fill.is-danger { background: var(--ts-danger); }
+  .ts-breakdown-bar-fill.is-danger { background: var(--ts-fill-danger); }
 
   .ts-kv-row {
     display: flex;
@@ -361,7 +361,7 @@
     position: absolute;
     inset: auto 0 0;
     height: 2px;
-    background: var(--ts-accent);
+    background: var(--ts-fill-accent);
   }
 
   .ts-copy-btn,
@@ -394,7 +394,7 @@
   .ts-copy-btn[data-copied="true"],
 
   .copy-btn[data-copied="true"] {
-    border-color: color-mix(in oklab, var(--ts-ok) 38%, transparent);
+    border-color: color-mix(in oklab, var(--ts-fill-ok) 38%, transparent);
     background: var(--ts-ok-soft);
     color: var(--ts-ok);
   }
@@ -522,7 +522,7 @@
 
   .sdk-tabs > [role="tab"]:hover { color: var(--ts-ink); }
 
-  .sdk-tabs > [role="tab"][aria-selected="true"] { color: var(--ts-ink); border-bottom-color: var(--ts-accent); }
+  .sdk-tabs > [role="tab"][aria-selected="true"] { color: var(--ts-ink); border-bottom-color: var(--ts-fill-accent); }
 
   .sdk-tabs img {
     display: block;
