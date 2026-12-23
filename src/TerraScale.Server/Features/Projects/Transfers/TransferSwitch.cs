@@ -126,7 +126,7 @@ public sealed partial class TransferSwitch(
                 return await RescheduleAsync(transfer, NoRoomPrefix + report.Blockers[0].Code, cancellationToken, report.Blockers[0]);
             case TransferFitReport report when TransferFit.NewCost(report, transfer) is { } cost:
                 return await AskAgainAsync(transfer, cost, cancellationToken);
-            case TransferFitReport when transfer.FenceStart is { } fenceStart && fenceStart > time.GetUtcNow():
+            case TransferFitReport when transfer.FenceStart is { } fenceStart && fenceStart > time.GetUtcNow() - timing.Lead:
                 return await RescheduleAsync(transfer, RoomFoundReason, cancellationToken);
             case TransferFitReport:
                 break;
@@ -362,13 +362,15 @@ public sealed partial class TransferSwitch(
     private async ValueTask<SwitchOutcome> RescheduleAsync(ProjectTransfer transfer, string reason, CancellationToken cancellationToken, TransferBlocker? noRoom = null, bool late = false)
     {
         var now = time.GetUtcNow();
-        if (now >= SwitchDeadline(transfer))
+        if (now >= SwitchDeadline(transfer) && reason != RoomFoundReason)
         {
             return await CancelAsync(transfer, noRoom is null ? "switch_unconfirmed" : reason, cancellationToken);
         }
 
         var moves = transfer.Reschedules + 1;
-        var next = now + (moves > QuietReschedules && noRoom is null ? timing.StuckRetryDelay : timing.RetryDelay);
+        var next = reason == RoomFoundReason
+            ? now + (timing.RetryDelay > timing.Lead ? timing.RetryDelay : timing.Lead)
+            : now + (moves > QuietReschedules && noRoom is null ? timing.StuckRetryDelay : timing.RetryDelay);
         var updated = await store.UpdateAsync(transfer, new Dictionary<string, object?>
         {
             ["switch_at"] = TransferStore.Stamp(next),
