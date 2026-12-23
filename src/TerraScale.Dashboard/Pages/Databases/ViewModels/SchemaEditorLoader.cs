@@ -27,11 +27,15 @@ public sealed record SchemaEditorContext(
 
     public string DocumentsUrl(string collection) => DatabasesRoutes.DocumentsUrl(ProjectId, Database, collection, Tenant);
 
-    public string StorageKey(string collection) => DraftKey(ProjectId, Database, collection);
+    public const string DraftPrefix = "ts-schema-draft:";
 
-    public static string DraftKey(string projectId, string database, string collection) => $"ts-schema-draft:{projectId}:{database}:{collection}";
+    public string UserId { get; init; } = string.Empty;
 
-    public string StoragePrefix => $"ts-schema-draft:{ProjectId}:{Database}:";
+    public string StorageKey(string collection) => DraftKey(UserId, ProjectId, Database, collection);
+
+    public static string DraftKey(string userId, string projectId, string database, string collection) => $"{DraftPrefix}{userId}:{projectId}:{database}:{collection}";
+
+    public string StoragePrefix => $"{DraftPrefix}{UserId}:{ProjectId}:{Database}:";
 
     public static SchemaEditorContext From(DatabasesModel model, DatabaseDetail detail)
     {
@@ -46,7 +50,10 @@ public sealed record SchemaEditorContext(
             detail.Selected,
             detail.Cold,
             detail.CollectionsError,
-            !model.CanEditSchema);
+            !model.CanEditSchema)
+        {
+            UserId = model.UserId,
+        };
     }
 }
 
@@ -54,6 +61,7 @@ public static class SchemaEditorLoader
 {
     public static async ValueTask<SchemaEditorContext> LoadAsync(
         TerraScaleClient sdk,
+        string userId,
         string projectId,
         string database,
         string tenant,
@@ -80,8 +88,14 @@ public static class SchemaEditorLoader
                 collections.FirstOrDefault(item => string.Equals(item.Name, collection, StringComparison.Ordinal)),
                 false,
                 null,
-                readOnly),
-            ApiFailure failure => new SchemaEditorContext(projectId, database, tenantId, [], null, false, DashboardErrorMapper.Map(failure), readOnly),
+                readOnly)
+            {
+                UserId = userId,
+            },
+            ApiFailure failure => new SchemaEditorContext(projectId, database, tenantId, [], null, false, DashboardErrorMapper.Map(failure), readOnly)
+            {
+                UserId = userId,
+            },
         };
     }
 }

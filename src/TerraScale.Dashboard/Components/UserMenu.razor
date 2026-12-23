@@ -59,7 +59,7 @@
         </div>
         <hr class="ts-menu-sep" />
         <form method="post" action="@DashboardUrls.Logout" class="ts-user-logout">
-            <button type="submit" class="ts-menu-item ts-menu-button">
+            <button type="submit" class="ts-menu-item ts-menu-button" data-on:click="@ClearDrafts">
                 @UiIcons.Svg("LogOut", 15) <span>Sign out</span>
             </button>
         </form>
@@ -67,6 +67,9 @@
 </details>
 
 @code {
+    private static readonly string ClearDrafts =
+        $"try {{ Object.keys(localStorage).filter(k => k.startsWith({DashboardJson.JsString(TerraScale.Dashboard.Pages.Databases.ViewModels.SchemaEditorContext.DraftPrefix)})).forEach(k => localStorage.removeItem(k)); }} catch {{}}";
+
     public const string TopbarPlacement = "topbar";
     public const string SidebarPlacement = "sidebar";
 

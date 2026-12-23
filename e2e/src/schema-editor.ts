@@ -139,4 +139,34 @@ export async function schemaEditorJourney(ctx: Context): Promise<void> {
     "the type change and the new field are applied",
   );
   equal(expectJson(await http.get(`${api}/documents/o2`, { token: setup.key.secret }), 200, "GET o2")["data"], { title: "Order o2", qty: null, note: null }, "the reviewed deletion of qty values happened and nothing else changed");
+
+  const reopened = editorForm((await http.get(`/app/_/tabs/databases?projectId=${projectId}&db=${db}&col=${collection}`, { headers })).text);
+  const grown = editorForm((await http.form(edit, { ...reopened, op: "add-field" }, { headers })).text);
+  const memo = Number(grown["fn"]) - 1;
+  const mine: Fields = { ...grown, [`f${memo}n`]: "memo", [`f${memo}t`]: "Text", [`f${rowOf(grown, "qty")}t`]: "Text" };
+  const changeField = async (name: string, type: string) => {
+    expectJson(await http.delete(`${api}/fields/${name}`, { token: setup.key.secret }), 200, `someone else drops ${name}`);
+    expectJson(await http.post(`${api}/fields`, { field: { name, type } }, { token: setup.key.secret }), 200, `someone else adds ${name} as ${type}`);
+  };
+  await changeField("note", "Whole");
+  await changeField("qty", "Whole");
+  const merged = await http.form(edit, { ...mine, op: "review" }, { headers });
+  expectStatus(merged, 200, "review a draft made before someone else changed the schema");
+  const mergedHtml = html(merged.text);
+  ok(mergedHtml.includes("Someone changed qty after you started") && mergedHtml.includes("Keep theirs") && !mergedHtml.includes('id="schema-review"'), "a field changed on both sides is a question at that field and blocks the review");
+  const conflicted = editorForm(merged.text);
+  ok(!mergedHtml.includes("Change note") && conflicted[`f${rowOf(conflicted, "note")}t`] === "Whole", "a field only someone else changed shows their version and is not part of the plan");
+  const theirs = await http.form(edit, { ...conflicted, op: `keep-theirs:${rowOf(conflicted, "qty")}` }, { headers });
+  const resolved = editorForm(theirs.text);
+  equal(resolved[`f${rowOf(resolved, "qty")}t`], "Whole", "Keep theirs puts their version of qty back in the row");
+  const second = await http.form(edit, { ...resolved, op: "review" }, { headers });
+  const secondHtml = html(second.text);
+  ok(secondHtml.includes('id="schema-review"') && secondHtml.includes("Add memo") && !secondHtml.includes("Change note") && !secondHtml.includes("Change qty"), "the review then has only the step this person made");
+  const done = await http.form(apply, { ...editorForm(second.text), op: "apply" }, { headers });
+  ok(done.text.includes("Schema updated"), "the merged draft applies");
+  equal(
+    arr(expectJson(await http.get(api, { token: setup.key.secret }), 200, "GET se_orders after merge")["fields"], "fields").map((f) => [str(obj(f, "field")["name"], "name"), str(obj(f, "field")["type"], "type")]).sort(),
+    [["memo", "Text"], ["note", "Whole"], ["qty", "Whole"], ["title", "Text"]],
+    "someone else's changes survive and only memo was added",
+  );
 }

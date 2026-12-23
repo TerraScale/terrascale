@@ -54,7 +54,7 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
         {
             "delete" or "backups/restore" => response.Then((writer, ct) => writer.ExecuteScriptAsync($"document.querySelectorAll('dialog[open]').forEach(d => d.close()); {address}", autoRemove: true, ct)),
             "collections/drop" => response.Then((writer, ct) => writer.ExecuteScriptAsync(
-                $"try {{ localStorage.removeItem({DashboardJson.JsString(SchemaEditorContext.DraftKey(projectId, mutated.SelectedDatabase, collection))}); }} catch {{}} document.querySelectorAll('dialog[open]').forEach(d => d.close());",
+                $"try {{ localStorage.removeItem({DashboardJson.JsString(SchemaEditorContext.DraftKey(scope.User.Id, projectId, mutated.SelectedDatabase, collection))}); }} catch {{}} document.querySelectorAll('dialog[open]').forEach(d => d.close());",
                 autoRemove: true,
                 ct)),
             "collections/create" => response.Then((writer, ct) => writer.ExecuteScriptAsync(

@@ -16,18 +16,18 @@ internal static class SchemaEditorRenderer
             ct);
 
     public static ValueTask<SchemaEditorContext> LoadAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken ct) =>
-        SchemaEditorLoader.LoadAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], form[DatabasesRoutes.TenantField], form[SchemaEditForm.CollectionKey], ct);
+        SchemaEditorLoader.LoadAsync(scope.Client, scope.User.Id, projectId, form[DatabasesRoutes.DatabaseField], form[DatabasesRoutes.TenantField], form[SchemaEditForm.CollectionKey], ct);
 
     public static SchemaEdit ReadEdit(DashboardForm form, CollectionDefinition saved, string op)
     {
         if (op == SchemaEditForm.Restore)
         {
             return SchemaEdit.FromJson(form.Raw(SchemaEditForm.RestoreKey), saved.Name) is { } restored
-                ? restored with { Restored = "Restored the changes you had not applied yet. Review them, or discard them to start from the saved schema." }
+                ? SchemaEditMerge.Rebase(restored, saved) with { Restored = "Restored the changes you had not applied yet. Review them, or discard them to start from the saved schema." }
                 : SchemaEdit.From(saved);
         }
 
-        return SchemaEditForm.Read(form, saved.Name);
+        return SchemaEditMerge.Rebase(SchemaEditForm.Read(form, saved.Name), saved);
     }
 }
 
@@ -132,10 +132,26 @@ public sealed class SchemaApplyEndpoint(DashboardTabScopes scopes) : WorkspaceAc
             return DashboardResponses.Toast(DashboardTones.Warn, "Your role can read this schema but not change it. Ask a project admin for the Member role.", "Read-only");
         }
 
-        var edit = SchemaEditForm.Read(form, saved.Name) with { Reviewing = true };
+        var edit = SchemaEditMerge.Rebase(SchemaEditForm.Read(form, saved.Name), saved) with { Reviewing = true };
         var state = SchemaEditorState.For(edit, saved, context.Collections);
         var hash = state.Plan.Hash(SchemaEdit.Fingerprint(saved));
-        if (state.Plan.Problems.Count > 0 || !state.Plan.HasChanges || !string.Equals(form[SchemaEditForm.PlanKey], hash, StringComparison.Ordinal))
+        if (state.Plan.Problems.Count > 0)
+        {
+            var blocked = state with { Edit = edit with { Reviewing = false, Focus = state.Plan.Problems[0].Target } };
+            return DatastarResults.Stream(async (writer, ct) =>
+            {
+                await SchemaEditorRenderer.PatchAsync(writer, context, blocked, ct);
+                await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, "Nothing was applied. Fix the problem marked in the list, then review again.", "Review again", ct);
+            });
+        }
+
+        if (!state.Plan.HasChanges)
+        {
+            var settled = SchemaEditorState.For(SchemaEdit.From(saved) with { Notice = $"Nothing was applied: {saved.Name} already matches these changes." }, saved, context.Collections) with { ReadOnly = context.ReadOnly };
+            return DatastarResults.Stream((writer, ct) => SchemaEditorRenderer.PatchAsync(writer, context, settled, ct));
+        }
+
+        if (!string.Equals(form[SchemaEditForm.PlanKey], hash, StringComparison.Ordinal))
         {
             var impact = await SchemaEditorActions.ImpactAsync(scope.Client, projectId, context.Database, saved.Name, state.Plan, cancellationToken);
             var refreshed = state with { Impact = impact, ReviewHash = hash, Edit = edit with { Focus = "schema-review" } };
@@ -158,7 +174,26 @@ public sealed class SchemaApplyEndpoint(DashboardTabScopes scopes) : WorkspaceAc
         }
 
         var running = state with { Impact = impactBefore, ReviewHash = hash };
+        var gate = SchemaApplyGate.Key(projectId, context.Database, saved.Name);
         return DatastarResults.Stream(async (writer, ct) =>
+        {
+            if (!SchemaApplyGate.TryEnter(gate))
+            {
+                await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, $"Changes to {saved.Name} are already being applied. Wait for them to finish, then check the list.", "Already applying", ct);
+                return;
+            }
+
+            try
+            {
+                await RunAsync(writer, ct);
+            }
+            finally
+            {
+                SchemaApplyGate.Exit(gate);
+            }
+        });
+
+        async Task RunAsync(DatastarWriter writer, CancellationToken ct)
         {
             var outcome = await SchemaEditorActions.ApplyAsync(
                 scope.Client,
@@ -168,7 +203,7 @@ public sealed class SchemaApplyEndpoint(DashboardTabScopes scopes) : WorkspaceAc
                 state.Plan,
                 progress => SchemaEditorRenderer.PatchAsync(writer, context, running with { Progress = progress }, ct),
                 ct);
-            var fresh = await SchemaEditorLoader.LoadAsync(scope.Client, projectId, context.Database, context.Tenant ?? string.Empty, saved.Name, ct);
+            var fresh = await SchemaEditorLoader.LoadAsync(scope.Client, scope.User.Id, projectId, context.Database, context.Tenant ?? string.Empty, saved.Name, ct);
             switch (outcome)
             {
                 case SchemaApplied applied:
@@ -183,7 +218,7 @@ public sealed class SchemaApplyEndpoint(DashboardTabScopes scopes) : WorkspaceAc
                 case SchemaApplyFailed failed:
                     var failedChange = state.Plan.Changes[failed.Change];
                     var latest = fresh.Selected ?? saved;
-                    var remaining = SchemaEditorState.For(edit with { Reviewing = false, Base = SchemaEdit.Fingerprint(latest), Focus = failedChange.Row.Length > 0 ? failedChange.Row + "n" : string.Empty }, latest, fresh.Collections) with
+                    var remaining = SchemaEditorState.For(edit with { Reviewing = false, Base = SchemaEdit.Fingerprint(latest), BaseSchema = latest, Focus = failedChange.Row.Length > 0 ? failedChange.Row + "n" : string.Empty }, latest, fresh.Collections) with
                     {
                         Error = $"Schema change stopped. {failedChange.Title} failed: {failed.Message} Steps before it are saved; everything else is still here to fix and apply again.",
                         ErrorTarget = failedChange.Row,
@@ -192,6 +227,6 @@ public sealed class SchemaApplyEndpoint(DashboardTabScopes scopes) : WorkspaceAc
                     await SchemaEditorRenderer.PatchAsync(writer, fresh, remaining, ct);
                     break;
             }
-        });
+        }
     }
 }

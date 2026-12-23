@@ -108,6 +108,15 @@ public static class SchemaPlanner
         for (var i = 0; i < edit.Fields.Count; i++)
         {
             var row = edit.Fields[i];
+            if (!row.IsNew && edit.Conflicts.FirstOrDefault(conflict => string.Equals(conflict.Field, row.Origin, StringComparison.Ordinal)) is { } conflict)
+            {
+                problems.Add(new SchemaProblem(SchemaEditForm.F(i, "n"), SchemaEditMerge.Describe(conflict, row)));
+            }
+        }
+
+        for (var i = 0; i < edit.Fields.Count; i++)
+        {
+            var row = edit.Fields[i];
             if (row.Removed)
             {
                 continue;
@@ -153,7 +162,7 @@ public static class SchemaPlanner
                 continue;
             }
 
-            var check = SchemaEditRules.Check(row, i, existingCollection: true, names, out var parsed);
+            var check = SchemaEditRules.Check(row, i, existingCollection: true, names, out var parsed, original);
             problems.AddRange(check);
             if (parsed is null)
             {

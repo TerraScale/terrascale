@@ -92,6 +92,10 @@ public sealed record SchemaEdit(
 
     public string Restored { get; init; } = string.Empty;
 
+    public CollectionDefinition? BaseSchema { get; init; }
+
+    public IReadOnlyList<SchemaConflict> Conflicts { get; init; } = [];
+
     public static SchemaEdit From(CollectionDefinition collection)
     {
         ArgumentNullException.ThrowIfNull(collection);
@@ -100,7 +104,53 @@ public sealed record SchemaEdit(
             Fingerprint(collection),
             [.. collection.Fields.Select(SchemaEditField.From)],
             [.. collection.Indexes.Select(SchemaEditIndex.From)],
-            [.. collection.Relations.Select(SchemaEditRelation.From)]);
+            [.. collection.Relations.Select(SchemaEditRelation.From)])
+        {
+            BaseSchema = collection,
+        };
+    }
+
+    public string BaseJson() => BaseSchema is null ? string.Empty : JsonSerializer.Serialize(BaseSchema, DashboardJson.Options);
+
+    public string ConflictsJson() => Conflicts.Count == 0 ? string.Empty : JsonSerializer.Serialize(Conflicts, DashboardJson.Options);
+
+    public static CollectionDefinition? ParseBase(string json, string collection)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > 256 * 1024)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<CollectionDefinition>(json, DashboardJson.Options) is { Fields: not null, Indexes: not null, Relations: not null } parsed
+                && string.Equals(parsed.Name, collection, StringComparison.Ordinal)
+                ? parsed
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static IReadOnlyList<SchemaConflict> ParseConflicts(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > 256 * 1024)
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<SchemaConflict>>(json, DashboardJson.Options) is { } parsed
+                ? [.. parsed.Where(static conflict => conflict is { Field.Length: > 0 }).Select(static conflict => conflict with { Theirs = conflict.Theirs is null ? null : Clean(conflict.Theirs) }).Take(MaxFields)]
+                : [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 
     public static string Fingerprint(CollectionDefinition collection)
@@ -111,7 +161,7 @@ public sealed record SchemaEdit(
     }
 
     public string ToJson() =>
-        JsonSerializer.Serialize(new SchemaEditSnapshot(Collection, Base, Fields, Indexes, Relations), DashboardJson.Options);
+        JsonSerializer.Serialize(new SchemaEditSnapshot(Collection, Base, Fields, Indexes, Relations, BaseSchema, Conflicts.Count == 0 ? null : Conflicts), DashboardJson.Options);
 
     public static SchemaEdit? FromJson(string json, string collection)
     {
@@ -152,7 +202,11 @@ public sealed record SchemaEdit(
                 LocalField = relation.LocalField ?? string.Empty,
                 TargetField = relation.TargetField ?? string.Empty,
                 Origin = relation.Origin ?? string.Empty,
-            })]);
+            })])
+        {
+            BaseSchema = snapshot.BaseSchema is { Fields: not null, Indexes: not null, Relations: not null } schema && string.Equals(schema.Name, collection, StringComparison.Ordinal) ? schema : null,
+            Conflicts = snapshot.Conflicts is { } conflicts ? [.. conflicts.Where(static conflict => conflict is { Field.Length: > 0 }).Select(static conflict => conflict with { Theirs = conflict.Theirs is null ? null : Clean(conflict.Theirs) }).Take(MaxFields)] : [],
+        };
     }
 
     private static SchemaEditField Clean(SchemaEditField field) => field with
@@ -175,5 +229,9 @@ public sealed record SchemaEdit(
         string? Base,
         IReadOnlyList<SchemaEditField> Fields,
         IReadOnlyList<SchemaEditIndex> Indexes,
-        IReadOnlyList<SchemaEditRelation> Relations);
+        IReadOnlyList<SchemaEditRelation> Relations,
+        CollectionDefinition? BaseSchema,
+        IReadOnlyList<SchemaConflict>? Conflicts);
 }
+
+public sealed record SchemaConflict(string Field, SchemaEditField? Theirs);

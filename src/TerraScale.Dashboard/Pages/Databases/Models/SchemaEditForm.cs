@@ -9,6 +9,8 @@ public static class SchemaEditForm
     public const string Op = "op";
     public const string CollectionKey = "collection";
     public const string BaseKey = "base";
+    public const string BaseSchemaKey = "bs";
+    public const string ConflictsKey = "cf";
     public const string FieldCount = "fn";
     public const string IndexCount = "xn";
     public const string RelationCount = "rn";
@@ -28,6 +30,8 @@ public static class SchemaEditForm
     public const string AddRelation = "add-relation";
     public const string DropRelation = "drop-relation:";
     public const string KeepRelation = "keep-relation:";
+    public const string KeepTheirs = "keep-theirs:";
+    public const string KeepMine = "keep-mine:";
     public const string Discard = "discard";
     public const string Review = "review";
     public const string CloseReview = "close-review";
@@ -86,7 +90,11 @@ public static class SchemaEditForm
         }
 
         var previous = Enumerable.Range(0, fields.Count).Select(i => form[F(i, "p")]).ToArray();
-        return Remap(new SchemaEdit(collection, form[BaseKey], fields, indexes, relations), previous);
+        return Remap(new SchemaEdit(collection, form[BaseKey], fields, indexes, relations), previous) with
+        {
+            BaseSchema = SchemaEdit.ParseBase(form.Raw(BaseSchemaKey), collection),
+            Conflicts = SchemaEdit.ParseConflicts(form.Raw(ConflictsKey)),
+        };
     }
 
     public static SchemaEdit Apply(SchemaEdit edit, string op, CollectionDefinition saved, string paste)
@@ -107,6 +115,8 @@ public static class SchemaEditForm
             _ when Row(op, DropField) is { } row && row < edit.Fields.Count => DropFieldRow(edit, row),
             _ when Row(op, KeepField) is { } row && row < edit.Fields.Count => edit with { Fields = Replace(edit.Fields, row, edit.Fields[row] with { Removed = false }), Focus = $"f{row}n" },
             _ when Row(op, RevertField) is { } row && row < edit.Fields.Count => RevertFieldRow(edit, row, saved),
+            _ when Row(op, KeepTheirs) is { } row && row < edit.Fields.Count => SchemaEditMerge.KeepTheirs(edit, row),
+            _ when Row(op, KeepMine) is { } row && row < edit.Fields.Count => SchemaEditMerge.KeepMine(edit, row),
             _ when Row(op, DropIndex) is { } row && row < edit.Indexes.Count => edit.Indexes[row].IsNew
                 ? edit with { Indexes = [.. edit.Indexes.Where((_, i) => i != row)] }
                 : edit with { Indexes = Replace(edit.Indexes, row, edit.Indexes[row] with { Removed = true }) },

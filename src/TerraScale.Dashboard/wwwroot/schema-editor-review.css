@@ -433,13 +433,20 @@
     to { transform: rotate(360deg); }
   }
 
+  .ts-se-conflict {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
   @media (max-width: 1100px) {
     .ts-se-links {
       grid-template-columns: minmax(0, 1fr);
     }
   }
 
-  @media (max-width: 860px) {
+  @media (max-width: 1199px) {
     .ts-se-layout {
       grid-template-columns: minmax(0, 1fr);
       gap: 16px;
@@ -477,7 +484,9 @@
     .ts-se-rail-new .ts-btn-kbd {
       display: none;
     }
+  }
 
+  @media (max-width: 860px) {
     .ts-se-modes {
       grid-template-columns: minmax(0, 1fr);
     }

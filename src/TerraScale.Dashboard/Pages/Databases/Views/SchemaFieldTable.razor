@@ -110,9 +110,25 @@
                                            data-se-next="@(row.IsNew && i == lastNew ? "true" : null)" @attributes="@(Invalid(index, "n"))" />
                                 }
                                 @Problem(index, "n")
+                                @if (!Locked && !row.IsNew && edit.Conflicts.Any(conflict => string.Equals(conflict.Field, row.Origin, StringComparison.Ordinal)))
+                                {
+                                    <span class="ts-se-conflict">
+                                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.KeepTheirs, i)" aria-label="@($"Keep their version of {row.Origin}")">Keep theirs</button>
+                                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.KeepMine, i)" aria-label="@($"Keep your version of {row.Origin}")">Keep yours</button>
+                                    </span>
+                                }
                                 @if (State.ErrorTarget == key && State.Error is { Length: > 0 } stopped)
                                 {
                                     <span class="ts-se-row-note is-danger" role="alert">@stopped</span>
+                                }
+                                @if (Chips(row).Any())
+                                {
+                                    <span class="ts-se-inline-rules">
+                                        @foreach (var chip in Chips(row))
+                                        {
+                                            <span class="@chip.Class" title="@chip.Text">@chip.Text</span>
+                                        }
+                                    </span>
                                 }
                                 @if (row.Removed)
                                 {

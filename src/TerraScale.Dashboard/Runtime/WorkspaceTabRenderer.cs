@@ -173,6 +173,7 @@ public sealed class WorkspaceTabRenderer(
                     model = (await model.WithDirectoryDetailsAsync(scope.Client, view, cancellationToken)) with
                     {
                         CanCreateDatabase = scope.InitialProject is null || ProjectsModel.CanCreateDatabase(scope.InitialProject),
+                        UserId = scope.User.Id,
                     };
                     var html = await razor.RenderAsync<DatabasesTab>(
                         DashboardResponses.Parameters((nameof(DatabasesTab.Model), model)),

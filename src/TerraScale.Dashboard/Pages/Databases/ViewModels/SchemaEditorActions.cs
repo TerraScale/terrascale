@@ -40,17 +40,12 @@ public sealed record SchemaEditorState(SchemaEdit Edit, SchemaPlan Plan)
 
     public string ErrorTarget { get; init; } = string.Empty;
 
-    public bool Stale { get; init; }
-
     public string? Applied { get; init; }
 
     public bool ReadOnly { get; init; }
 
     public static SchemaEditorState For(SchemaEdit edit, CollectionDefinition saved, IReadOnlyList<CollectionDefinition> collections) =>
-        new(edit, SchemaPlanner.Plan(edit, saved, collections))
-        {
-            Stale = edit.Base.Length > 0 && !string.Equals(edit.Base, SchemaEdit.Fingerprint(saved), StringComparison.Ordinal),
-        };
+        new(edit, SchemaPlanner.Plan(edit, saved, collections));
 }
 
 public readonly record struct SchemaApplied(CollectionDefinition? Collection, int Changes);

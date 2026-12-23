@@ -11,12 +11,15 @@
       data-on:submit__prevent="@Submit"
       data-on:change="@OnChange"
       data-on:input="@OnInput"
+      data-on:beforeunload__window="@BeforeLeave"
       data-on:keydown="@OnKeyDown"
       data-on:keydown__window="@OnWindowKey">
     <input type="hidden" name="db" value="@Context.Database" />
     <input type="hidden" name="tenant" value="@Context.Tenant" />
     <input type="hidden" name="@SchemaEditForm.CollectionKey" value="@Collection.Name" />
     <input type="hidden" name="@SchemaEditForm.BaseKey" value="@edit.Base" />
+    <input type="hidden" name="@SchemaEditForm.BaseSchemaKey" value="@edit.BaseJson()" />
+    <input type="hidden" name="@SchemaEditForm.ConflictsKey" value="@edit.ConflictsJson()" />
     <input type="hidden" name="@SchemaEditForm.FieldCount" value="@edit.Fields.Count" />
     <input type="hidden" name="@SchemaEditForm.IndexCount" value="@edit.Indexes.Count" />
     <input type="hidden" name="@SchemaEditForm.RelationCount" value="@edit.Relations.Count" />
@@ -40,10 +43,6 @@
         @if (edit.Restored is { Length: > 0 } restored)
         {
             <p class="ts-se-notice is-info">@UiIcons.Svg("RotateCcw", 14)<span>@restored</span></p>
-        }
-        @if (State.Stale && plan.HasChanges)
-        {
-            <p class="ts-se-notice is-warn">@UiIcons.Svg("AlertTriangle", 14)<span>Someone changed @Collection.Name after you started editing. Your changes are now compared with the latest saved schema, so check the list before you apply.</span></p>
         }
         @if (edit.Notice is { Length: > 0 } notice)
         {
@@ -124,20 +123,24 @@
         $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', retryMaxCount: 0{(cancellable ? string.Empty : ", requestCancellation: 'disabled'")}}})";
 
     private string Submit =>
-        "window.tsSeTyped = new Map(); "
+        "window.tsSeTyped = new Map(); window.tsSeSending = Date.now(); "
         + $"const op = evt.submitter ? evt.submitter.value : ''; "
-        + $"if (op === 'apply') {{ {Post(Context.ApplyUrl, cancellable: false)} }} "
+        + $"if (op === 'apply') {{ if (Date.now() - (el.tsSeApplying || 0) < 15000 || el.querySelector('[data-se-running]')) return; el.tsSeApplying = Date.now(); {Post(Context.ApplyUrl, cancellable: false)} }} "
         + $"else if (op === {DashboardJson.JsString(SchemaEditForm.Discard)}) {{ {DashboardConfirm.Guard(Post(Context.EditUrl, cancellable: true), "Discard your changes?", $"Everything you changed in {Collection.Name} and have not applied is cleared. The saved schema stays as it is.", "Discard changes", danger: true)} }} "
         + $"else {{ {Post(Context.EditUrl, cancellable: true)} }}";
 
     private const string OnChange = "if (!evt.target.closest('[data-se-local]')) el.requestSubmit()";
 
     private const string OnInput =
-        "const t = evt.target; if (!t.id || t.closest('[data-se-local]')) return; "
+        "const t = evt.target; if (!t.id || t.closest('[data-se-local], #schema-review')) return; "
         + "(window.tsSeTyped ??= new Map()).set(t.id, t.type === 'checkbox' || t.type === 'radio' ? t.checked : t.value)";
 
+    private const string BeforeLeave =
+        "const typed = window.tsSeTyped; if ((typed && [...typed.keys()].some(id => el.contains(document.getElementById(id)))) || Date.now() - (window.tsSeSending || 0) < 10000) { evt.preventDefault(); evt.returnValue = ''; }";
+
     private const string KeepTyped =
-        "const typed = window.tsSeTyped; let resend = false; "
+        "const form = el.closest('form'); if (form && !form.querySelector('[data-se-running]')) form.tsSeApplying = 0; "
+        + "window.tsSeSending = 0; const typed = window.tsSeTyped; let resend = false; "
         + "if (typed) for (const [id, v] of typed) { const f = document.getElementById(id); if (!f) { typed.delete(id); continue; } "
         + "const box = typeof v === 'boolean'; if (box ? f.checked === v : f.value === v) continue; "
         + "if (box) f.checked = v; else f.value = v; if (f !== document.activeElement) resend = true; } "

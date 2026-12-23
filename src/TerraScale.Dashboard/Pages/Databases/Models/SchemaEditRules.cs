@@ -29,7 +29,8 @@ public static class SchemaEditRules
         int index,
         bool existingCollection,
         IReadOnlyCollection<string> collections,
-        out FieldDefinition? parsed)
+        out FieldDefinition? parsed,
+        FieldDefinition? saved = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         ArgumentNullException.ThrowIfNull(collections);
@@ -107,9 +108,7 @@ public static class SchemaEditRules
         }
         else if (existingCollection && row.Required && defaultValue.Length == 0)
         {
-            problems.Add(new SchemaProblem(Id("d"), row.Origin.Length > 0 && row.Origin != row.Name
-                ? $"Renaming clears the saved {row.Origin} values, so a required field needs a default for documents that already exist. Enter one, or untick Required."
-                : "Required fields need a default here, so documents that already exist get a value. Enter one, or untick Required."));
+            problems.Add(new SchemaProblem(Id("d"), DefaultNeeded(row, saved)));
         }
 
         if (row.Searchable && !text)
@@ -137,6 +136,30 @@ public static class SchemaEditRules
             maxLength,
             allowed);
         return problems;
+    }
+
+    private static string DefaultNeeded(SchemaEditField row, FieldDefinition? saved)
+    {
+        const string Fix = "Enter one, or untick Required.";
+        if (saved is null)
+        {
+            return $"Required fields need a default here, so documents that already exist get a value. {Fix}";
+        }
+
+        if (!string.Equals(saved.Name, row.Name, StringComparison.Ordinal))
+        {
+            return $"Renaming clears the saved {saved.Name} values, so a required field needs a default for documents that already exist. {Fix}";
+        }
+
+        if (!saved.Required)
+        {
+            return $"Making {row.Name} required means documents that already exist need a value, so enter a default here. {Fix}";
+        }
+
+        var cause = !saved.Unique && row.Unique ? $"Making {row.Name} unique"
+            : !string.Equals(saved.Type.ToString(), row.Type, StringComparison.Ordinal) ? $"Changing the type of {row.Name}"
+            : $"Changing {row.Name}";
+        return $"{cause} removes it and adds it again, so documents that already exist need a default. {Fix}";
     }
 
     public static bool Same(FieldDefinition left, FieldDefinition right)

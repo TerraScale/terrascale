@@ -27,6 +27,7 @@ internal static class DatabasesRenderer
         model = (await model.WithDirectoryDetailsAsync(scope.Client, view, cancellationToken)) with
         {
             CanCreateDatabase = scope.InitialProject is null || ProjectsModel.CanCreateDatabase(scope.InitialProject),
+            UserId = scope.User.Id,
         };
         await DashboardResponses.PatchTabAsync<DatabasesTab>(
             writer,
