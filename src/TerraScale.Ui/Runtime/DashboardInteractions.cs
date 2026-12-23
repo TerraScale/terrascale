@@ -96,6 +96,8 @@ public static class DashboardConfirm
 
     private const string FailedMessage = "Request failed. Check your connection and try again.";
 
+    private const string ChangedMessage = "This item changed while the confirmation was open. Nothing was changed. Cancel and try again.";
+
     public static readonly string Blocked = $"${BusySignal} || ${TypedSignal} !== '' && ${EntrySignal}.trim() !== ${TypedSignal}";
 
     private static readonly string RestoreFocus =
@@ -106,14 +108,17 @@ public static class DashboardConfirm
 
     public static readonly string Accept =
         $"if (!({Blocked})) {{ "
-        + "const pending = window.__tsPending; "
-        + $"if (pending && pending.form.isConnected && pending.target === ({Target})(pending.form)) {{ "
-        + "const { form, submitter } = pending; "
+        + "const pending = window.__tsPending, target = " + Target + "; "
+        + "const form = pending && (pending.form.isConnected && pending.target === target(pending.form) ? pending.form : Array.from(document.forms).find(candidate => target(candidate) === pending.target)); "
+        + "if (form) { "
+        + "const previous = pending.submitter, submitter = previous && previous.isConnected && previous.form === form ? previous : previous && previous.name ? Array.from(form.querySelectorAll('button[type=submit], input[type=submit]')).find(button => button.name === previous.name && button.value === previous.value) : undefined; "
+        + "pending.form = form; pending.submitter = submitter || null; "
         + $"if (form.checkValidity()) {{ window.__tsConfirmForm = form; form.__tsConfirmStarted = false; ${ErrorSignal} = ''; }} "
         + $"else {{ window.__tsPending = null; ${OpenSignal} = false; }} "
         + "form.__tsConfirmed = true; "
-        + "try { form.requestSubmit(submitter && submitter.isConnected && submitter.form === form ? submitter : undefined); } finally { form.__tsConfirmed = false; } "
+        + "try { form.requestSubmit(submitter || undefined); } finally { form.__tsConfirmed = false; } "
         + $"setTimeout(() => {{ if (window.__tsConfirmForm === form && !form.__tsConfirmStarted) {{ {Close}; {RestoreFocus}; }} }}, 1500); "
+        + $"}} else if (pending) {{ ${ErrorSignal} = {DashboardJson.JsString(ChangedMessage)}; requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(CancelId)})?.focus()); "
         + $"}} else {{ {Close}; }} }}";
 
     public static readonly string Track =

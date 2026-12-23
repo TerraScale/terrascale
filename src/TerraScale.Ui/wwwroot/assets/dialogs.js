@@ -136,7 +136,7 @@
 
   function recheck(form) {
     for (const field of form.querySelectorAll('[data-dialog-invalid]')) {
-      if (field.checkValidity()) clearFieldError(field);
+      if (field.validity.valid) clearFieldError(field);
       else showFieldError(field);
     }
   }
@@ -157,7 +157,12 @@
     if (!hint || !submit) return;
     const form = formOf(dialog);
     const busy = submit.getAttribute('aria-busy') === 'true' || form?.getAttribute('aria-busy') === 'true' || submit.classList.contains('is-loading');
-    const text = submit.disabled && !busy ? blockedReason(dialog, submit) : '';
+    const confirm = dialog.querySelector('[data-confirm-input]');
+    const expected = confirm?.dataset.confirmInput || '';
+    const typing = !!confirm && confirm.value.trim() !== expected;
+    const reason = submit.disabled && !busy ? blockedReason(dialog, submit) : '';
+    const text = reason && typing && confirm.value.trim() ? `This does not match ${expected}.` : reason;
+    hint.classList.toggle('sr-only', !!text && typing && !confirm.value.trim());
     const slot = hint.querySelector('[data-dialog-hint-text]');
     if (slot && slot.textContent !== text) slot.textContent = text;
     hint.hidden = !text;

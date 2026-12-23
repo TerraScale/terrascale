@@ -99,9 +99,9 @@ else
             </div>
             <div class="ts-dialog-error" role="alert" style="display: none" data-show="@($"${DashboardConfirm.ErrorSignal} !== ''")" data-text="@($"${DashboardConfirm.ErrorSignal}")"></div>
             <footer class="ts-dialog-footer confirm-actions ts-modal-footer">
-                <p class="ts-dialog-hint" id="ts-confirm-hint" style="display: none" data-show="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal}")">
+                <p class="ts-dialog-hint" id="ts-confirm-hint" style="display: none" data-class:sr-only="@($"${DashboardConfirm.EntrySignal}.trim() === ''")" data-show="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal}")">
                     @UiIcons.Svg("Info", 14)
-                    <span data-text="@($"'Type ' + ${DashboardConfirm.TypedSignal} + ' to confirm.'")"></span>
+                    <span data-text="@($"${DashboardConfirm.EntrySignal}.trim() === '' ? 'Type ' + ${DashboardConfirm.TypedSignal} + ' to confirm.' : 'This does not match ' + ${DashboardConfirm.TypedSignal} + '.'")"></span>
                 </p>
                 <div class="ts-dialog-actions">
                     <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="@DashboardConfirm.CancelId" data-dialog-cancel data-attr:disabled="@($"${DashboardConfirm.BusySignal}")" data-on:click="@DashboardConfirm.Dismiss">

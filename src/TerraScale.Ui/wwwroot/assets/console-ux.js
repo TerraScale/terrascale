@@ -305,6 +305,26 @@
       else button.removeAttribute('aria-busy');
     }
 
+    function alertsOf(form) {
+      return [...form.querySelectorAll('.error-banner:is(.ts-callout-danger, .ts-callout-warn), .ts-field-error[role="alert"]:not([data-dialog-field-error])')];
+    }
+
+    function newAlert(form) {
+      const before = form.__tsAlerts;
+      if (!before) return null;
+      return alertsOf(form).find(alert => !before.has(alert) && alert.textContent.trim() && alert.getClientRects().length > 0) || null;
+    }
+
+    function describedField(form, alert) {
+      for (let node = alert; node && node !== form; node = node.parentElement) {
+        if (!node.id) continue;
+        const field = [...form.querySelectorAll('[aria-describedby]')]
+          .find(el => el.getAttribute('aria-describedby').split(/\s+/).includes(node.id) && !el.disabled && el.type !== 'hidden');
+        if (field) return field;
+      }
+      return null;
+    }
+
     document.addEventListener('datastar-fetch', e => {
       const { el, type, argsRaw } = e.detail;
       if (!(el instanceof HTMLFormElement)) return;
@@ -316,11 +336,15 @@
         el.removeAttribute('aria-busy');
         setSubmitBusy(el, false);
         window.tsDialogs?.sync(dialog);
+        const alert = open ? newAlert(el) : null;
+        if (alert) el.__tsFailed = true;
         if (el.__tsFailed && open) {
           const active = document.activeElement;
           if (!active || active === document.body || active === dialog) {
-            const field = el.querySelector('[aria-invalid="true"]:not([type="hidden"]), input:not([type="hidden"]):enabled, textarea:enabled, select:enabled')
+            const field = describedField(el, alert)
+              || el.querySelector('[aria-invalid="true"]:not([type="hidden"]), input:not([type="hidden"]):enabled, textarea:enabled, select:enabled')
               || el.querySelector('button[type="submit"]:enabled');
+            field?.scrollIntoView({ block: 'nearest' });
             field?.focus({ preventScroll: true });
           }
         }
@@ -339,6 +363,7 @@
       if (type === 'started') {
         el.__tsFailed = false;
         el.__tsSaved = false;
+        el.__tsAlerts = new Set(alertsOf(el));
         if (error) error.hidden = true;
         el.setAttribute('aria-busy', 'true');
         setSubmitBusy(el, true);
