@@ -18,6 +18,7 @@ import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
+import { ownershipTransferPhase } from "./src/phases/ownership-transfer.ts";
 import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
@@ -41,6 +42,7 @@ const phases = {
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   console_data_dialogs: consoleDataDialogsPhase,
+  ownership_transfer: ownershipTransferPhase,
   tiering_backups: tieringBackupsPhase,
   tenant_isolation: tenantIsolationPhase,
   apps: appsPhase,
