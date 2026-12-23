@@ -20,5 +20,10 @@ let package = Package(
             name: "TerraScale",
             path: "Sources/TerraScale"
         ),
+        .testTarget(
+            name: "TerraScaleTests",
+            dependencies: ["TerraScale"],
+            path: "Tests/TerraScaleTests"
+        ),
     ]
 )

@@ -114,7 +114,7 @@ struct SSEParser {
     }
 }
 
-final class EventStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class EventStreamDelegate: RedirectGuard, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let continuation: AsyncThrowingStream<EventStreamPart, Error>.Continuation
     private var responded = false

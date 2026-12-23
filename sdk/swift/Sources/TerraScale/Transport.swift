@@ -208,6 +208,7 @@ final class TerraScaleTransport: Sendable {
     private let maxAttempts: Int
     let forwardBookmarks: Bool
     let session: URLSession
+    private let guarded: GuardedSession?
 
     init(
         baseURL: String,
@@ -230,6 +231,11 @@ final class TerraScaleTransport: Sendable {
         self.maxAttempts = max(1, maxAttempts)
         self.forwardBookmarks = forwardBookmarks
         self.session = session
+        #if canImport(FoundationNetworking)
+        self.guarded = GuardedSession(like: session)
+        #else
+        self.guarded = nil
+        #endif
     }
 
     private init(
@@ -241,7 +247,8 @@ final class TerraScaleTransport: Sendable {
         timeout: TimeInterval?,
         maxAttempts: Int,
         forwardBookmarks: Bool,
-        session: URLSession
+        session: URLSession,
+        guarded: GuardedSession?
     ) {
         self.baseURL = validatedBaseURL
         self.sessionBox = sessionBox
@@ -252,6 +259,7 @@ final class TerraScaleTransport: Sendable {
         self.maxAttempts = maxAttempts
         self.forwardBookmarks = forwardBookmarks
         self.session = session
+        self.guarded = guarded
     }
 
     var token: String? { sessionBox.token }
@@ -275,7 +283,8 @@ final class TerraScaleTransport: Sendable {
             timeout: timeout,
             maxAttempts: maxAttempts,
             forwardBookmarks: forwardBookmarks,
-            session: session
+            session: session,
+            guarded: guarded
         )
     }
 
@@ -290,7 +299,8 @@ final class TerraScaleTransport: Sendable {
             timeout: timeout,
             maxAttempts: maxAttempts,
             forwardBookmarks: forwardBookmarks,
-            session: session
+            session: session,
+            guarded: guarded
         )
     }
 
@@ -401,6 +411,14 @@ final class TerraScaleTransport: Sendable {
                         code: "network_error",
                         message: "Received a non-HTTP response."
                     )
+                }
+                #if canImport(FoundationNetworking)
+                let followed = session.delegate != nil && httpResponse.url != urlRequest.url
+                #else
+                let followed = false
+                #endif
+                if let error = redirectError(method: method, path: path, response: httpResponse, followed: followed) {
+                    throw error
                 }
                 let responseHeaders = extractHeaders(httpResponse)
                 if let observed = responseHeaders[terraScaleBookmarkHeader] {
@@ -536,7 +554,8 @@ final class TerraScaleTransport: Sendable {
             #if canImport(FoundationNetworking)
             return try await performLinuxDataTask(request)
             #else
-            return try await session.data(for: request)
+            let write = isWrite(method: request.httpMethod ?? "GET", path: request.url?.path ?? "")
+            return try await session.data(for: request, delegate: write ? RedirectGuard() : nil)
             #endif
         } catch is CancellationError {
             throw TerraScaleError(kind: .aborted, code: "aborted", message: "Request was aborted.")
@@ -596,9 +615,10 @@ final class TerraScaleTransport: Sendable {
 
     private func performLinuxDataTask(_ request: URLRequest) async throws -> (Data, URLResponse) {
         let box = LinuxTaskBox()
+        let sender = session.delegate == nil ? guarded?.session ?? session : session
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let task = session.dataTask(with: request) { data, response, error in
+                let task = sender.dataTask(with: request) { data, response, error in
                     if let error {
                         continuation.resume(throwing: error)
                     } else if let data, let response {
@@ -697,6 +717,9 @@ func hasHeader(_ headers: [String: String], lowerName: String) -> Bool {
 private func judgeRetry(error: TerraScaleError, idempotent: Bool) -> (retry: Bool, outcomeUnknown: Bool) {
     switch error.kind {
     case .http:
+        if error.code == "redirected" {
+            return (false, error.outcomeUnknown)
+        }
         if terraScaleNonRetryableCodes.contains(error.code) {
             return (false, false)
         }
