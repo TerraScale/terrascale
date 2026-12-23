@@ -10,6 +10,7 @@
     <ProjectReference Include="../TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../TerraScale.Hosting/TerraScale.Hosting.csproj" />
     <ProjectReference Include="../TerraScale.Engine/TerraScale.Engine.csproj" />
+    <ProjectReference Include="../TerraScale.Functions/TerraScale.Functions.csproj" />
     <ProjectReference Include="../TerraScale.Storage/TerraScale.Storage.csproj" />
     <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
     <ProjectReference Include="../TerraScale.Dashboard/TerraScale.Dashboard.csproj" />

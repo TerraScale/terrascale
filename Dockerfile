@@ -13,6 +13,9 @@ COPY src/TerraScale.Ui/TerraScale.Ui.csproj src/TerraScale.Ui/
 COPY src/TerraScale.Dashboard/TerraScale.Dashboard.csproj src/TerraScale.Dashboard/
 COPY src/TerraScale.Docs/TerraScale.Docs.csproj src/TerraScale.Docs/
 COPY src/TerraScale.Landing/TerraScale.Landing.csproj src/TerraScale.Landing/
+COPY src/TerraScale.Functions/TerraScale.Functions.csproj src/TerraScale.Functions/
+COPY src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj src/TerraScale.Functions.Runner/
+COPY src/TerraScale.Sandbox/TerraScale.Sandbox.csproj src/TerraScale.Sandbox/
 COPY sdk/dotnet/TerraScale/TerraScale.csproj sdk/dotnet/TerraScale/
 COPY sdk/dotnet/TerraScale.Generators/TerraScale.Generators.csproj sdk/dotnet/TerraScale.Generators/
 RUN case "${TARGETARCH:-amd64}" in \
@@ -21,12 +24,14 @@ RUN case "${TARGETARCH:-amd64}" in \
       *) echo "unsupported TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
     esac \
     && echo "$rid" > /tmp/rid \
-    && dotnet restore src/TerraScale.Server/TerraScale.Server.csproj -r "$rid"
+    && dotnet restore src/TerraScale.Server/TerraScale.Server.csproj -r "$rid" \
+    && dotnet restore src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -r "$rid"
 COPY scripts/prepare-image.sh /prepare-image.sh
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
 RUN rid="$(cat /tmp/rid)" \
     && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
+    && dotnet publish src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out/fn \
     && bash /prepare-image.sh /
 
 FROM scratch AS native

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Ui.Runtime;
 using TerraScale.Endpoints;
+using TerraScale.Functions.Hosting;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Live;
@@ -69,7 +70,10 @@ public sealed class InternalMetricsEndpoint(
                 uploads.WindowPuts,
                 uploads.BudgetPuts,
                 uploads.Exhausted,
-                uploads.RefusedTotal));
+                uploads.RefusedTotal))
+        {
+            Functions = FunctionsRegistration.Health(services),
+        };
         return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }
 

@@ -9,6 +9,7 @@ import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { containersPhase } from "./src/phases/containers.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
+import { functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
 import { livePhase } from "./src/phases/live.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
@@ -43,6 +44,7 @@ const phases = {
   tenant_isolation: tenantIsolationPhase,
   apps: appsPhase,
   containers: containersPhase,
+  functions_runtime: functionsRuntimePhase,
   replication: replicationPhase,
   retirement: retirementPhase,
   upload_budget: uploadBudgetPhase,
