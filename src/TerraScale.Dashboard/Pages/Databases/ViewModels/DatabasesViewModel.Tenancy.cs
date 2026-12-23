@@ -93,7 +93,7 @@ public sealed partial class DatabasesViewModel
                 selectedDatabase,
                 current with { Types = [.. current.Types.Where(type => type.Key != key)] },
                 "Tenant type removed",
-                $"'{key}' was removed. Tenants of this type and their databases are kept.",
+                $"{current.Types.First(type => type.Key == key).Label} was removed. Its tenants and their databases stay.",
                 DatabasesRoutes.TenantTypeFormId,
                 cancellationToken),
             ApiFailure failure => new DatabaseApiFailed(selectedDatabase, failure),
@@ -368,7 +368,7 @@ public sealed partial class DatabasesViewModel
                 selectedDatabase,
                 current with { Types = Replace(current.Types, originalKey, type) },
                 "Tenant type saved",
-                $"{type.Label} tenants get {Plural(type.Databases?.Count ?? 0, "default database")} and {Plural(type.Fields?.Count ?? 0, "field")}.",
+                $"New {type.Label} tenants get {Plural(type.Databases?.Count ?? 0, "database")} and keep {Plural(type.Fields?.Count ?? 0, "detail")}.",
                 DatabasesRoutes.TenantTypeFormId,
                 cancellationToken),
             ApiFailure failure => new DatabaseApiFailed(selectedDatabase, failure),
@@ -412,5 +412,10 @@ public sealed partial class DatabasesViewModel
 
     private static string Or(string value, string fallback) => value.Trim().ToLowerInvariant() is { Length: > 0 } trimmed ? trimmed : fallback;
 
-    private static string Plural(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
+    private static string Plural(int count, string noun) => count switch
+    {
+        0 => $"no {noun}s",
+        1 => $"1 {noun}",
+        _ => $"{count} {noun}s",
+    };
 }
