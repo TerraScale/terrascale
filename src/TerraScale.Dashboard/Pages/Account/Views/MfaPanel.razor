@@ -32,7 +32,7 @@
                     @UiIcons.Svg("RefreshCw", 14)
                     <span>Regenerate recovery codes</span>
                 </summary>
-                <form action="@Model.RegenerateUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaRegenerateFormId" data-indicator="@Model.RegenerateBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RegenerateUrl, "Your existing recovery codes will stop working and 8 new single-use codes will be generated.", "Regenerate recovery codes?", "Generate new codes", danger: false)">
+                <form action="@Model.RegenerateUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaRegenerateFormId" data-indicator="@Model.RegenerateBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RegenerateUrl, "Your current recovery codes stop working now. You get 8 new codes, shown once.", "Regenerate recovery codes?", "Regenerate codes", danger: false, busyLabel: "Regenerating codes…")">
                     <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
                         @if (PasswordRequired is not false)
                         {
@@ -45,7 +45,7 @@
                         </FormField>
                     </div>
                     <div>
-                        <SubmitButton Busy="@Model.RegenerateBusy" Variant="secondary" Size="sm">Generate 8 new codes</SubmitButton>
+                        <SubmitButton Busy="@Model.RegenerateBusy" Variant="secondary" Size="sm">Regenerate codes</SubmitButton>
                     </div>
                 </form>
             </details>
@@ -53,9 +53,9 @@
             <details class="stack-sm">
                 <summary class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">
                     @UiIcons.Svg("Shield", 14)
-                    <span>Disable two-factor</span>
+                    <span>Turn off two-factor</span>
                 </summary>
-                <form action="@Model.DisableUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaDisableFormId" data-indicator="@Model.DisableBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DisableUrl, "Sign-in will no longer require an authenticator code. Your recovery codes will stop working.", "Disable two-factor authentication?", "Disable")">
+                <form action="@Model.DisableUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaDisableFormId" data-indicator="@Model.DisableBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DisableUrl, "Signing in no longer asks for an authenticator code, and your recovery codes stop working.", "Turn off two-factor authentication?", "Turn off two-factor", busyLabel: "Turning off two-factor…")">
                     <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
                         @if (PasswordRequired is not false)
                         {
@@ -68,7 +68,7 @@
                         </FormField>
                     </div>
                     <div>
-                        <SubmitButton Busy="@Model.DisableBusy" Variant="danger" Size="sm">Disable two-factor</SubmitButton>
+                        <SubmitButton Busy="@Model.DisableBusy" Variant="danger" Size="sm">Turn off two-factor</SubmitButton>
                     </div>
                 </form>
             </details>

@@ -185,11 +185,11 @@
                 <div class="ts-toolbar">
                     <span class="ts-label">@SessionSummary</span>
                     <div class="ts-row">
-                        <form action="@Tab.RevokeOtherSessionsUrl" method="post" data-indicator="@Tab.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in and API keys keep working.", "Sign out other sessions?", "Sign out others", danger: false)">
-                            <SubmitButton Busy="@Tab.Busy("revoke-others")" Variant="secondary" Size="sm" Disabled="@(Tab.OtherSessions == 0)">Sign out other sessions</SubmitButton>
+                        <form action="@Tab.RevokeOtherSessionsUrl" method="post" data-indicator="@Tab.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in and API keys keep working.", "Sign out other sessions?", "Sign out other sessions", danger: false, busyLabel: "Signing out…")">
+                            <SubmitButton Busy="@Tab.Busy("revoke-others")" Variant="secondary" Size="sm" Disabled="@(Tab.OtherSessions == 0)" Title="@(Tab.OtherSessions == 0 ? "No other device is signed in." : null)">Sign out other sessions</SubmitButton>
                         </form>
-                        <form action="@Tab.LogoutAllUrl" method="post" data-indicator="@Tab.Busy("logout-all")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.LogoutAllUrl, "Every session is signed out, including this browser. API keys keep working.", "Sign out everywhere?", "Sign out everywhere")">
-                            <SubmitButton Busy="@Tab.Busy("logout-all")" Variant="danger" Size="sm" Icon="LogOut">Sign out everywhere</SubmitButton>
+                        <form action="@Tab.LogoutAllUrl" method="post" data-indicator="@Tab.Busy("logout-all")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.LogoutAllUrl, "Every device is signed out, including this browser, and you sign in again here. API keys keep working.", "Sign out everywhere?", "Sign out everywhere", danger: false, busyLabel: "Signing out…")">
+                            <SubmitButton Busy="@Tab.Busy("logout-all")" Variant="secondary" Size="sm" Icon="LogOut">Sign out everywhere</SubmitButton>
                         </form>
                     </div>
                 </div>
@@ -224,7 +224,7 @@
                                     @if (!session.Current)
                                     {
                                         <div class="ts-row-actions">
-                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The device using this session is signed out immediately.", "Revoke this session?", "Revoke session")">
+                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The device using this session is signed out immediately. API keys keep working.", "Revoke this session?", "Revoke session", target: $"Signed in {Tab.Since(session.CreatedAt)}", targetKind: "Session", busyLabel: "Revoking session…")">
                                                 <input type="hidden" name="sessionId" value="@session.Id" />
                                                 <SubmitButton Busy="@Tab.Busy("revoke", session.Id)" Variant="danger" Size="sm">Revoke</SubmitButton>
                                             </form>
@@ -284,7 +284,7 @@
                         @UiIcons.Svg("Trash2", 14)
                         <span>Delete account</span>
                     </summary>
-                    <form action="@Tab.DeleteUrl" method="post" class="stack-sm" id="@AccountRoutes.DeleteFormId" data-indicator="@Tab.Busy("delete")" data-on:submit__prevent="@($"!({Tab.DeleteGuard}) && {ConsoleActions.ConfirmSubmit(Tab.DeleteUrl, "Your account, every project you own and all of their databases, files, keys and webhooks are permanently deleted. This cannot be undone.", "Delete your account?", "Delete my account")}")">
+                    <form action="@Tab.DeleteUrl" method="post" class="stack-sm" id="@AccountRoutes.DeleteFormId" data-indicator="@Tab.Busy("delete")" data-on:submit__prevent="@($"!({Tab.DeleteGuard}) && {ConsoleActions.Submit(Tab.DeleteUrl)}")">
                         <FormField Label="@($"Type {Tab.User.Email} to confirm")" For="account-delete-confirm" Required="true">
                             <input class="ts-input input mono" id="account-delete-confirm" name="confirm" autocomplete="off" spellcheck="false" required data-bind="@AccountRoutes.DeleteConfirmSignal" />
                         </FormField>

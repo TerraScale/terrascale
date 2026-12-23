@@ -1,28 +1,40 @@
-<div class="ts-modal-backdrop modal-backdrop" id="@AccountRoutes.MfaRecoveryModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-recovery-title" aria-describedby="ts-mfa-recovery-warning" data-init="@OpenExpression" data-on:keydown__window="@KeyExpression">
-    <div class="ts-modal modal">
-        <div class="modal-header">
-            <h2 class="ts-modal-title" id="ts-mfa-recovery-title" tabindex="-1">New recovery codes</h2>
-            <StatusPill Label="Shown once" Tone="@DashboardTones.Warn" />
-        </div>
-        <div class="modal-body stack">
-            <div class="ts-callout ts-callout-warn" role="status" id="ts-mfa-recovery-warning">
-                <div class="ts-row">
-                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 16)</span>
-                    <span class="ts-callout-message">Your previous recovery codes are now invalid. Save these single-use codes somewhere safe—you cannot view them again once you close this dialog.</span>
+<div class="ts-modal-backdrop modal-backdrop ts-dialog-scrim" id="@AccountRoutes.MfaRecoveryModalId" role="dialog" aria-modal="true" aria-labelledby="ts-mfa-recovery-title" aria-describedby="ts-mfa-recovery-warning"
+     data-dialog-discard-title="Close without saving the codes?"
+     data-dialog-discard-text="Your old codes already stopped working, and these are not shown again. To get codes later, you regenerate them."
+     data-dialog-discard-label="Close anyway"
+     data-init="@OpenExpression"
+     data-on:keydown__window="@KeyExpression">
+    <div class="ts-modal modal ts-dialog ts-dialog-compact ts-mfa-setup">
+        <header class="ts-dialog-header">
+            <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("KeyRound", 18)</span>
+            <div class="ts-dialog-heading">
+                <div class="ts-dialog-title-row">
+                    <h2 class="ts-dialog-title" id="ts-mfa-recovery-title">Save your new recovery codes</h2>
                 </div>
+                <p class="ts-dialog-desc" id="ts-mfa-recovery-warning">Your previous codes stopped working. Each new code signs you in once, and they are shown only here.</p>
             </div>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" id="ts-mfa-recovery-close" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
+                @UiIcons.Svg("X", 16)
+            </button>
+        </header>
+        <div class="ts-dialog-body ts-modal-body">
             <RecoveryCodeGrid Codes="@Model.RecoveryCodes" CopyLabel="Copy all codes" Id="ts-mfa-recovery-list" />
         </div>
-        <div class="modal-footer">
-            <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" id="ts-mfa-recovery-done" data-on:click="@DashboardDialog.Dismiss">I saved them</button>
-        </div>
+        <footer class="ts-dialog-footer ts-modal-footer">
+            <div class="ts-dialog-actions">
+                <button type="button" class="ts-btn ts-btn-primary btn btn-primary" id="ts-mfa-recovery-done" data-dialog-cancel data-on:click="@SavedExpression">I saved them</button>
+            </div>
+        </footer>
     </div>
 </div>
 
 @code {
-    private static readonly string OpenExpression = DashboardDialog.Open("#ts-mfa-recovery-title");
+    private static readonly string OpenExpression = DashboardDialog.Open("#ts-mfa-recovery-list button", guard: true);
 
-    private static readonly string KeyExpression = $"{DashboardDialog.EscapeFocuses("#ts-mfa-recovery-done")}; {DashboardDialog.TrapFocus}";
+    private static readonly string KeyExpression =
+        "evt.key === 'Escape' && (evt.preventDefault(), document.getElementById('ts-mfa-recovery-close')?.click())";
+
+    private static readonly string SavedExpression = $"{DashboardDialog.DismissScript(AccountRoutes.MfaRecoveryModalId)} ${DashboardTabs.DialogSignal} = false";
 
     [Parameter, EditorRequired]
     public MfaRecoveryModalModel Model { get; set; } = default!;

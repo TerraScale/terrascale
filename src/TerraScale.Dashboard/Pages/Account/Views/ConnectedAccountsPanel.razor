@@ -46,7 +46,7 @@
                     </div>
                     @if (linked is not null)
                     {
-                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"This removes the current {label} connection. Signing in again with a matching verified email can reconnect it.", $"Unlink {label}?", "Unlink")">
+                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"You can no longer sign in with {label} until you link it again. Your password, passkeys and other linked accounts keep working.", $"Unlink {label}?", $"Unlink {label}", target: linked.Email, targetKind: label, busyLabel: "Unlinking…")">
                             <input type="hidden" name="provider" value="@provider" />
                             <SubmitButton Busy="@Model.UnlinkBusy(provider)" Variant="secondary" Size="sm">Unlink</SubmitButton>
                         </form>

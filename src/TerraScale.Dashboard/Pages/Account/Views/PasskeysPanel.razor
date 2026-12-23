@@ -50,7 +50,7 @@
                                 <SubmitButton Busy="@Model.RenameBusy(key.Id)" Variant="secondary" Size="sm">Save</SubmitButton>
                             </form>
                         </details>
-                        <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey will no longer sign in to your account.", "Remove passkey?", "Remove")">
+                        <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey can no longer sign in to your account. Your other sign-in methods keep working.", "Remove this passkey?", "Remove passkey", target: key.Name, targetKind: "Passkey", busyLabel: "Removing passkey…")">
                             <input type="hidden" name="passkeyId" value="@key.Id" />
                             <SubmitButton Busy="@Model.DeleteBusy(key.Id)" Variant="danger" Size="sm">Remove</SubmitButton>
                         </form>
