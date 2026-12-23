@@ -67,4 +67,5 @@ internal sealed record CustomHostnameSettings(
     Uri ApiBase,
     bool ClaimMetadata,
     string MinTlsVersion,
+    int SecondsBetweenChecks,
     IReadOnlyList<string> ReservedDomains);

@@ -78,9 +78,16 @@ internal sealed partial class HostedCertificates(CloudflareCustomHostnames provi
         {
             CustomHostnamePhase.Active => new(AppDomainHttpsStatuses.Ready, "The provider reports active HTTPS. Confirm edge routing before sending traffic.", records),
             CustomHostnamePhase.Pending => new(AppDomainHttpsStatuses.Pending, "Publish the requested DNS records and check again.", records),
+            CustomHostnamePhase.Stalled => new(AppDomainHttpsStatuses.Failed, Explain(status,
+                "The certificate provider stopped checking this hostname. Check that DNS has the requested records, wait a minute, then verify the hostname again to start a new check."), records),
+            CustomHostnamePhase.Deleted => new(AppDomainHttpsStatuses.Failed, Explain(status,
+                "The certificate provider is removing this hostname or its certificate. If HTTPS still does not work in a few minutes, delete this domain and add it again."), records),
             _ => new(AppDomainHttpsStatuses.Failed, "The certificate provider could not activate this hostname. Check the DNS records and provider status.", records),
         };
     }
+
+    private static string Explain(CustomHostnameStatus status, string next) =>
+        status.Errors.Count == 0 ? next : $"{next} The provider reported: {string.Join(" ", status.Errors)}";
 
     private async ValueTask ReleaseAsync(AppDomainCertificateSubject subject, CancellationToken ct)
     {

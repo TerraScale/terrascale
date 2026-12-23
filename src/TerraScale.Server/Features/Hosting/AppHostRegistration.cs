@@ -26,6 +26,7 @@ internal static class AppHostRegistration
 
     internal static IServiceCollection AddHostedApps(this IServiceCollection services, ServerConfig config)
     {
+        services.AddSingleton<CertificateChecks>();
         var domain = Environment.GetEnvironmentVariable("TS_APPS_DOMAIN")?.Trim().TrimEnd('.').ToLowerInvariant();
         var file = Environment.GetEnvironmentVariable("TS_APP_ROUTES_FILE");
         if (!string.IsNullOrEmpty(file) && (string.IsNullOrEmpty(domain) || !Path.IsPathFullyQualified(file)))

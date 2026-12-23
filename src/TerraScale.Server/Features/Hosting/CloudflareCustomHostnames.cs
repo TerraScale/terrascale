@@ -11,6 +11,7 @@ namespace TerraScale.Server.Features.Hosting;
 internal sealed partial class CloudflareCustomHostnames(
     CustomHostnameSettings? settings,
     IHttpClientFactory httpClientFactory,
+    CertificateChecks checks,
     TimeProvider timeProvider,
     ILogger<CloudflareCustomHostnames> logger)
 {
@@ -65,6 +66,8 @@ internal sealed partial class CloudflareCustomHostnames(
         var tokenFile = Text(root, "tokenFile");
         var minTls = Text(root, "minTlsVersion") ?? "1.2";
         var apiBase = Text(root, "apiBaseUrl") ?? "https://api.cloudflare.com/client/v4";
+        var checkSeconds = !root.TryGetProperty("secondsBetweenChecks", out var pause) ? CertificateCheck.MaxSeconds
+            : pause.ValueKind == JsonValueKind.Number && pause.TryGetInt32(out var seconds) ? seconds : 0;
         var claimMetadata = !root.TryGetProperty("claimMetadata", out var claim) || claim.ValueKind != JsonValueKind.False;
 
         if (zoneId is not { Length: 32 } || zoneId.AsSpan().ContainsAnyExcept(IdChars) || zoneId.Contains('-', StringComparison.Ordinal))
@@ -78,6 +81,10 @@ internal sealed partial class CloudflareCustomHostnames(
         if (minTls is not ("1.2" or "1.3"))
         {
             throw new InvalidOperationException("Use 1.2 or 1.3 for minTlsVersion.");
+        }
+        if (checkSeconds is < 1 or > CertificateCheck.MaxSeconds)
+        {
+            throw new InvalidOperationException("Use 1 to 60 for secondsBetweenChecks.");
         }
         if (!Uri.TryCreate(apiBase.TrimEnd('/'), UriKind.Absolute, out var apiUri)
             || !(apiUri.Scheme == Uri.UriSchemeHttps || apiUri.IsLoopback && config.IsLocalDev)
@@ -107,7 +114,7 @@ internal sealed partial class CloudflareCustomHostnames(
         }
 
         return new CustomHostnameSettings(zoneId.ToLowerInvariant(), zoneName, target, token,
-            new Uri(apiUri.AbsoluteUri.TrimEnd('/') + "/"), claimMetadata, minTls, reserved);
+            new Uri(apiUri.AbsoluteUri.TrimEnd('/') + "/"), claimMetadata, minTls, checkSeconds, reserved);
     }
 
     public async ValueTask<CustomHostnameOutcome> ProvisionAsync(CustomHostnameClaim claim, CancellationToken ct)
@@ -125,11 +132,12 @@ internal sealed partial class CloudflareCustomHostnames(
         switch (await FindAsync(settings, hostname, ct))
         {
             case FoundHostname found:
-                return Owned(settings, claim, found.Record);
+                return await CheckAgainAsync(settings, claim, found.Record, ct);
             case ProviderFailure failure:
                 return failure.Outcome;
         }
 
+        await checks.TryStartAsync(new CertificateCheck(hostname, settings.SecondsBetweenChecks), ct);
         var created = await SendAsync(settings, HttpMethod.Post, "custom_hostnames", CreateBody(settings, claim, hostname), ct);
         if (created.Record is { } record && created.Success)
         {
@@ -149,57 +157,37 @@ internal sealed partial class CloudflareCustomHostnames(
         return Failure(created);
     }
 
-    public async ValueTask<CustomHostnameOutcome> RefreshAsync(CustomHostnameClaim claim, string providerId, CancellationToken ct)
+    private async ValueTask<CustomHostnameOutcome> CheckAgainAsync(
+        CustomHostnameSettings settings, CustomHostnameClaim claim, HostnameRecord record, CancellationToken ct)
     {
-        if (settings is null)
-        {
-            return Manual;
-        }
-        if ((Validate(settings, claim) ?? ValidateId(providerId)) is { } invalid)
-        {
-            return invalid;
-        }
-
-        return await GetAsync(settings, providerId, ct) switch
-        {
-            FoundHostname found => Owned(settings, claim, found.Record),
-            NoHostname => new CustomHostnameMissing(providerId),
-            ProviderFailure failure => failure.Outcome,
-        };
-    }
-
-    public async ValueTask<CustomHostnameOutcome> RetryValidationAsync(CustomHostnameClaim claim, string providerId, CancellationToken ct)
-    {
-        if (settings is null)
-        {
-            return Manual;
-        }
-        if ((Validate(settings, claim) ?? ValidateId(providerId)) is { } invalid)
-        {
-            return invalid;
-        }
-
-        var current = await GetAsync(settings, providerId, ct) switch
-        {
-            FoundHostname found => Owned(settings, claim, found.Record),
-            NoHostname => new CustomHostnameMissing(providerId),
-            ProviderFailure failure => failure.Outcome,
-        };
-        if (current is not CustomHostnameStatus { Phase: CustomHostnamePhase.Pending or CustomHostnamePhase.Stalled })
+        var current = Owned(settings, claim, record);
+        if (current is not CustomHostnameStatus status || !CanCheckAgain(status)
+            || !await checks.TryStartAsync(new CertificateCheck(record.Hostname, settings.SecondsBetweenChecks), ct))
         {
             return current;
         }
 
-        var patched = await SendAsync(settings, HttpMethod.Patch, "custom_hostnames/" + Uri.EscapeDataString(providerId),
-            SslBody(settings), ct);
-        if (patched.Record is { } record && patched.Success)
+        var patched = await SendAsync(settings, HttpMethod.Patch, "custom_hostnames/" + Uri.EscapeDataString(record.Id),
+            CheckAgainBody(settings, record), ct);
+        if (patched.Record is { } updated && patched.Success)
         {
-            return Owned(settings, claim, record);
+            LogCheckedAgain(logger, record.Id, status.HostnameState, status.CertificateState);
+            return Owned(settings, claim, updated);
         }
-        return patched.Codes.Contains(HostnameNotFoundCode) || patched.Status == HttpStatusCode.NotFound
-            ? new CustomHostnameMissing(providerId)
-            : Failure(patched);
+        if (patched.Codes.Contains(HostnameNotFoundCode) || patched.Status == HttpStatusCode.NotFound)
+        {
+            return new CustomHostnameMissing(record.Id);
+        }
+        return status.Phase == CustomHostnamePhase.Pending ? current : Failure(patched);
     }
+
+    private static bool CanCheckAgain(CustomHostnameStatus status) => status.Phase switch
+    {
+        CustomHostnamePhase.Stalled => true,
+        CustomHostnamePhase.Pending => status.CertificateState == "pending_validation"
+            || status is { HostnameState: "pending", CertificateState: "active" },
+        _ => false,
+    };
 
     public async ValueTask<CustomHostnameRemoval> RemoveAsync(CustomHostnameClaim claim, string? providerId, CancellationToken ct)
     {
@@ -333,11 +321,11 @@ internal sealed partial class CloudflareCustomHostnames(
 
     private static CustomHostnamePhase Phase(string status, string ssl) => (status, ssl) switch
     {
-        ("active", "active") => CustomHostnamePhase.Active,
+        ("active" or "active_redeploying", "active") => CustomHostnamePhase.Active,
         ("blocked" or "pending_blocked" or "test_blocked", _) => CustomHostnamePhase.Blocked,
-        ("deleted" or "pending_deletion", _) or (_, "deleted" or "pending_deletion" or "deactivating" or "inactive") =>
-            CustomHostnamePhase.Deleted,
-        ("moved" or "test_failed", _) or (_, "validation_timed_out" or "issuance_timed_out" or "deployment_timed_out"
+        ("moved" or "deleted", _) => CustomHostnamePhase.Stalled,
+        ("pending_deletion", _) or (_, "deleted" or "pending_deletion" or "deactivating" or "inactive") => CustomHostnamePhase.Deleted,
+        ("test_failed", _) or (_, "validation_timed_out" or "issuance_timed_out" or "deployment_timed_out"
             or "initializing_timed_out" or "deletion_timed_out" or "expired") => CustomHostnamePhase.Stalled,
         _ => CustomHostnamePhase.Pending,
     };
@@ -588,7 +576,8 @@ internal sealed partial class CloudflareCustomHostnames(
             ownerName is null || ownerValue is null ? null : ownerValue,
             certificateRecords,
             [.. errors.Take(8)],
-            claim);
+            claim,
+            ssl.ValueKind == JsonValueKind.Object ? ssl.Clone() : null);
     }
 
     private static byte[] CreateBody(CustomHostnameSettings settings, CustomHostnameClaim claim, string hostname)
@@ -610,13 +599,28 @@ internal sealed partial class CloudflareCustomHostnames(
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static byte[] SslBody(CustomHostnameSettings settings)
+    private static byte[] CheckAgainBody(CustomHostnameSettings settings, HostnameRecord record)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            WriteSsl(writer, settings);
+            if (record.Ssl is { } ssl && Text(ssl, "method") is not null && Text(ssl, "type") is not null)
+            {
+                writer.WriteStartObject("ssl");
+                foreach (var property in ssl.EnumerateObject())
+                {
+                    if (property.Name is "method" or "type" or "settings" && property.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        property.WriteTo(writer);
+                    }
+                }
+                writer.WriteEndObject();
+            }
+            else
+            {
+                WriteSsl(writer, settings);
+            }
             writer.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
@@ -703,7 +707,8 @@ internal sealed partial class CloudflareCustomHostnames(
         string? OwnershipValue,
         IReadOnlyList<(string Name, string Value)> CertificateRecords,
         IReadOnlyList<string> Errors,
-        string? Claim);
+        string? Claim,
+        JsonElement? Ssl);
 
     private sealed record ApiResponse(
         HttpStatusCode Status,
@@ -719,6 +724,9 @@ internal sealed partial class CloudflareCustomHostnames(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Custom hostname {ProviderId} created")]
     private static partial void LogCreated(ILogger logger, string providerId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Custom hostname {ProviderId} is checked again (it was {HostnameState}, certificate {CertificateState})")]
+    private static partial void LogCheckedAgain(ILogger logger, string providerId, string hostnameState, string certificateState);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Custom hostname {ProviderId} removed")]
     private static partial void LogRemoved(ILogger logger, string providerId);
@@ -745,6 +753,7 @@ internal static class CloudflareCustomHostnameRegistration
         services.AddSingleton(sp => new CloudflareCustomHostnames(
             settings,
             sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<CertificateChecks>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<CloudflareCustomHostnames>>()));
         return services;
