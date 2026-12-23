@@ -1,0 +1,49 @@
+name: Sandbox self-test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Show the kernel and its Landlock version
+        run: |
+          set -euo pipefail
+          uname -rm
+          cat /sys/kernel/security/lsm; echo
+          python3 -c 'import ctypes; print("landlock abi", ctypes.CDLL(None).syscall(444, None, 0, 1))'
+          docker version --format '{{.Server.Version}}'
+          docker info --format '{{.SecurityOptions}}'
+      - name: Publish the probe in the pinned SDK image
+        run: |
+          set -euo pipefail
+          sdk=$(awk '$1 == "FROM" && $3 ~ /^mcr[.]microsoft[.]com\/dotnet\/sdk:/ {print $3}' Dockerfile)
+          docker run --rm -v "$PWD:/src" -w /src "$sdk" \
+            dotnet publish src/TerraScale.Sandbox.Probe -c Release -o /src/out/probe -nodeReuse:false
+          chmod -R a+rX out/probe
+      - name: Run the probe in the production image with the production container options
+        run: |
+          set -euo pipefail
+          base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
+          status=0
+          for layers in "" "--without landlock" "--without seccomp"; do
+            for profile in "runtime" "compiler /work /usr/bin/dotnet"; do
+              echo "::group::${profile%% *} ${layers:-all layers}"
+              docker run --rm --cap-drop ALL --security-opt no-new-privileges:true --init --user 1654:1654 \
+                -v "$PWD/out/probe:/probe:ro" --tmpfs /work:mode=1777 \
+                --entrypoint /usr/bin/dotnet "$base" /probe/TerraScale.Sandbox.Probe.dll $layers $profile \
+                | tee "out/${profile%% *}-${layers// /}.json" || { [ -n "$layers" ] || status=1; }
+              echo "::endgroup::"
+            done
+          done
+          exit $status
