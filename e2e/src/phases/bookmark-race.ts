@@ -1,0 +1,137 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { equal, ok, str } from "../assert.ts";
+import { ClusterNode } from "../cluster.ts";
+import type { Context } from "../context.ts";
+import { expectJson, HttpClient } from "../http.ts";
+import type { Step } from "../runner.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+
+const bookmarkHeader = "x-terrascale-bookmark";
+const statusHeader = "x-terrascale-bookmark-status";
+const writers = 8;
+const rounds = 15;
+
+export async function bookmarkRacePhase(_ctx: Context, step: Step): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-bookmark-race-"));
+  const nodes: ClusterNode[] = [];
+  try {
+    await runBookmarkRace(root, nodes, step);
+  } finally {
+    await Promise.all(nodes.map((node) => node.stop()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function runBookmarkRace(root: string, nodes: ClusterNode[], step: Step): Promise<void> {
+  const binary = resolveServerBinary();
+  const dotnetRoot = resolveDotnetRoot();
+  const [p1, i1, p2, i2] = (await reservePorts(4)).ports;
+  ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four reserved ports");
+  const peersFile = path.join(root, "peers.json");
+  fs.writeFileSync(peersFile, JSON.stringify([
+    { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: i1 },
+    { nodeId: "gru-2", region: "gru", host: "127.0.0.1", internalHttpPort: i2 },
+  ]));
+  const sharedEnv = {
+    TS_MASTER_KEY: randomBytes(24).toString("hex"),
+    TS_PEER_SECRET: randomBytes(24).toString("hex"),
+    TS_INTERNAL_BIND: "127.0.0.1",
+    TS_PEERS_FILE: peersFile,
+    TS_OIDC_ISSUER: "http://bookmark-race.test",
+    TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
+    TS_TENANCY_AUTHORITY_NODE: "gru-1",
+  };
+  const makeNode = (name: string, port: number, internalPort: number): ClusterNode => {
+    const dataDir = path.join(root, `${name}-data`);
+    fs.mkdirSync(dataDir, { recursive: true });
+    const node = new ClusterNode(binary, dotnetRoot, { name, region: "gru", port, internalPort, dataDir, env: { ...sharedEnv, TS_INTERNAL_PORT: String(internalPort) } });
+    nodes.push(node);
+    return node;
+  };
+  const n1 = makeNode("gru-1", p1, i1);
+  const n2 = makeNode("gru-2", p2, i2);
+  const both = [new HttpClient(n1.url), new HttpClient(n2.url)] as const;
+  const [h1, h2] = both;
+
+  await step("boot two nodes of one region", async () => {
+    n1.start();
+    n2.start();
+    await Promise.all([n1.waitReady(90_000), n2.waitReady(90_000)]);
+  });
+
+  let token = "";
+  let project = "";
+  const docs = (database: string): string => `/projects/${project}/databases/${database}/collections/c/documents`;
+  await step("parallel writes on both nodes, each read at once on the other with its bookmark, never answer reached without the write", async () => {
+    const email = `race-${randomBytes(4).toString("hex")}@example.com`;
+    token = str(expectJson(await h1.post("/auth/register", { email, password: "correct-horse-battery-staple", name: "Race" }), 201, "register")["token"], "token");
+    project = str(expectJson(await h1.post("/projects", { name: "race" }, { token }), 201, "create project")["id"], "project id");
+    expectJson(await h1.post(`/projects/${project}/databases`, { name: "race" }, { token }), 201, "create database");
+    expectJson(await h1.post(`/projects/${project}/databases/race/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create collection");
+    for (const http of both) {
+      const deadline = Date.now() + 15_000;
+      while ((await http.get(`/projects/${project}/databases/race/collections/c`, { token })).status !== 200) {
+        ok(Date.now() < deadline, `collection reaches ${http.baseUrl}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    const wrong: string[] = [];
+    let reached = 0;
+    await Promise.all(Array.from({ length: writers }, async (_, writer) => {
+      for (let round = 0; round < rounds; round++) {
+        const target = both[(writer + round) % 2] ?? h1;
+        const reader = target === h1 ? h2 : h1;
+        const created = await target.post(docs("race"), { writer, round }, { token });
+        const id = str(expectJson(created, 201, `write ${writer}/${round}`)["id"], "document id");
+        const bookmark = created.headers.get(bookmarkHeader) ?? "";
+        ok(bookmark.length > 0, `write ${writer}/${round} carries a bookmark`);
+        const read = await reader.get(`${docs("race")}/${id}`, { token, headers: { [bookmarkHeader]: bookmark } });
+        const status = read.headers.get(statusHeader) ?? "";
+        if (status === "reached") {
+          reached++;
+        }
+        if ((status === "reached" && read.status !== 200) || status === "lost") {
+          wrong.push(`${writer}/${round}: ${read.status} ${status}`);
+        }
+      }
+    }));
+    ok(wrong.length === 0, `no read said reached without the write, and none said lost (${wrong.join("; ")})`);
+    ok(reached > (writers * rounds) / 2, `most reads reached their bookmark (${reached} of ${writers * rounds})`);
+  });
+
+  await step("a bookmark from another database, a new database or a project change, sent with any later request, is never lost and is reached on the node that made it", async () => {
+    expectJson(await h1.post(`/projects/${project}/databases`, { name: "other" }, { token }), 201, "create other");
+    expectJson(await h1.post(`/projects/${project}/databases/other/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create other collection");
+    const written = await h1.post(docs("other"), { from: "other" }, { token });
+    expectJson(written, 201, "write in other");
+    const created = await h1.post(`/projects/${project}/databases`, { name: "fresh" }, { token });
+    expectJson(created, 201, "create fresh");
+    const renamed = await h1.send("PATCH", `/projects/${project}`, { token, json: { name: "race_renamed" } });
+    expectJson(renamed, 200, "rename project");
+    const bookmarks: [string, string][] = [
+      ["another database", written.headers.get(bookmarkHeader) ?? ""],
+      ["a new database", created.headers.get(bookmarkHeader) ?? ""],
+      ["a project change", renamed.headers.get(bookmarkHeader) ?? ""],
+    ];
+    for (const [label, bookmark] of bookmarks) {
+      ok(bookmark.length > 0, `${label} carries a bookmark`);
+      for (const [name, http] of [["gru-1", h1], ["gru-2", h2]] as const) {
+        const read = await http.get(docs("race"), { token, headers: { [bookmarkHeader]: bookmark } });
+        equal(read.status, 200, `${label} read with race on ${name}`);
+        equal(read.headers.get(statusHeader), "reached", `${label} read with race on ${name}`);
+      }
+      for (const [name, http] of [["gru-1", h1], ["gru-2", h2]] as const) {
+        for (const [route, target] of [["fresh", `/projects/${project}/databases/fresh/collections`], ["the project", `/projects/${project}`], ["the database list", `/projects/${project}/databases`]] as const) {
+          const read = await http.get(target, { token, headers: { [bookmarkHeader]: bookmark } });
+          equal(read.status, 200, `${label} pinned on ${route} on ${name}`);
+          const status = read.headers.get(statusHeader);
+          const elsewhere = name === "gru-2" && status === "timeout";
+          ok(status === "reached" || elsewhere, `${label} pinned on ${route} on ${name} is reached, or on the other node at worst not yet (got ${status ?? "none"})`);
+        }
+      }
+    }
+  });
+}

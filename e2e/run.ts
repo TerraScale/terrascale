@@ -5,6 +5,7 @@ import { apiSurfacePhase } from "./src/phases/api-surface.ts";
 import { appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
+import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { containersPhase } from "./src/phases/containers.ts";
 import { enginePhase } from "./src/phases/engine.ts";
@@ -46,6 +47,7 @@ const phases = {
   containers: containersPhase,
   functions_runtime: functionsRuntimePhase,
   replication: replicationPhase,
+  bookmark_race: bookmarkRacePhase,
   retirement: retirementPhase,
   upload_budget: uploadBudgetPhase,
   slow_uploads: slowUploadsPhase,
@@ -60,7 +62,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 
