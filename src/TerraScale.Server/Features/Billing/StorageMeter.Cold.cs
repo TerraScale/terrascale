@@ -21,13 +21,9 @@ public sealed partial class StorageMeter
 
     private readonly union BatchFastCheckOutcome(long, BatchNeedsQuery, BillingStorageError);
 
-    private readonly record struct StreamedNodeCold(long VerifiedBytes, long RowsSeen);
+    private readonly record struct NodeCold(long VerifiedBytes, long RowsSeen);
 
-    private readonly union StreamedNodeColdOutcome(StreamedNodeCold, BillingStorageError);
-
-    private readonly record struct CollectedNodeCold(long RowsSeen);
-
-    private readonly union CollectedNodeColdOutcome(CollectedNodeCold, BillingStorageError);
+    private readonly union NodeColdOutcome(NodeCold, BillingStorageError);
 
     private async ValueTask<ColdSummaryOutcome> MeasureColdDatabasesAsync(
         string[] chunk,
@@ -169,11 +165,11 @@ public sealed partial class StorageMeter
             if (nodes.Count == 1)
             {
                 var single = nodes[0];
-                var streamed = await StreamSingleNodeColdAsync(projectId, single, region, cancellationToken);
+                var streamed = await ScanNodeColdAsync(projectId, single, new Dictionary<string, long>(PageSize, StringComparer.Ordinal), verifyEachPage: true, region, cancellationToken);
                 return streamed switch
                 {
-                    StreamedNodeCold done when done.RowsSeen == single.Count => done.VerifiedBytes,
-                    StreamedNodeCold => await MeasureProjectColdByIdScanAsync(projectId, region, cancellationToken),
+                    NodeCold done when done.RowsSeen == single.Count => done.VerifiedBytes,
+                    NodeCold => await MeasureProjectColdByIdScanAsync(projectId, region, cancellationToken),
                     BillingStorageError failure => failure,
                 };
             }
@@ -182,11 +178,11 @@ public sealed partial class StorageMeter
             var matchedAll = true;
             for (var n = 0; n < nodes.Count; n++)
             {
-                var collected = await CollectNodeColdByStateKeyAsync(projectId, nodes[n], merged, cancellationToken);
+                var collected = await ScanNodeColdAsync(projectId, nodes[n], merged, verifyEachPage: false, region, cancellationToken);
                 var collectError = collected switch
                 {
-                    CollectedNodeCold done when done.RowsSeen == nodes[n].Count => (BillingStorageError?)null,
-                    CollectedNodeCold => MarkIncomplete(out matchedAll),
+                    NodeCold done when done.RowsSeen == nodes[n].Count => (BillingStorageError?)null,
+                    NodeCold => MarkIncomplete(out matchedAll),
                     BillingStorageError failure => failure,
                 };
                 if (collectError is { } failed)
@@ -217,16 +213,17 @@ public sealed partial class StorageMeter
         return null;
     }
 
-    private async ValueTask<StreamedNodeColdOutcome> StreamSingleNodeColdAsync(
+    private async ValueTask<NodeColdOutcome> ScanNodeColdAsync(
         string projectId,
         ProjectColdNode node,
+        Dictionary<string, long> entries,
+        bool verifyEachPage,
         (string Region, bool Primary)? region,
         CancellationToken cancellationToken)
     {
         var prefix = $"{node.NodeId}:{SystemStore.ProjectDbKey(projectId, string.Empty)}";
         var upper = $"{prefix[..^1]}`";
         var select = ColdSelectFields(node);
-        var pageEntries = new Dictionary<string, long>(PageSize, StringComparer.Ordinal);
         string? lastStateKey = null;
         var verifiedTotal = 0L;
         var rowsSeen = 0L;
@@ -259,11 +256,10 @@ public sealed partial class StorageMeter
 
             if (items!.Count == 0)
             {
-                return new StreamedNodeCold(verifiedTotal, rowsSeen);
+                return new NodeCold(verifiedTotal, rowsSeen);
             }
 
             rowsSeen += items.Count;
-            pageEntries.Clear();
             string? nextLastStateKey = null;
             for (var i = 0; i < items.Count; i++)
             {
@@ -283,15 +279,15 @@ public sealed partial class StorageMeter
                     continue;
                 }
 
-                if (!pageEntries.TryGetValue(name, out var existing) || bytes > existing)
+                if (!entries.TryGetValue(name, out var existing) || bytes > existing)
                 {
-                    pageEntries[name] = bytes;
+                    entries[name] = bytes;
                 }
             }
 
-            if (pageEntries.Count > 0)
+            if (verifyEachPage && entries.Count > 0)
             {
-                var verified = await VerifyProjectColdBytesAsync(projectId, pageEntries, region, cancellationToken);
+                var verified = await VerifyProjectColdBytesAsync(projectId, entries, region, cancellationToken);
                 var verifyError = verified switch
                 {
                     long delta => AddLong(ref verifiedTotal, delta),
@@ -301,89 +297,13 @@ public sealed partial class StorageMeter
                 {
                     return failedVerify;
                 }
+
+                entries.Clear();
             }
 
             if (items.Count < PageSize || nextLastStateKey is null)
             {
-                return new StreamedNodeCold(verifiedTotal, rowsSeen);
-            }
-
-            lastStateKey = nextLastStateKey;
-        }
-    }
-
-    private async ValueTask<CollectedNodeColdOutcome> CollectNodeColdByStateKeyAsync(
-        string projectId,
-        ProjectColdNode node,
-        Dictionary<string, long> merged,
-        CancellationToken cancellationToken)
-    {
-        var prefix = $"{node.NodeId}:{SystemStore.ProjectDbKey(projectId, string.Empty)}";
-        var upper = $"{prefix[..^1]}`";
-        var select = ColdSelectFields(node);
-        string? lastStateKey = null;
-        var rowsSeen = 0L;
-
-        while (true)
-        {
-            var filter = BuildStateKeyRangeFilter(projectId, prefix, upper, lastStateKey);
-            var page = await _engine.QueryAsync(
-                Db,
-                TieredStorageStore.Collection,
-                new QueryRequest(
-                    Where: filter,
-                    Sort: [new SortSpec("state_key")],
-                    Select: select,
-                    Limit: PageSize,
-                    IncludeTotal: false),
-                cancellationToken);
-            IReadOnlyList<StoredDocument>? items = null;
-            var pageError = page switch
-            {
-                QueryResponse response => SetItems(out items, response.Items),
-                CollectionNotFound => SetEmptyItems(out items),
-                EngineValidationFailure v => new BillingStorageError(v.Message),
-                StorageFailure s => new BillingStorageError(s.Detail),
-            };
-            if (pageError is { } failedPage)
-            {
-                return failedPage;
-            }
-
-            if (items!.Count == 0)
-            {
-                return new CollectedNodeCold(rowsSeen);
-            }
-
-            rowsSeen += items.Count;
-            string? nextLastStateKey = null;
-            for (var i = 0; i < items.Count; i++)
-            {
-                var state = items[i];
-                var stateKey = SystemDocuments.ReadRequiredString(state, "state_key");
-                nextLastStateKey = stateKey;
-                var bytes = ReadColdRowBytes(state.Data);
-                if (bytes <= 0)
-                {
-                    continue;
-                }
-
-                var name = OptionalString(state.Data, "database_name")
-                    ?? (stateKey.Length > prefix.Length ? stateKey[prefix.Length..] : null);
-                if (string.IsNullOrEmpty(name))
-                {
-                    continue;
-                }
-
-                if (!merged.TryGetValue(name, out var existing) || bytes > existing)
-                {
-                    merged[name] = bytes;
-                }
-            }
-
-            if (items.Count < PageSize || nextLastStateKey is null)
-            {
-                return new CollectedNodeCold(rowsSeen);
+                return new NodeCold(verifiedTotal, rowsSeen);
             }
 
             lastStateKey = nextLastStateKey;
