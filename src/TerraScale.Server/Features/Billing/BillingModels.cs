@@ -207,6 +207,7 @@ public sealed record AccountUsageResponse(
     public int? RequestAlertPercent { get; init; }
     public int? StorageAlertPercent { get; init; }
     public StorageBudget? StorageBudget { get; init; }
+    public string? SpendingCapsBlockedReason { get; init; }
 }
 
 public sealed record RequestBudget(

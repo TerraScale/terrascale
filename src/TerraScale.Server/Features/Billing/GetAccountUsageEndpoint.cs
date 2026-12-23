@@ -11,7 +11,7 @@ public sealed class GetAccountUsageEndpoint(RequestAuth auth, BillingStore billi
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Get account usage");
-        Description("Returns the signed-in user's plan, limits and usage across owned projects. monthlyRequests sums database operations for the current UTC calendar month (yyyy-MM), including authorized Pro or metered Enterprise estimates for automatic Stripe invoicing. Only legacy Scale operation limits apply per project. Storage is shared across owned projects. Requires a user session.");
+        Description("Returns the signed-in user's plan, limits and usage across owned projects. monthlyRequests sums database operations for the current UTC calendar month (yyyy-MM), including authorized Pro or metered Enterprise estimates for automatic Stripe invoicing. Only legacy Scale operation limits apply per project. Storage is shared across owned projects. On Pro, spendingCapsBlockedReason says why extra use cannot be authorized: usage_billing_off, payment_provider, payment_past_due, billing_customer_shared, multiple_subscriptions or subscription_inactive. Requires a user session.");
         Produces<AccountUsageResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

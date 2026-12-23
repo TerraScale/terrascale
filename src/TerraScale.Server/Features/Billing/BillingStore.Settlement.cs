@@ -360,6 +360,19 @@ public sealed partial class BillingStore
         return failures;
     }
 
+    private string? CapsBlockedReason(AccountBilling account) =>
+        account switch
+        {
+            { IsPlatformOwner: true } or { Effective.Slug: not "pro" } => null,
+            _ when !config.AutomaticUsageBilling && !config.PreviewUsageBilling => "usage_billing_off",
+            { SharedCustomer: true } => "billing_customer_shared",
+            { LiveSubscriptions.Count: > 1 } => "multiple_subscriptions",
+            { Subscription: { PlanSlug: "pro", StripeSubscriptionId.Length: > 0 } sub } when !PaymentProviderIds.IsStripeSubscription(sub.StripeSubscriptionId) => "payment_provider",
+            { Subscription.Status: PastDueStatus } => "payment_past_due",
+            _ when BudgetRate(account.Effective, account.Subscription, EligibleUsage(account)) == 0 => "subscription_inactive",
+            _ => null,
+        };
+
     private static bool EligibleUsage(AccountBilling account) =>
         !account.SharedCustomer && account.LiveSubscriptions.Count == 1
         && account.Subscription is { Status: ActiveStatus or PastDueStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0,

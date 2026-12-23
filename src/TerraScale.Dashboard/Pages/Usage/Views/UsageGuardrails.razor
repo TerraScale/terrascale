@@ -13,6 +13,7 @@
             var activeStorageExtra = account.StorageBudget?.ExtraGiB ?? 0;
             var storageRateCents = account.StorageBudget?.RateCentsPerGiBMonth ?? 100;
             var worstCaseCents = proBaseCents + activeOpsCapCents + (long)activeStorageExtra * storageRateCents;
+            <SpendingCapAdvisory Notice="@Model.Billing.CapNotice" />
             <div class="ts-bu-guardrails">
                 @if (account.RequestBudget is { } budget)
                 {
@@ -32,7 +33,7 @@
                         {
                             <p class="ts-hint">Stopped for this month — extra operations cannot be re-authorized until next UTC month.</p>
                         }
-                        @if (!budget.Stopped)
+                        @if (!budget.Stopped && CanChange)
                         {
                             @if (budget.CapCents == 0)
                             {
@@ -103,42 +104,22 @@
                         {
                             <p class="ts-hint">Usage exceeds included storage. Delete data before lowering below @Count(storage.MinExtraGiB) GiB.</p>
                         }
-                        <div class="ts-bu-preset-chips" role="group" aria-label="Extra storage presets">
-                            @foreach (var preset in StoragePresets)
-                            {
-                                var disabled = preset.GiB < storage.MinExtraGiB || preset.GiB > storage.MaxExtraGiB;
-                                var active = storage.ExtraGiB == preset.GiB;
-                                <button type="button"
-                                        class="@(active ? "ts-bu-chip is-active" : "ts-bu-chip")"
-                                        aria-pressed="@(active ? "true" : "false")"
-                                        disabled="@disabled"
-                                        data-bu-preset-target="usage-storage-extra"
-                                        data-bu-preset-value="@preset.GiB.ToString(CultureInfo.InvariantCulture)">@preset.Label</button>
-                            }
-                        </div>
-                        <div class="ts-row">
-                            <form method="post"
-                                  action="@Model.StorageBudgetUrl"
-                                  class="ts-bu-guard-form"
-                                  data-indicator="@StorageBusy"
-                                  data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
-                                <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
-                                <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
-                                <label class="ts-label" for="usage-storage-extra">Extra GiB</label>
-                                <input class="ts-input input"
-                                       type="number"
-                                       id="usage-storage-extra"
-                                       name="extra"
-                                       min="@minExtraGiB"
-                                       max="@maxExtraGiB"
-                                       step="1"
-                                       placeholder="25"
-                                       value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB.ToString(CultureInfo.InvariantCulture) : null)"
-                                       required />
-                                <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Update extra storage")</SubmitButton>
-                            </form>
-                            @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
-                            {
+                        @if (CanChange)
+                        {
+                            <div class="ts-bu-preset-chips" role="group" aria-label="Extra storage presets">
+                                @foreach (var preset in StoragePresets)
+                                {
+                                    var disabled = preset.GiB < storage.MinExtraGiB || preset.GiB > storage.MaxExtraGiB;
+                                    var active = storage.ExtraGiB == preset.GiB;
+                                    <button type="button"
+                                            class="@(active ? "ts-bu-chip is-active" : "ts-bu-chip")"
+                                            aria-pressed="@(active ? "true" : "false")"
+                                            disabled="@disabled"
+                                            data-bu-preset-target="usage-storage-extra"
+                                            data-bu-preset-value="@preset.GiB.ToString(CultureInfo.InvariantCulture)">@preset.Label</button>
+                                }
+                            </div>
+                            <div class="ts-row">
                                 <form method="post"
                                       action="@Model.StorageBudgetUrl"
                                       class="ts-bu-guard-form"
@@ -146,11 +127,34 @@
                                       data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
                                     <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
                                     <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
-                                    <input type="hidden" name="extra" value="0" />
-                                    <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
+                                    <label class="ts-label" for="usage-storage-extra">Extra GiB</label>
+                                    <input class="ts-input input"
+                                           type="number"
+                                           id="usage-storage-extra"
+                                           name="extra"
+                                           min="@minExtraGiB"
+                                           max="@maxExtraGiB"
+                                           step="1"
+                                           placeholder="25"
+                                           value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB.ToString(CultureInfo.InvariantCulture) : null)"
+                                           required />
+                                    <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Update extra storage")</SubmitButton>
                                 </form>
-                            }
-                        </div>
+                                @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
+                                {
+                                    <form method="post"
+                                          action="@Model.StorageBudgetUrl"
+                                          class="ts-bu-guard-form"
+                                          data-indicator="@StorageBusy"
+                                          data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                                        <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                                        <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
+                                        <input type="hidden" name="extra" value="0" />
+                                        <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
+                                    </form>
+                                }
+                            </div>
+                        }
                     </div>
                 }
 
@@ -195,17 +199,7 @@
         }
         else if (string.Equals(account.EffectivePlanSlug, "pro", StringComparison.Ordinal))
         {
-            var hasNonStripeProvider = Model.Billing.HasLiveSubscription
-                && !string.Equals(Model.Billing.ActiveProvider, "stripe", StringComparison.Ordinal);
-            <div class="ts-bu-advisory" id="usage-hard-cap">
-                <div class="ts-bu-advisory-copy">
-                    <p class="ts-bu-advisory-detail">@(hasNonStripeProvider ? $"Hard monthly limits apply on {Model.Billing.ProviderName} — optional overage caps require recurring Stripe billing." : "Hard monthly limits apply on your current plan — optional overage caps require recurring Stripe billing.")</p>
-                </div>
-                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">
-                    <span>Manage billing</span>
-                    @UiIcons.Svg("ArrowUpRight", 13)
-                </a>
-            </div>
+            <SpendingCapAdvisory Notice="@Model.Billing.CapNotice" />
         }
         else
         {
@@ -225,6 +219,8 @@
 @code {
     [Parameter, EditorRequired]
     public UsageTabModel Model { get; set; } = default!;
+
+    private bool CanChange => Model.Billing.CapNotice is null;
 
     private sealed record StoragePreset(int GiB, string Label);
 

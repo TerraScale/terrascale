@@ -78,6 +78,8 @@ public sealed record BillingTabModel(
     public bool SupportsGuardrails =>
         Account is { EffectivePlanSlug: "pro" } pro && (pro.RequestBudget is not null || pro.StorageBudget is not null);
 
+    public SpendingCapNotice? CapNotice => SpendingCapNotice.For(this);
+
     public bool AnyProviderEnabled => StripeEnabled || Providers.Count > 0;
 
     public IReadOnlyList<PaymentProviderInfo> ProvidersFor(string planSlug) =>

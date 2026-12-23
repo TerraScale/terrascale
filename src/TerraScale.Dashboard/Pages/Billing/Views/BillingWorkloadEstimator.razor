@@ -118,7 +118,7 @@
             <span class="ts-hint" data-bu-est-status>@estimate.StatusText</span>
             <p class="ts-bu-est-breakdown" data-bu-est-breakdown>@estimate.Breakdown</p>
             <p class="ts-hint">
-                Pro overage caps are opt-in and Stripe-only.
+                @(Model.CapNotice is { } notice ? $"{SpendingCapNotice.Title}. {notice.Text}" : "On Pro paid through Stripe you can allow extra use up to a cap you set. Without a cap, use stops at the plan limit.")
                 <a href="@($"{Model.UsageUrl}#usage-guardrails")" data-on:click="@DashboardNav.Page">@(Model.SupportsGuardrails ? "Manage guardrails" : "View guardrails")</a>
             </p>
             <div class="ts-bu-rail-actions">

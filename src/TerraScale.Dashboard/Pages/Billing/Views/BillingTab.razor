@@ -290,7 +290,11 @@
                 }
             </SettingsSectionRow>
             <SettingsSectionRow Id="billing-manage-spending" Title="Spending guardrails" Description="@SpendingDescription">
-                @if (Model.SupportsGuardrails)
+                @if (Model.CapNotice is { InConsole: false } blocked)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@blocked.ActionUrl">@blocked.ActionLabel</a>
+                }
+                else if (Model.SupportsGuardrails)
                 {
                     <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@($"{Model.UsageUrl}#usage-guardrails")" data-on:click="@DashboardNav.Page">Manage guardrails @UiIcons.Svg("ArrowUpRight", 13)</a>
                 }
@@ -375,6 +379,11 @@
     {
         get
         {
+            if (Model.CapNotice is { } notice)
+            {
+                return $"{SpendingCapNotice.Title}. {notice.Text}";
+            }
+
             if (Model.SupportsGuardrails && Model.Account is { } pro)
             {
                 var ops = pro.RequestBudget switch
@@ -387,11 +396,6 @@
                     ? $"Extra storage +{Count(extra.ExtraGiB)} GiB."
                     : "Extra storage off.";
                 return $"{ops} {storage}";
-            }
-
-            if (string.Equals(Model.EffectiveSlug, "pro", StringComparison.Ordinal))
-            {
-                return $"Hard monthly limits apply on {Model.ProviderName} (optional overage caps require recurring Stripe billing).";
             }
 
             if (string.Equals(Model.EffectiveSlug, BillingRoutes.PlatformSlug, StringComparison.Ordinal))

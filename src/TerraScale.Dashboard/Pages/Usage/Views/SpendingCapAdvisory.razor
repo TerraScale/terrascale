@@ -1,0 +1,22 @@
+@if (Notice is { } notice)
+{
+    <div class="ts-bu-advisory" id="usage-cap-blocked" role="status" data-reason="@notice.Reason">
+        <div class="ts-bu-advisory-copy">
+            <strong class="ts-bu-advisory-title">@SpendingCapNotice.Title</strong>
+            <p class="ts-bu-advisory-detail">@notice.Text</p>
+        </div>
+        @if (notice.InConsole)
+        {
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@notice.ActionUrl" data-on:click="@DashboardNav.Page">@notice.ActionLabel</a>
+        }
+        else
+        {
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@notice.ActionUrl">@notice.ActionLabel</a>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public SpendingCapNotice? Notice { get; set; }
+}

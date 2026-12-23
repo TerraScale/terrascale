@@ -9,7 +9,7 @@ public readonly union AccountUsageOutcome(AccountUsageResponse, BillingStorageEr
 
 public sealed partial class BillingStore
 {
-    private readonly record struct AccountPlan(SubscriptionInfo Subscription, PlanInfo Effective, bool UsageEligible);
+    private readonly record struct AccountPlan(SubscriptionInfo Subscription, PlanInfo Effective, bool UsageEligible, string? CapsBlockedReason = null);
 
     private readonly union AccountPlanOutcome(AccountPlan, BillingStorageError);
 
@@ -90,7 +90,7 @@ public sealed partial class BillingStore
         var billing = await ReadAccountBillingAsync(userId, cancellationToken);
         return billing switch
         {
-            AccountBilling account => new AccountPlan(account.Subscription, account.Effective, EligibleUsage(account)),
+            AccountBilling account => new AccountPlan(account.Subscription, account.Effective, EligibleUsage(account), CapsBlockedReason(account)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -371,6 +371,7 @@ public sealed partial class BillingStore
             RequestAlertPercent = AlertPercent(account.Effective, effectiveRequests),
             StorageAlertPercent = isPlatformAccount ? null : ThresholdPercent(accountStored, storage.Limit),
             RequestBudget = state.Estimate(effectiveRequests),
+            SpendingCapsBlockedReason = account.CapsBlockedReason,
             StorageBudget = storage.Rate > 0 ? BuildStorageBudget(account.Effective, storage, accountStored, reserved, billedHours, month) : null,
             EstimatedMonthlyCostCents = isPlatformAccount
                 ? null

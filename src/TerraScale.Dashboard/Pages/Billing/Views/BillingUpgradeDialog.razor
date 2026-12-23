@@ -305,17 +305,17 @@
         var isPro = string.Equals(planSlug, "pro", StringComparison.Ordinal);
         return provider.Id switch
         {
-            "stripe" when isPro => "Billed monthly via Stripe. Optional overage caps available in Usage. Cancel anytime in the billing portal.",
+            "stripe" when isPro => "Billed monthly via Stripe. You can allow extra use up to a cap you set, in Usage. Cancel anytime in the billing portal.",
             "stripe" => "Billed monthly via Stripe. Cancel anytime in the billing portal.",
-            "polar" when isPro => "Billed monthly via Polar. Tax-inclusive global checkout. Hard monthly limits apply (optional overage caps require recurring Stripe billing). Cancel anytime in the Polar portal.",
+            "polar" when isPro => "Billed monthly via Polar. Tax-inclusive global checkout. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead. Cancel anytime in the Polar portal.",
             "polar" => "Billed monthly via Polar. Tax-inclusive global checkout. Cancel anytime in the Polar portal.",
-            "infinitepay" when isPro => "One-time 30-day prepaid Pix pass. Does not auto-renew. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            "infinitepay" when isPro => "One-time 30-day prepaid Pix pass. Does not auto-renew. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
             "infinitepay" => "One-time 30-day prepaid Pix pass. Does not auto-renew.",
-            "mercadopago" when isPro => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            "mercadopago" when isPro => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
             "mercadopago" => "One-time 30-day prepaid pass via Pix or card. Does not auto-renew.",
-            _ when provider.SupportsRecurring && isPro => $"Billed monthly via {provider.Name}. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            _ when provider.SupportsRecurring && isPro => $"Billed monthly via {provider.Name}. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
             _ when provider.SupportsRecurring => $"Billed monthly via {provider.Name}.",
-            _ when isPro => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew. Hard monthly limits apply (optional overage caps require recurring Stripe billing).",
+            _ when isPro => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew. Use stops at the plan limit. To allow extra use up to a cap, pay for Pro through Stripe instead.",
             _ => $"One-time 30-day prepaid pass via {provider.Name}. Does not auto-renew.",
         };
     }

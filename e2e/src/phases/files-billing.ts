@@ -204,6 +204,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     }
     await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1, serverLimits.stripeProPriceId, createdAt), "upgrade Hobby to Pro");
     const pro = expectJson(await http.get("/billing/usage", session), 200, "Pro quote");
+    equal(pro["spendingCapsBlockedReason"] ?? null, null, "a paid Pro account may set spending caps");
     const quote = obj(pro["requestBudget"], "Pro budget");
     equal([quote["rateCentsPerMillion"], quote["capCents"], quote["requestLimit"]], [75, 0, 100_000_000], "Pro defaults to no extra spending");
     const consent = { period: pro["period"], planSlug: "pro", rateCentsPerMillion: 75, capCents: 75 };
@@ -605,6 +606,8 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     await postStripe(http, subscriptionEvent("customer.subscription.created", user.id, cus, proSub, "active", 2, serverLimits.stripeProPriceId, baseTs), "activate newer pro");
     equal(expectJson(await http.get("/billing/usage", session), 200, "duplicate subs highest tier")["effectivePlanSlug"], "pro", "highest tier wins across duplicate active subscriptions");
     expectStatus(await http.post("/billing/storage-budget", { planSlug: "pro", rateCentsPerGiBMonth: 100, extraGiB: 5 }, session), 400, "duplicate live subs cannot authorize unbilled storage");
+    const blockedUsage = await http.get("/app/_/tabs/usage", { headers: { cookie: `ts_session=${user.token}` } });
+    ok(blockedUsage.text.includes('id="usage-cap-blocked"') && blockedUsage.text.includes('data-reason="multiple_subscriptions"'), "Usage names the reason why no spending cap can be set");
 
     await postStripe(http, subscriptionEvent("customer.subscription.deleted", user.id, cus, hobbySub, "canceled", 3, serverLimits.stripeHobbyPriceId, baseTs), "cancel duplicate hobby");
     const proUsage = expectJson(await http.get("/billing/usage", session), 200, "single active pro usage");
