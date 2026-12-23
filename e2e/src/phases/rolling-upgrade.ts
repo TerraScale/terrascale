@@ -132,6 +132,7 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
   };
 
   const checksOn = (site: Site): Check[] => [
+    { name: "the bucket", holds: async () => (await site.http.get(`${bucket}/objects`, { token })).status === 200 },
     ...[...written].map(([id, total]) => ({
       name: id,
       holds: async () => {
