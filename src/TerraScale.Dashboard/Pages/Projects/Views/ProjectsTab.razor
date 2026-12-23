@@ -2,6 +2,7 @@
 <ConsolePage data-tab="projects"
      id="projects-tab"
      data-signals__ifmissing="@InitialSignals"
+     data-signals="@BusySignals"
      data-on:datastar-fetch__window="@TrackDrawerBusy"
      data-on:click="@HandleModalClick"
      data-on:close__capture="@HandleDialogClose">
@@ -398,11 +399,16 @@
 
     private const string DeleteDialogSignal = "_projectsDeleteId";
 
-    private string InitialSignals => DashboardResponses.Signals(
+    private static readonly string InitialSignals = DashboardResponses.Signals(
         new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             [ProjectsFilter] = string.Empty,
             [DeleteDialogSignal] = string.Empty,
+        });
+
+    private string BusySignals => DashboardResponses.Signals(
+        new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
             [Model.CreateBusy] = false,
             [Model.RenameBusy] = false,
         });

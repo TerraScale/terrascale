@@ -117,16 +117,20 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     assertSubmittable(await owner.tab(), "platform owner");
     assertSubmittable(await customer.tab(), "ordinary owner");
 
+    let ownerProject: JsonObject | undefined;
     expectStatus(await http.send("PUT", gate, { token, json: { enabled: false } }), 204, "turn create-projects off for everyone");
-    const refused = await customer.create("console_refused");
-    expectStatus(refused, 200, "console create refused");
-    ok(refused.text.includes("Creating new projects is turned off for your account"), `ordinary owner is told why: ${refused.text.slice(0, 300)}`);
-    ok(!(await owned(session.token)).some((p) => p["name"] === "console_refused"), "refused console create made no project");
-    const ownerCreated = await owner.create("console_owner");
-    expectStatus(ownerCreated, 200, "owner console create");
-    const ownerProject = (await owned(token)).find((p) => p["name"] === "console_owner");
-    ok(ownerProject !== undefined && ownerCreated.text.includes(str(ownerProject["id"], "owner console project id")), `platform owner creates through the console despite the gate: ${ownerCreated.text.slice(0, 300)}`);
-    expectStatus(await http.delete(gate, { token }), 204, "restore create-projects");
+    try {
+      const refused = await customer.create("console_refused");
+      expectStatus(refused, 200, "console create refused");
+      ok(refused.text.includes("Creating new projects is turned off for your account"), `ordinary owner is told why: ${refused.text.slice(0, 300)}`);
+      ok(!(await owned(session.token)).some((p) => p["name"] === "console_refused"), "refused console create made no project");
+      const ownerCreated = await owner.create("console_owner");
+      expectStatus(ownerCreated, 200, "owner console create");
+      ownerProject = (await owned(token)).find((p) => p["name"] === "console_owner");
+      ok(ownerProject !== undefined && ownerCreated.text.includes(str(ownerProject["id"], "owner console project id")), `platform owner creates through the console despite the gate: ${ownerCreated.text.slice(0, 300)}`);
+    } finally {
+      expectStatus(await http.delete(gate, { token }), 204, "restore create-projects");
+    }
 
     const customerCreated = await customer.create("console_customer");
     expectStatus(customerCreated, 200, "customer console create");
