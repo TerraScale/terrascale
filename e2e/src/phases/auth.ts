@@ -359,10 +359,13 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const cookie = `ts_session=${token}`;
     const headers = { cookie, origin: http.baseUrl, "datastar-request": "true" };
     const post = (action: string, fields: ReadonlyArray<readonly [string, string]>) =>
-      http.send("POST", `/app/_/keys/api-keys/${action}?projectId=${a.id}`, { headers, body: new URLSearchParams(fields.map(([k, v]) => [k, v])).toString(), contentType: "application/x-www-form-urlencoded" });
+      http.send("POST", `/app/_/keys/api-keys/${action}?projectId=${a.id}`, { headers, body: new URLSearchParams(fields.map(([k, v]): [string, string] => [k, v])).toString(), contentType: "application/x-www-form-urlencoded" });
     const page = await http.get(`/app/keys?projectId=${a.id}`, { headers: { cookie } });
     expectStatus(page, 200, "GET /app/keys");
     assertDialogContract(page.text, "keys-api-form", { kind: "form", size: "panel", busyLabel: "Creating API key…" });
+    const oauth = await http.get(`/app/auth?projectId=${a.id}&section=oauth`, { headers: { cookie } });
+    expectStatus(oauth, 200, "GET /app/auth oauth");
+    assertDialogContract(oauth.text, "keys-oauth-form", { kind: "form", size: "panel", busyLabel: "Registering OAuth app…" });
     const reveal = (text: string, label: string): string => {
       ok(text.includes('id="ts-secret-reveal"') && text.includes('data-dialog-guard="always"'), `${label} opens the guarded secret reveal`);
       ok(text.includes("This API key is shown only once"), `${label} says the key is shown only once`);
