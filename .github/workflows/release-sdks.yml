@@ -193,7 +193,26 @@ jobs:
             exit 1
           fi
 
+      - name: Restore the newest server that went live
+        id: live
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/live-server
+          key: live-server-linux-x64-newest
+          restore-keys: live-server-linux-x64-
+
+      - name: Build the server of main because no live one is in the cache
+        if: steps.live.outputs.cache-matched-key == ''
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags origin main
+          git worktree add --quiet --detach "$RUNNER_TEMP/main" origin/main
+          cd "$RUNNER_TEMP/main"
+          dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
+
       - name: Verify (zero comments, policy checks, Release build -warnaserror, SDK builds and pack checks, critical E2E against a running server)
+        env:
+          TS_PREVIOUS_SERVER_BIN: ${{ runner.temp }}/live-server/TerraScale.Server
         run: bash scripts/verify.sh --e2e
 
       - name: Pack the .NET client and UI kit
