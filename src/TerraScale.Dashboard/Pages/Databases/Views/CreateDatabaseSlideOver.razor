@@ -3,32 +3,31 @@
 <SlideOverForm Id="@DatabasesRoutes.CreateSlideOverId"
                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.CreateFormId, Model.ProjectId)"
                Title="Create database"
-               Icon="Database"
-               Badge="Isolated file · WAL"
-               ContextTitle="Topology"
-               DialogClass="ts-db-create-dialog"
+               Size="DialogSize.Compact"
                TriggerLabel="@(ShowTrigger ? "New database" : null)"
                TriggerIcon="@(ShowTrigger ? "Plus" : null)"
                TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                Action="@Model.StateActionUrl("create")"
                SubmitLabel="Create database"
-               BusyLabel="Creating…"
+               BusyLabel="Creating database…"
+               SubmitDisabled="@AtLimit"
+               DisabledReason="@(AtLimit ? Model.Capacity.DatabaseHint : null)"
                SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("create"))">
-    <ChildContent>
-        <input type="hidden" name="db" value="@Model.Detail?.Name" />
-        <FormField Label="Database name" For="db-create-name" Required="true" Hint="Lowercase letters, digits or underscores (max 63).">
-            <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" data-error-message="Database names must start with a lowercase letter and use only lowercase letters, digits or underscores (up to 63 characters)." autocomplete="off" spellcheck="false" />
-        </FormField>
-        @if (Model.Regions.Count > 1)
-        {
-            <fieldset class="ts-field ts-db-regions-fieldset" id="databases-create-regions" data-region-picker="databases-create-regions" data-on:ts-regions-change="@RegionChangeExpression">
-                <legend class="ts-label ts-db-regions-legend">
-                    <span class="ts-db-regions-legend-title">
-                        @UiIcons.Svg("Globe", 14)
-                        <span>Placement regions</span>
-                    </span>
-                </legend>
-                <RegionMap Regions="@RegionItems" Hex="true" Picker="true" ShowPinLabels="true" PickerTarget="databases-create-regions" Bleed="false" Compact="false" ShowCards="false" AriaLabel="Select database regions" />
+    <input type="hidden" name="db" value="@Model.Detail?.Name" />
+    <FormField Label="Database name" For="db-create-name" Required="true" Hint="Start with a lowercase letter, then use lowercase letters, digits or underscores (up to 63).">
+        <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" data-error-message="Start with a lowercase letter, then use only lowercase letters, digits or underscores (up to 63)." autocomplete="off" spellcheck="false" />
+    </FormField>
+    @if (Model.Regions.Count > 1)
+    {
+        <details class="ts-disclosure ts-db-create-regions">
+            <summary class="ts-disclosure-summary">
+                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span>Regions</span>
+                <span class="ts-meta-text muted" data-text="@SelectionExpression">Plan default</span>
+            </summary>
+            <fieldset class="ts-disclosure-body ts-db-regions-fieldset" id="databases-create-regions" data-region-picker="databases-create-regions" aria-describedby="databases-create-regions-hint" data-signals="@RegionSignals" data-on:ts-regions-change="@RegionChangeExpression">
+                <legend class="sr-only">Regions</legend>
+                <p class="ts-hint" id="databases-create-regions-hint">Leave all unselected for your plan default: one region on Free and Hobby, every region on Pro. Backups are kept in São Paulo (GRU).</p>
                 <div class="ts-db-hex-grid">
                     @foreach (var peer in Model.Regions)
                     {
@@ -51,167 +50,22 @@
                                 <span class="ts-db-hex-beacon" aria-hidden="true"></span>
                             </span>
                             <span class="ts-db-hex-city ts-region-name">@meta.Name</span>
-                            <span class="ts-db-hex-sub ts-region-detail">@(IsBackupAnchor(region) ? $"{meta.Country} · Backup anchor" : meta.Country)</span>
+                            <span class="ts-db-hex-sub ts-region-detail">@meta.Country</span>
                         </label>
                     }
                 </div>
             </fieldset>
-        }
-    </ChildContent>
-    <ContextPanel>
-        <div class="ts-db-topology" data-db-topology-summary data-signals="@TopologySignals">
-            <section class="ts-db-topo-section">
-                <div class="ts-db-topo-head">
-                    <span class="ts-db-topo-label">
-                        @UiIcons.Svg("Globe", 14)
-                        <span>Replication mesh</span>
-                    </span>
-                    <span class="ts-db-topo-badge mono" data-text="@CountExpression" data-class:is-active="$_dbCreateRegionCount > 0">Auto</span>
-                </div>
-                <strong class="ts-db-topo-mode" data-text="@MeshModeExpression">Plan default</strong>
-                <p class="ts-db-topo-note" data-text="@MeshNoteExpression">Free and Hobby place in 1 region; Pro replicates across all regions.</p>
-            </section>
-
-            <section class="ts-db-topo-section">
-                <div class="ts-db-topo-head">
-                    <span class="ts-db-topo-label">
-                        @UiIcons.Svg("RadioTower", 14)
-                        <span>Active regions</span>
-                    </span>
-                </div>
-                @if (Model.Regions.Count > 1)
-                {
-                    <div class="ts-db-topo-auto" data-show="$_dbCreateRegionCount === 0">
-                        <span class="ts-db-topo-auto-icon" aria-hidden="true">@UiIcons.Svg("Hexagon", 14)</span>
-                        <span class="ts-db-topo-auto-copy">
-                            <strong>Plan default</strong>
-                        </span>
-                    </div>
-                    <ul class="ts-db-topo-regions" role="list">
-                        @foreach (var peer in Model.Regions)
-                        {
-                            var regionCode = peer.Region.ToLowerInvariant();
-                            var meta = RegionCatalog.Resolve(peer.Region);
-                            var anchor = IsBackupAnchor(peer.Region);
-                            <li class="ts-db-topo-region" data-region-summary="@regionCode" data-show="@RegionVisibleExpression(regionCode)" style="display: none">
-                                @if (meta.FlagPath is { Length: > 0 } flag)
-                                {
-                                    <img class="ts-db-topo-flag" src="@StaticAssets[flag]" alt="" width="18" height="13" />
-                                }
-                                else
-                                {
-                                    <span class="ts-region-globe" aria-hidden="true">@UiIcons.Svg("Globe", 14)</span>
-                                }
-                                <span class="ts-db-topo-region-copy">
-                                    <span class="ts-db-topo-region-line">
-                                        <strong class="mono">@meta.Code.ToUpperInvariant()</strong>
-                                        <span class="ts-db-topo-region-city">@meta.Name</span>
-                                    </span>
-                                    @if (anchor)
-                                    {
-                                        <span class="ts-db-topo-role is-anchor">Backup anchor</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="ts-db-topo-role" data-text="$_dbCreateRegionCount === 1 ? 'Primary node' : 'Mesh replica'">Mesh replica</span>
-                                    }
-                                </span>
-                                <span class="ts-db-topo-hex" aria-hidden="true"></span>
-                            </li>
-                        }
-                    </ul>
-                }
-                else if (Model.Regions.Count == 1)
-                {
-                    var onlyMeta = RegionCatalog.Resolve(Model.Regions[0].Region);
-                    <ul class="ts-db-topo-regions" role="list">
-                        <li class="ts-db-topo-region">
-                            @if (onlyMeta.FlagPath is { Length: > 0 } onlyFlag)
-                            {
-                                <img class="ts-db-topo-flag" src="@StaticAssets[onlyFlag]" alt="" width="18" height="13" />
-                            }
-                            else
-                            {
-                                <span class="ts-region-globe" aria-hidden="true">@UiIcons.Svg("Globe", 14)</span>
-                            }
-                            <span class="ts-db-topo-region-copy">
-                                <span class="ts-db-topo-region-line">
-                                    <strong class="mono">@onlyMeta.Code.ToUpperInvariant()</strong>
-                                    <span class="ts-db-topo-region-city">@onlyMeta.Name</span>
-                                </span>
-                                <span class="ts-db-topo-role">@(IsBackupAnchor(onlyMeta.Code) ? "Primary · Backup anchor" : "Primary node")</span>
-                            </span>
-                            <span class="ts-db-topo-hex" aria-hidden="true"></span>
-                        </li>
-                    </ul>
-                }
-            </section>
-
-            <section class="ts-db-topo-section">
-                <div class="ts-db-topo-head">
-                    <span class="ts-db-topo-label">
-                        @UiIcons.Svg("HardDrive", 14)
-                        <span>Storage &amp; WAL</span>
-                    </span>
-                </div>
-                <dl class="ts-db-topo-kv">
-                    <div>
-                        <dt>Engine</dt>
-                        <dd class="mono">Isolated file · WAL</dd>
-                    </div>
-                    <div>
-                        <dt>Snapshots</dt>
-                        <dd>
-                            <span class="ts-db-topo-anchor">
-                                @if (AnchorMeta.FlagPath is { Length: > 0 } anchorFlag)
-                                {
-                                    <img src="@StaticAssets[anchorFlag]" alt="" width="15" height="11" />
-                                }
-                                <strong class="mono">GRU</strong>
-                                <span>· Backup anchor</span>
-                            </span>
-                        </dd>
-                    </div>
-                    <div>
-                        <dt>Cold storage</dt>
-                        <dd><a href="/docs/operations#hosted-storage">Storage details</a></dd>
-                    </div>
-                </dl>
-            </section>
-
-            @if (Model.Capacity.Known || Model.Capacity.DatabaseHint is not null)
-            {
-                <section class="ts-db-topo-section">
-                    <div class="ts-db-topo-head">
-                        <span class="ts-db-topo-label">
-                            @UiIcons.Svg("Gauge", 14)
-                            <span>Project quota</span>
-                        </span>
-                        @if (Model.Capacity.Known)
-                        {
-                            <span class="ts-db-topo-quota-val mono tabular-nums">
-                                <strong>@DashboardFormat.Count(Model.Capacity.Databases)</strong>
-                                @if (Model.Capacity.DatabaseLimit is { } limit)
-                                {
-                                    <span class="muted"> / @DashboardFormat.Count(limit)</span>
-                                }
-                            </span>
-                        }
-                    </div>
-                    @if (Model.Capacity.DatabaseRatio is { } ratio)
-                    {
-                        <div class="ts-db-quota-track" role="progressbar" aria-label="Project database quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ClampedPercent(ratio)">
-                            <span class="@($"ts-db-quota-fill is-{QuotaTone(ratio)}")" style="@($"width: {ClampedPercent(ratio)}%")"></span>
-                        </div>
-                    }
-                    @if (Model.Capacity.DatabaseHint is { } hint)
-                    {
-                        <p class="@(Model.Capacity.AtDatabaseLimit ? "ts-db-topo-quota-hint ts-db-capacity is-danger" : Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-db-topo-quota-hint ts-db-capacity is-warn" : "ts-db-topo-quota-hint ts-db-capacity")" id="databases-create-capacity" role="status">@hint</p>
-                    }
-                </section>
-            }
-        </div>
-    </ContextPanel>
+        </details>
+    }
+    else if (Model.Regions.Count == 1)
+    {
+        var only = RegionCatalog.Resolve(Model.Regions[0].Region);
+        <p class="ts-hint">@($"Runs in {only.Name} ({only.Code.ToUpperInvariant()}).")</p>
+    }
+    @if (!AtLimit && Model.Capacity.DatabaseHint is { } hint)
+    {
+        <p class="@(Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint ts-db-capacity")" id="databases-create-capacity" role="status">@hint</p>
+    }
 </SlideOverForm>
 
 @code {
@@ -221,41 +75,16 @@
     [Parameter]
     public bool ShowTrigger { get; set; }
 
-    private static readonly RegionMeta AnchorMeta = RegionCatalog.Resolve("gru");
+    private bool AtLimit => Model.Capacity.AtDatabaseLimit;
 
-    private static readonly string TopologySignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    private static readonly string RegionSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
     {
-        ["_dbCreateRegions"] = string.Empty,
         ["_dbCreateRegionCount"] = 0,
     });
 
     private const string RegionChangeExpression =
-        "$_dbCreateRegions = (evt.detail && evt.detail.selected ? evt.detail.selected : []).join(' '); "
-        + "$_dbCreateRegionCount = (evt.detail && typeof evt.detail.count === 'number') ? evt.detail.count : 0";
+        "$_dbCreateRegionCount = (evt.detail && typeof evt.detail.count === 'number') ? evt.detail.count : 0";
 
-    private const string CountExpression =
-        "$_dbCreateRegionCount === 0 ? 'Auto' : $_dbCreateRegionCount === 1 ? '1 active' : $_dbCreateRegionCount + ' active'";
-
-    private const string MeshModeExpression =
-        "$_dbCreateRegionCount === 0 ? 'Plan default' : $_dbCreateRegionCount === 1 ? 'Single region' : $_dbCreateRegionCount === 2 ? 'Dual-region mesh' : $_dbCreateRegionCount === 3 ? 'Global 3-region mesh' : $_dbCreateRegionCount + '-region mesh'";
-
-    private const string MeshNoteExpression =
-        "$_dbCreateRegionCount === 0 ? 'Free and Hobby place in 1 region; Pro replicates across all regions.' "
-        + ": $_dbCreateRegionCount === 1 ? 'Low-latency single-node database with WAL snapshots.' "
-        + ": 'Active WAL replication across ' + $_dbCreateRegionCount + ' selected regions.'";
-
-    private IReadOnlyList<RegionMap.RegionMapItem> RegionItems =>
-        Model.Regions.Select(static region => new RegionMap.RegionMapItem(region.Region, false)).ToArray();
-
-    private static string RegionVisibleExpression(string code) =>
-        $"(' ' + $_dbCreateRegions + ' ').includes(' {code} ')";
-
-    private static bool IsBackupAnchor(string code) =>
-        string.Equals(code, "gru", StringComparison.OrdinalIgnoreCase);
-
-    private static string ClampedPercent(double ratio) =>
-        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
-
-    private static string QuotaTone(double ratio) =>
-        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Accent;
+    private const string SelectionExpression =
+        "$_dbCreateRegionCount === 0 ? 'Plan default' : $_dbCreateRegionCount === 1 ? '1 region' : $_dbCreateRegionCount + ' regions'";
 }

@@ -193,7 +193,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     assertDialogContract(database, "ts-delete-db-teamdb", { kind: "confirm", size: "compact", confirmText: "teamdb", busyLabel: "Deleting database…" });
     assertDialogContract(await page("/app/webhooks"), "webhooks-create", { kind: "form", size: "panel", busyLabel: "Creating webhook…" });
     assertDialogContract(await page("/app/keys"), "keys-api-form", { kind: "form", size: "panel" });
-    assertDialogContract(database, "databases-create-slideover", { kind: "form", size: "panel" });
+    assertDialogContract(database, "databases-create-slideover", { kind: "form", size: "compact", busyLabel: "Creating database…" });
     assertSharedConfirm(database);
   });
 

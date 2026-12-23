@@ -239,7 +239,9 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             BackupInfo backup => new DatabaseMutated(
                 input.Database,
                 "Backup created",
-                $"{DashboardFormat.Bytes(backup.CompressedBytes)} snapshot ({backup.Id}).",
+                backup.Label is { Length: > 0 } label
+                    ? $"Saved {label} ({DashboardFormat.Bytes(backup.CompressedBytes)}) of {input.Database}."
+                    : $"Saved a {DashboardFormat.Bytes(backup.CompressedBytes)} snapshot of {input.Database}.",
                 DatabasesRoutes.BackupFormId),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
@@ -263,7 +265,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             RestoreBackupResponse result => new DatabaseMutated(
                 input.Database,
                 "Backup restored",
-                $"{result.DatabaseName} was restored from the selected backup."),
+                $"{result.DatabaseName} now holds the data from the backup."),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
     }
@@ -283,7 +285,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
 
         return await sdk.Database(projectId, input.Database).DeleteBackupAsync(input.BackupId, cancellationToken) switch
         {
-            BackupDeletedResponse => new DatabaseMutated(input.Database, "Backup deleted", $"Removed backup {input.BackupId} of '{input.Database}'."),
+            BackupDeletedResponse => new DatabaseMutated(input.Database, "Backup deleted", $"The backup of {input.Database} was removed."),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
     }

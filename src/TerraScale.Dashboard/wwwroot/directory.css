@@ -552,67 +552,14 @@
     color: var(--ts-link);
   }
 
-  dialog.ts-slideover.ts-db-create-dialog { --ts-dialog-w: 940px; }
-
-  .ts-db-create-dialog .ts-slideover-header {
-    padding: 20px 24px;
-  }
-
-  .ts-db-create-dialog .ts-slideover-icon {
-    background: transparent;
-  }
-
-  .ts-db-create-dialog .ts-dialog-split {
-    grid-template-columns: minmax(0, 1.5fr) minmax(276px, 0.9fr);
-  }
-
-  .ts-db-create-dialog .ts-slideover-body {
-    padding: 20px 24px;
-    gap: 20px;
-  }
-
-  .ts-db-create-dialog .ts-dialog-context {
-    padding: 20px 24px;
-    gap: 16px;
-    border-left: 1px solid var(--ts-line);
-    background: transparent;
-  }
-
-  .ts-db-create-dialog .ts-slideover-footer {
-    padding: 16px 24px;
-    border-top: 1px solid var(--ts-line);
-    background: transparent;
-  }
-
-  .ts-db-regions-fieldset {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+  .ts-db-create-regions .ts-db-regions-fieldset {
     min-width: 0;
     margin: 0;
-    padding: 0;
     border: 0;
   }
 
-  .ts-db-regions-legend {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    width: 100%;
-    margin: 0;
-    padding: 0;
-  }
-
-  .ts-db-regions-legend-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--ts-ink);
-    font-weight: var(--ts-w-medium);
-  }
-
-  .ts-db-regions-legend-title svg {
-    color: var(--ts-cat-sky);
+  .ts-db-create-regions .ts-disclosure-summary {
+    min-height: 44px;
+    padding: 10px 14px;
   }
 }

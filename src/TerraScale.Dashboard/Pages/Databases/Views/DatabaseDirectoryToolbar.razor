@@ -62,7 +62,7 @@
                         <input type="hidden" name="viewId" value="@(isDefault ? string.Empty : active.Id)" />
                         <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm">@(isDefault ? "Clear default" : "Make default")</button>
                     </form>
-                    <form action="@Model.StateActionUrl("views/delete")" method="post" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("views/delete"), $"'{active.Name}' will be removed for everyone in this project.", "Delete saved filter?", "Delete filter")">
+                    <form action="@Model.StateActionUrl("views/delete")" method="post" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("views/delete"), "It disappears from the saved filters of everyone in this project. No databases are changed.", "Delete this saved filter?", "Delete filter", target: active.Name, targetKind: "Saved filter", busyLabel: "Deleting filter…")">
                         <input type="hidden" name="viewId" value="@active.Id" />
                         <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm">Delete filter</button>
                     </form>
@@ -72,26 +72,19 @@
                     <SlideOverForm Id="@SaveSlideOverId"
                                    FormId="@DatabasesRoutes.FormId(DatabasesRoutes.SavedViewFormId, Model.ProjectId)"
                                    Title="Save filter"
+                                   Description="@($"Everyone in this project can pick it from Saved filters. It shows {FilterSummary}.")"
+                                   Size="DialogSize.Compact"
                                    TriggerLabel="Save filter"
                                    TriggerIcon="Bookmark"
                                    TriggerClass="ts-btn ts-btn-ghost ts-btn-sm"
                                    Action="@Model.StateActionUrl("views/save")"
                                    SubmitLabel="Save filter"
+                                   BusyLabel="Saving filter…"
                                    SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("views/save"))">
                         <FormField Label="Name" For="@($"{SaveSlideOverId}-name")" Required="true">
-                            <input class="ts-input input" id="@($"{SaveSlideOverId}-name")" name="name" maxlength="80" required autocomplete="off" />
+                            <input class="ts-input input" id="@($"{SaveSlideOverId}-name")" name="name" maxlength="80" required autocomplete="off" value="@NameSuggestion" />
                         </FormField>
-                        <KeyValueMetaRow AriaLabel="Filter">
-                            @if (Model.Query.Search.Length > 0)
-                            {
-                                <div class="ts-kv-item"><dt class="stat-label">Search</dt><dd class="mono">@Model.Query.Search</dd></div>
-                            }
-                            @if (Model.Query.Tenant.Length > 0)
-                            {
-                                <div class="ts-kv-item"><dt class="stat-label">Tenant</dt><dd class="mono">@StorageText.ShortId(Model.Query.Tenant)</dd></div>
-                            }
-                        </KeyValueMetaRow>
-                        <SwitchControl Name="makeDefault" Id="@($"{SaveSlideOverId}-default")" Label="Open by default" Description="Everyone who opens Databases without a filter lands here." />
+                        <SwitchControl Name="makeDefault" Id="@($"{SaveSlideOverId}-default")" Label="Open Databases with this filter" Description="For everyone in this project, when they open Databases without a filter." />
                     </SlideOverForm>
                 }
             }
@@ -143,6 +136,22 @@
     private string SavedUrl(DirectoryView saved) => saved.Filter.TenantId is { Length: > 0 } tenant
         ? Model.DirectoryUrl(DatabasesViews.Tenants, tenant, saved.Filter.Search)
         : Model.DirectoryUrl(DatabasesViews.Standard, null, saved.Filter.Search);
+
+    private string? TenantName => Model.Content is TenantDatabases group && string.Equals(group.Tenant.Id, Model.Query.Tenant, StringComparison.Ordinal) && group.Tenant.DisplayName.Length > 0
+        ? group.Tenant.DisplayName
+        : null;
+
+    private string? TenantLabel => Model.Query.Tenant.Length == 0 ? null : TenantName ?? $"one {Model.TenantNoun}";
+
+    private string FilterSummary => (Model.Query.Search, TenantLabel) switch
+    {
+        ({ Length: > 0 } search, { } tenant) => $"databases of {tenant} matching “{search}”",
+        ({ Length: > 0 } search, null) => $"databases matching “{search}”",
+        (_, { } tenant) => $"the databases of {tenant}",
+        _ => "this list",
+    };
+
+    private string? NameSuggestion => Model.Query.Search.Length > 0 ? Model.Query.Search : TenantName;
 
     private static readonly string SearchSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(DatabasesRoutes.Key, null));
 }

@@ -2,9 +2,9 @@
     <section class="ts-flat-section">
         <div class="ts-settings-list">
             <SettingsSectionRow Title="Move database to cold storage"
-                                Description="Offload to cold storage; larger queries and writes rehydrate automatically."
+                                Description="Frees hot storage while nothing is using it. The next request loads it back automatically."
                                 Id="database-danger-evict">
-                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), "Nothing is deleted. The first request afterwards takes a few seconds longer while the database loads back.", "Move to cold storage?", "Move to cold storage", danger: false, target: Detail.Name, targetKind: "Database", busyLabel: "Moving to cold storage…")">
                     <input type="hidden" name="db" value="@Detail.Name" />
                     <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
                     <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
@@ -21,14 +21,14 @@
             </header>
             <div class="ts-settings-list" style="border-bottom: 0; border-top-color: color-mix(in oklab, var(--ts-danger) 24%, transparent);">
                 <SettingsSectionRow Title="Delete database"
-                                    Description="@($"Permanently delete '{Detail.Name}' and {DeleteConsequence}. This cannot be undone.")"
+                                    Description="@($"Permanently removes {DeleteConsequence}. This cannot be undone.")"
                                     Tone="@DashboardTones.Danger"
                                     Id="database-danger-delete">
                     <ConfirmModal Id="@DeleteModalId"
                                   Title="Delete this database?"
                                   Target="@Detail.Name"
                                   TargetKind="Database"
-                                  Message="@($"This permanently removes {DeleteConsequence}. Applications will lose access immediately. This cannot be undone.")"
+                                  Message="@($"This permanently removes {DeleteConsequence}. Applications using it stop working at once. This cannot be undone.")"
                                   ConfirmLabel="Delete database"
                                   BusyLabel="Deleting database…"
                                   Danger="true"
@@ -56,6 +56,14 @@
     private string DeleteModalId => $"ts-delete-db-{Detail.Name}";
 
     private string DeleteConsequence => Detail.Cold || Detail.CollectionsError is not null || Detail.BackupsError is not null
-        ? "all collections, documents, and backups across every region"
-        : $"all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region";
+        ? "all its collections, documents and backups in every region"
+        : (Detail.Collections.Count, Detail.Backups.Count) switch
+        {
+            (0, 0) => "the database in every region",
+            (var collections, 0) => $"{Count(collections, "collection")} with all their documents, in every region",
+            (0, var backups) => $"the database and {Count(backups, "backup")}, in every region",
+            (var collections, var backups) => $"{Count(collections, "collection")} with all their documents and {Count(backups, "backup")}, in every region",
+        };
+
+    private static string Count(int value, string noun) => value == 1 ? $"1 {noun}" : $"{DashboardFormat.Count(value)} {noun}s";
 }

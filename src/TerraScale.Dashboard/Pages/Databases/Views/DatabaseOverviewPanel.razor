@@ -139,7 +139,7 @@
                             <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
                         </form>
                     }
-                    <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                    <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), "Nothing is deleted. The first request afterwards takes a few seconds longer while the database loads back.", "Move to cold storage?", "Move to cold storage", danger: false, target: Detail.Name, targetKind: "Database", busyLabel: "Moving to cold storage…")">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
                         <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>

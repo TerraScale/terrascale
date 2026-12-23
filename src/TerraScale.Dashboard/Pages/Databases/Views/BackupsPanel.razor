@@ -16,19 +16,21 @@ else
                     </div>
                 </LeftContent>
                 <RightContent>
-                    <SlideOverForm Id="databases-create-backup-slideover"
+                    <SlideOverForm Id="@CreateBackupId"
                                    FormId="@DatabasesRoutes.FormId(DatabasesRoutes.BackupFormId, Model.ProjectId, Detail.Name)"
                                    Title="Create backup"
-                                   Description="@($"Capture a point-in-time snapshot of '{Detail.Name}' in São Paulo (gru).")"
+                                   Description="@($"Saves a snapshot of {Detail.Name} as it is now. You can download it or restore it later.")"
+                                   Size="DialogSize.Compact"
                                    TriggerLabel="Create backup"
                                    TriggerIcon="Archive"
                                    TriggerShortcut="N"
                                    TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                    Action="@Model.ActionUrl("backups/create")"
                                    SubmitLabel="Create backup"
+                                   BusyLabel="Creating backup…"
                                    SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
                         <input type="hidden" name="db" value="@Detail.Name" />
-                        <FormField Label="Backup label" For="backup-create-label" Hint="Optional label up to 120 characters (for example, before-migration).">
+                        <FormField Label="Label" For="backup-create-label" Hint="Optional. Helps you find this backup later.">
                             <input class="ts-input input" id="backup-create-label" name="label" placeholder="before-migration" maxlength="120" autocomplete="off" />
                         </FormField>
                     </SlideOverForm>
@@ -41,7 +43,7 @@ else
             {
             <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Compact="true" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
                 <EmptyActions>
-                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-backup-slideover">
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@CreateBackupId" aria-haspopup="dialog" aria-controls="@CreateBackupId">
                         @UiIcons.Svg("Archive", 14)
                         <span>Create backup</span>
                     </button>
@@ -92,12 +94,37 @@ else
                                 @if (IsCompleted(backup.Status))
                                 {
                                     <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
-                                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-on:click="@OpenRestoreModal(backup.Id)">Restore backup</button>
+                                    <ConfirmModal Id="@RestoreModalId(backup.Id)"
+                                                  Title="Restore this backup?"
+                                                  Target="@Detail.Name"
+                                                  TargetKind="Database"
+                                                  Message="@($"Everything in {Detail.Name} is replaced by this snapshot from {DashboardFormat.Date(backup.CreatedAt)}. Changes made since then are lost.")"
+                                                  ConfirmLabel="Restore backup"
+                                                  BusyLabel="Restoring backup…"
+                                                  Danger="true"
+                                                  ConfirmText="@Detail.Name"
+                                                  Action="@Model.ActionUrl("backups/restore")"
+                                                  SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("backups/restore"))"
+                                                  TriggerLabel="Restore"
+                                                  TriggerClass="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
+                                        <input type="hidden" name="db" value="@Detail.Name" />
+                                        <input type="hidden" name="backupId" value="@backup.Id" />
+                                        <KeyValueMetaRow AriaLabel="Backup snapshot">
+                                            <div class="ts-kv-item">
+                                                <dt class="stat-label">Snapshot</dt>
+                                                <dd>@BackupName(backup)</dd>
+                                            </div>
+                                            <div class="ts-kv-item">
+                                                <dt class="stat-label">Size</dt>
+                                                <dd class="mono tabular-nums">@DashboardFormat.Bytes(backup.RawBytes)</dd>
+                                            </div>
+                                        </KeyValueMetaRow>
+                                    </ConfirmModal>
                                 }
-                                <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"Backup {StorageText.ShortId(backup.Id)} of '{Detail.Name}' will be permanently deleted and can no longer be restored.", "Delete this backup?", "Delete backup")">
+                                <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"You can no longer download or restore this snapshot of {Detail.Name}. The database itself is not changed.", "Delete this backup?", "Delete backup", target: BackupName(backup), targetKind: "Backup", busyLabel: "Deleting backup…")">
                                     <input type="hidden" name="db" value="@Detail.Name" />
                                     <input type="hidden" name="backupId" value="@backup.Id" />
-                                    <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete backup</SubmitButton>
+                                    <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-ghost btn-sm" AriaLabel="@($"Delete backup {BackupName(backup)}")">Delete</SubmitButton>
                                 </form>
                             </div>
                         </td>
@@ -106,46 +133,6 @@ else
             </DataTable>
             }
         </section>
-
-        @if (Detail.Backups.Count > 0)
-        {
-            <div data-on:click="@CloseModalHandler">
-                @foreach (var backup in Detail.Backups.Where(static item => IsCompleted(item.Status)))
-                {
-                    <ConfirmModal Id="@RestoreModalId(backup.Id)"
-                                  Title="@($"Restore '{Detail.Name}' from backup?")"
-                                  Message="@($"Restoring this snapshot overwrites all current collections and documents in '{Detail.Name}'. Any changes made after {DashboardFormat.Date(backup.CreatedAt)} will be lost.")"
-                                  ConfirmLabel="Restore backup"
-                                  CancelLabel="Cancel"
-                                  Danger="true"
-                                  ConfirmText="@Detail.Name"
-                                  ConfirmPlaceholder="@Detail.Name"
-                                  Action="@Model.ActionUrl("backups/restore")"
-                                  SubmitExpression="@RestoreSubmitExpression">
-                        <input type="hidden" name="db" value="@Detail.Name" />
-                        <input type="hidden" name="backupId" value="@backup.Id" />
-                        <KeyValueMetaRow AriaLabel="Backup snapshot summary">
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Snapshot</dt>
-                                <dd class="mono">@(backup.Label is { Length: > 0 } label ? label : StorageText.ShortId(backup.Id))</dd>
-                            </div>
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Created</dt>
-                                <dd class="mono">@DashboardFormat.Date(backup.CreatedAt)</dd>
-                            </div>
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Size</dt>
-                                <dd class="mono">@DashboardFormat.Bytes(backup.RawBytes) uncompressed</dd>
-                            </div>
-                            <div class="ts-kv-item">
-                                <dt class="stat-label">Target database</dt>
-                                <dd class="mono">@Detail.Name</dd>
-                            </div>
-                        </KeyValueMetaRow>
-                    </ConfirmModal>
-                }
-            </div>
-        }
     </div>
 }
 
@@ -190,14 +177,10 @@ else
         });
     }
 
+    private string CreateBackupId => "databases-create-backup-slideover";
+
     private string RestoreModalId(string backupId) => $"ts-restore-backup-{Detail.Name}-{backupId}";
 
-    private string OpenRestoreModal(string backupId) =>
-        $"const d = document.getElementById({DashboardJson.JsString(RestoreModalId(backupId))}); if (d) {{ const i = d.querySelector('[data-confirm-input]'); if (i) {{ i.value = ''; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }} d.showModal(); }}";
-
-    private string RestoreSubmitExpression =>
-        $"{ConsoleActions.Submit(Model.ActionUrl("backups/restore"))}; el.closest('dialog')?.close()";
-
-    private const string CloseModalHandler =
-        "const d = evt.target.closest('dialog'); if (d && (evt.target.closest('[data-modal-close]') || evt.target === d)) d.close()";
+    private static string BackupName(BackupInfo backup) =>
+        backup.Label is { Length: > 0 } label ? $"{label} · {DashboardFormat.Date(backup.CreatedAt)}" : DashboardFormat.Date(backup.CreatedAt);
 }
