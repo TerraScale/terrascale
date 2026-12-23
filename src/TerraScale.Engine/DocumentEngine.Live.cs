@@ -88,16 +88,17 @@ public sealed partial class DocumentEngine
         Func<long, CancellationToken, ValueTask>? onWatermark,
         CancellationToken cancellationToken)
     {
+        var source = CatalogSource.Of(_hot.Peek(databaseKey));
         var watermark = ReadLiveWatermark(scope, cancellationToken);
         return watermark switch
         {
-            LiveWatermark cut => await EvaluateAtWatermarkAsync(databaseKey, scope, cut, specs, limits, onWatermark, cancellationToken).ConfigureAwait(false),
+            LiveWatermark cut => await EvaluateAtWatermarkAsync(source, scope, cut, specs, limits, onWatermark, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
 
     private async ValueTask<LiveBatchOutcome> EvaluateAtWatermarkAsync(
-        string databaseKey,
+        CatalogSource source,
         ReadScope scope,
         LiveWatermark watermark,
         IReadOnlyDictionary<string, LiveQuerySpec> specs,
@@ -115,7 +116,7 @@ public sealed partial class DocumentEngine
             return EmptyLiveBatch(watermark);
         }
 
-        var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        var loaded = await LoadCatalogOfSnapshotAsync(source, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,

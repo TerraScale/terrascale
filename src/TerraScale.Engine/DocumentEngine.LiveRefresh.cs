@@ -45,6 +45,7 @@ public sealed partial class DocumentEngine
         Func<long, CancellationToken, ValueTask> onWatermark,
         CancellationToken cancellationToken)
     {
+        var source = CatalogSource.Of(_hot.Peek(databaseKey));
         var read = ReadLiveWatermark(scope, cancellationToken);
         if (read is not LiveWatermark watermark)
         {
@@ -61,7 +62,7 @@ public sealed partial class DocumentEngine
             return EmptyLiveBatch(watermark);
         }
 
-        var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
+        var loaded = await LoadCatalogOfSnapshotAsync(source, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,

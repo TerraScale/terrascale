@@ -619,11 +619,6 @@ public sealed partial class DocumentEngine
             };
             if (databaseKey is not null && outcome is RemoteOpApplied or RemoteOpSuperseded)
             {
-                if (outcome is RemoteOpApplied)
-                {
-                    BumpDatabaseWriteEpoch(databaseKey);
-                }
-
                 var localSeq = outcome switch
                 {
                     RemoteOpApplied applied => applied.LocalSeq,
@@ -634,6 +629,10 @@ public sealed partial class DocumentEngine
                     StorageFailure => 0L,
                 };
                 RefreshHotSlotForRemoteOp(databaseKey, entry, outcome is RemoteOpApplied, localSeq);
+                if (outcome is RemoteOpApplied)
+                {
+                    BumpDatabaseWriteEpoch(databaseKey);
+                }
             }
             BumpTombstoneEpoch(entry);
             return outcome;

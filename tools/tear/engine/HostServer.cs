@@ -293,10 +293,13 @@ public static class HostServer
                 case "vector-cache":
                     trial = await VectorCacheTrial.OpenAsync(request).ConfigureAwait(false);
                     break;
+                case "schema-cache":
+                    trial = await SchemaCacheTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
                 case null:
-                    return Error(request.Id, "protocol", "the host serves 7 tests: open must name one with 'test'");
+                    return Error(request.Id, "protocol", "the host serves 8 tests: open must name one with 'test'");
                 default:
-                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds, live-refresh, vector-cache)");
+                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds, live-refresh, vector-cache, schema-cache)");
             }
 
             try
@@ -381,6 +384,13 @@ public static class HostServer
                     ["id"] = "vector-cache",
                     ["description"] = "Vector search from kept vectors, compared with the stored documents while fields come and go, and the limits on what is kept",
                     ["maxSteps"] = 24,
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "schema-cache",
+                    ["description"] = "The schema that readers, listeners, live queries and a second node see while fields and relations are added",
+                    ["maxSteps"] = 12,
                     ["hosts"] = new JsonArray("app"),
                 },
             };

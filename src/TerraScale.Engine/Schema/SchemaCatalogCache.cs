@@ -6,6 +6,13 @@ internal sealed record CatalogSnapshot(string Token, Dictionary<string, Collecti
 
 internal readonly record struct CatalogRow(long Kind, string? Name, string Value);
 
+internal readonly record struct CatalogSource(DbLeaseSlot? Slot, int SchemaVersion)
+{
+    public static CatalogSource Of(DbLeaseSlot? slot) => new(slot, slot?.SchemaVersion ?? 0);
+
+    public CompiledSchemaCatalog? Current => Slot?.Catalog is { } catalog && Slot.SchemaVersion == SchemaVersion ? catalog : null;
+}
+
 internal static class SchemaCatalogCache
 {
     private const string NewTokenSql = "UPDATE _ts_catalog_version SET token = lower(hex(randomblob(16))) WHERE id = 1;";

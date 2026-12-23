@@ -449,6 +449,18 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private void InvalidateChangedCatalog(string databaseKey, List<PendingOp> ops)
+    {
+        for (var i = 0; i < ops.Count; i++)
+        {
+            if (ops[i].DocId is null && IsSchemaOpKind(ops[i].Kind))
+            {
+                InvalidateCatalog(databaseKey);
+                return;
+            }
+        }
+    }
+
     internal ValueTask<LoadCatalogOutcome> LoadCatalogAsync(
         string databaseKey,
         SqliteConnection conn,
@@ -467,11 +479,20 @@ public sealed partial class DocumentEngine
             return ValueTask.FromResult<LoadCatalogOutcome>(cached);
         }
 
-        return LoadCatalogSlowAsync(slot, conn, transaction, cancellationToken);
+        return LoadCatalogSlowAsync(CatalogSource.Of(slot), conn, transaction, cancellationToken);
     }
 
+    internal static ValueTask<LoadCatalogOutcome> LoadCatalogOfSnapshotAsync(
+        CatalogSource source,
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        CancellationToken cancellationToken) =>
+        source.Current is { } cached
+            ? ValueTask.FromResult<LoadCatalogOutcome>(cached)
+            : LoadCatalogSlowAsync(source, conn, transaction, cancellationToken);
+
     private static async ValueTask<LoadCatalogOutcome> LoadCatalogSlowAsync(
-        DbLeaseSlot? slot,
+        CatalogSource source,
         SqliteConnection conn,
         SqliteTransaction? transaction,
         CancellationToken cancellationToken)
@@ -479,15 +500,15 @@ public sealed partial class DocumentEngine
         var loaded = await LoadCatalogSnapshotAsync(conn, transaction, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
-            Dictionary<string, CollectionDefinition> schemas => CacheCatalog(slot, schemas),
+            Dictionary<string, CollectionDefinition> schemas => CacheCatalog(source, schemas),
             StorageFailure f => f,
         };
     }
 
-    private static CompiledSchemaCatalog CacheCatalog(DbLeaseSlot? slot, Dictionary<string, CollectionDefinition> schemas)
+    private static CompiledSchemaCatalog CacheCatalog(CatalogSource source, Dictionary<string, CollectionDefinition> schemas)
     {
         var catalog = CompiledSchemaCatalog.Build(schemas);
-        slot?.SetCatalog(catalog);
+        source.Slot?.TryInstallCatalog(source.SchemaVersion, catalog);
         return catalog;
     }
 

@@ -658,7 +658,7 @@ public sealed partial class DocumentEngine
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int rows => OnLocalBatchCommitted(databaseKey, entries, hasDdl, maxSeq, maxHlc, rows, committedEpoch),
+            int rows => OnLocalBatchCommitted(databaseKey, ops, entries, hasDdl, maxSeq, maxHlc, rows, committedEpoch),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,
@@ -667,8 +667,9 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private SqliteWriteOutcome OnLocalBatchCommitted(string databaseKey, List<OpLogEntry>? entries, bool hasDdl, long maxSeq, long maxHlc, int rows, long restoreEpoch)
+    private SqliteWriteOutcome OnLocalBatchCommitted(string databaseKey, List<PendingOp> ops, List<OpLogEntry>? entries, bool hasDdl, long maxSeq, long maxHlc, int rows, long restoreEpoch)
     {
+        InvalidateChangedCatalog(databaseKey, ops);
         BumpDatabaseWriteEpoch(databaseKey);
         if (maxSeq > 0 && _hot.Peek(databaseKey) is { } slot)
         {

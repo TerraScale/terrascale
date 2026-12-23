@@ -87,6 +87,7 @@ public sealed partial class DbLeaseSlot
     private long _restoreEpoch;
     private CompiledSchemaCatalog? _catalog;
     private int _schemaVersion;
+    private readonly Lock _catalogLock = new();
     private int _displacedUniquesState;
     private int _deferredOpsState;
     private LiveConnectionEntry? _fastLive;
@@ -168,12 +169,25 @@ public sealed partial class DbLeaseSlot
         return Interlocked.CompareExchange(ref _collectionHistories, created, null) ?? created;
     }
 
-    internal void SetCatalog(CompiledSchemaCatalog catalog) => Volatile.Write(ref _catalog, catalog);
+    internal void TryInstallCatalog(int expectedVersion, CompiledSchemaCatalog catalog)
+    {
+        lock (_catalogLock)
+        {
+            if (_schemaVersion == expectedVersion)
+            {
+                Volatile.Write(ref _catalog, catalog);
+            }
+        }
+    }
 
     internal void InvalidateCatalog()
     {
-        Volatile.Write(ref _catalog, null);
-        Interlocked.Increment(ref _schemaVersion);
+        lock (_catalogLock)
+        {
+            Volatile.Write(ref _catalog, null);
+            Volatile.Write(ref _schemaVersion, _schemaVersion + 1);
+        }
+
         CancelPendingGroupWrites();
     }
 
