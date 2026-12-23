@@ -13,6 +13,10 @@ on:
         description: Publish and mirror the multi-arch OCIR image without calling orch.terrascale.tech/api/deploy
         type: boolean
         default: false
+      deploy_older:
+        description: Deploy this commit even if main has a newer one by then (only in the first attempt of this run)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -569,6 +573,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.index.outputs.digest }}
+      newest: ${{ steps.newest.outputs.newest }}
       rollback: ${{ steps.deploy.outputs.previous }}
     steps:
       - name: Require OCIR deploy configuration
@@ -613,9 +618,15 @@ jobs:
           AMD64: ${{ needs.image.outputs.amd64 }}
         run: bash .github/scripts/publish-ocir.sh index "$ARM64" "$AMD64"
 
+      - name: Check that this is still the newest commit of main
+        id: newest
+        env:
+          ON_PURPOSE: ${{ inputs.deploy_older || false }}
+        run: bash .github/scripts/newest-on-main.sh deploy
+
       - name: Deploy through ts-orch
         id: deploy
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.publish_only }}
+        if: ${{ steps.newest.outputs.newest == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.publish_only) }}
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
           INDEX: ${{ steps.index.outputs.digest }}
@@ -623,7 +634,7 @@ jobs:
 
   prune-ocir:
     needs: deploy-server
-    if: github.ref == 'refs/heads/main' && needs.deploy-server.result == 'success'
+    if: github.ref == 'refs/heads/main' && needs.deploy-server.result == 'success' && needs.deploy-server.outputs.newest == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -650,14 +661,22 @@ jobs:
               client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
               api-session-dir: ${{ runner.temp }}/oci-api
 
+      - name: Check that this is still the newest commit of main
+        id: newest
+        env:
+          ON_PURPOSE: ${{ inputs.deploy_older || false }}
+        run: bash .github/scripts/newest-on-main.sh 'move the main tag or prune images'
+
       - name: Point the main tag at the live revision
         id: tag
+        if: steps.newest.outputs.newest == 'true'
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
           LIVE: ${{ needs.deploy-server.outputs.digest }}
         run: bash .github/scripts/publish-ocir.sh tag "$LIVE"
 
       - name: Keep the newest revisions, the live digest and its rollback targets
+        if: steps.newest.outputs.newest == 'true'
         env:
           OCI_API_SESSION: ${{ runner.temp }}/oci-api
           OCIR_COMPARTMENTS: ${{ vars.OCIR_COMPARTMENTS }}
