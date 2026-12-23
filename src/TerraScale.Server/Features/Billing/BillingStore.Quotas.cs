@@ -120,11 +120,11 @@ public sealed partial class BillingStore
         {
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(DatabasesResource),
             EffectiveProjectPlan { Plan: { Limits.MaxDatabasesPerProject: < 0 } info } => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
-            EffectiveProjectPlan resolved => Evaluate(
+            EffectiveProjectPlan resolved => Assigned(resolved, Evaluate(
                 DatabasesResource,
                 resolved.Plan,
                 resolved.Plan.Limits.MaxDatabasesPerProject,
-                ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken))),
+                ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken)))),
             BillingStorageError s => s,
         };
     }
@@ -156,12 +156,12 @@ public sealed partial class BillingStore
         {
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(DatabasesResource),
             EffectiveProjectPlan { Plan: { Limits.MaxDatabasesPerProject: < 0 } info } => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
-            EffectiveProjectPlan resolved => EvaluateAdding(
+            EffectiveProjectPlan resolved => Assigned(resolved, EvaluateAdding(
                 DatabasesResource,
                 resolved.Plan.Slug,
                 resolved.Plan.Limits.MaxDatabasesPerProject,
                 ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken)),
-                adding),
+                adding)),
             BillingStorageError s => s,
         };
     }
@@ -177,11 +177,11 @@ public sealed partial class BillingStore
         {
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(BucketsResource),
             EffectiveProjectPlan { Plan: { Limits.MaxBucketsPerProject: < 0 } info } => new QuotaAvailable(BucketsResource, info.Slug, long.MaxValue, 0),
-            EffectiveProjectPlan resolved => Evaluate(
+            EffectiveProjectPlan resolved => Assigned(resolved, Evaluate(
                 BucketsResource,
                 resolved.Plan,
                 resolved.Plan.Limits.MaxBucketsPerProject,
-                await CountBucketsAsync(projectId, cancellationToken)),
+                await CountBucketsAsync(projectId, cancellationToken))),
             BillingStorageError s => s,
         };
     }
@@ -192,7 +192,7 @@ public sealed partial class BillingStore
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(ProjectsResource),
             EffectiveProjectPlan { Plan: { Limits.MaxProjects: < 0 } info } => new QuotaAvailable(ProjectsResource, info.Slug, long.MaxValue, 0),
             EffectiveProjectPlan { Plan: { Limits.MaxProjects: > 1 } info } => new QuotaAvailable(ProjectsResource, info.Slug, info.Limits.MaxProjects, 0),
-            EffectiveProjectPlan resolved => new PlanLimitExceeded(ProjectsResource, resolved.Plan.Slug, resolved.Plan.Limits.MaxProjects, 1),
+            EffectiveProjectPlan resolved => new PlanLimitExceeded(ProjectsResource, resolved.Plan.Slug, resolved.Plan.Limits.MaxProjects, 1) { AssignedPlan = resolved.IsProjectOverride },
             BillingStorageError s => s,
         };
 
@@ -310,6 +310,9 @@ public sealed partial class BillingStore
             long count => new QuotaAvailable(resource, plan.Slug, limit, count),
             BillingStorageError s => s,
         };
+
+    private static QuotaCheckOutcome Assigned(EffectiveProjectPlan resolved, QuotaCheckOutcome outcome) =>
+        resolved.IsProjectOverride && outcome is PlanLimitExceeded exceeded ? exceeded with { AssignedPlan = true } : outcome;
 
     private static QuotaCheckOutcome EvaluateAdding(string resource, string planSlug, long limit, CountOutcome used, int adding) =>
         used switch

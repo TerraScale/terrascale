@@ -37,7 +37,9 @@ export async function projectPlanProStep(ctx: Context, step: Step, token: string
     }
     const bucketRefused = expectJson(await http.post(`/projects/${pPro}/buckets`, { name: "pro_b_21" }, { token }), 402, "pPro 21st bucket refused");
     equal(bucketRefused["code"], "plan_limit_exceeded", "Pro bucket cap is 20");
-    ok(str(bucketRefused["message"], "bucket refusal").includes("'pro' plan allows 20 buckets"), "bucket refusal names the Pro cap");
+    const bucketText = str(bucketRefused["message"], "bucket refusal");
+    ok(bucketText.includes("20 buckets its assigned Pro plan allows") && bucketText.includes("Existing buckets and files still work"), "bucket refusal names the assigned Pro cap and what still works");
+    ok(!/upgrade/i.test(bucketText), "bucket refusal offers no upgrade to an assigned plan");
     expectJson(await http.post(`/projects/${pOpen}/buckets`, { name: "open_b_21" }, { token }), 201, "pOpen keeps unrestricted buckets");
 
     for (let i = 1; i <= 11; i += 1) {
@@ -46,6 +48,8 @@ export async function projectPlanProStep(ctx: Context, step: Step, token: string
 
     const invite = expectJson(await http.post(`/projects/${pPro}/members/invite`, { email: "pro-member@example.com", role: "member" }, { token }), 201, "pPro invites a collaborator");
     ok(typeof invite["token"] === "string", "Pro allows team invites");
+    const personal = expectJson(await http.post(`/projects/${pOpen}/members/invite`, { email: "pro-member@example.com", role: "member" }, { token }), 402, "Personal Project invite refused");
+    ok(str(personal["message"], "personal invite refusal").includes("create a team project and invite them there"), "personal invite refusal points to a team project");
 
     const sub = expectJson(await http.get("/billing/subscription", { token }), 200, "owner subscription with a Pro override");
     equal([sub["planSlug"], sub["checkoutBlocked"], sub["supportsMeteredUsage"]], ["platform", true, false], "the override creates no subscription");

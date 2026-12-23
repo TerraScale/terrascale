@@ -426,7 +426,7 @@ public sealed class TenantCatalog(
                             case SystemValidation invalid:
                                 return invalid;
                             case PlanLimitExceeded exceeded:
-                                return exceeded;
+                                return billingStore.MarkAssignedPlan(project.Id, exceeded);
                         }
                     }
 

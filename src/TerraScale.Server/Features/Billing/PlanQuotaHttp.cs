@@ -9,7 +9,7 @@ public static partial class PlanQuotaHttp
         RequestAuth.ErrorResult(
             StatusCodes.Status402PaymentRequired,
             "plan_limit_exceeded",
-            "Personal Projects are owner-only. Create a separate project on a paid plan to invite teammates.");
+            "Personal Projects are owner-only on every plan, so nobody can be invited to this one. To work with teammates, create a team project and invite them there. On Free, team projects need a paid plan.");
 
     public static IResult Exceeded(PlanLimitExceeded exceeded)
     {
@@ -33,6 +33,7 @@ public static partial class PlanQuotaHttp
                 { Resource: BillingStore.MonthlyRequestsResource, AssignedPlan: true } => string.Create(CultureInfo.InvariantCulture,
                     $"This project has used the {exceeded.Limit:N0} database operations its assigned {PlanName(exceeded.PlanSlug)} plan includes this UTC month. The plan is assigned without billing, so no extra operations can be bought. Operations resume at the start of the next UTC month."),
                 { Resource: BillingStore.StorageResource } => StorageText(exceeded),
+                { AssignedPlan: true } => AssignedText(exceeded),
                 { Resource: BillingStore.ProjectsResource, PlanSlug: "free" } =>
                     "Free includes one owner-only Personal Project. Upgrade to a paid plan to create team projects and invite collaborators.",
                 { Resource: BillingStore.MonthlyRequestsResource, PlanSlug: "free" } =>
@@ -55,6 +56,21 @@ public static partial class PlanQuotaHttp
             { PlanSlug: "pro", Limit: < PlanInfo.ProMaxAuthorizedStorageBytes } => ", or, with a Stripe Pro subscription, authorize extra storage in Billing up to 500 GiB in total.",
             _ => ".",
         };
+
+    private static string AssignedText(PlanLimitExceeded exceeded) =>
+        exceeded.Resource switch
+        {
+            BillingStore.BucketsResource =>
+                string.Create(CultureInfo.InvariantCulture, $"This project has the {exceeded.Limit} buckets its assigned {PlanName(exceeded.PlanSlug)} plan allows. Existing buckets and files still work. Delete a bucket to create another."),
+            BillingStore.DatabasesResource =>
+                string.Create(CultureInfo.InvariantCulture, $"This project has the {exceeded.Limit} databases its assigned {PlanName(exceeded.PlanSlug)} plan allows. Existing databases still work. Delete a database to create another."),
+            BillingStore.ProjectsResource =>
+                string.Create(CultureInfo.InvariantCulture, $"The assigned {PlanName(exceeded.PlanSlug)} plan of this project does not include team members. The project and its data still work for the owner."),
+            "regions_per_database" =>
+                string.Create(CultureInfo.InvariantCulture, $"The assigned {PlanName(exceeded.PlanSlug)} plan of this project allows {exceeded.Limit} regions per database and {exceeded.Used} were requested. Choose {exceeded.Limit} or fewer regions."),
+            _ =>
+                string.Create(CultureInfo.InvariantCulture, $"This project has reached the {exceeded.Limit} {exceeded.Resource} limit of its assigned {PlanName(exceeded.PlanSlug)} plan."),
+        } + " The plan is assigned without billing, so nothing can be bought for it. Only the platform owner can change the assigned plan, in Admin.";
 
     private static string Size(long bytes) =>
         bytes >= 1_073_741_824L
