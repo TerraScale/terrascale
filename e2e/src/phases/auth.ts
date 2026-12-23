@@ -1,6 +1,7 @@
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign as cryptoSign } from "node:crypto";
 import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
+import { assertDialogContract } from "../dialog-contract.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import { assertNotStored, linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
@@ -350,6 +351,42 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     ok(!JSON.stringify(keys["items"]).includes(key.secret), "key listing must not leak secret");
     arr(expectJson(await http.get(`/projects/${a.id}/databases`, { token: key.secret }), 200, "own project DBs")["items"], "own DBs");
     expectJson(await http.get(`/projects/${b.id}/databases`, { token: key.secret }), 403, "cross-project API key");
+  });
+
+  await step("console API key dialogs: create shows the secret once, rotate stops the old secret, revoke stops the key", async () => {
+    const { a } = await ctx.ensureProjects();
+    const token = (await ctx.ensureSession()).token;
+    const cookie = `ts_session=${token}`;
+    const headers = { cookie, origin: http.baseUrl, "datastar-request": "true" };
+    const post = (action: string, fields: ReadonlyArray<readonly [string, string]>) =>
+      http.send("POST", `/app/_/keys/api-keys/${action}?projectId=${a.id}`, { headers, body: new URLSearchParams(fields.map(([k, v]) => [k, v])).toString(), contentType: "application/x-www-form-urlencoded" });
+    const page = await http.get(`/app/keys?projectId=${a.id}`, { headers: { cookie } });
+    expectStatus(page, 200, "GET /app/keys");
+    assertDialogContract(page.text, "keys-api-form", { kind: "form", size: "panel", busyLabel: "Creating API key…" });
+    const reveal = (text: string, label: string): string => {
+      ok(text.includes('id="ts-secret-reveal"') && text.includes('data-dialog-guard="always"'), `${label} opens the guarded secret reveal`);
+      ok(text.includes("This API key is shown only once"), `${label} says the key is shown only once`);
+      const secret = /data-secret="([^"]+)"/.exec(text)?.[1] ?? "";
+      ok(secret.startsWith("ts_"), `${label} carries the secret for copying`);
+      ok(!new RegExp(`<code[^>]*>${secret}</code>`).test(text), `${label} masks the secret until Show`);
+      return secret;
+    };
+    const missing = await post("create", [["name", "console-dialog"], ["expiresInDays", "90"]]);
+    ok(missing.text.includes("Choose at least one permission before creating the key.") && !missing.text.includes('id="ts-secret-reveal"'), `create without scopes is refused with a reason: ${missing.text.slice(0, 200)}`);
+    const created = await post("create", [["name", "console-dialog"], ["expiresInDays", "90"], ["scopes", "db:read"], ["scopes", "db:write"]]);
+    expectStatus(created, 200, "console create key");
+    const first = reveal(created.text, "create");
+    expectStatus(await http.get(`/projects/${a.id}/databases`, { token: first }), 200, "the created key works");
+    const listed = arr(expectJson(await http.get(`/projects/${a.id}/keys`, { token }), 200, "GET keys")["items"], "keys");
+    const id = str(obj(listed.find(item => obj(item, "key item")["name"] === "console-dialog"), "console-dialog key")["id"], "console-dialog id");
+    const rotated = await post("rotate", [["keyId", id]]);
+    expectStatus(rotated, 200, "console rotate key");
+    const second = reveal(rotated.text, "rotate");
+    ok(second !== first, "rotation issues a new secret");
+    expectStatus(await http.get(`/projects/${a.id}/databases`, { token: first }), 401, "the old secret is refused after rotation");
+    expectStatus(await http.get(`/projects/${a.id}/databases`, { token: second }), 200, "the new secret works");
+    expectStatus(await post("revoke", [["keyId", id]]), 200, "console revoke key");
+    expectStatus(await http.get(`/projects/${a.id}/databases`, { token: second }), 401, "a revoked key is refused");
   });
 
   await step("cross-origin cookie CSRF blocked (403) while bearer allowed", async () => {
