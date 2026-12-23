@@ -462,7 +462,7 @@ public sealed partial class DocumentEngine
     }
 
     private readonly record struct QueryPlan(CollectionDefinition Schema, CompiledCollection? Compiled, CompiledWhere Where, IReadOnlyList<SortKey> Keys, CursorPredicate? Cursor);
-    private readonly record struct PagedRows(List<StoredDocument> Docs, object?[]? LastKeys);
+    private readonly record struct PagedRows(List<StoredDocument> Docs, object?[]? LastKeys, long? Matched = null);
     private readonly union FetchPagedOutcome(PagedRows, StorageFailure);
     private readonly union CompileQueryPlanOutcome(QueryPlan, EngineValidationFailure);
 
@@ -601,6 +601,7 @@ public sealed partial class DocumentEngine
             {
                 var canDeriveTotal = request.Cursor is null && paged.Docs.Count < request.Limit && (request.Offset == 0 || paged.Docs.Count > 0);
                 if (canDeriveTotal) { total = (long)request.Offset + paged.Docs.Count; }
+                else if (paged.Matched is { } matched) { total = matched; }
                 else
                 {
                     var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(plan.Schema.Name));
@@ -688,6 +689,7 @@ public sealed partial class DocumentEngine
         {
             var canDeriveTotal = request.Cursor is null && paged.Docs.Count < request.Limit && (request.Offset == 0 || paged.Docs.Count > 0);
             if (canDeriveTotal) { total = (long)request.Offset + paged.Docs.Count; }
+            else if (paged.Matched is { } matched) { total = matched; }
             else
             {
                 var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(plan.Schema.Name));
@@ -729,8 +731,12 @@ public sealed partial class DocumentEngine
         var keyOrdinal = projection is not null
             ? projection.SelectColumnCount
             : plan.Compiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(schema);
-        var sql = $"SELECT {selectCols}, {QueryCompiler.KeyColumnsSql(plan.Keys)} FROM {table} t0 WHERE {predicate} ORDER BY {QueryCompiler.OrderBySql(plan.Keys)} LIMIT @_limit OFFSET @_offset;";
-        return ExecutePagedQueryRaw(db, state, sql, queryParams, schema, plan.Compiled, projection, request.Limit, keyOrdinal, plan.Keys.Count);
+        var tallies = request is { IncludeTotal: true, Where: not null, Cursor: null } && MatchTally.Counts(schema, plan.Keys);
+        var orderBy = QueryCompiler.OrderBySql(tallies ? MatchTally.Wrap(plan.Keys) : plan.Keys);
+        var sql = $"SELECT {selectCols}, {QueryCompiler.KeyColumnsSql(plan.Keys)} FROM {table} t0 WHERE {predicate} ORDER BY {orderBy} LIMIT @_limit OFFSET @_offset;";
+        MatchTally.Start();
+        var fetched = ExecutePagedQueryRaw(db, state, sql, queryParams, schema, plan.Compiled, projection, request.Limit, keyOrdinal, plan.Keys.Count);
+        return tallies && MatchTally.Matched > 0 && fetched is PagedRows rows ? rows with { Matched = MatchTally.Matched } : fetched;
     }
 
     private static FetchPagedOutcome ExecutePagedQueryRaw(

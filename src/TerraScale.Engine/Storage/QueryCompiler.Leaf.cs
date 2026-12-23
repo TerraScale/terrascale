@@ -15,6 +15,23 @@ internal static partial class QueryCompiler
     private readonly union FilterScalarOutcome(FilterScalar, QueryCompileError);
 
     private static CompileFragmentOutcome CompileLeaf(
+        CollectionDefinition schema,
+        FilterNode node,
+        string expr,
+        string fieldPath,
+        FieldType? type,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        var known = parameters.Count;
+        return CompileLeafExpression(node, expr, fieldPath, type, parameters, counter) switch
+        {
+            CompiledSql sql => new CompiledSql(WithJsonTest(schema, node, expr, fieldPath, sql.Sql, parameters, known)),
+            QueryCompileError error => error,
+        };
+    }
+
+    private static CompileFragmentOutcome CompileLeafExpression(
         FilterNode node,
         string expr,
         string fieldPath,

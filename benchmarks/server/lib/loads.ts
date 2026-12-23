@@ -49,6 +49,10 @@ export function loads(seed: Seed): NamedLoad[] {
       group: "query", name: "query_schemaless_equality", concurrency: 4, warmup: 100, operations: 400, ...read,
       request: (i) => query("events", { where: { user: `user_${shuffled(i, 3_000)}` }, limit: 20 }),
     },
+    ...[20, 500].map((values): NamedLoad => ({
+      group: "query", name: `query_schemaless_list_${values}`, concurrency: 4, warmup: 60, operations: 200, ...read,
+      request: (i) => query("events", { where: { user: { in: Array.from({ length: values }, (_, k) => `user_${k === 0 ? shuffled(i, 3_000) : 10_000 + i + k}`) } }, limit: 20 }),
+    })),
     {
       group: "query", name: "aggregate_grouped", concurrency: 4, warmup: 20, operations: 60, ...read,
       request: (i) => send("POST", `${base}/articles/aggregate`, {

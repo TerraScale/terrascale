@@ -230,7 +230,7 @@ internal static partial class QueryCompiler
         var resolved = SchemaCompiler.ResolveFieldExpression(schema, fieldPath, alias);
         return resolved switch
         {
-            FieldExpression field => CompileLeaf(node, field.Sql, fieldPath, DeclaredType(schema, fieldPath), parameters, counter),
+            FieldExpression field => CompileLeaf(schema, node, field.Sql, fieldPath, DeclaredType(schema, fieldPath), parameters, counter),
             FieldPathError err => new QueryCompileError($"Filter {err.Message}"),
         };
     }
