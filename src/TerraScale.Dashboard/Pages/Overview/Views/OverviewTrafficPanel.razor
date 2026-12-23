@@ -7,7 +7,7 @@
             <span id="overview-status" role="status" data-tone="@Traffic.StatusTone">
                 <StatusPill Label="@Traffic.StatusLabel" Tone="@Traffic.StatusTone" Title="@Traffic.StatusDetail" />
             </span>
-            <span class="ts-overview-window mono" id="overview-window">
+            <span class="ts-overview-window" id="overview-window">
                 <span>@Traffic.Window</span>
                 <span aria-hidden="true">·</span>
                 <time datetime="@Traffic.LoadedAtIso" id="overview-freshness" title="@OverviewTraffic.Lag">@Traffic.Freshness</time>
@@ -29,13 +29,17 @@
         </div>
     </header>
 
+    @if (Traffic.Lead is { } lead)
+    {
+        <p class="ts-overview-lead" id="overview-lead">@lead <a href="@Traffic.ErrorsUrl" data-on:click="@DashboardNav.Page">See which</a></p>
+    }
     @if (Traffic.Error is { } error)
     {
         <ErrorBanner Error="@error" RetryUrl="@Traffic.RangeUrl(Traffic.Range)" Id="overview-traffic-error" />
     }
     @if (Traffic.CoverageWarning is { } coverage)
     {
-        <ErrorBanner Title="Partial data" Message="@coverage" Tone="@DashboardTones.Warn" Id="overview-coverage" />
+        <ErrorBanner Title="Some numbers are missing" Message="@coverage" Tone="@DashboardTones.Warn" Id="overview-coverage" />
     }
 
     <MetricSummaryBar Id="overview-metrics" AriaLabel="@($"Traffic in the {Traffic.RangeLabel}")">
@@ -45,22 +49,22 @@
             <span class="stat-sub tabular-nums">@Traffic.RequestsDetail</span>
         </div>
         <div class="@($"ts-metric-item stat-{Traffic.ErrorTone}")" id="overview-errors">
-            <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Error rate</span></span>
+            <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Rejected or failed</span></span>
             <strong class="stat-value tabular-nums">@Traffic.ErrorRateDisplay</strong>
             <span class="stat-sub tabular-nums">@Traffic.ErrorDetail</span>
         </div>
         <div class="@($"ts-metric-item stat-{Traffic.SuccessTone}")" id="overview-success">
-            <span class="stat-label">@UiIcons.Svg("ShieldCheck", 14)<span>Served without 5xx</span></span>
+            <span class="stat-label">@UiIcons.Svg("ShieldCheck", 14)<span>Answered</span></span>
             <strong class="stat-value tabular-nums">@Traffic.SuccessDisplay</strong>
             <span class="stat-sub tabular-nums">@Traffic.SuccessDetail</span>
         </div>
         <div class="ts-metric-item" id="overview-latency">
-            <span class="stat-label">@UiIcons.Svg("Clock", 14)<span>p95 latency</span></span>
+            <span class="stat-label">@UiIcons.Svg("Clock", 14)<span>Response time</span></span>
             <strong class="stat-value tabular-nums">@Traffic.LatencyDisplay</strong>
             <span class="stat-sub tabular-nums">@Traffic.LatencyDetail</span>
         </div>
         <div class="ts-metric-item" id="overview-storage">
-            <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Stored now</span></span>
+            <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Stored data</span></span>
             <strong class="stat-value tabular-nums">@Traffic.StoredDisplay</strong>
             <span class="stat-sub tabular-nums">@Traffic.StoredDetail</span>
         </div>
@@ -70,34 +74,34 @@
     {
         <ts-chart-group class="ts-overview-charts ts-charts-hero-layout" id="overview-charts">
             <SvgChart Id="overview-requests-chart"
-                      Title="Request volume"
+                      Title="Requests"
                       Icon="Activity"
                       Hero="true"
                       ShowLegendTotals="true"
-                      Summary="@($"{DashboardFormat.Count(Traffic.Requests)} requests · {Traffic.Interval.ToLowerInvariant()}")"
+                      Summary="@($"{DashboardFormat.Count(Traffic.Requests)} · {Traffic.Interval.ToLowerInvariant()}, UTC")"
                       Kind="@(new StackedBarChart())"
                       Height="208"
                       Labels="@charts.Labels"
                       Times="@charts.Times"
                       Series="@charts.Requests"
-                      ZeroSeriesMessage="@($"0 requests in the {Traffic.RangeLabel} · Waiting for traffic")">
+                      ZeroSeriesMessage="@($"No requests in the {Traffic.RangeLabel}")">
                 <HeaderMeta>
                     @if (charts.PeakRequests > 0)
                     {
-                        <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} · {charts.PeakTime}")" />
+                        <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Most: {DashboardFormat.Compact(charts.PeakRequests)} at {charts.PeakTime}")" />
                     }
                 </HeaderMeta>
                 <EmptyActions>
                     @foreach (var wider in Traffic.WiderRanges)
                     {
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Traffic.RangeUrl(wider)" data-on:click="@DashboardNav.InTab(Traffic.TrafficUrl(wider), refine: true)">@($"Try {wider}")</a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Traffic.RangeUrl(wider)" data-on:click="@DashboardNav.InTab(Traffic.TrafficUrl(wider), refine: true)">@($"Show {wider}")</a>
                     }
                     <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DashboardTabs.ConnectAnchor" data-on:click__prevent="@OverviewRoutes.OpenConnect">Connect an app</a>
                 </EmptyActions>
             </SvgChart>
             <div class="ts-charts-sparks-grid">
                 <SvgChart Id="overview-latency-chart"
-                          Title="Latency"
+                          Title="Response time"
                           Icon="Gauge"
                           Compact="true"
                           Summary="@Traffic.LatencyBreakdown"
@@ -108,9 +112,9 @@
                           Times="@charts.Times"
                           Series="@charts.Latency"
                           FormatValue="@AnalyticsRoutes.Milliseconds"
-                          ZeroSeriesMessage="No timed requests in this window" />
+                          ZeroSeriesMessage="Too few requests to measure" />
                 <SvgChart Id="overview-bandwidth-chart"
-                          Title="Bandwidth"
+                          Title="Data transferred"
                           Icon="ArrowUpDown"
                           Compact="true"
                           Summary="@Traffic.BandwidthSummary"
@@ -121,9 +125,9 @@
                           Times="@charts.Times"
                           Series="@charts.Bandwidth"
                           FormatValue="@FormatBytes"
-                          ZeroSeriesMessage="0 B transferred in this window" />
+                          ZeroSeriesMessage="Nothing transferred" />
                 <SvgChart Id="overview-errors-chart"
-                          Title="Errors"
+                          Title="Rejected or failed"
                           Icon="ShieldCheck"
                           Compact="true"
                           ShowLegendTotals="true"
@@ -133,7 +137,7 @@
                           Labels="@charts.Labels"
                           Times="@charts.Times"
                           Series="@charts.Errors"
-                          ZeroSeriesMessage="@(Traffic.HasTraffic ? "0 errors · 100% healthy" : $"0 errors in the {Traffic.RangeLabel}")" />
+                          ZeroSeriesMessage="@(Traffic.HasTraffic ? "No request was rejected or failed" : "No requests to measure")" />
             </div>
         </ts-chart-group>
     }
@@ -143,12 +147,12 @@
         <div class="ts-overview-split ts-overview-detail">
             <section class="ts-overview-block" id="overview-endpoints" aria-labelledby="overview-endpoints-heading">
                 <header class="ts-overview-block-head">
-                    <h3 class="ts-overview-block-title" id="overview-endpoints-heading">Top endpoints</h3>
+                    <h3 class="ts-overview-block-title" id="overview-endpoints-heading">Busiest endpoints</h3>
                     <CountBadge Id="overview-endpoints-count" Count="@CollectionCounts.Of(Traffic.EndpointCount)" Noun="@EndpointNoun" />
                 </header>
                 @if (Traffic.TopEndpoints.Count == 0)
                 {
-                    <p class="muted" id="overview-endpoints-empty">@($"No endpoint traffic in the {Traffic.RangeLabel}.")</p>
+                    <p class="muted" id="overview-endpoints-empty">@($"No requests in the {Traffic.RangeLabel}.")</p>
                 }
                 else
                 {
@@ -159,8 +163,8 @@
                             <li class="ts-overview-endpoint" data-endpoint-group="@endpoint.EndpointGroup">
                                 <span class="mono truncate" title="@endpoint.EndpointGroup">@endpoint.EndpointGroup</span>
                                 <span class="mono tabular-nums ts-overview-endpoint-num">@DashboardFormat.Compact(endpoint.Requests)</span>
-                                <span class="@($"mono tabular-nums ts-overview-endpoint-num {(endpoint.Errors == 0 ? "muted" : "text-warn")}")" title="Errors">@(endpoint.Errors > 0 ? $"{DashboardFormat.Compact(endpoint.Errors)} err" : "0 err")</span>
-                                <span class="mono tabular-nums muted ts-overview-endpoint-num" title="p95 latency">@(endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</span>
+                                <span class="@($"mono tabular-nums ts-overview-endpoint-num {(endpoint.Errors == 0 ? "muted" : "text-warn")}")" title="Rejected or failed">@($"{DashboardFormat.Compact(endpoint.Errors)} {(endpoint.Errors == 1 ? "error" : "errors")}")</span>
+                                <span class="mono tabular-nums muted ts-overview-endpoint-num" title="95% of the answers are faster than this">@(endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</span>
                                 <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
                             </li>
                         }
@@ -175,7 +179,7 @@
                 </header>
                 @if (Traffic.Regions.Count == 0)
                 {
-                    <p class="muted" id="overview-regions-empty">No region coverage reported.</p>
+                    <p class="muted" id="overview-regions-empty">No region has sent numbers yet.</p>
                 }
                 else
                 {
@@ -188,11 +192,11 @@
                                 <span class="mono muted">@(string.Equals(region.Meta.Name, region.Meta.Code, StringComparison.OrdinalIgnoreCase) ? string.Empty : region.Meta.Code.ToUpperInvariant())</span>
                                 @if (region.Reporting)
                                 {
-                                    <StatusPill Label="Reporting" Tone="@(Traffic.HasTraffic ? DashboardTones.Ok : DashboardTones.Muted)" Title="@($"{region.Nodes} of {region.Nodes} nodes answered")" />
+                                    <StatusPill Label="Up to date" Tone="@DashboardTones.Ok" Title="The numbers of this region are complete" />
                                 }
                                 else
                                 {
-                                    <StatusPill Label="@(region.PartiallyReporting ? $"{region.Nodes - region.Missing} of {region.Nodes} nodes" : "Not reporting")" Tone="@DashboardTones.Warn" Title="@region.Reason" Detail="@(region.MissingSince is { } since ? $"since {DashboardFormat.Date(since)}" : null)" />
+                                    <StatusPill Label="@(region.PartiallyReporting ? $"{region.Nodes - region.Missing} of {region.Nodes} servers" : "Numbers missing")" Tone="@DashboardTones.Warn" Title="@region.Reason" Detail="@(region.MissingSince is { } since ? $"since {DashboardFormat.Date(since)}" : null)" />
                                 }
                             </li>
                         }

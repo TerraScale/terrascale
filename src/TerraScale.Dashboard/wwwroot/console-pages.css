@@ -352,7 +352,17 @@
   .ts-overview-feed-row:first-child { border-top: 0; }
   .ts-overview-traffic { display: flex; flex-direction: column; gap: 16px; }
   .ts-overview-traffic-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px; }
-  .ts-overview-traffic-title { min-width: 0; }
+  .ts-overview-lead { margin: 0; color: var(--ts-ink); }
+  .ts-overview-start { display: flex; flex-direction: column; gap: 16px; }
+  .ts-overview-start-steps { margin: 0; padding: 0; border: 1px solid var(--ts-line); border-radius: var(--ts-r-lg); background: var(--ts-surface); list-style: none; }
+  .ts-overview-start-step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 16px; }
+  .ts-overview-start-step + .ts-overview-start-step { border-top: 1px solid var(--ts-line); }
+  .ts-overview-start-copy { flex: 1 1 0; min-width: 0; }
+  .ts-overview-start-copy > * { margin: 0; }
+  .ts-overview-start-title { font-size: var(--ts-t-ui); font-weight: var(--ts-w-medium); color: var(--ts-ink-body); }
+  .ts-overview-start-step.is-current .ts-overview-start-title { color: var(--ts-ink); }
+  .ts-overview-start-step.is-current .ts-setup-step-marker { border-color: var(--ts-accent); background: var(--ts-accent); color: var(--ts-accent-ink, #fff); }
+  .ts-overview-start-step.is-done .ts-setup-step-marker { border-color: color-mix(in oklab, var(--ts-ok) 55%, transparent); color: var(--ts-ok); }
   .ts-overview-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .ts-overview-window { display: flex; flex-wrap: wrap; gap: 2px 8px; font-variant-numeric: tabular-nums; }
   .ts-overview-traffic-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -584,6 +594,7 @@
   }
 
   @media (max-width: 640px) {
+    .ts-overview-start-step > .ts-btn { flex: 1 0 100%; min-height: 44px; }
     .ts-overview-traffic-actions { width: 100%; justify-content: space-between; }
     .ts-overview-endpoint { grid-template-columns: minmax(0, 1fr) auto auto; }
     .ts-overview-endpoint > .ts-overview-endpoint-num:nth-of-type(4) { display: none; }

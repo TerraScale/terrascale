@@ -1,0 +1,58 @@
+<section class="ts-overview-start" id="overview-start" aria-labelledby="overview-start-heading">
+    <header class="stack-xs">
+        <h2 class="card-title" id="overview-start-heading">Get your first answer from TerraScale</h2>
+        <p class="card-sub">Three steps. Your traffic shows here after the last one.</p>
+    </header>
+    <ol class="ts-overview-start-steps">
+        @foreach (var step in Steps)
+        {
+            var current = step == Current;
+            <li class="@($"ts-overview-start-step{(step.Done ? " is-done" : current ? " is-current" : string.Empty)}")" id="@step.Id" aria-current="@(current ? "step" : null)">
+                <span class="ts-setup-step-marker" aria-hidden="true">
+                    @if (step.Done)
+                    {
+                        @UiIcons.Svg("Check", 14)
+                    }
+                    else
+                    {
+                        @step.Number
+                    }
+                </span>
+                <div class="ts-overview-start-copy">
+                    <h3 class="ts-overview-start-title">@step.Title @if (step.Done) { <span class="sr-only">(done)</span> }</h3>
+                    @if (!step.Done)
+                    {
+                        <p class="muted">@step.Detail</p>
+                    }
+                </div>
+                @if (current && step.Href is { } href)
+                {
+                    <a class="ts-btn ts-btn-primary btn btn-primary" id="overview-start-next" href="@href" data-on:click="@DashboardNav.Page">@step.Action</a>
+                }
+            </li>
+        }
+    </ol>
+    @if (Current == Steps[^1])
+    {
+        <QuickConnectPanel ProjectId="@Model.ProjectId" Id="overview-start-connect" Open="true" />
+        <p class="muted">Sent it? It takes up to a minute to show. <a id="overview-start-refresh" href="@OverviewRoutes.PageUrl(OverviewRoutes.Key, Model.ProjectId)" data-on:click="@DashboardNav.Page">Look again</a></p>
+    }
+</section>
+
+@code {
+    private sealed record Step(int Number, string Id, string Title, string Detail, bool Done, string? Action = null, string? Href = null);
+
+    [Parameter, EditorRequired]
+    public OverviewModel Model { get; set; } = default!;
+
+    private Step[] Steps { get; set; } = [];
+
+    private Step Current => Steps.First(static step => !step.Done);
+
+    protected override void OnParametersSet() => Steps =
+    [
+        new(1, "overview-start-database", "Create a database", "It holds your documents.", Model.DatabaseCount is not 0, "Create database", OverviewRoutes.PageUrl("databases", Model.ProjectId, "#databases-create")),
+        new(2, "overview-start-key", "Create an API key", "Your app sends it with each request. Choose Full access to run the example of step 3.", Model.ApiKeyCount is not 0, "Create API key", OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")),
+        new(3, "overview-start-request", "Send your first request", "Copy the example for your language and run it with your key.", false),
+    ];
+}

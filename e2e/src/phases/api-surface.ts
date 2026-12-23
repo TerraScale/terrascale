@@ -398,7 +398,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(overviewTab, 200, "GET /app/_/tabs/overview");
     ok(overviewTab.text.includes('id="overview-metrics"') && /id="overview-databases"[^]*?class="stat-value ts-stat-value"[^>]*>[1-9][\d,]*<\/strong>/.test(overviewTab.text), "Overview must render traffic and count the project's databases");
     const errorTone = /class="ts-metric-item stat-(\w+)" id="overview-errors"/.exec(overviewTab.text)?.[1];
-    const errorSplit = /id="overview-errors"[^]*?([\d,]+) 4xx · ([\d,]+) 5xx/.exec(overviewTab.text);
+    const errorSplit = /id="overview-errors"[^]*?([\d,]+) rejected \(4xx\) (?:·|&#xB7;) ([\d,]+) failed \(5xx\)/.exec(overviewTab.text);
     equal(errorTone, errorSplit === null || (errorSplit[1] === "0" && errorSplit[2] === "0") ? "muted" : errorSplit[2] === "0" ? "warn" : "danger", `errors are red only for 5xx and amber for 4xx (${errorSplit?.[0].slice(-40)})`);
     const overviewConnect = await http.get(`/app/_/overview/connect?projectId=${projectId}`, { headers: { cookie } });
     expectStatus(overviewConnect, 200, "GET /app/_/overview/connect");

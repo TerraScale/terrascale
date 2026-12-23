@@ -92,11 +92,17 @@ public sealed record OverviewModel(
 
     public string TeamAuditUrl => DashboardTabs.PageUrl(DashboardTabs.Audit, ProjectId);
 
-    public int? ApiKeyCount => Resources.FirstOrDefault(static resource => resource.Id == "overview-keys")?.Count.Value;
+    public static readonly TimeSpan StartWindow = TimeSpan.FromDays(7);
 
-    public bool NeedsFirstConnection =>
+    public int? ApiKeyCount => CountOf("overview-keys");
+
+    public int? DatabaseCount => CountOf("overview-databases");
+
+    public bool Starting =>
         !Project.IsPlatform
-        && Traffic.Loaded
-        && !Traffic.HasTraffic
-        && ApiKeyCount is 0;
+        && CanManage
+        && Traffic.OnlySetupTraffic
+        && (ApiKeyCount is 0 || DatabaseCount is 0 || Traffic.LoadedAt - Project.CreatedAt < StartWindow);
+
+    private int? CountOf(string id) => Resources.FirstOrDefault(resource => resource.Id == id)?.Count.Value;
 }

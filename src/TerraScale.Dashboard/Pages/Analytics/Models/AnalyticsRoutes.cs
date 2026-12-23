@@ -11,10 +11,11 @@ public static class AnalyticsRoutes
     public const string AllDatabases = "*";
     public const string SortQuery = "sort";
     public const string ByRequests = "requests";
+    public const string ByErrors = "errors";
 
     public static readonly IReadOnlyList<(string Value, string Label)> Rankings = [
         (ByRequests, "Most requests"),
-        ("errors", "Most errors"),
+        (ByErrors, "Most errors"),
         ("rate", "Highest error rate"),
         ("p95", "Slowest p95"),
         ("bytes", "Most bytes out"),

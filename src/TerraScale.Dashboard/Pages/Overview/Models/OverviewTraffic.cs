@@ -42,6 +42,9 @@ public sealed record OverviewTraffic(
 
     public bool HasTraffic => Requests > 0;
 
+    public bool OnlySetupTraffic => Analytics is { } analytics
+        && analytics.Endpoints.Where(static endpoint => endpoint.Requests > 0).All(static endpoint => endpoint.EndpointGroup is "databases" or "keys" or "webhooks" or "billing" or "analytics" or "other");
+
     public long Status4xx => Totals?.Status4xx ?? 0L;
 
     public long Status5xx => Totals?.Status5xx ?? 0L;
@@ -90,13 +93,34 @@ public sealed record OverviewTraffic(
         _ => "hour",
     };
 
-    public string Window => string.Join(
-        " · ",
-        new[] { "All databases", $"Last {Range}", Interval, "UTC" });
+    public string Window => $"L{RangeLabel[1..]} · all databases";
 
-    public string Freshness => $"Loaded {DashboardFormat.Time(LoadedAt)}";
+    public string Freshness => $"updated {DashboardFormat.Time(LoadedAt)}";
 
-    public const string Lag = "Metrics are collected in batches, so totals can trail live traffic by up to a minute.";
+    public const string Lag = "The newest requests can take up to a minute to show here.";
+
+    public string? Lead
+    {
+        get
+        {
+            if (Errors == 0)
+            {
+                return null;
+            }
+
+            var top = Analytics?.Endpoints.MaxBy(static endpoint => endpoint.Errors);
+            var where = top is { Errors: > 0 } && top.Errors * 2 > Errors
+                ? $", {(top.Errors >= Errors ? "all" : "most")} of them in {top.EndpointGroup}"
+                : string.Empty;
+            var what = this switch
+            {
+                { Status5xx: 0 } => $"{DashboardFormat.Count(Status4xx)} of {DashboardFormat.Count(Requests)} requests {(Status4xx == 1 ? "was" : "were")} rejected",
+                { Status4xx: 0 } => $"{DashboardFormat.Count(Status5xx)} of {DashboardFormat.Count(Requests)} requests failed on our side",
+                _ => $"{DashboardFormat.Count(Errors)} of {DashboardFormat.Count(Requests)} requests got an error: {DashboardFormat.Count(Status4xx)} rejected, {DashboardFormat.Count(Status5xx)} failed on our side",
+            };
+            return $"{what}{(Errors == 1 && where.Length > 0 ? $", in {top!.EndpointGroup}" : where)}.";
+        }
+    }
 
     public string LoadedAtIso => LoadedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
@@ -111,10 +135,10 @@ public sealed record OverviewTraffic(
 
     public string StatusLabel => Health switch
     {
-        OverviewHealth.Unavailable => "Metrics unavailable",
+        OverviewHealth.Unavailable => "Traffic unavailable",
         OverviewHealth.NoTraffic => "No traffic",
-        OverviewHealth.ServerErrors => ServerErrorRate >= ServerErrorDanger ? "Server errors" : "Some server errors",
-        OverviewHealth.ClientErrors => "Elevated client errors",
+        OverviewHealth.ServerErrors => ServerErrorRate >= ServerErrorDanger ? "Requests failing" : "Some requests failing",
+        OverviewHealth.ClientErrors => "Some requests rejected",
         _ => "Serving requests",
     };
 
@@ -130,8 +154,8 @@ public sealed record OverviewTraffic(
     {
         OverviewHealth.Unavailable => "Traffic metrics could not be loaded",
         OverviewHealth.NoTraffic => $"No requests in the {RangeLabel}",
-        _ => $"{DashboardFormat.Compact(Requests)} requests · {AnalyticsRoutes.ErrorRate(ErrorRate)} errors, {AnalyticsRoutes.ErrorRate(ServerErrorRate)} 5xx in the {RangeLabel}",
-    } + (Partial ? " · partial data" : string.Empty);
+        _ => $"{DashboardFormat.Compact(Requests)} requests in the {RangeLabel}, {AnalyticsRoutes.ErrorRate(ErrorRate)} rejected or failed",
+    } + (Partial ? " · some numbers are missing" : string.Empty);
 
     public string RequestsDisplay => Loaded ? DashboardFormat.Compact(Requests) : "—";
 
@@ -139,19 +163,19 @@ public sealed record OverviewTraffic(
 
     public string RequestsDetail => this switch
     {
-        { Loaded: false } => "Metrics unavailable",
+        { Loaded: false } => "Could not load",
         { HasTraffic: false } => $"None in the {RangeLabel}",
-        _ => $"{DashboardFormat.Compact(Requests - Errors)} without errors · peak {DashboardFormat.Compact(Charts?.PeakRequests ?? 0)} per {IntervalUnit}",
+        _ => $"Up to {DashboardFormat.Compact(Charts?.PeakRequests ?? 0)} in one {IntervalUnit}",
     };
 
     public string ErrorRateDisplay => HasTraffic ? AnalyticsRoutes.ErrorRate(ErrorRate) : "—";
 
     public string ErrorDetail => this switch
     {
-        { Loaded: false } => "Metrics unavailable",
+        { Loaded: false } => "Could not load",
         { HasTraffic: false } => "No requests to measure",
-        _ => $"{DashboardFormat.Compact(Status4xx)} 4xx · {DashboardFormat.Compact(Status5xx)} 5xx"
-            + (ClientClosed > 0 ? $" · {DashboardFormat.Compact(ClientClosed)} closed by client" : string.Empty),
+        _ => $"{DashboardFormat.Compact(Status4xx)} rejected (4xx) · {DashboardFormat.Compact(Status5xx)} failed (5xx)"
+            + (ClientClosed > 0 ? $" · {DashboardFormat.Compact(ClientClosed)} canceled by the caller" : string.Empty),
     };
 
     public string ErrorTone => AnalyticsRoutes.ErrorTone(Errors, Status5xx);
@@ -160,9 +184,9 @@ public sealed record OverviewTraffic(
 
     public string SuccessDetail => this switch
     {
-        { Loaded: false } => "Metrics unavailable",
-        { HasTraffic: false } => "Measured from requests only",
-        _ => $"{DashboardFormat.Count(Requests - Status5xx)} of {DashboardFormat.Count(Requests)} without 5xx",
+        { Loaded: false } => "Could not load",
+        { HasTraffic: false } => "No requests to measure",
+        _ => $"{DashboardFormat.Count(Status5xx)} of {DashboardFormat.Count(Requests)} requests failed on our side",
     };
 
     public string SuccessTone => Status5xx > 0 ? DashboardTones.Danger : DashboardTones.Muted;
@@ -170,11 +194,11 @@ public sealed record OverviewTraffic(
     public string LatencyDisplay => Latency is { } latency ? AnalyticsRoutes.Milliseconds(latency.P95) : "—";
 
     public string LatencyDetail => Latency is { } latency
-        ? $"p50 {AnalyticsRoutes.Milliseconds(latency.P50)} · p99 {AnalyticsRoutes.Milliseconds(latency.P99)}"
-        : Loaded ? AnalyticsCharts.LatencyGap(Totals?.LatencyMs.Samples) : "Metrics unavailable";
+        ? $"95% are faster · half within {AnalyticsRoutes.Milliseconds(latency.P50)}"
+        : Loaded ? AnalyticsCharts.LatencyGap(Totals?.LatencyMs.Samples) : "Could not load";
 
     public string LatencyBreakdown => Latency is { } latency
-        ? $"p50 {AnalyticsRoutes.Milliseconds(latency.P50)} · p95 {AnalyticsRoutes.Milliseconds(latency.P95)} · p99 {AnalyticsRoutes.Milliseconds(latency.P99)}"
+        ? $"Half within {AnalyticsRoutes.Milliseconds(latency.P50)} · 95% within {AnalyticsRoutes.Milliseconds(latency.P95)}"
         : AnalyticsCharts.LatencyGap(Totals?.LatencyMs.Samples);
 
     public string StoredDisplay => Storage is { } storage ? DashboardFormat.Bytes(storage.TotalBytes) : "—";
@@ -183,11 +207,9 @@ public sealed record OverviewTraffic(
         ? $"Documents {DashboardFormat.Bytes(storage.HotDbBytes + storage.ColdDbBytes)} · Files {DashboardFormat.Bytes(storage.BlobBytes)}"
         : "Storage unavailable";
 
-    public string BandwidthSummary => $"In {DashboardFormat.Bytes(BytesIn)} · Out {DashboardFormat.Bytes(BytesOut)}";
+    public string BandwidthSummary => $"Received {DashboardFormat.Bytes(BytesIn)} · Sent {DashboardFormat.Bytes(BytesOut)}";
 
-    public string ErrorsChartSummary => HasTraffic
-        ? $"{DashboardFormat.Count(Errors)} · {AnalyticsCharts.ServedPercent(Requests, Status5xx)} {AnalyticsCharts.ServedSuffix}"
-        : "0 errors";
+    public string ErrorsChartSummary => Errors == 0 ? "None" : $"{DashboardFormat.Count(Errors)} of {DashboardFormat.Count(Requests)} requests";
 
     public OverviewCharts? Charts => charts ??= BuildCharts();
 
@@ -239,8 +261,10 @@ public sealed record OverviewTraffic(
     }
 
     public string? CoverageWarning => Partial
-        ? $"{string.Join(", ", Regions.Where(static region => !region.Reporting).Select(static region => region.PartiallyReporting ? $"{region.Meta.Code.ToUpperInvariant()} ({region.Missing} of {region.Nodes} nodes)" : region.Meta.Code.ToUpperInvariant()))} not reporting. Totals may rise as delayed data arrives."
+        ? $"The newest numbers from {string.Join(", ", Regions.Where(static region => !region.Reporting).Select(static region => region.PartiallyReporting ? $"{region.Meta.Code.ToUpperInvariant()} ({region.Missing} of {region.Nodes} servers)" : region.Meta.Code.ToUpperInvariant()))} have not arrived yet. The totals can still rise."
         : null;
+
+    public string ErrorsUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, null, AnalyticsRoutes.ByErrors);
 
     public string MetricsUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, null, AnalyticsRoutes.ByRequests);
 

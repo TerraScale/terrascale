@@ -1,6 +1,6 @@
 <ConsolePage data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
      data-signals__ifmissing="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
-    <PageHeader Id="overview-header" Title="@Model.Project.Name">
+    <PageHeader Id="overview-header" Title="Overview" ShowHeading="true">
         <Badges>
             <Badge Tone="@(Model.Project.IsPlatform ? DashboardTones.Info : DashboardTones.Muted)" Text="@Model.KindLabel" />
         </Badges>
@@ -12,12 +12,15 @@
             else
             {
                 <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")" target="_blank" rel="noopener">Quickstart @UiIcons.Svg("ExternalLink", 13)</a>
-                @if (Model.CanManage)
+                @if (Model.CanManage && !Model.Starting)
                 {
                     <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) New API key</a>
                 }
             }
-            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Browse documents</a>
+            @if (!Model.Starting)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Browse documents</a>
+            }
         </Actions>
     </PageHeader>
 
@@ -56,24 +59,14 @@
     </SubTabBar>
 
     <div id="overview-summary" class="stack-lg" role="tabpanel" aria-labelledby="tab-overview-summary" tabindex="0" data-show="$_overviewTab === 'summary'">
-        @if (Model.NeedsFirstConnection)
+        @if (Model.Starting)
         {
-            <section class="ts-card ts-stack" id="overview-onboarding" aria-labelledby="overview-onboarding-heading">
-                <header class="ts-card-header">
-                    <div class="stack-xs">
-                        <h2 class="card-title" id="overview-onboarding-heading">Connect your first app</h2>
-                        <p class="card-sub">This project has no API keys or traffic yet. Create an API key and run your first request.</p>
-                    </div>
-                    <div class="ts-row-sm">
-                        <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" id="overview-onboarding-create-key" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) Create API key</a>
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="overview-onboarding-connect" href="@DashboardTabs.ConnectAnchor" data-on:click__prevent="@OverviewRoutes.OpenConnect">@UiIcons.Svg("Code", 14) All SDKs &amp; MCP</a>
-                    </div>
-                </header>
-                <QuickConnectPanel ProjectId="@Model.ProjectId" Id="overview-onboarding-quick-connect" Open="true" />
-            </section>
+            <OverviewStart Model="@Model" />
         }
-
-        <OverviewTrafficPanel Traffic="@Model.Traffic" />
+        else
+        {
+            <OverviewTrafficPanel Traffic="@Model.Traffic" />
+        }
 
         <section class="ts-section-flat" id="overview-resources" aria-labelledby="overview-resources-heading">
             <header class="ts-overview-section-head">
