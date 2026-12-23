@@ -21,7 +21,6 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
     private readonly TaskCompletionSource _loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Channel<DeletedAccountSweep> _sweeps = Channel.CreateUnbounded<DeletedAccountSweep>(new UnboundedChannelOptions { SingleReader = true });
     private readonly IDisposable[] _subscriptions;
-    private long _erased;
 
     public DeletedAccounts(DocumentEngine engine, SystemStore systemStore, AuthLedger ledger, ILogger<DeletedAccounts> logger)
     {
@@ -37,10 +36,6 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
     }
 
     int IServerInitializer.Order => 6;
-
-    public long Erased => Interlocked.Read(ref _erased);
-
-    public int Known => _deleted.Count;
 
     public IAsyncEnumerable<DeletedAccountSweep> ReadSweepsAsync(CancellationToken cancellationToken) =>
         _sweeps.Reader.ReadAllAsync(cancellationToken);
@@ -90,7 +85,6 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
 
     private bool RecordErased(string userId)
     {
-        Interlocked.Increment(ref _erased);
         LogErased(_logger, userId);
         return true;
     }

@@ -128,7 +128,6 @@ public sealed partial class DbLeaseSlot
     internal void SeedWriteEpoch(long floor) => UpdateMax(ref _counters.WriteEpoch, floor);
     internal LinkedListNode<DbLeaseSlot>? Node { get; set; }
     internal KeyedGatePool.GateEntry? PinnedGate => Volatile.Read(ref _pinnedGate);
-    internal void SetPinnedGate(KeyedGatePool.GateEntry gate) => Volatile.Write(ref _pinnedGate, gate);
     internal bool TrySetPinnedGate(KeyedGatePool.GateEntry gate) => Interlocked.CompareExchange(ref _pinnedGate, gate, null) is null;
     internal KeyedGatePool.GateEntry? TakePinnedGate() => Interlocked.Exchange(ref _pinnedGate, null);
 
@@ -280,32 +279,6 @@ public sealed partial class DbLeaseSlot
                 (MaxSeq: maxSeq, MaxHlc: maxHlc));
             TouchWrite();
         }
-    }
-
-    internal Dictionary<string, (long MaxSeq, long MaxHlc)> SnapshotOriginWatermarks()
-    {
-        var map = Volatile.Read(ref _originWatermarks);
-        var result = new Dictionary<string, (long MaxSeq, long MaxHlc)>((map?.Count ?? 0) + 1, StringComparer.Ordinal);
-        var local = Volatile.Read(ref _localOriginNode);
-        if (local is not null)
-        {
-            var seq = Volatile.Read(ref _counters.LocalMaxSeq);
-            var hlc = Volatile.Read(ref _counters.LocalMaxHlc);
-            if (seq > 0 || hlc > 0)
-            {
-                result[local] = (seq, hlc);
-            }
-        }
-
-        if (map is not null)
-        {
-            foreach (var pair in map)
-            {
-                result[pair.Key] = pair.Value;
-            }
-        }
-
-        return result;
     }
 
     internal void ClearOriginWatermarks()

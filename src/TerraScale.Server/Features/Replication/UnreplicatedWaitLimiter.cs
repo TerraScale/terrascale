@@ -15,27 +15,10 @@ public sealed class UnreplicatedWaitLimiter(TimeProvider timeProvider) : IDispos
     private readonly SemaphoreSlim _slots = new(MaxConcurrentWaits, MaxConcurrentWaits);
     private readonly Lock _gate = new();
     private readonly Dictionary<string, ClientWindow> _clients = new(StringComparer.Ordinal);
-    private long _rejected;
-
-    public long Rejected => Interlocked.Read(ref _rejected);
-
-    public int InUse => MaxConcurrentWaits - _slots.CurrentCount;
 
     public IDisposable? TryEnter(IPAddress? client)
     {
-        if (!AdmitClient(client))
-        {
-            Interlocked.Increment(ref _rejected);
-            return null;
-        }
-
-        if (!_slots.Wait(0))
-        {
-            Interlocked.Increment(ref _rejected);
-            return null;
-        }
-
-        return new Slot(_slots);
+        return AdmitClient(client) && _slots.Wait(0) ? new Slot(_slots) : null;
     }
 
     public void Dispose() => _slots.Dispose();

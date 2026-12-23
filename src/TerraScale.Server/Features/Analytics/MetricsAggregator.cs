@@ -27,7 +27,6 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private Action<string>[] _listeners = [];
     private long _bucketCount;
     private long _droppedRecords;
-    private readonly PaddedCounter[] _recordedRequestsShards = new PaddedCounter[ShardCount];
     private long _cachedMinuteTick = long.MinValue;
     private long _cachedMinuteEpoch;
     private BillingMonth? _period;
@@ -37,17 +36,9 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     public string Region => config.Region;
     public long ActiveBuckets => Interlocked.Read(ref _bucketCount);
     public long DroppedRecords => Interlocked.Read(ref _droppedRecords);
-    public long RecordedRequests => SumRecordedRequests();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int CurrentShard() => Thread.GetCurrentProcessorId() & ShardMask;
-
-    private long SumRecordedRequests()
-    {
-        var total = 0L;
-        for (var i = 0; i < _recordedRequestsShards.Length; i++) { total += Interlocked.Read(ref _recordedRequestsShards[i].Value); }
-        return total;
-    }
 
     public void Record(
         string projectId,
@@ -133,18 +124,11 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             }
 
             CountBillable(bucket.Billing, usage, shardIndex);
-            Interlocked.Add(ref _recordedRequestsShards[shardIndex].Value, requests);
             return;
         }
 
         CountBillable(BillingFor(key), usage, shardIndex);
         Interlocked.Add(ref _droppedRecords, requests);
-    }
-
-    public void Record(MetricDelta delta)
-    {
-        ArgumentNullException.ThrowIfNull(delta.Totals);
-        Merge(delta, restoring: false);
     }
 
     private void Merge(MetricDelta delta, bool restoring)
@@ -190,7 +174,6 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             if (!restoring)
             {
                 CountBillable(bucket.Billing, UsageOf(delta), shardIndex);
-                Interlocked.Add(ref _recordedRequestsShards[shardIndex].Value, delta.Totals.Requests);
             }
 
             return;
@@ -581,12 +564,6 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 64)]
-    private struct PaddedCounter
-    {
-        [FieldOffset(0)] public long Value;
-    }
-
     [StructLayout(LayoutKind.Explicit, Size = 128)]
     private struct BucketShard
     {
@@ -774,7 +751,4 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
 public readonly record struct BillableKey(string ProjectId, string Period);
 
-public readonly record struct BillableDelta(string ProjectId, string Period, OriginUsage Usage)
-{
-    public long Requests => Usage.Requests;
-}
+public readonly record struct BillableDelta(string ProjectId, string Period, OriginUsage Usage);

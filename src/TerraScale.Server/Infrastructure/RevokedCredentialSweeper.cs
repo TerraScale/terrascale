@@ -9,10 +9,6 @@ public sealed partial class RevokedCredentialSweeper(
     AuthStore auth,
     ILogger<RevokedCredentialSweeper> logger) : BackgroundService
 {
-    private long _erased;
-
-    public long Erased => Interlocked.Read(ref _erased);
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -60,7 +56,6 @@ public sealed partial class RevokedCredentialSweeper(
         }
         else if (erased is true)
         {
-            Interlocked.Increment(ref _erased);
             LogErased(logger, kind, id);
         }
     }

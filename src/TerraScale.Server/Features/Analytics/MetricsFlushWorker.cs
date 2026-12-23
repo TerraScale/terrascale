@@ -32,18 +32,13 @@ public sealed partial class MetricsFlushWorker(
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
     private string? _legacyCursor = string.Empty;
     private long _flushes;
-    private long _billedRequests;
     private long _billingFailures;
     private long _lastWalCheckpointTick;
     private bool _walDirty;
 
     public long Flushes => Interlocked.Read(ref _flushes);
 
-    public long BilledRequests => Interlocked.Read(ref _billedRequests);
-
     public long BillingFailures => Interlocked.Read(ref _billingFailures);
-
-    public bool BillingEnabled => _billingQueue;
 
     public async ValueTask<AnalyticsFlushOutcome> FlushNowAsync(CancellationToken cancellationToken)
     {
@@ -284,7 +279,6 @@ public sealed partial class MetricsFlushWorker(
             _alertProjects[delta.ProjectId] = delta.Period;
         }
 
-        Interlocked.Add(ref _billedRequests, delta.Requests);
         return await store.CompleteBillingAsync(delta, cancellationToken);
     }
 

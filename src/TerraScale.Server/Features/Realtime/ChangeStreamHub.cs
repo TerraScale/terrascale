@@ -37,9 +37,7 @@ public sealed partial class ChangeStreamHub : IDisposable
     private int _collectionSubscribers;
     private int _databaseSubscribers;
     private int _projectSubscribers;
-    private long _published;
     private long _rejected;
-    private long _listenerFailures;
     private long _droppedBatches;
     private int _disposed;
 
@@ -71,10 +69,6 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public string NodeId { get; }
 
-    public RealtimeAdmission Admission => _admission;
-
-    public CancellationToken Stopping => _admission.Stopping;
-
     public bool IsStopping => _admission.IsStopping;
 
     public int DispatchQueueDepth => _systemChanges.Reader.Count;
@@ -87,11 +81,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     public int TopicCount => _topics.Count;
 
-    public long Published => Interlocked.Read(ref _published);
-
     public long Rejected => Interlocked.Read(ref _rejected);
-
-    public long ListenerFailures => Interlocked.Read(ref _listenerFailures);
 
     public SubscribeOutcome SubscribeCollection(string databaseKey, string collection, RealtimeSubscriberIdentity identity) =>
         Subscribe(CollectionTopic(databaseKey, collection), new RealtimeTopicKey(RealtimeTopicScope.Collection, databaseKey, collection), identity);
@@ -99,16 +89,11 @@ public sealed partial class ChangeStreamHub : IDisposable
     public SubscribeOutcome SubscribeDatabase(string databaseKey, RealtimeSubscriberIdentity identity) =>
         Subscribe(DatabaseTopic(databaseKey), new RealtimeTopicKey(RealtimeTopicScope.Database, databaseKey, string.Empty), identity);
 
-    public SubscribeOutcome SubscribeProject(string projectId) =>
-        Subscribe(ProjectTopic(projectId), new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty), RealtimeSubscriberIdentity.DashboardFeed);
-
     public SubscribeOutcome SubscribeProject(string projectId, RealtimeSubscriberIdentity identity) =>
         Subscribe(ProjectTopic(projectId), new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty), identity);
 
     public SubscribeOutcome SubscribeSystem() =>
         Subscribe(SystemTopic(), SystemTopicKey, RealtimeSubscriberIdentity.DashboardFeed);
-
-    public void BeginShutdown() => _admission.BeginShutdown();
 
     public static string? MapEventType(string kind)
     {
@@ -149,35 +134,6 @@ public sealed partial class ChangeStreamHub : IDisposable
 
         var end = databaseKey.IndexOf('_', 2);
         return end > 2 ? databaseKey[(end + 1)..] : databaseKey;
-    }
-
-    public RealtimeChangePayload? ToPayload(string databaseKey, OpLogEntry entry, bool includeDocument)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        if (MapEventType(entry.Kind) is not { } eventType || entry.DocId is not { Length: > 0 } documentId)
-        {
-            return null;
-        }
-
-        var includeDoc = includeDocument && !string.Equals(eventType, RealtimeEventTypes.Delete, StringComparison.Ordinal);
-        var document = includeDoc ? ParseDocument(entry.Payload) : null;
-        var databaseName = DatabaseNameOf(databaseKey);
-        var timestamp = ParseTimestamp(entry.CreatedAt);
-        var serialized = SerializePayloadUtf8(entry, eventType, databaseName, documentId, timestamp, includeDoc);
-        return new RealtimeChangePayload(
-            entry.Seq,
-            entry.Hlc,
-            entry.OpId,
-            entry.OriginNode,
-            eventType,
-            databaseName,
-            entry.Collection,
-            documentId,
-            document,
-            timestamp)
-        {
-            SerializedUtf8 = serialized,
-        };
     }
 
     internal RealtimeChangePayload? ToSerializedPayload(string databaseKey, OpLogEntry entry, bool includeDocument)
@@ -347,7 +303,6 @@ public sealed partial class ChangeStreamHub : IDisposable
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                Interlocked.Increment(ref _listenerFailures);
                 LogDispatchFailed(_logger, batch.DatabaseKey, ex);
             }
 
@@ -378,7 +333,6 @@ public sealed partial class ChangeStreamHub : IDisposable
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                Interlocked.Increment(ref _listenerFailures);
                 LogDispatchFailed(_logger, item.Batch.DatabaseKey, ex);
             }
         }
@@ -540,7 +494,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
-    private void Publish(RealtimeSubscription[]? subscribers, RealtimeChangePayload payload)
+    private static void Publish(RealtimeSubscription[]? subscribers, RealtimeChangePayload payload)
     {
         if (subscribers is null)
         {
@@ -550,7 +504,6 @@ public sealed partial class ChangeStreamHub : IDisposable
         for (var i = 0; i < subscribers.Length; i++)
         {
             subscribers[i].Publish(payload);
-            Interlocked.Increment(ref _published);
         }
     }
 
