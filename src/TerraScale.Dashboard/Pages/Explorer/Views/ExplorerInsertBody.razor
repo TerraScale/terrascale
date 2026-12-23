@@ -2,7 +2,6 @@
     <JsonCodeEditor Name="json"
                     Id="@InputId"
                     Label="Document JSON"
-                    Value="@SampleJson"
                     Rows="12"
                     Required="true"
                     Hint="@Hint" />
@@ -33,7 +32,7 @@
             : Definition.Mode == CollectionMode.Hybrid
                 ? $"Fields in the {Definition.Name} schema must match it; other fields are free. "
                 : "Any JSON object. ")
-        + "Leave out id and one is created for you. Tab indents, Shift+Tab moves on.";
+        + "Leave out id and one is created for you. Load sample fills in an example. Tab indents, Shift+Tab moves on.";
 
     private string InputId => $"{State.InsertBodyId(ProjectId)}-input";
 

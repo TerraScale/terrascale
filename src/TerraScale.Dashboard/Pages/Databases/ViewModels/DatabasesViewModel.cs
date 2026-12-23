@@ -83,7 +83,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             Capacity = await capacityTask,
             Role = await roleTask,
             Preferences = resolution.Preferences is { } updated ? preferences with { State = updated } : preferences,
-            Notice = resolution.Notice,
+            Notice = trigger is not null && resolution.Notice == StaleDatabase ? null : resolution.Notice,
             IsPlatform = string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal),
             Canonical = Same(query, final) ? null : final,
         };

@@ -537,7 +537,8 @@
           const position = ex.message.match(/position (\d+)/);
           const lines = position && raw.slice(0, Number(position[1])).split('\n');
           const where = lines ? ' at line ' + lines.length + ', column ' + (lines.at(-1).length + 1) : '';
-          error = 'Invalid JSON' + where + '. ' + ex.message.replace(/^JSON\.parse: /, '');
+          const reason = ex.message.replace(/^JSON\.parse: /, '').replace(/\s*(\bin JSON at position \d+.*|\bat line \d+ column \d+ of the JSON data.*)$/, '').replace(/[.\s]*$/, '');
+          error = 'Invalid JSON' + where + '.' + (reason ? ' ' + reason.charAt(0).toUpperCase() + reason.slice(1) + '.' : '');
         }
       } else if (field.required || formatting) {
         error = 'Enter JSON first.';

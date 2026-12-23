@@ -49,8 +49,9 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
             mutated.Message,
             DatabasesRenderer.For(viewModel, scope, view, mutated.SelectedDatabase, collection),
             DatabasesRoutes.FormId(mutated.ResetFormId, projectId, mutated.SelectedDatabase, collection));
+        var address = ActionPath is "delete" ? DatabasesQuery.From(view).WithDatabase(mutated.SelectedDatabase).ReplaceScript() : string.Empty;
         return ActionPath is "delete" or "backups/restore"
-            ? response.Then(static (writer, ct) => writer.ExecuteScriptAsync("document.querySelectorAll('dialog[open]').forEach(d => d.close());", autoRemove: true, ct))
+            ? response.Then((writer, ct) => writer.ExecuteScriptAsync($"document.querySelectorAll('dialog[open]').forEach(d => d.close()); {address}", autoRemove: true, ct))
             : response;
     }
 
