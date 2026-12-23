@@ -1,0 +1,112 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+
+namespace TerraScale.Sandbox;
+
+public enum SandboxProfile
+{
+    Runtime,
+    Compiler,
+}
+
+public sealed record SandboxPolicy(
+    SandboxProfile Profile,
+    IReadOnlyList<string> ReadOnlyRoots,
+    string? WritableDirectory,
+    int Niceness)
+{
+    public static SandboxPolicy Runtime(int niceness = 10, params string[] extraReadOnlyRoots) =>
+        new(SandboxProfile.Runtime, [.. DefaultRoots(), .. extraReadOnlyRoots], null, niceness);
+
+    public static SandboxPolicy Compiler(string writableDirectory, int niceness = 10, params string[] toolRoots) =>
+        new(SandboxProfile.Compiler, [.. DefaultRoots(), .. toolRoots], writableDirectory, niceness);
+
+    private static readonly string[] SystemLibraries = ["/usr/lib", "/lib", "/lib64", "/usr/lib64"];
+
+    private static readonly string[] Loaders = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"];
+
+    public static IReadOnlyList<string> DefaultRoots()
+    {
+        var roots = new List<string> { AppContext.BaseDirectory, RuntimeEnvironment.GetRuntimeDirectory() };
+        roots.AddRange(SystemLibraries.Where(Directory.Exists));
+        foreach (var loader in Loaders.Where(File.Exists))
+        {
+            if (Path.GetDirectoryName(new FileInfo(loader).ResolveLinkTarget(true)?.FullName) is { } real && !roots.Contains(real))
+            {
+                roots.Add(real);
+            }
+        }
+
+        return roots;
+    }
+}
+
+public sealed record SandboxState(
+    SandboxProfile Profile,
+    int LandlockAbi,
+    bool Landlock,
+    bool Seccomp,
+    bool NoNewPrivileges,
+    bool NonDumpable,
+    bool ParentDeathSignal,
+    string? Problem)
+{
+    public bool Complete => Problem is null;
+}
+
+public static class ProcessSandbox
+{
+    public const int MinimumLandlockAbi = 8;
+
+    public static SandboxState Apply(SandboxPolicy policy)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return new SandboxState(policy.Profile, 0, false, false, false, false, false, "sandbox: Linux is required");
+        }
+
+        if (policy.Profile == SandboxProfile.Compiler && string.IsNullOrEmpty(policy.WritableDirectory))
+        {
+            return new SandboxState(policy.Profile, 0, false, false, false, false, false, "sandbox: the compiler profile needs a writable directory");
+        }
+
+        Warm();
+        var deathSignal = Native.Prctl(Native.PrSetPdeathsig, Native.SigKill, 0, 0, 0) == 0;
+        var nonDumpable = Native.Prctl(Native.PrSetDumpable, 0, 0, 0, 0) == 0;
+        var noNewPrivileges = Native.Prctl(Native.PrSetNoNewPrivs, 1, 0, 0, 0) == 0;
+        _ = Native.SetPriority(Native.PrioProcess, 0, policy.Niceness);
+        var abi = Landlock.Version();
+        var landlockProblem = abi < MinimumLandlockAbi
+            ? $"landlock: ABI {abi} is below {MinimumLandlockAbi} (thread-synchronised enforcement and signal scoping are required)"
+            : Landlock.Restrict(abi, policy.ReadOnlyRoots, policy.WritableDirectory);
+        var seccompProblem = SeccompFilter.Install(policy.Profile);
+        var problem = (deathSignal, noNewPrivileges, nonDumpable) switch
+        {
+            (false, _, _) => "prctl: parent death signal failed",
+            (_, false, _) => "prctl: no_new_privs failed",
+            (_, _, false) => "prctl: dumpable flag could not be cleared",
+            (true, true, true) => landlockProblem ?? seccompProblem,
+        };
+        return new SandboxState(policy.Profile, abi, landlockProblem is null, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, problem);
+    }
+
+    [SuppressMessage("Security", "CA5350", Justification = "Loads the SHA-1 provider before the sandbox closes the file system.")]
+    private static void Warm()
+    {
+        Span<byte> buffer = stackalloc byte[32];
+        RandomNumberGenerator.Fill(buffer);
+        _ = SHA1.HashData(buffer);
+        _ = SHA256.HashData(buffer);
+        _ = SHA384.HashData(buffer);
+        _ = SHA512.HashData(buffer);
+        _ = HMACSHA1.HashData(buffer, buffer);
+        _ = HMACSHA256.HashData(buffer, buffer);
+        _ = HMACSHA384.HashData(buffer, buffer);
+        _ = HMACSHA512.HashData(buffer, buffer);
+        using var rsa = RSA.Create(2048);
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        _ = rsa.SignData(buffer, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        _ = ecdsa.SignData(buffer, HashAlgorithmName.SHA256);
+    }
+}

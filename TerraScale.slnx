@@ -11,6 +11,8 @@
     <Project Path="src/TerraScale.Storage/TerraScale.Storage.csproj" />
     <Project Path="src/TerraScale.Server/TerraScale.Server.csproj" />
     <Project Path="src/TerraScale.AppHost/TerraScale.AppHost.csproj" />
+    <Project Path="src/TerraScale.Sandbox/TerraScale.Sandbox.csproj" />
+    <Project Path="src/TerraScale.Sandbox.Probe/TerraScale.Sandbox.Probe.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/TerraScale.Cli/TerraScale.Cli.csproj" />
