@@ -179,6 +179,30 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     });
   });
 
+  await step("fingerprinted files survive a rollout: another build's fingerprint gets this node's file uncached, a missing file is never cached", async () => {
+    const login = await http.get("/login");
+    expectStatus(login, 200, "GET /login");
+    const version = /<meta name="ts-assets" content="([0-9a-f]{12})"/.exec(login.text)?.[1];
+    ok(version !== undefined, "pages name their asset set");
+    const [shell, health] = await Promise.all([http.get("/app", { redirect: "manual" }), http.get("/health")]);
+    equal(shell.headers.get("x-ts-assets"), version, "console responses carry the same asset set as the page");
+    equal(health.headers.get("x-ts-assets"), null, "API answers do not carry the asset set");
+    const sheet = /href="\/(components-dialog\.[a-z0-9]{10}\.css)"/.exec(login.text)?.[1];
+    ok(sheet !== undefined, "the login page links a fingerprinted stylesheet");
+    const [current, other, missing] = await Promise.all([
+      http.get(`/${sheet ?? ""}`),
+      http.get("/components-dialog.zzzzzzzzzz.css"),
+      http.get("/assets/missing-file.zzzzzzzzzz.js"),
+    ]);
+    expectStatus(current, 200, "GET the current stylesheet");
+    expectStatus(other, 200, "GET another build's fingerprint of the same stylesheet");
+    equal(other.headers.get("cache-control"), "no-store", "another build's fingerprint is never cached");
+    equal(other.headers.get("x-ts-asset-fallback"), "1", "another build's fingerprint is marked as a fallback");
+    equal(other.text, current.text, "another build's fingerprint gets this node's file");
+    expectStatus(missing, 404, "GET a file that no build has");
+    equal(missing.headers.get("cache-control"), "no-store", "a missing file is never cached");
+  });
+
   await step("legal and trust pages (/terms, /privacy, /security) are frame-protected HTML", async () => {
     const pages = await Promise.all(legalPages.map(([path]) => http.get(path)));
     legalPages.forEach(([path, needle], i) => {

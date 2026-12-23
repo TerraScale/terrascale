@@ -557,6 +557,7 @@ public static class ServicesExtension
             app.UseMiddleware<ShutdownDrainMiddleware>();
             app.UseHostedApps();
             app.UseMiddleware<HttpHardeningMiddleware>();
+            app.UseMiddleware<StaticAssetVersionMiddleware>();
             app.UseRouting().UseMcpOperationGuard();
             if (config.AllowedOrigins.Count > 0)
             {

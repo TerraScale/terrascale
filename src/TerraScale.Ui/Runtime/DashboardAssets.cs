@@ -1,9 +1,12 @@
 using System.Collections.Frozen;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.StaticAssets;
 
 namespace TerraScale.Ui.Runtime;
 
-public sealed class DashboardAssets(IServiceProvider services)
+public sealed partial class DashboardAssets(IServiceProvider services)
 {
     public static IReadOnlyList<string> CoreStylesheets { get; } = Array.AsReadOnly<string>(
     [
@@ -27,6 +30,8 @@ public sealed class DashboardAssets(IServiceProvider services)
 
     private readonly Lock gate = new();
     private FrozenDictionary<string, string>? routes;
+    private FrozenSet<string>? current;
+    private string? version;
 
     public string this[string label] => Url(label);
 
@@ -62,6 +67,57 @@ public sealed class DashboardAssets(IServiceProvider services)
     }
 
     public bool IsFingerprinted(string label) => Routes().ContainsKey(label.TrimStart('/'));
+
+    public string Version
+    {
+        get
+        {
+            if (version is { } known)
+            {
+                return known;
+            }
+
+            var joined = string.Join('\n', Routes().Values.Where(IsCode).Order(StringComparer.Ordinal));
+            var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(joined)))[..12];
+            version = hash;
+            return hash;
+        }
+    }
+
+    public StaleAsset Stale(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (FingerprintedName().Match(path) is not { Success: true } match)
+        {
+            return new NotFingerprinted();
+        }
+
+        if (Current().Contains(path))
+        {
+            return new CurrentAsset();
+        }
+
+        var label = match.Groups["dir"].Value + match.Groups["name"].Value + "." + match.Groups["ext"].Value;
+        return Routes().TryGetValue(label.TrimStart('/'), out var route) ? new OlderOrNewerAsset(route) : new UnknownAsset();
+    }
+
+    private static bool IsCode(string route) =>
+        route.EndsWith(".js", StringComparison.Ordinal) || route.EndsWith(".css", StringComparison.Ordinal);
+
+    private FrozenSet<string> Current()
+    {
+        if (current is { } known)
+        {
+            return known;
+        }
+
+        var resolved = Routes().Values.ToFrozenSet(StringComparer.Ordinal);
+        current = resolved;
+        return resolved;
+    }
+
+    [GeneratedRegex(@"^(?<dir>/(?:[^/]+/)*)(?<name>[^/]+)\.(?<fingerprint>[a-z0-9]{10})\.(?<ext>[A-Za-z0-9]+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex FingerprintedName();
 
     private FrozenDictionary<string, string> Routes()
     {
@@ -121,3 +177,13 @@ public sealed class DashboardAssets(IServiceProvider services)
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }
 }
+
+public readonly record struct NotFingerprinted;
+
+public readonly record struct CurrentAsset;
+
+public readonly record struct OlderOrNewerAsset(string CurrentRoute);
+
+public readonly record struct UnknownAsset;
+
+public readonly union StaleAsset(NotFingerprinted, CurrentAsset, OlderOrNewerAsset, UnknownAsset);
