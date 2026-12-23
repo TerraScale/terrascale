@@ -21,4 +21,10 @@
     </ItemGroup>
     <Error Condition="'@(_SingleFileAnalyzer)' == ''" Text="TS_SINGLE_FILE_ANALYSIS is true, but this project was restored without the single-file analyzer. Restore again with TS_SINGLE_FILE_ANALYSIS=true." />
   </Target>
+
+  <Target Name="RemoveOpenApiCommentGenerator" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'Microsoft.AspNetCore.OpenApi.SourceGenerators'" />
+    </ItemGroup>
+  </Target>
 </Project>
