@@ -312,10 +312,19 @@ pub struct QueryPlan {
 #[non_exhaustive]
 pub struct AggregateAnswer {
     pub rows: Vec<JsonObject>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "answer_numbers")]
     pub numbers: Option<AggregateNumbers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<QueryPlan>,
+}
+
+fn answer_numbers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<AggregateNumbers>, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(match raw.as_ref().and_then(Value::as_str) {
+        Some("Json") => Some(AggregateNumbers::Json),
+        Some("Text") => Some(AggregateNumbers::Text),
+        Some(_) | None => None,
+    })
 }
 
 const AGGREGATE_NUMBERS_IGNORED: &str = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.";

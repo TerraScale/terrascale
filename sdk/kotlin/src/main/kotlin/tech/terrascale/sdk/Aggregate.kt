@@ -1,6 +1,15 @@
 package tech.terrascale.sdk
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -47,16 +56,39 @@ data class QueryPlan(
 @Serializable
 data class AggregateResponse(
     val rows: List<JsonObject>,
-    val numbers: String? = null,
+    @Serializable(with = AnswerNumbersSerializer::class)
+    val numbers: AggregateNumbers? = null,
     val plan: QueryPlan? = null,
 )
+
+internal object AnswerNumbersSerializer : KSerializer<AggregateNumbers?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("tech.terrascale.sdk.AggregateNumbers", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): AggregateNumbers? {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement() as? JsonPrimitive ?: return null
+        if (!element.isString) {
+            return null
+        }
+        return AggregateNumbers.entries.firstOrNull { it.wireValue == element.content }
+    }
+
+    override fun serialize(encoder: Encoder, value: AggregateNumbers?) {
+        val json = encoder as? JsonEncoder
+        if (json != null) {
+            json.encodeJsonElement(value?.let { JsonPrimitive(it.wireValue) } ?: JsonNull)
+        } else {
+            encoder.encodeString((value ?: AggregateNumbers.JSON).wireValue)
+        }
+    }
+}
 
 private const val AGGREGATE_NUMBERS_IGNORED =
     "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
 private const val AGGREGATE_EXPLAIN_IGNORED = "The server ignored explain: true. Every server must run a version that supports it."
 
 internal fun checkAggregateAnswer(options: AggregateOptions?, answer: AggregateResponse): AggregateResponse {
-    if (options?.numbers == AggregateNumbers.TEXT && answer.numbers != AggregateNumbers.TEXT.wireValue) {
+    if (options?.numbers == AggregateNumbers.TEXT && answer.numbers != AggregateNumbers.TEXT) {
         throw aggregateOptionIgnored(AGGREGATE_NUMBERS_IGNORED)
     }
     if (options?.explain == true && answer.plan == null) {

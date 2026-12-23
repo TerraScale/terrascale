@@ -130,3 +130,15 @@ fn aggregate_options_refuse_an_answer_that_ignored_them() {
     let honoured: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [], "numbers": "Text", "plan": {"access": "scan"}})).unwrap();
     assert!(asked.check(honoured).is_ok());
 }
+
+#[test]
+fn aggregate_answer_reads_an_unknown_numbers_value_as_none() {
+    let later: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [{"n": 1}], "numbers": "Decimal", "plan": null})).unwrap();
+    assert_eq!(later.numbers, None);
+    assert_eq!(later.rows.len(), 1);
+    let asked = crate::models::AggregateOptions::new().numbers(crate::models::AggregateNumbers::Text);
+    assert_eq!(asked.check(later).unwrap_err().code, "aggregate_option_ignored");
+    let plain = crate::models::AggregateOptions::new();
+    let null: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [], "numbers": null})).unwrap();
+    assert!(plain.check(null).is_ok());
+}

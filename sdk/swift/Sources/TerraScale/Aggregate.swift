@@ -91,6 +91,20 @@ public struct AggregateResponse: Codable, Sendable, Equatable {
         self.numbers = numbers
         self.plan = plan
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case rows
+        case numbers
+        case plan
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        rows = try container.decode([[String: JSONValue]].self, forKey: .rows)
+        let raw = try? container.decodeIfPresent(String.self, forKey: .numbers)
+        numbers = raw.flatMap { $0 }.flatMap(AggregateNumbers.init(rawValue:))
+        plan = try container.decodeIfPresent(QueryPlan.self, forKey: .plan)
+    }
 }
 
 let aggregateNumbersIgnored = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
