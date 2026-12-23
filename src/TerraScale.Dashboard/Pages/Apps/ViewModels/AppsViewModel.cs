@@ -166,6 +166,14 @@ internal static class AppsViewModel
             return new ConsoleInvalid("Choose an app", "Refresh Apps and select an app to delete.");
         }
 
+        var typed = form[DashboardConfirm.NameField].Trim();
+        if (!string.Equals(typed, name, StringComparison.Ordinal))
+        {
+            return new ConsoleInvalid(
+                "Name does not match",
+                typed.Length == 0 ? "Type the app name to confirm the deletion. Nothing was deleted." : $"The name you typed does not match '{name}'. Nothing was deleted.");
+        }
+
         return await client.Apps.DeleteAsync(projectId, name, cancellationToken) switch
         {
             DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, $"{name} and its releases were permanently deleted.", "App deleted"),
