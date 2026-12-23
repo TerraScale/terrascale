@@ -98,7 +98,7 @@ else
                                                   Title="Restore this backup?"
                                                   Target="@Detail.Name"
                                                   TargetKind="Database"
-                                                  Message="@($"Everything in {Detail.Name} is replaced by this snapshot from {DashboardFormat.Date(backup.CreatedAt)}. Changes made since then are lost.")"
+                                                  Message="@($"Everything in {Detail.Name} is replaced by the snapshot {BackupName(backup)} ({DashboardFormat.Bytes(backup.RawBytes)}). Changes made since then are lost.")"
                                                   ConfirmLabel="Restore backup"
                                                   BusyLabel="Restoring backup…"
                                                   Danger="true"
@@ -109,16 +109,6 @@ else
                                                   TriggerClass="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">
                                         <input type="hidden" name="db" value="@Detail.Name" />
                                         <input type="hidden" name="backupId" value="@backup.Id" />
-                                        <KeyValueMetaRow AriaLabel="Backup snapshot">
-                                            <div class="ts-kv-item">
-                                                <dt class="stat-label">Snapshot</dt>
-                                                <dd>@BackupName(backup)</dd>
-                                            </div>
-                                            <div class="ts-kv-item">
-                                                <dt class="stat-label">Size</dt>
-                                                <dd class="mono tabular-nums">@DashboardFormat.Bytes(backup.RawBytes)</dd>
-                                            </div>
-                                        </KeyValueMetaRow>
                                     </ConfirmModal>
                                 }
                                 <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"You can no longer download or restore this snapshot of {Detail.Name}. The database itself is not changed.", "Delete this backup?", "Delete backup", target: BackupName(backup), targetKind: "Backup", busyLabel: "Deleting backup…")">

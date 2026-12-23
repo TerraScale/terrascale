@@ -552,6 +552,10 @@
     color: var(--ts-link);
   }
 
+  .ts-db-filters dialog .ts-input { padding-left: 12px; }
+
+  #database-backups dialog { white-space: normal; }
+
   .ts-db-regions-fieldset {
     min-width: 0;
     margin: 0;
