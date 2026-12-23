@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Reference Include="$(ServerDirectory)/TerraScale.Engine.dll" Private="false" />
+  </ItemGroup>
+</Project>
