@@ -72,8 +72,8 @@ public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth
 
         return await auth.ResolveCallerAsync(context, cancellationToken) switch
         {
-            AuthenticatedUser user => new FunctionCaller(project.Id, project.OwnerId, new CreatorRecord("user", user.UserId, user.Name is { Length: > 0 } name ? name : "Signed-in user"), null, project.Role, plan),
-            AuthenticatedApiKey key => new FunctionCaller(project.Id, project.OwnerId, new CreatorRecord("key", key.KeyId, key.Name), key.Scopes, null, plan),
+            AuthenticatedUser user => new FunctionCaller(project.Id, project.OwnerId, new CreatorRecord("user", user.UserId, user.Name is { Length: > 0 } name ? name : "Signed-in user"), null, project.Role, plan, true),
+            AuthenticatedApiKey key => new FunctionCaller(project.Id, project.OwnerId, new CreatorRecord("key", key.KeyId, key.Name), key.Scopes, null, plan, key.ReachesProjectDatabases),
             UnauthorizedCaller => new FunctionsDenied(RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Sign in or use an API key.")),
         };
     }

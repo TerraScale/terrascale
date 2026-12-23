@@ -131,7 +131,7 @@ public sealed class PatchFunctionEndpoint(FunctionsAccess access, FunctionServic
     {
         Patch("/projects/{projectId}/functions/{function}");
         Alias("/functions/{function}");
-        Document("Update a function", "Replaces the function's grants (database, bucket and queue read or write, function call) and its description. An API key can only grant what it holds itself; anything more answers 403 grant_exceeds_caller naming the capability. Grants apply to the next invocation. Requires Admin, or functions:manage for API keys.");
+        Document("Update a function", "Replaces the function's grants (database, bucket and queue read or write, function call) and its description. An API key can only grant what it holds itself; anything more answers 403 grant_exceeds_caller naming the capability, and so does a database or queue grant from a key that is kept out of the project's databases. Grants apply to the next invocation. Requires Admin, or functions:manage for API keys.");
         Accepts<PatchFunctionRequest>("application/json");
         Produces<FunctionDetail>();
     }

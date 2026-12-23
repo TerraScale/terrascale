@@ -48,7 +48,7 @@ public sealed class ActivateVersionEndpoint(FunctionsAccess access, FunctionServ
     {
         Post("/projects/{projectId}/functions/{function}/environments/{environment}/activate");
         Alias("/functions/{function}/environments/{environment}/activate");
-        Document("Activate a version", "Makes a ready version the active version of the environment, ending any gradual rollout; activating an older version is a rollback and is recorded as one. A version that is preparing or rejected answers 409 version_not_ready. Requires Admin, or functions:deploy for API keys.");
+        Document("Activate a version", "Makes a ready version the active version of the environment, ending any gradual rollout; activating an older version is a rollback and is recorded as one. A version that is preparing or rejected answers 409 version_not_ready. An API key that is kept out of the project's databases cannot choose the version of a function with database or queue grants and gets 403 grant_exceeds_caller. Requires Admin, or functions:deploy for API keys.");
         Accepts<ActivateRequest>("application/json");
         Produces<EnvironmentState>();
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -60,6 +60,11 @@ public sealed class ActivateVersionEndpoint(FunctionsAccess access, FunctionServ
         if (body is not ActivateRequest request)
         {
             return Refused(body);
+        }
+
+        if (FunctionGrants.ChoosingCode(caller, target) is { } denied)
+        {
+            return Problem(denied);
         }
 
         if (request.Reason is { Length: > 500 })
@@ -98,6 +103,11 @@ public sealed class PatchEnvironmentStateEndpoint(FunctionsAccess access, Functi
         if (body is not EnvironmentPatchRequest request)
         {
             return Refused(body);
+        }
+
+        if (request.Candidate is not null && FunctionGrants.ChoosingCode(caller, target) is { } denied)
+        {
+            return Problem(denied);
         }
 
         return await Deployments.PatchAsync(target, environment, request, caller.Creator, cancellationToken) switch

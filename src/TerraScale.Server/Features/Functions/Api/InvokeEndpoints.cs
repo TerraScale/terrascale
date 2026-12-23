@@ -61,7 +61,7 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
     {
         Post("/projects/{projectId}/functions/{function}/handlers/{handler}/call");
         Alias("/functions/{function}/handlers/{handler}/call");
-        Document("Call a handler", "Runs a call handler of the active version (or of a gradual rollout candidate for its share of calls) with the JSON body as its arguments, and answers its JSON output with X-TerraScale-Invocation and X-TerraScale-Version. A UserError answers its own 4xx status with { code, message, invocationId }; a crash answers 500 function_failed, a wall clock limit 504 function_limit_exceeded, a runner lost after the call may have had an effect 502 function_outcome_unknown (never retried), a full server 503 functions_busy and a project at its plan concurrency 429 functions_project_busy, both with Retry-After and not billed. With Idempotency-Key the answer is kept for Idempotency-Retention days (1 to 30, default 1): a repeat answers it again with Idempotent-Replayed: true, and the same key with a different body answers 422 idempotency_key_reused. The environment comes from the environment query or X-TerraScale-Environment. Requires Member, or functions:invoke for API keys.");
+        Document("Call a handler", "Runs a call handler of the active version (or of a gradual rollout candidate for its share of calls) with the JSON body as its arguments, and answers its JSON output with X-TerraScale-Invocation and X-TerraScale-Version. A UserError answers its own 4xx status with { code, message, invocationId }; a crash answers 500 function_failed, a wall clock limit 504 function_limit_exceeded, a runner lost after the call may have had an effect 502 function_outcome_unknown (never retried), a full server 503 functions_busy and a project at its plan concurrency 429 functions_project_busy, both with Retry-After and not billed. With Idempotency-Key the answer is kept for Idempotency-Retention days (1 to 30, default 1): a repeat answers it again with Idempotent-Replayed: true, and the same key with a different body answers 422 idempotency_key_reused. The environment comes from the environment query or X-TerraScale-Environment. A function reads and writes with its own grants, also for a key that cannot reach those databases itself. Requires Member, or functions:invoke for API keys.");
         Produces(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<ApiError>(StatusCodes.Status422UnprocessableEntity);
@@ -136,13 +136,13 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
     }
 }
 
-public sealed class TestHandlerEndpoint(FunctionsAccess access, FunctionInvoker invoker, FunctionHistory history) : FunctionsEndpoint(access)
+public sealed class TestHandlerEndpoint(FunctionsAccess access, FunctionInvoker invoker, FunctionHistory history, FunctionService functions) : FunctionsEndpoint(access)
 {
     public override void Configure()
     {
         Post("/projects/{projectId}/functions/{function}/handlers/{handler}/test");
         Alias("/functions/{function}/handlers/{handler}/test");
-        Document("Test a handler", "Runs any handler once with a test event and answers { invocation, rolledBack } with the full invocation, its logs and timeline. With dryRun (the default) database, queue and job writes are discarded at the end and rolledBack says whether any were, file writes are refused, and fetch runs for real and shows in the timeline. version tests a version that is not active. Requires Member, or functions:invoke for API keys.");
+        Document("Test a handler", "Runs any handler once with a test event and answers { invocation, rolledBack } with the full invocation, its logs and timeline. With dryRun (the default) database, queue and job writes are discarded at the end and rolledBack says whether any were, file writes are refused, and fetch runs for real and shows in the timeline. version tests a version that is not active; a key that is kept out of the project's databases cannot name one for a function with database or queue grants. Requires Member, or functions:invoke for API keys.");
         Accepts<TestRequest>("application/json");
         Produces<TestResult>();
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
@@ -155,6 +155,20 @@ public sealed class TestHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
         if (body is not TestRequest test)
         {
             return Refused(body);
+        }
+
+        if (test.Version is not null && !caller.ReachesProjectDatabases)
+        {
+            var found = await FunctionAsync(functions, caller, false, cancellationToken);
+            if (found is not FunctionRecord function)
+            {
+                return Problem(FunctionProblem.Of(found));
+            }
+
+            if (FunctionGrants.ChoosingCode(caller, function) is { } denied)
+            {
+                return Problem(denied);
+            }
         }
 
         var label = caller.Creator.Kind + ":" + caller.Creator.Id;

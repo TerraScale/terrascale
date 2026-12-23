@@ -40,6 +40,14 @@ public static class FunctionGrants
                     $"This API key cannot grant {grant.Access} on the {grant.Kind} {grant.Name}, because it does not hold the {ApiKeyScopePolicy.Describe(needed)} scope itself.");
             }
 
+            if (!caller.ReachesProjectDatabases && ReachesDatabase(grant))
+            {
+                return new FunctionProblem(
+                    StatusCodes.Status403Forbidden,
+                    "grant_exceeds_caller",
+                    $"This API key cannot grant {grant.Access} on the {grant.Kind} {grant.Name}, because it is kept out of the project's databases.");
+            }
+
             if (seen.Add((grant.Kind, grant.Name, grant.Access)))
             {
                 accepted.Add(grant);
@@ -52,8 +60,18 @@ public static class FunctionGrants
     public static bool MayMapDatabases(FunctionCaller caller)
     {
         const ApiKeyScopes both = ApiKeyScopes.DbRead | ApiKeyScopes.DbWrite;
-        return caller.KeyScopes is not { } scopes || (scopes & both) == both;
+        return caller.ReachesProjectDatabases && (caller.KeyScopes is not { } scopes || (scopes & both) == both);
     }
+
+    public static FunctionProblem? ChoosingCode(FunctionCaller caller, FunctionRecord function) =>
+        !caller.ReachesProjectDatabases && function.Grants.Any(ReachesDatabase)
+            ? new FunctionProblem(
+                StatusCodes.Status403Forbidden,
+                "grant_exceeds_caller",
+                $"This API key cannot choose which version of {function.Name} runs, because the function reaches the project's databases and the key is kept out of them.")
+            : null;
+
+    private static bool ReachesDatabase(GrantRecord grant) => grant.Kind is "database" or "queue";
 
     private static string? Invalid(GrantRecord grant) => grant.Kind switch
     {

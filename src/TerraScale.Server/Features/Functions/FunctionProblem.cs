@@ -49,4 +49,4 @@ public sealed record FunctionProblem(int Status, string Code, string Message, Ti
 
 public readonly union FunctionResult<T>(T, FunctionProblem);
 
-public sealed record FunctionCaller(string ProjectId, string OwnerId, CreatorRecord Creator, ApiKeyScopes? KeyScopes, string? Role, string PlanSlug);
+public sealed record FunctionCaller(string ProjectId, string OwnerId, CreatorRecord Creator, ApiKeyScopes? KeyScopes, string? Role, string PlanSlug, bool ReachesProjectDatabases);

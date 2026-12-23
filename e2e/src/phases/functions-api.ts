@@ -223,6 +223,32 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       expectJson(await http.send("PATCH", environment, { token: team.userToken, json: { settings: { databases: {}, values: {} } } }), 200, "an Admin removes the mapping");
     });
 
+    await step("functions api: a key kept out of the project's databases cannot reach them through a function of its own", async () => {
+      const created = expectJson(await http.post(`${p}/keys`, { name: "fn-kept-out", scopes: ["db:read", "db:write", ...functionScopes], projectDatabases: false }, { token: team.userToken }), 201, "a key kept out of the databases");
+      const token = str(created["secret"], "kept out key");
+      equal((await http.get(`${p}/databases/main/collections/notes/documents/n1`, { token })).status, 404, "the key cannot read main itself");
+      const own = "kept-out";
+      expectJson(await http.post(`${p}/functions`, { name: own, language: "javascript" }, { token }), 201, "the key makes a function");
+      for (const grant of [{ kind: "database", name: "main", access: "read" }, { kind: "queue", name: "main/notes", access: "read" }]) {
+        const refused = await http.send("PATCH", `${p}/functions/${own}`, { token, json: { grants: [grant] } });
+        equal([refused.status, code(refused)], [403, "grant_exceeds_caller"], `a ${grant.kind} grant: ${refused.text}`);
+      }
+      const mapping = await http.send("PATCH", `${p}/function-environments/production`, { token, json: { settings: { databases: { other: "main" } } } });
+      equal([mapping.status, code(mapping)], [403, "grant_exceeds_caller"], `a database mapping: ${mapping.text}`);
+      const mine = await deployReady(http, token, team.projectId, own, roundTripHandlers);
+      await activate(http, token, team.projectId, own, mine.id);
+      const answer = await call(http, token, team.projectId, own, "roundTrip", { database: "main", collection: "notes", id: "n1" });
+      equal(obj(obj(answer.body, "roundTrip")["answer"], "answer")["kind"], "denied", `its function cannot read main: ${answer.text}`);
+      const slipped = await deployReady(http, token, team.projectId, fn, roundTripHandlers);
+      const production = `${p}/functions/${fn}/environments/production`;
+      for (const refused of [
+        await http.post(`${production}/activate`, { version: slipped.id }, { token }),
+        await http.send("PATCH", production, { token, json: { candidate: { version: slipped.id, percent: 50 } } }),
+        await http.post(`${p}/functions/${fn}/handlers/whoami/test`, { version: slipped.id }, { token }),
+      ]) equal([refused.status, code(refused)], [403, "grant_exceeds_caller"], `its own code does not run with the grants of another function: ${refused.text}`);
+      equal((await call(http, token, team.projectId, fn, "whoami", {})).status, 200, "it may call a function that an Admin set up");
+    });
+
     await step("functions api: a gradual rollout splits calls, activating finishes it, and an older version rolls back", async () => {
       v2 = await deployReady(http, team.userToken, team.projectId, fn, roundTripHandlers);
       expectJson(await http.send("PATCH", `${p}/functions/${fn}/environments/production`, { token: team.userToken, json: { candidate: { version: v2.id, percent: 50 } } }), 200, "start a 50 percent rollout");
