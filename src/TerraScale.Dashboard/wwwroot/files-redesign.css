@@ -634,4 +634,20 @@
     padding: 12px 16px;
     border-top: 1px solid var(--ts-line);
   }
+
+  @container file-list (width < 590px) {
+    #files-tab .files-search {
+      flex: 1 1 100%;
+      min-height: 44px;
+    }
+
+    #files-tab .files-modes {
+      flex: 1 1 auto;
+    }
+
+    #files-tab .files-modes button {
+      flex: 1 0 auto;
+      min-height: 42px;
+    }
+  }
 }
