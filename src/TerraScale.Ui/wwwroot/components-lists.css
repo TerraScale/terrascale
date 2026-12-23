@@ -1,4 +1,49 @@
 @layer utilities {
+  .ts-subtabs {
+    --ts-scroll-ground: var(--ts-bg);
+  }
+
+  .ts-subtabs[data-scroll="start"]::after,
+  .ts-subtabs[data-scroll="middle"]::after,
+  .ts-subtabs[data-scroll="middle"]::before,
+  .ts-subtabs[data-scroll="end"]::before {
+    position: sticky;
+    z-index: 1;
+    display: flex;
+    flex: none;
+    align-items: center;
+    align-self: stretch;
+    width: 44px;
+    color: var(--ts-ink);
+    font-size: 20px;
+    line-height: 1;
+    pointer-events: none;
+  }
+
+  .ts-subtabs[data-scroll="start"]::after,
+  .ts-subtabs[data-scroll="middle"]::after {
+    content: "›" / "";
+    right: 0;
+    justify-content: flex-end;
+    margin-left: -64px;
+    background: linear-gradient(to right, transparent, var(--ts-scroll-ground) 65%);
+  }
+
+  .ts-subtabs[data-scroll="middle"]::before,
+  .ts-subtabs[data-scroll="end"]::before {
+    content: "‹" / "";
+    left: 0;
+    justify-content: flex-start;
+    margin-right: -64px;
+    background: linear-gradient(to left, transparent, var(--ts-scroll-ground) 65%);
+  }
+
+  .ts-subtabs > [role="tablist"] {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 20px;
+  }
+
   .ts-scroll-hint {
     display: none;
   }
