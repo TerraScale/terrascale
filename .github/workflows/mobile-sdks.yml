@@ -1,0 +1,77 @@
+name: Mobile SDKs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - sdk/swift/**
+      - sdk/kotlin/**
+      - src/TerraScale.Docs/Pages/ViewModels/VectorSearchSnippets.cs
+      - src/TerraScale.Docs/Pages/ViewModels/RealtimeSnippets.cs
+      - .github/scripts/mobile-snippets.sh
+      - .github/workflows/mobile-sdks.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terrascale-mobile-sdks-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - name: Kotlin
+            sdk: kotlin
+            image: gradle:8.14.9-jdk21@sha256:443da3d1fae2b4da2f4ca1e2de1d232bed1efa8180a4d6788a32ce966d38f4b9
+            verify: gradle build --no-daemon --console=plain
+          - name: Swift 5.9 (Linux)
+            sdk: swift
+            image: swift:5.9.2-jammy@sha256:006635153a77dfc9d096dfc954b362d9017f1560d74c357100b50429bf5174c7
+            verify: swift test -Xswiftc -warnings-as-errors
+          - name: Swift 6.2 (Linux)
+            sdk: swift
+            image: swift:6.2-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+            verify: swift test -Xswiftc -warnings-as-errors
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Take the snippets from the docs
+        run: bash .github/scripts/mobile-snippets.sh ${{ matrix.sdk }}
+      - name: Build and test
+        working-directory: sdk/${{ matrix.sdk }}
+        run: ${{ matrix.verify }}
+
+  apple:
+    name: Swift (macOS, iOS, tvOS, watchOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Take the snippets from the docs
+        run: bash .github/scripts/mobile-snippets.sh swift
+      - name: Build and test on macOS
+        working-directory: sdk/swift
+        run: swift test -Xswiftc -warnings-as-errors
+      - name: Build for iOS, tvOS and watchOS
+        working-directory: sdk/swift
+        run: |
+          for platform in iOS tvOS watchOS; do
+            echo "::group::$platform"
+            xcodebuild build -quiet -scheme TerraScale -destination "generic/platform=$platform" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO
+            echo "::endgroup::"
+          done

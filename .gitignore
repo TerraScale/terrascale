@@ -10,3 +10,8 @@ target/
 *.suo
 .DS_Store
 artifacts/
+.build/
+.gradle/
+.kotlin/
+sdk/swift/Tests/TerraScaleTests/DocsSnippets/
+sdk/kotlin/src/test/kotlin/docs/

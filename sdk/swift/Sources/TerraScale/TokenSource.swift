@@ -38,7 +38,7 @@ actor TokenSource {
         let provider = self.provider
         let task = Task<String?, Error> {
             let value = try await Self.invoke(provider: provider, refresh: false)
-            await self.record(value: value, generation: callGeneration)
+            self.record(value: value, generation: callGeneration)
             return value
         }
         currentTask = task
@@ -59,7 +59,7 @@ actor TokenSource {
         let provider = self.provider
         let task = Task<String?, Error> {
             let value = try await Self.invoke(provider: provider, refresh: true)
-            await self.record(value: value, generation: callGeneration)
+            self.record(value: value, generation: callGeneration)
             return value
         }
         refreshTask = task
