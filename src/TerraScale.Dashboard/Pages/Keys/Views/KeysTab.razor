@@ -49,8 +49,8 @@
                 <a class="ts-btn ts-btn-ghost btn btn-ghost" href="@AuthSections.Page(Model.ProjectId, AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth apps @UiIcons.Svg("ArrowUpRight", 14)</a>
                 <SlideOverForm Id="@KeysRoutes.ApiKeyFormId"
                                Title="Create API key"
+                               Description="Your servers send this key to call TerraScale. Give it only the permissions it needs."
                                Icon="KeyRound"
-                               Badge="Shown once"
                                ContextTitle="Effective permissions"
                                DialogClass="ts-keys-dialog"
                                TriggerLabel="Create API key"
@@ -58,11 +58,12 @@
                                TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.CreateApiKeyUrl"
+                               Size="DialogSize.Panel"
                                SubmitLabel="Create API key"
-                               BusyLabel="Creating…"
-                               SubmitExpression="@KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)">
+                               BusyLabel="Creating API key…"
+                               SubmitExpression="@($"{OpenScopesWhenEmpty}; {KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)}")">
                     <ChildContent>
-                        <div class="ts-keys-form-body" data-scope-picker data-on:change="@KeysRoutes.SyncDialogScript">
+                        <div class="ts-keys-form-body" data-scope-picker data-on:change="@($"{SyncScopeCount}; {KeysRoutes.SyncDialogScript}")">
                             <FormField Label="Key name" For="keys-api-name" Required="true">
                                 <input id="keys-api-name" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxApiKeyNameLength" placeholder="production-backend" autocomplete="off" required />
                             </FormField>
@@ -83,9 +84,9 @@
                             </FormField>
                             <div class="ts-keys-section">
                                 <div class="ts-keys-section-head">
-                                    <span class="ts-label">Presets</span>
+                                    <span class="ts-label" id="keys-api-presets-label">Permissions</span>
                                 </div>
-                                <div class="ts-keys-presets" role="group" aria-label="Permission presets">
+                                <div class="ts-keys-presets" role="group" aria-labelledby="keys-api-presets-label">
                                     @foreach (var preset in KeysRoutes.ScopePresets)
                                     {
                                         var isDefault = string.Equals(preset.Id, KeysRoutes.DefaultPresetId, StringComparison.Ordinal);
@@ -94,40 +95,42 @@
                                 </div>
                             </div>
                             <div class="ts-keys-section" id="keys-api-scopes">
-                                <div class="ts-keys-section-head">
-                                    <span class="ts-label">Resource permissions</span>
-                                </div>
-                                <div class="ts-keys-matrix">
-                                    @foreach (var domain in KeysRoutes.ScopeDomains)
-                                    {
-                                        var activeInDomain = domain.Scopes.Count(static s => KeysRoutes.IsDefaultScope(s.Value));
-                                        var dangerInDomain = domain.Scopes.Any(static s => s.Danger && KeysRoutes.IsDefaultScope(s.Value));
-                                        var countClass = dangerInDomain
-                                            ? "ts-keys-domain-count tabular-nums has-active has-danger"
-                                            : activeInDomain > 0
-                                                ? "ts-keys-domain-count tabular-nums has-active"
-                                                : "ts-keys-domain-count tabular-nums";
-                                        <details class="ts-keys-domain" open data-preserve-attr="open" data-domain="@domain.Id">
-                                            <summary class="ts-keys-domain-head">
-                                                <span class="ts-keys-domain-icon" aria-hidden="true">@UiIcons.Svg(domain.Icon, 14)</span>
-                                                <span class="ts-keys-domain-name">@domain.Name</span>
-                                                <span class="@countClass" data-domain-count>@activeInDomain/@domain.Scopes.Count</span>
-                                                <span class="ts-keys-domain-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 14)</span>
-                                            </summary>
-                                            <div class="ts-keys-domain-pills">
-                                                @foreach (var scope in domain.Scopes)
-                                                {
-                                                    <label class="@(scope.Danger ? "ts-keys-pill is-danger" : $"ts-keys-pill is-{scope.Tone}")">
-                                                        <input type="checkbox" class="ts-keys-pill-input" name="scopes" value="@scope.Value" data-danger="@(scope.Danger ? "true" : "false")" checked="@KeysRoutes.IsDefaultScope(scope.Value)" />
-                                                        <span class="ts-keys-pill-check" aria-hidden="true">@UiIcons.Svg("Check", 11)</span>
-                                                        <span class="ts-keys-pill-text">@scope.Label</span>
-                                                        <code class="ts-keys-pill-code">@scope.Value</code>
-                                                    </label>
-                                                }
-                                            </div>
-                                        </details>
-                                    }
-                                </div>
+                                <details class="ts-dialog-more" id="keys-api-more">
+                                    <summary>Customize permissions<span class="ts-dialog-more-value"><span data-more-count>@KeysRoutes.DefaultApiKeyScopes.Count</span> of @KeysRoutes.GranularApiKeyScopes.Count scopes</span></summary>
+                                    <div class="ts-dialog-more-body">
+                                        <div class="ts-keys-matrix">
+                                            @foreach (var domain in KeysRoutes.ScopeDomains)
+                                            {
+                                                var activeInDomain = domain.Scopes.Count(static s => KeysRoutes.IsDefaultScope(s.Value));
+                                                var dangerInDomain = domain.Scopes.Any(static s => s.Danger && KeysRoutes.IsDefaultScope(s.Value));
+                                                var countClass = dangerInDomain
+                                                    ? "ts-keys-domain-count tabular-nums has-active has-danger"
+                                                    : activeInDomain > 0
+                                                        ? "ts-keys-domain-count tabular-nums has-active"
+                                                        : "ts-keys-domain-count tabular-nums";
+                                                <details class="ts-keys-domain" open data-preserve-attr="open" data-domain="@domain.Id">
+                                                    <summary class="ts-keys-domain-head">
+                                                        <span class="ts-keys-domain-icon" aria-hidden="true">@UiIcons.Svg(domain.Icon, 14)</span>
+                                                        <span class="ts-keys-domain-name">@domain.Name</span>
+                                                        <span class="@countClass" data-domain-count>@activeInDomain/@domain.Scopes.Count</span>
+                                                        <span class="ts-keys-domain-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 14)</span>
+                                                    </summary>
+                                                    <div class="ts-keys-domain-pills">
+                                                        @foreach (var scope in domain.Scopes)
+                                                        {
+                                                            <label class="@(scope.Danger ? "ts-keys-pill is-danger" : $"ts-keys-pill is-{scope.Tone}")">
+                                                                <input type="checkbox" class="ts-keys-pill-input" name="scopes" value="@scope.Value" data-danger="@(scope.Danger ? "true" : "false")" checked="@KeysRoutes.IsDefaultScope(scope.Value)" />
+                                                                <span class="ts-keys-pill-check" aria-hidden="true">@UiIcons.Svg("Check", 11)</span>
+                                                                <span class="ts-keys-pill-text">@scope.Label</span>
+                                                                <code class="ts-keys-pill-code">@scope.Value</code>
+                                                            </label>
+                                                        }
+                                                    </div>
+                                                </details>
+                                            }
+                                        </div>
+                                    </div>
+                                </details>
                                 <p class="ts-field-error" id="keys-api-scopes-error" data-scope-error role="alert" hidden></p>
                             </div>
                         </div>
@@ -170,7 +173,7 @@
                             </div>
                             <div class="ts-keys-summary-note">
                                 @UiIcons.Svg("ShieldCheck", 14)
-                                <span>Hashed at rest. Copy the secret immediately after creation.</span>
+                                <span>The secret is shown once, right after you create the key. TerraScale stores only a hash.</span>
                             </div>
                         </div>
                     </ContextPanel>
@@ -337,12 +340,12 @@
                                         }
                                         else
                                         {
-                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{keyLabel}' and the current secret stops working immediately. Rotation keeps the same scopes and expiry.", "Rotate this API key?", "Rotate key", danger: false)">
+                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"You get a new secret, shown once. The current secret, starting {key.Prefix}, stops working immediately, so every client still using it fails until you deploy the new one. Scopes and expiry stay the same.", "Rotate this API key?", "Rotate key", target: key.Name, targetKind: "API key", busyLabel: "Rotating key…")">
                                                 <input type="hidden" name="keyId" value="@key.Id" />
                                                 <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {keyLabel}")">Rotate</SubmitButton>
                                             </form>
                                         }
-                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{keyLabel}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
+                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using the key starting {key.Prefix} stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key", target: key.Name, targetKind: "API key", busyLabel: "Revoking key…")">
                                             <input type="hidden" name="keyId" value="@key.Id" />
                                             <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {keyLabel}")">Revoke</SubmitButton>
                                         </form>
@@ -363,6 +366,12 @@
 
 @code {
     private const string KeysFilter = "_keysFilter";
+
+    private const string SyncScopeCount =
+        "const count = el.querySelector('[data-more-count]'); if (count) count.textContent = String(el.querySelectorAll('input[name=scopes]:checked').length)";
+
+    private const string OpenScopesWhenEmpty =
+        "el.querySelector('input[name=scopes]:checked') || el.querySelector('#keys-api-more')?.setAttribute('open', '')";
 
     private const string FilterSignals = "{_keysFilter: '', _keysStatus: 'all'}";
 

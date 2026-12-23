@@ -211,11 +211,11 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
                 OAuthReveal($"Client secret for '{rotated.Client.Name}' rotated", rotated.Client, secret),
                 null,
                 DashboardTones.Ok,
-                $"The previous secret for {rotated.Client.ClientId} no longer works.",
+                $"The previous secret for '{rotated.Client.Name}' no longer works.",
                 "Secret rotated"),
             CreatedOAuthClientResponse rotated => new ConsoleInvalid(
                 "No secret",
-                $"{rotated.Client.ClientId} is a public client and has no secret to rotate."),
+                $"'{rotated.Client.Name}' is a public app and has no secret to rotate."),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
@@ -235,7 +235,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
 
         return await sdk.OAuthClients.DeleteOAuthClientAsync(projectId, clientId, cancellationToken) switch
         {
-            DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, $"OAuth application {clientId} was deleted.", "Application deleted"),
+            DeletedResponse => new ConsoleApplied(null, DashboardTones.Ok, "The OAuth app was deleted and the tokens it issued stopped working.", "OAuth app deleted"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
@@ -247,16 +247,16 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             return new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
-                $"Public client {created.Client.ClientId} is ready. Use PKCE with /oauth/authorize.",
-                "OAuth application created");
+                $"'{created.Client.Name}' is registered. It has no secret, so sign people in with PKCE.",
+                "OAuth app registered");
         }
 
         return new ConsoleRevealed(
-            OAuthReveal($"OAuth application '{created.Client.Name}' created", created.Client, secret),
+            OAuthReveal($"OAuth app '{created.Client.Name}' registered", created.Client, secret),
             null,
             DashboardTones.Ok,
-            $"Confidential client {created.Client.ClientId} is ready.",
-            "OAuth application created");
+            $"'{created.Client.Name}' is registered.",
+            "OAuth app registered");
     }
 
     private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created)
@@ -268,7 +268,6 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             "API key",
             created.Secret,
             [
-                new SecretDetail("Key ID", created.Key.Id),
                 new SecretDetail("Prefix", created.Key.Prefix),
             ]);
     }
