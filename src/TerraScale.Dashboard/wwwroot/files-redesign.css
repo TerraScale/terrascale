@@ -49,23 +49,12 @@
   }
 
   #files-tab .files-create-trigger {
-    position: relative;
-    width: 28px;
-    min-width: 28px;
+    width: auto;
     height: 28px;
     min-height: 28px;
-    padding: 0;
+    padding: 0 6px;
+    gap: 5px;
     flex: none;
-  }
-
-  #files-tab .files-create-trigger > span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
 
   #files-tab #buckets-list {

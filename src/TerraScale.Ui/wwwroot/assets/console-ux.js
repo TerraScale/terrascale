@@ -974,26 +974,51 @@
     return !!target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]');
   }
 
+  function shortcutTriggers(key) {
+    const scope = document.getElementById('ts-tab');
+    return scope ? [...scope.querySelectorAll('[data-shortcut]')]
+      .filter(el => el.dataset.shortcut.toLowerCase() === key && isVisibleControl(el)) : [];
+  }
+
+  function shortcutOwner(key) {
+    const triggers = shortcutTriggers(key);
+    return triggers.find(el => el.closest('[role="tabpanel"]')) || triggers[0] || null;
+  }
+
+  function syncShortcuts() {
+    const seen = new Set();
+    document.querySelectorAll('#ts-tab [data-shortcut]').forEach(el => {
+      const key = el.dataset.shortcut.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const triggers = shortcutTriggers(key);
+      const owner = shortcutOwner(key);
+      triggers.forEach(trigger => {
+        const owns = trigger === owner;
+        trigger.querySelectorAll('.ts-btn-kbd').forEach(cap => { cap.style.display = owns ? '' : 'none'; });
+        if (owns && trigger.getAttribute('aria-keyshortcuts') !== key) trigger.setAttribute('aria-keyshortcuts', key);
+        else if (!owns && trigger.hasAttribute('aria-keyshortcuts')) trigger.removeAttribute('aria-keyshortcuts');
+      });
+    });
+  }
+
+  function describeShortcuts(dialog) {
+    dialog.querySelectorAll('[data-shortcut-help]').forEach(row => {
+      const owner = shortcutOwner(row.dataset.shortcutHelp);
+      row.hidden = !owner;
+      if (owner) {
+        const copy = owner.cloneNode(true);
+        copy.querySelectorAll('kbd, svg').forEach(node => node.remove());
+        row.firstElementChild.textContent = copy.textContent.trim() || owner.getAttribute('aria-label');
+      }
+    });
+  }
+
   function isVisibleControl(el) {
     return !!el && !el.disabled && !el.closest('[hidden], [inert]') && el.getClientRects().length > 0;
   }
 
   function initKeyboardShortcuts() {
-    const goTargets = {
-      o: 'overview',
-      p: 'projects',
-      d: 'databases',
-      e: 'explorer',
-      f: 'files',
-      h: 'apps',
-      w: 'webhooks',
-      a: 'auth',
-      k: 'keys',
-      t: 'team',
-      m: 'metrics',
-      u: 'usage',
-      b: 'billing'
-    };
     let chordTimer = 0;
 
     function clearChord() {
@@ -1020,8 +1045,10 @@
         return;
       }
       if (modalOpen()) return;
+      describeShortcuts(dialog);
       dialog.showModal();
     }
+    window.tsOpenShortcuts = openShortcutsDialog;
 
     document.addEventListener('click', e => {
       if (e.target.closest('[data-shortcuts-open]')) {
@@ -1072,7 +1099,7 @@
 
       if (chordTimer) {
         clearChord();
-        const tabKey = goTargets[key];
+        const tabKey = document.querySelector(`#ts-shortcuts-dialog [data-go-key="${CSS.escape(key)}"]`)?.dataset.goTab;
         if (!tabKey) return;
         e.preventDefault();
         const navLink = document.querySelector(`aside.sidebar a.nav-item[data-tab="${tabKey}"]`)
@@ -1141,10 +1168,7 @@
       }
 
       if (key === 'n' || key === 'u' || key === 'i' || key === 'r') {
-        const upper = key.toUpperCase();
-        const scope = document.getElementById('ts-tab') || document.getElementById('ts-main') || document;
-        const trigger = [...scope.querySelectorAll(`[data-shortcut="${upper}"], [data-shortcut="${key}"]`)]
-          .find(isVisibleControl);
+        const trigger = shortcutOwner(key);
         if (trigger) {
           e.preventDefault();
           trigger.click();
@@ -1166,9 +1190,11 @@
     initCopyButtons();
     initDropzones();
     syncKeycaps();
+    syncShortcuts();
     var observer = new MutationObserver(function () {
       syncSection();
       syncKeycaps();
+      syncShortcuts();
       document.querySelectorAll('[data-confirm-input]').forEach(function (input) {
         if (!input.dataset.confirmWired) {
           input.dataset.confirmWired = '1';
@@ -1176,7 +1202,7 @@
         }
       });
     });
-    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current', 'hidden'] });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current', 'aria-selected', 'aria-keyshortcuts', 'hidden'] });
   }
 
   window.__tsHighlightJson = function (el, text) {

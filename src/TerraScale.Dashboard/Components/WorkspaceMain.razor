@@ -86,14 +86,14 @@ else
                     <section class="ts-shortcuts-group" aria-labelledby="ts-shortcuts-page">
                         <h3 class="ts-shortcuts-group-title" id="ts-shortcuts-page">On a page</h3>
                         <ul class="ts-shortcuts-list">
-                            <li><span>Create on this page</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">N</kbd></span></li>
+                            <li data-shortcut-help="n"><span>Create on this page</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">N</kbd></span></li>
                             <li><span>Search or filter the list</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">/</kbd></span></li>
-                            <li><span>Upload a file (Files)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">U</kbd></span></li>
-                            <li><span>Invite a teammate (Team)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">I</kbd></span></li>
+                            <li data-shortcut-help="u"><span>Upload a file (Files)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">U</kbd></span></li>
+                            <li data-shortcut-help="i"><span>Invite a teammate (Team)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">I</kbd></span></li>
                             <li><span>Run the query (Documents)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd" data-kbd-mod="↵">⌘↵</kbd></span></li>
                             @if (Allowed("apps"))
                             {
-                                <li><span>Refresh the list (Apps)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">R</kbd></span></li>
+                                <li data-shortcut-help="r"><span>Refresh the list (Apps)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">R</kbd></span></li>
                             }
                         </ul>
                     </section>
@@ -109,7 +109,7 @@ else
                         <ul class="ts-shortcuts-list">
                             @foreach (var (tab, key) in GoTabs)
                             {
-                                <li data-go-shortcut="@tab.Key"><span>@tab.Label</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">@key</kbd></span></li>
+                                <li data-go-shortcut="@tab.Key" data-go-key="@key.ToLowerInvariant()" data-go-tab="@tab.Key"><span>@tab.Label</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">G</kbd><kbd class="ts-kbd">@key</kbd></span></li>
                             }
                         </ul>
                     </section>
@@ -377,7 +377,7 @@ else
                 Icon: "Command",
                 Shortcut: "?",
                 Keywords: "keyboard shortcuts hotkeys keys help",
-                OnClick: "el.closest('dialog')?.close(); document.querySelector('[data-shortcuts-open]')?.click()"));
+                OnClick: "el.closest('dialog')?.close(); window.tsOpenShortcuts?.()"));
             items.Add(new CommandPaletteItem(
                 Id: "sidebar-toggle",
                 Label: "Toggle sidebar",
@@ -471,6 +471,8 @@ else
         "auth" => "A",
         "keys" => "K",
         "team" => "T",
+        DashboardTabs.Audit => "L",
+        "containers" => "C",
         "metrics" => "M",
         "usage" => "U",
         "billing" => "B",
