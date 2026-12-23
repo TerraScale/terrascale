@@ -1,49 +1,47 @@
-<div class="ts-modal-backdrop modal-backdrop" id="team-remove-dialog" role="alertdialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-init="@OpenExpression" data-effect="@GuardContext" data-on:keydown__window="@KeyExpression">
-    <form class="ts-modal modal" method="post" action="@Preview.RemoveUrl" data-on:submit__prevent="@SubmitExpression">
+<div id="team-remove-host" data-user-id="@Preview.UserId" data-effect="@GuardContext" data-on:close__capture="@RemoveHostOnClose">
+    <ConfirmModal Id="team-remove-dialog"
+                  Title="@(Preview.Self ? "Leave this project?" : "Remove this member?")"
+                  Target="@Who"
+                  TargetKind="Member"
+                  Message="@Consequence"
+                  ConfirmLabel="@(Preview.Self ? "Leave project" : "Remove member")"
+                  BusyLabel="@(Preview.Self ? "Leaving project…" : "Removing member…")"
+                  Danger="true"
+                  Action="@Preview.RemoveUrl"
+                  SubmitExpression="@ConsoleActions.Submit(Preview.RemoveUrl)"
+                  OpenOnRender="true"
+                  CloseOnSuccess="true">
         <input type="hidden" name="userId" value="@Preview.UserId" />
-        <header class="modal-header">
-            <div class="ts-row">
-                <h2 class="card-title" id="team-remove-title">@(Preview.Self ? "Leave this project?" : $"Remove {Who}?")</h2>
-                <StatusPill Label="Cannot be undone" Tone="@DashboardTones.Danger" ShowDot="true" />
-            </div>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
-                @UiIcons.Svg("X", 16)
-            </button>
-        </header>
-        <div class="modal-body ts-stack-sm" id="team-remove-message">
-            <p>@(Preview.Self ? "You lose" : $"{Who} loses") access to this project immediately. Databases, documents, and files stay intact.</p>
-            <p class="muted">Project ID <code class="mono ts-break">@Preview.ProjectId</code></p>
-            @if (Preview.Revoked.Count > 0)
-            {
-                <span class="ts-label">@(Preview.Self ? "Revoked credentials you created or last updated" : "Revoked credentials they created or last updated")</span>
+        @if (Preview.Revoked.Count > 0)
+        {
+            <div class="stack-xs">
+                <span class="ts-label">@(Preview.Self ? "Revoked: what you created or last changed" : "Revoked: what they created or last changed")</span>
                 <ul class="danger-list" id="team-remove-revoked">
                     @foreach (var entry in Preview.Revoked)
                     {
-                        <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span> <span class="muted mono">@entry.Id</span></li>
+                        <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span></li>
                     }
                 </ul>
-                <p class="ts-hint">API keys stop working, OAuth applications and their tokens are deleted, webhooks and delivery history are removed, and pending invites stop working.</p>
-            }
-            else
-            {
-                <p class="muted" id="team-remove-revoked">Nothing @(Preview.Self ? "you" : "they") created here is revoked.</p>
-            }
-            @if (Preview.Kept.Count > 0)
-            {
-                <span class="ts-label">Credentials kept active</span>
+                <p class="ts-hint">API keys stop working, OAuth applications and their tokens are deleted, webhooks and their delivery history are removed, and pending invites stop working.</p>
+            </div>
+        }
+        else
+        {
+            <p class="muted" id="team-remove-revoked">Nothing @(Preview.Self ? "you" : "they") created here is revoked.</p>
+        }
+        @if (Preview.Kept.Count > 0)
+        {
+            <div class="stack-xs">
+                <span class="ts-label">Kept working</span>
                 <ul class="ts-scope-list" id="team-remove-kept">
                     @foreach (var entry in Preview.Kept)
                     {
-                        <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span> <span class="muted mono">@entry.Id</span></li>
+                        <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span></li>
                     }
                 </ul>
-            }
-        </div>
-        <footer class="modal-footer">
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="team-remove-cancel" data-on:click="@DashboardDialog.Dismiss">Cancel</button>
-            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">@(Preview.Self ? "Leave project" : "Remove member")</button>
-        </footer>
-    </form>
+            </div>
+        }
+    </ConfirmModal>
 </div>
 
 @code {
@@ -52,16 +50,15 @@
 
     private string Who => Preview.Email.Length > 0 ? Preview.Email : "this member";
 
-    private static readonly string OpenExpression = DashboardDialog.Open("#team-remove-cancel");
+    private string Consequence => Preview.Self
+        ? "You lose access to this project immediately. Its databases, documents and files stay as they are."
+        : "They lose access to this project immediately. Its databases, documents and files stay as they are.";
 
     private string GuardContext =>
         $"(${DashboardTabs.LoadingSignal} || ${DashboardTabs.TabSignal} !== '{TeamRoutes.Key}' || ${DashboardTabs.ProjectSignal} !== {DashboardJson.JsString(Preview.ProjectId)}) "
-        + $"&& (window.__tsDialogReturn = null, ${DashboardTabs.DialogSignal} = false, el.remove())";
+        + "&& (el.querySelector('dialog')?.close(), el.remove())";
 
-    private static readonly string KeyExpression =
-        $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#team-remove-cancel').click()); {DashboardDialog.TrapFocus}";
-
-    private string SubmitExpression => $"{ConsoleActions.Submit(Preview.RemoveUrl)}; {DashboardDialog.Dismiss}";
+    private const string RemoveHostOnClose = "evt.target.tagName === 'DIALOG' && requestAnimationFrame(() => el.remove())";
 
     private static string Label(MemberCredentialEntry entry) =>
         entry.Kind == "webhook" && Uri.TryCreate(entry.Name, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host
