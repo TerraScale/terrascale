@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using TerraScale.Server.Features.Projects;
 
 namespace TerraScale.Server.Features.Analytics;
@@ -15,7 +16,7 @@ public readonly record struct UnsupportedMethod(string Group);
 
 public readonly record struct NotRecorded(string Group);
 
-public readonly record struct RetiredRoute(string Key);
+public readonly record struct RetiredRoute(string Key, string Group);
 
 public readonly union StoredEndpoint(NamedRoute, UnknownAddress, UnsupportedMethod, NotRecorded, RetiredRoute);
 
@@ -26,6 +27,8 @@ public sealed class EndpointNames
     public const char UnknownPrefix = '?';
 
     public const char MethodPrefix = '!';
+
+    public const char GroupSeparator = '.';
 
     private const string ProjectPrefix = "/projects/{projectId}";
 
@@ -71,7 +74,7 @@ public sealed class EndpointNames
             for (var i = 0; i < methods.Count; i++)
             {
                 var method = methods[i].ToUpperInvariant();
-                var name = new EndpointName(KeyOf(method, relative), method, canonical, string.IsNullOrEmpty(summary) ? $"{method} {relative}" : summary, area, group);
+                var name = new EndpointName(KeyOf(group, method, relative), method, canonical, string.IsNullOrEmpty(summary) ? $"{method} {relative}" : summary, area, group);
                 if (byKey.TryGetValue(name.Key, out var existing) && (existing.Method != method || existing.Route != canonical))
                 {
                     clashes.Add($"{method} {canonical} and {existing.Method} {existing.Route}");
@@ -143,7 +146,7 @@ public sealed class EndpointNames
 
         if (key[0] == RoutePrefix)
         {
-            return _byKey.TryGetValue(key, out var name) ? new NamedRoute(name) : new RetiredRoute(key);
+            return _byKey.TryGetValue(key, out var name) ? new NamedRoute(name) : new RetiredRoute(key, GroupInKey(key));
         }
 
         if (key[0] == UnknownPrefix)
@@ -157,8 +160,9 @@ public sealed class EndpointNames
     public static bool IsLegacy(string key) =>
         key.Length == 0 || key[0] is not (RoutePrefix or UnknownPrefix or MethodPrefix);
 
-    public static string KeyOf(string method, string relative)
+    public static string KeyOf(string group, string method, string relative)
     {
+        ArgumentNullException.ThrowIfNull(group);
         var hash = 2166136261u;
         foreach (var c in method)
         {
@@ -171,11 +175,20 @@ public sealed class EndpointNames
             hash = (hash ^ c) * 16777619u;
         }
 
-        return string.Create(9, hash, static (span, value) =>
+        return string.Create(group.Length + 10, (group, hash), static (span, state) =>
         {
             span[0] = RoutePrefix;
-            value.TryFormat(span[1..], out _, "x8", System.Globalization.CultureInfo.InvariantCulture);
+            state.group.AsSpan().CopyTo(span[1..]);
+            span[state.group.Length + 1] = GroupSeparator;
+            state.hash.TryFormat(span[(state.group.Length + 2)..], out _, "x8", System.Globalization.CultureInfo.InvariantCulture);
         });
+    }
+
+    public static string GroupInKey(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var separator = key.IndexOf(GroupSeparator, StringComparison.Ordinal);
+        return key.Length > 0 && key[0] == RoutePrefix && separator > 1 ? key[1..separator] : EndpointGroups.Other;
     }
 
     private static string GroupOf(string relative)
@@ -189,6 +202,15 @@ public sealed class EndpointNames
 
 public static partial class EndpointNameCheck
 {
+    extension(IServiceCollection services)
+    {
+        public IServiceCollection AddEndpointNames()
+        {
+            services.TryAddSingleton<EndpointNames>();
+            return services;
+        }
+    }
+
     extension(WebApplication app)
     {
         public WebApplication RequireEndpointNames()

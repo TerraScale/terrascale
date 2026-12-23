@@ -114,7 +114,7 @@ public sealed partial class AnalyticsCluster
             {
                 RecordedFrom = recordedFrom,
             },
-            RetiredRoute => new RouteBreakdownItem(RouteKinds.Retired, "Endpoint from another server version", null, null, null, EndpointGroups.Other, totals.Requests, totals.Errors, p95, avg, timed, totals.BytesOut),
+            RetiredRoute retired => new RouteBreakdownItem(RouteKinds.Retired, "Endpoint from another server version", null, null, null, retired.Group, totals.Requests, totals.Errors, p95, avg, timed, totals.BytesOut),
         };
     }
 
