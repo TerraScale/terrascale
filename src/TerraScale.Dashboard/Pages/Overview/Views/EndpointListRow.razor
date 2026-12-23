@@ -7,7 +7,10 @@
         <span class="ts-overview-endpoint-name truncate" title="@Endpoint.Name">@Endpoint.Name</span>
         @if (Endpoint.Method is { } method)
         {
-            <span class="ts-overview-endpoint-route mono" title="@($"{method} {Endpoint.Route}")"><span class="ts-overview-endpoint-method">@method</span> @Endpoint.RouteDisplay</span>
+            <span class="ts-overview-endpoint-route mono" title="@($"{method} {Endpoint.Route}")"><span class="ts-overview-endpoint-method">@method</span> @foreach (var segment in RouteSegments)
+            {
+                @segment<wbr />
+            }</span>
         }
     </span>
     <span class="mono tabular-nums ts-overview-endpoint-num" title="Requests">@DashboardFormat.Compact(Endpoint.Requests)</span>
@@ -38,4 +41,6 @@
 
     [Parameter]
     public long TotalRequests { get; set; }
+
+    private IEnumerable<string> RouteSegments => (Endpoint.RouteDisplay ?? "").Split('/').Select(static (segment, index) => index == 0 ? segment : "/" + segment);
 }

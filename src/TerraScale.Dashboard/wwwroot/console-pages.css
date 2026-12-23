@@ -386,7 +386,7 @@
   .ts-overview-endpoint-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .ts-overview-endpoint-name { color: var(--ts-ink); }
   .ts-overview-endpoint-route { color: var(--ts-muted); font-size: var(--ts-t-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ts-overview-endpoint-method { color: var(--ts-ink); font-weight: var(--ts-w-medium); }
+  .ts-overview-endpoint-method { color: var(--ts-ink); font-weight: var(--ts-w-medium); margin-right: 1ch; }
   .ts-overview-endpoint-why { grid-column: 1 / -1; color: var(--ts-muted); }
   .ts-overview-endpoint-why > summary, .ts-overview-more > summary { cursor: pointer; width: fit-content; color: var(--ts-muted); min-height: 24px; }
   .ts-overview-endpoint-why > summary:focus-visible, .ts-overview-more > summary:focus-visible { outline: 2px solid var(--ts-accent); outline-offset: 2px; border-radius: var(--ts-r-sm); }
@@ -616,7 +616,7 @@
     .ts-overview-endpoint { display: flex; flex-wrap: wrap; column-gap: 20px; row-gap: 6px; }
     .ts-overview-endpoint > .ts-overview-endpoint-label, .ts-overview-endpoint > .ts-sharebar, .ts-overview-endpoint > .ts-overview-endpoint-why { flex: 0 0 100%; }
     .ts-overview-endpoint-num { min-width: 0; text-align: left; }
-    .ts-overview-endpoint-route { white-space: normal; overflow-wrap: anywhere; }
+    .ts-overview-endpoint-route { white-space: normal; overflow-wrap: break-word; }
     .ts-analytics-endpoint { min-width: 15rem; }
     .ts-overview-region { grid-template-columns: auto minmax(0, 1fr) auto; }
     .ts-overview-region > .mono { display: none; }
