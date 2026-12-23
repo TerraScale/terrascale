@@ -125,6 +125,7 @@ export type KnownErrorCode =
   | 'bad_request'
   | 'server_error'
   | 'http_error'
+  | 'redirected'
   | 'network_error'
   | 'timeout'
   | 'aborted'

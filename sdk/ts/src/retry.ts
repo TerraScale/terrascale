@@ -43,6 +43,9 @@ export function resolveAttempts(requested: number | undefined, configured: numbe
 }
 
 export function judge(error: SdkError, idempotent: boolean, fallback = false): RetryVerdict {
+  if (error.code === 'redirected') {
+    return error.outcomeUnknown === true ? UNKNOWN : FINAL;
+  }
   switch (error.kind) {
     case 'http':
       if (NON_RETRYABLE_CODES.has(error.code)) {

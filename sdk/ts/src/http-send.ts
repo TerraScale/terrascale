@@ -1,4 +1,4 @@
-import { abortedError, callbackError, directFailure, emptyTokenError, httpError, invalidHeadersError, invalidTokenError, isHeaderValue, isResponse, networkError, parseJson, resolveTimeout, stalledError, timeoutError, type OpenedResponse } from './http-errors.js';
+import { abortedError, callbackError, directFailure, emptyTokenError, httpError, invalidHeadersError, invalidTokenError, isHeaderValue, isResponse, networkError, parseJson, redirectError, resolveTimeout, stalledError, timeoutError, type OpenedResponse } from './http-errors.js';
 import type { FetchLike, SessionState } from './http.js';
 import { setRequestHeader } from './http-prepare.js';
 import { Stall, watchResponse, watchUpload } from './progress.js';
@@ -303,6 +303,10 @@ async function sendDirectRequest<T>(
     if (!isResponse(response)) {
       return { result: fail(callbackError('The fetch function did not resolve to a Response', undefined)), responseHeaders: null, responseStatus: null, notModified: false };
     }
+    const redirected = redirectError(request, response);
+    if (redirected !== null) {
+      return { result: fail(redirected), responseHeaders: null, responseStatus: null, notModified: false };
+    }
     observe(request, response, authEpoch);
     if (response.status === 304 && revalidation !== null) {
       try {
@@ -373,6 +377,11 @@ async function sendManagedRequest<T>(
   if (!isResponse(response)) {
     release();
     return { result: fail(callbackError('The fetch function did not resolve to a Response', undefined)), responseHeaders: null, responseStatus: null, notModified: false };
+  }
+  const redirected = redirectError(request, response);
+  if (redirected !== null) {
+    release();
+    return { result: fail(redirected), responseHeaders: null, responseStatus: null, notModified: false };
   }
   observe(request, response, authEpoch);
   if (response.status === 304 && revalidation !== null) {

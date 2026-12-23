@@ -1,4 +1,5 @@
 import { FAILOVER_HEADER, failoverRegions, REGION_HEADER } from './affinity.js';
+import type { PreparedRequest } from './request-types.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
@@ -181,6 +182,42 @@ export function abortedError(cause: unknown): SdkError {
 
 export function networkError(cause: unknown): SdkError {
   return createSdkError('network', 'network_error', `Network request failed: ${describe(cause)}`, null, cause);
+}
+
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+function redirectBase(location: string | null, url: string, pathWithQuery: string): string | null {
+  if (location === null || location === '') {
+    return null;
+  }
+  try {
+    const target = new URL(location, url);
+    const path = pathWithQuery.split('?', 1)[0] ?? '';
+    const prefix = path !== '' && target.pathname.endsWith(path) ? target.pathname.slice(0, -path.length) : '';
+    return `${target.origin}${prefix}`;
+  } catch {
+    return null;
+  }
+}
+
+export function redirectError(request: PreparedRequest, response: Response): SdkError | null {
+  if (request.init.redirect !== 'manual') {
+    return null;
+  }
+  const followed = response.redirected === true;
+  if (!followed && response.type !== 'opaqueredirect' && !REDIRECT_STATUSES.has(response.status)) {
+    return null;
+  }
+  const base = redirectBase(followed ? response.url : response.headers.get('location'), request.url, request.pathWithQuery);
+  const message =
+    base === null
+      ? 'This address redirects to another address. Use the final address as the base URL.'
+      : `This address redirects to ${base}. Use that as the base URL.`;
+  void response.body?.cancel().catch(() => undefined);
+  return createSdkError('http', 'redirected', message, response.status === 0 ? null : response.status, undefined, {
+    requestId: response.headers.get(REQUEST_ID_HEADER) ?? undefined,
+    outcomeUnknown: followed ? true : undefined,
+  });
 }
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;

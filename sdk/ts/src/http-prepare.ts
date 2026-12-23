@@ -2,12 +2,19 @@ import { AFFINITY_HEADER } from './affinity.js';
 import { activeMark, bookmarkScope, newerMark, type BookmarkMark } from './bookmark.js';
 import { describe, inferContentType, invalidHeadersError } from './http-errors.js';
 import { appendQuery } from './http-path.js';
+import { isReadOnlyPostPath } from './read-cache-storage.js';
 import { eligibleReadProjectKey, isInferredProjectPath } from './read-token.js';
 import { databaseRouteKey } from './region-hint.js';
 import type { CallSpec, PreparedRequest } from './request-types.js';
 import { createSdkError, fail, ok, type SdkError, type SdkResult } from './result.js';
 
 const JSON_MEDIA_TYPE = 'application/json';
+
+const RUNS_ON_BUN = typeof (globalThis as { readonly Bun?: unknown }).Bun !== 'undefined';
+
+function isWrite(method: CallSpec['method'], path: string): boolean {
+  return method !== 'GET' && method !== 'HEAD' && !(method === 'POST' && (path.endsWith('/live') || isReadOnlyPostPath(path)));
+}
 
 export interface PrepareContext {
   readonly sessionRevision: number;
@@ -119,6 +126,12 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
       method: spec.method,
       headers: headerMap ?? (headers as Headers),
     };
+    if (isWrite(spec.method, path)) {
+      init.redirect = 'manual';
+      if (spec.idempotent === false && RUNS_ON_BUN) {
+        init.keepalive = false;
+      }
+    }
     if (ctx.credentials !== undefined) {
       init.credentials = ctx.credentials;
     }
