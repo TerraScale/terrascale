@@ -110,7 +110,8 @@ internal static partial class QueryCompiler
         CollectionDefinition schema,
         FilterNode? filter,
         IReadOnlyDictionary<string, CollectionDefinition> allCollections,
-        string alias = "t0")
+        string alias = "t0",
+        bool rowsKnown = false)
     {
         if (filter is null)
         {
@@ -118,7 +119,7 @@ internal static partial class QueryCompiler
         }
 
         var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter();
+        var counter = new Counter { RowsKnown = rowsKnown };
         var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
         return sqlOutcome switch
         {
@@ -359,6 +360,8 @@ internal static partial class QueryCompiler
         public int Nodes { get; set; }
 
         public int RelationDepth { get; set; }
+
+        public bool RowsKnown { get; init; }
 
         public string NextParam()
         {

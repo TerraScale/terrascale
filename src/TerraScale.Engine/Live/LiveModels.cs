@@ -51,7 +51,7 @@ public sealed record LiveBatchResult(
     LiveWatermark Watermark,
     IReadOnlyDictionary<string, LiveQueryItemOutcome> Results,
     IReadOnlyDictionary<string, TimeSpan> Costs,
-    IReadOnlySet<string>? Unchanged = null)
+    IReadOnlyDictionary<string, TimeSpan> Evaluations)
 {
     public LiveSchemaState? Schema { get; init; }
 }

@@ -112,7 +112,7 @@ public sealed partial class DocumentEngine
 
         if (specs.Count == 0)
         {
-            return new LiveBatchResult(watermark, new Dictionary<string, LiveQueryItemOutcome>(StringComparer.Ordinal), new Dictionary<string, TimeSpan>(StringComparer.Ordinal));
+            return EmptyLiveBatch(watermark);
         }
 
         var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
@@ -218,7 +218,7 @@ public sealed partial class DocumentEngine
             costs[key] = timeProvider.GetElapsedTime(begun);
         }
 
-        return new LiveBatchResult(watermark, results, costs);
+        return new LiveBatchResult(watermark, results, costs, costs);
     }
 
     private async ValueTask<LiveQueryItemOutcome> EvaluateLiveSpecWithinAsync(

@@ -78,7 +78,7 @@ internal static partial class QueryCompiler
         {
             return new CompiledSql($"COALESCE({left} NOT IN {list}, 1)");
         }
-        if (!untyped.Any(static flag => flag) || !HasLeadingIndex(schema, fields))
+        if (counter.RowsKnown || !untyped.Any(static flag => flag) || !HasLeadingIndex(schema, fields))
         {
             return new CompiledSql($"({left} IN {list})");
         }

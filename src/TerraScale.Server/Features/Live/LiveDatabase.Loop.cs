@@ -150,7 +150,7 @@ public sealed partial class LiveDatabase
             tick = Collect();
             if (Synthetic(tick) is { } advanced)
             {
-                Apply(tick, new LiveBatchResult(advanced, NoResults, NoCosts));
+                Apply(tick, new LiveBatchResult(advanced, NoResults, NoCosts, NoCosts));
                 return;
             }
 
@@ -453,8 +453,8 @@ public sealed partial class LiveDatabase
 
                 var cost = result.Costs.TryGetValue(query.Key, out var elapsed) ? elapsed.TotalMilliseconds : 0;
                 spent += cost;
-                var unchanged = result.Unchanged?.Contains(query.Key) == true;
-                query.Sample(cost, EwmaWeight, evaluated: !unchanged);
+                var evaluated = result.Evaluations.TryGetValue(query.Key, out var evaluation);
+                query.Sample(cost, EwmaWeight, evaluated);
                 query.NextDue = now + Ticks(Pace(query.CostMs));
                 if (query.DirtySeq <= watermark.Seq)
                 {
@@ -471,7 +471,9 @@ public sealed partial class LiveDatabase
                     notify = SubscribersOf(query, notify);
                 }
 
-                query.Basis = query.Latest is { Outcome: LiveQuerySnapshot held } ? new LiveBasis(result.Watermark, held, result.Schema) : null;
+                query.Basis = query.Latest is { Outcome: LiveQuerySnapshot held }
+                    ? new LiveBasis(result.Watermark, held, result.Schema, evaluated ? evaluation : query.Basis?.Evaluation ?? TimeSpan.Zero)
+                    : null;
                 notify = Unhold(query, notify);
                 Settle(query, now, watermark.Seq + 1);
                 query.Failing = false;
@@ -684,6 +686,7 @@ public sealed partial class LiveDatabase
                 query.DirtyOrder = ++_dirtyOrder;
                 query.Failing = true;
                 query.RetryAt = retryAt;
+                query.Basis = null;
                 if (query.Latest is null && Store(query, error))
                 {
                     notify = SubscribersOf(query, notify);

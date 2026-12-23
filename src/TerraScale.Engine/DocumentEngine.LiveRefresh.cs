@@ -10,6 +10,8 @@ public sealed partial class DocumentEngine
 {
     private const int UniquesSettledState = 1;
 
+    private static readonly TimeSpan ShortestLiveCheck = TimeSpan.FromMilliseconds(2);
+
     private readonly byte[] _nodeIdUtf8 = Encoding.UTF8.GetBytes(nodeId);
 
     public async ValueTask<LiveBatchOutcome> RefreshLiveBatchAsync(
@@ -87,7 +89,7 @@ public sealed partial class DocumentEngine
         var refresher = new LiveRefresher(source, watermark, catalog, limits, specs, bases);
         var results = new Dictionary<string, LiveQueryItemOutcome>(specs.Count, StringComparer.Ordinal);
         var costs = new Dictionary<string, TimeSpan>(specs.Count, StringComparer.Ordinal);
-        var unchanged = new HashSet<string>(StringComparer.Ordinal);
+        var evaluations = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
         foreach (var (key, spec) in specs)
         {
             if (limits.TickSlice is { } slice && results.Count > 0 && timeProvider.GetElapsedTime(started) >= slice)
@@ -97,26 +99,36 @@ public sealed partial class DocumentEngine
 
             cancellationToken.ThrowIfCancellationRequested();
             var begun = timeProvider.GetTimestamp();
-            if (bases.TryGetValue(key, out var basis) && refresher.StillCurrent(spec, basis))
+            if (bases.TryGetValue(key, out var basis) && await StillCurrentAsync(scope, refresher, spec, basis, cancellationToken).ConfigureAwait(false))
             {
                 results[key] = basis.Snapshot;
-                unchanged.Add(key);
             }
             else
             {
+                var evaluating = timeProvider.GetTimestamp();
                 results[key] = limits.QueryBudget is { } budget
                     ? await EvaluateLiveSpecWithinAsync(scope, spec, limits, catalog.Schemas, budget, cancellationToken).ConfigureAwait(false)
                     : await EvaluateLiveSpecAsync(scope, spec, limits, catalog.Schemas, cancellationToken).ConfigureAwait(false);
+                evaluations[key] = timeProvider.GetElapsedTime(evaluating);
             }
 
             costs[key] = timeProvider.GetElapsedTime(begun);
         }
 
-        return new LiveBatchResult(watermark, results, costs, unchanged) { Schema = refresher.Schema };
+        return new LiveBatchResult(watermark, results, costs, evaluations) { Schema = refresher.Schema };
     }
+
+    private ValueTask<bool> StillCurrentAsync(ReadScope scope, LiveRefresher refresher, LiveQuerySpec spec, LiveBasis basis, CancellationToken cancellationToken) =>
+        WithinDeadlineAsync(
+            scope.Conn,
+            basis.Evaluation > ShortestLiveCheck ? basis.Evaluation : ShortestLiveCheck,
+            token => ValueTask.FromResult(refresher.StillCurrent(spec, basis, token)),
+            static _ => false,
+            cancellationToken);
 
     private static LiveBatchResult EmptyLiveBatch(LiveWatermark watermark) => new(
         watermark,
         new Dictionary<string, LiveQueryItemOutcome>(StringComparer.Ordinal),
+        new Dictionary<string, TimeSpan>(StringComparer.Ordinal),
         new Dictionary<string, TimeSpan>(StringComparer.Ordinal));
 }

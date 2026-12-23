@@ -34,8 +34,14 @@ internal sealed class LiveWatch(IReadOnlyDictionary<string, LiveQuerySpec> specs
         var chosen = selects is null
             ? specs
             : specs.Where(spec => selects(spec.Key)).ToDictionary(StringComparer.Ordinal);
-        var refreshed = RequireBatch(await engine.RefreshLiveBatchAsync(
-            EngineHelpers.DatabaseKey, chosen, _bases, Limits, static (_, _) => ValueTask.CompletedTask, CancellationToken.None).ConfigureAwait(false));
+        var answer = await engine.RefreshLiveBatchAsync(
+            EngineHelpers.DatabaseKey, chosen, _bases, Limits, static (_, _) => ValueTask.CompletedTask, CancellationToken.None).ConfigureAwait(false);
+        if (answer is StorageFailure stopped)
+        {
+            throw new AssertFailureException("live-refresh-answers", $"{engine.NodeId} cannot refresh its live queries", "a result for each query", stopped.Detail);
+        }
+
+        var refreshed = RequireBatch(answer);
         var full = RequireBatch(await engine.ExecuteLiveBatchAsync(EngineHelpers.DatabaseKey, chosen, Limits).ConfigureAwait(false));
         if (refreshed.Watermark.Seq != full.Watermark.Seq)
         {
@@ -44,7 +50,7 @@ internal sealed class LiveWatch(IReadOnlyDictionary<string, LiveQuerySpec> specs
 
         foreach (var key in chosen.Keys)
         {
-            var kept = refreshed.Unchanged?.Contains(key) == true;
+            var kept = !refreshed.Evaluations.ContainsKey(key);
             Kept += kept ? 1 : 0;
             RequireSame(engine.NodeId, key, chosen[key], kept, refreshed.Results[key], full.Results[key]);
             Hold(key, refreshed, refreshed.Results[key]);
@@ -57,7 +63,8 @@ internal sealed class LiveWatch(IReadOnlyDictionary<string, LiveQuerySpec> specs
     {
         if (item is LiveQuerySnapshot snapshot)
         {
-            _bases[key] = new LiveBasis(batch.Watermark, snapshot, batch.Schema);
+            var evaluation = batch.Evaluations.TryGetValue(key, out var taken) ? taken : _bases[key].Evaluation;
+            _bases[key] = new LiveBasis(batch.Watermark, snapshot, batch.Schema, evaluation);
         }
         else
         {

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -7,7 +8,7 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Live;
 
-public sealed record LiveBasis(LiveWatermark Through, LiveQuerySnapshot Snapshot, LiveSchemaState? Schema);
+public sealed record LiveBasis(LiveWatermark Through, LiveQuerySnapshot Snapshot, LiveSchemaState? Schema, TimeSpan Evaluation);
 
 public sealed class LiveSchemaState
 {
@@ -74,7 +75,7 @@ internal sealed class LiveRefresher
 
     public LiveSchemaState? Schema => _schema;
 
-    public bool StillCurrent(LiveQuerySpec spec, LiveBasis basis)
+    public bool StillCurrent(LiveQuerySpec spec, LiveBasis basis, CancellationToken cancellationToken)
     {
         var (root, query, aggregate, search, _, _, _, _) = spec;
         var (_, _, _, _, _, offset, cursor, _) = query ?? new QueryRequest();
@@ -111,7 +112,7 @@ internal sealed class LiveRefresher
             }
         }
 
-        return window.Documents.Count == 0 || Untouched(spec, basis.Snapshot, compiled, window.Documents);
+        return window.Documents.Count == 0 || Untouched(spec, basis.Snapshot, compiled, window.Documents, cancellationToken);
     }
 
     private bool Comparable(LiveBasis basis) =>
@@ -144,7 +145,7 @@ internal sealed class LiveRefresher
         return true;
     }
 
-    private bool Untouched(LiveQuerySpec spec, LiveQuerySnapshot snapshot, CompiledCollection compiled, HashSet<string> changed)
+    private bool Untouched(LiveQuerySpec spec, LiveQuerySnapshot snapshot, CompiledCollection compiled, HashSet<string> changed, CancellationToken cancellationToken)
     {
         if (spec.DocumentId is { } documentId)
         {
@@ -165,19 +166,19 @@ internal sealed class LiveRefresher
             }
         }
 
-        return QueryCompiler.CompileWhere(compiled.Schema, query.Where, _catalog.Schemas) switch
+        return QueryCompiler.CompileWhere(compiled.Schema, query.Where, _catalog.Schemas, rowsKnown: true) switch
         {
-            CompiledWhere where => NoneMatch(compiled, where, changed),
+            CompiledWhere where => NoneMatch(compiled, where, changed, cancellationToken),
             QueryCompileError => false,
         };
     }
 
-    private bool NoneMatch(CompiledCollection compiled, CompiledWhere where, HashSet<string> changed)
+    private bool NoneMatch(CompiledCollection compiled, CompiledWhere where, HashSet<string> changed, CancellationToken cancellationToken)
     {
         var opened = RawStatement.Open(
             _source.Db,
             _source.State,
-            $"SELECT 1 FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 AND ({where.Sql});");
+            $"WITH changed(doc) AS (SELECT value FROM json_each(?1)) SELECT 1 FROM changed CROSS JOIN {compiled.QuotedTable} t0 ON t0.id = changed.doc WHERE ({where.Sql}) LIMIT 1;");
         if (opened is not RawStatement statement)
         {
             return false;
@@ -186,19 +187,9 @@ internal sealed class LiveRefresher
         using (statement)
         {
             statement.Bind(where.Parameters);
-            foreach (var id in changed)
-            {
-                statement.Bind(1, id);
-                if (statement.Step() != raw.SQLITE_DONE)
-                {
-                    return false;
-                }
-
-                statement.Reset();
-            }
+            statement.Bind(1, JsonSerializer.Serialize(changed, EngineJson.Options));
+            return !cancellationToken.IsCancellationRequested && statement.Step() == raw.SQLITE_DONE;
         }
-
-        return true;
     }
 
     private LiveCollectionChanges ChangesIn(string collection)
