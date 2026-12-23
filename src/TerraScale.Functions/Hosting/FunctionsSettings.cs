@@ -27,6 +27,11 @@ public sealed record FunctionsSettings(
     public static FunctionsSettings FromEnvironment(string dataDirectory, IReadOnlyList<int> serverPorts, bool production)
     {
         var enabled = Environment.GetEnvironmentVariable(EnabledVariable)?.Trim().ToLowerInvariant() is "1" or "true" or "on";
+        if (!enabled)
+        {
+            return new FunctionsSettings(false, DefaultSocketPath, DefaultSocketOwner, production, [], []);
+        }
+
         var socket = Environment.GetEnvironmentVariable(SocketVariable)?.Trim() is { Length: > 0 } configured ? configured : DefaultSocketPath;
         var owner = int.TryParse(Environment.GetEnvironmentVariable(SocketOwnerVariable), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var uid) ? uid : DefaultSocketOwner;
         return new FunctionsSettings(enabled, socket, owner, production, CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts));
