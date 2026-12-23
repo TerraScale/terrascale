@@ -39,7 +39,7 @@ else
                         <textarea id="auth-app-sign-in-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;admin.example.com/signin-oidc" required></textarea>
                     </FormField>
                     <details class="ts-dialog-more" id="auth-app-sign-in-more" data-on:change="@SessionSummary">
-                        <summary>Session options<span class="ts-dialog-more-value">Offline access off, no logout notifications</span></summary>
+                        <summary>Session options<span class="ts-dialog-more-value">Offline access off</span></summary>
                         <div class="ts-dialog-more-body">
                             <FormField Label="Offline access" For="auth-app-sign-in-offline" Hint="Off: refresh tokens end with the hosted session. On: they last up to 30 days. Either way they rotate on every use and end on logout, disable or revocation.">
                                 <label class="checkbox-row"><input id="auth-app-sign-in-offline" type="checkbox" name="offline" value="1" /> Allow offline_access</label>
@@ -216,7 +216,7 @@ else
 
     private const string SessionSummary =
         "const offline = el.querySelector('input[name=offline]').checked; const logout = el.querySelector('input[name=backchannelLogoutUri]').value.trim(); "
-        + "el.querySelector('.ts-dialog-more-value').textContent = (offline ? 'Offline access on' : 'Offline access off') + (logout ? ', logout notifications on' : ', no logout notifications')";
+        + "el.querySelector('.ts-dialog-more-value').textContent = (offline ? 'Offline access on' : 'Offline access off') + (logout ? ', logout URI set' : '')";
 
     [Parameter, EditorRequired]
     public AppSignInModel Model { get; set; } = default!;
