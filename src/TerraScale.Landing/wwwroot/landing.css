@@ -186,7 +186,7 @@ h1 .line+.line>span{animation-delay:140ms}
 .bar .mono,.bar code{color:var(--muted)}
 .bar .mark{gap:12px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.9;color:var(--body)}
-pre b,.fieldname{color:var(--sky);font-weight:400}
+pre b{color:var(--sky);font-weight:400}
 pre em{color:var(--ok);font-style:normal}
 pre i{color:var(--slate);font-style:normal}
 #data .frame{align-self:start;background:var(--bg)}
@@ -427,10 +427,6 @@ a.ts-status-pill:hover{border-color:var(--edge);color:var(--ink)}
 .rw-state:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--sky)}
 .rw-state.ok:before{background:var(--ok)}
 .rw-gap{margin-top:16px}
-.rw-kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin-top:14px;font:13px/1.5 var(--mono)}
-.rw-kv dt{color:var(--muted)}
-.rw-kv dd{color:var(--ink);text-align:right;overflow-wrap:anywhere}
-.rw-kv dd.sky{color:var(--sky)}
 .rw-chip{margin-top:auto;display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:12px;width:100%;min-height:56px;padding:0 14px;border-radius:var(--ts-r-lg);background:var(--raised);border:1px solid var(--edge);text-align:left;cursor:grab;touch-action:none;user-select:none;transition:border-color var(--d1),background-color var(--d1),transform var(--d1) var(--e-out),box-shadow var(--d2) var(--e-out)}
 .rw-chip:hover{border-color:var(--slate);background:var(--ts-surface-hover);transform:translateY(-1px)}
 .rw-chip:active{cursor:grabbing}

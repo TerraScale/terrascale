@@ -321,8 +321,6 @@
     overflow: auto;
   }
 
-  .hero-panel .code-snippet { border: 0; border-radius: 0; }
-
   .ts-code-tabs,
 
   .docs-code-group-tabs {
@@ -710,11 +708,7 @@
 
   .section-header-actions .ts-select { width: auto; min-width: 150px; }
 
-  .workspace-sub { margin: 2px 0 0; color: var(--ts-muted); font-size: var(--ts-t-label); }
-
   .workspace-actions { flex-wrap: wrap; justify-content: flex-end; }
-
-  .quick-link { color: var(--ts-muted); }
 
   .backup-schedule { align-items: center; flex-wrap: wrap; }
 
@@ -741,9 +735,7 @@
 
   .ts-usage-meters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 var(--ts-s-6); }
 
-  .ts-usage-meter,
-
-  .usage-meter {
+  .ts-usage-meter {
     display: flex;
     flex-direction: column;
     gap: 8px;

@@ -304,27 +304,10 @@
     gap: var(--ts-s-4);
   }
 
-  .grid-4 {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--ts-s-4);
-  }
-
-  .form-grid {
-    display: grid;
-    gap: var(--ts-s-3);
-  }
-
   .form-grid-2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
-    gap: var(--ts-s-3);
-  }
-
-  .form-grid-3 {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--ts-s-3);
   }
 
@@ -349,12 +332,8 @@
   }
 
   @media (max-width: 1024px) {
-    .grid-4 {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
 
-    .grid-3,
-    .form-grid-3 {
+    .grid-3 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
@@ -364,9 +343,7 @@
     .ts-split,
     .grid-2,
     .grid-3,
-    .grid-4,
-    .form-grid-2,
-    .form-grid-3 {
+    .form-grid-2 {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--ts-s-3);
     }
@@ -398,14 +375,6 @@
     color: var(--ts-muted);
   }
 
-  .text-secondary {
-    color: var(--ts-muted);
-  }
-
-  .text-ok {
-    color: var(--ts-ok);
-  }
-
   .text-warn {
     color: var(--ts-warn);
   }
@@ -420,7 +389,6 @@
     white-space: nowrap;
   }
 
-  .divider,
   .ts-divider {
     height: 1px;
     margin: 0;

@@ -54,14 +54,6 @@
 
   .ts-sharebar-fill.chart-1 { background: var(--ts-cat-cobalt); }
 
-  .ts-sharebar-fill.chart-2 { background: var(--ts-cat-sky); }
-
-  .ts-sharebar-fill.chart-3 { background: var(--ts-cat-teal); }
-
-  .ts-sharebar-fill.chart-4 { background: var(--ts-cat-emerald); }
-
-  .ts-sharebar-fill.chart-5 { background: var(--ts-cat-slate); }
-
   .ts-usage-line {
     display: flex;
     flex-wrap: wrap;
@@ -480,44 +472,24 @@
   .chart-summary { color: var(--ts-muted); font-size: var(--ts-t-label); }
 
   .chart-tone-accent,
-
   .chart-tone-blue,
-
-  .chart-tone-cobalt,
-
-  .tone-cobalt { color: var(--ts-cat-cobalt); }
+  .chart-tone-cobalt { color: var(--ts-cat-cobalt); }
 
   .chart-tone-info,
-
   .chart-tone-sky,
+  .chart-tone-violet { color: var(--ts-cat-sky); }
 
-  .chart-tone-violet,
-
-  .tone-sky { color: var(--ts-cat-sky); }
-
-  .chart-tone-teal,
-
-  .tone-teal { color: var(--ts-cat-teal); }
+  .chart-tone-teal { color: var(--ts-cat-teal); }
 
   .chart-tone-ok,
-
-  .chart-tone-emerald,
-
-  .tone-emerald { color: var(--ts-cat-emerald); }
+  .chart-tone-emerald { color: var(--ts-cat-emerald); }
 
   .chart-tone-slate,
+  .chart-tone-muted { color: var(--ts-cat-slate); }
 
-  .chart-tone-muted,
+  .chart-tone-warn { color: var(--ts-warn); }
 
-  .tone-slate { color: var(--ts-cat-slate); }
-
-  .chart-tone-warn,
-
-  .tone-warn { color: var(--ts-warn); }
-
-  .chart-tone-danger,
-
-  .tone-danger { color: var(--ts-danger); }
+  .chart-tone-danger { color: var(--ts-danger); }
 
   [data-tone="blue"],
 
@@ -564,8 +536,6 @@
   .avatar[data-tone="amber"],
 
   .avatar[data-tone="rose"] { --tone: var(--ts-cat-slate); }
-
-  .ui-icon-svg { display: inline-block; flex: none; vertical-align: middle; }
 
   .ts-region-map {
     display: flex;

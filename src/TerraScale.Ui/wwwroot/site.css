@@ -227,14 +227,12 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .ts-legal-main,
-  .legal-main {
+  .ts-legal-main {
     padding: clamp(40px, 6vh, 72px) 0 clamp(64px, 9vh, 104px);
     background: var(--ts-bg);
   }
 
-  .ts-legal-shell,
-  .legal-shell {
+  .ts-legal-shell {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
     gap: var(--ts-s-6);
@@ -250,9 +248,7 @@
     min-width: 0;
   }
 
-  .legal-rail,
-  .ts-legal-sidebar,
-  .legal-sidebar {
+  .ts-legal-sidebar {
     grid-column: 1 / span 3;
     position: sticky;
     top: 88px;
@@ -262,19 +258,13 @@
     min-width: 0;
   }
 
-  .ts-legal-article,
-  .legal-article {
+  .ts-legal-article {
     grid-column: 4 / span 9;
     min-width: 0;
     max-width: 66ch;
   }
 
-  .legal-main > .container > .legal-article {
-    max-width: 66ch;
-  }
-
-  .ts-legal-tabs,
-  .legal-tabs {
+  .ts-legal-tabs {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
@@ -282,16 +272,13 @@
   }
 
   .ts-legal-rail .ts-legal-tabs,
-  .legal-rail .legal-tabs,
-  .ts-legal-sidebar .ts-legal-tabs,
-  .legal-sidebar .legal-tabs {
+  .ts-legal-sidebar .ts-legal-tabs {
     flex-direction: column;
     gap: 4px;
     margin-bottom: 0;
   }
 
-  .ts-legal-tab,
-  .legal-tab {
+  .ts-legal-tab {
     display: inline-flex;
     align-items: center;
     min-height: 40px;
@@ -306,32 +293,26 @@
     transition: color var(--ts-m-in) var(--ts-ease), border-color var(--ts-m-in) var(--ts-ease), background-color var(--ts-m-in) var(--ts-ease);
   }
 
-  .ts-legal-rail .ts-legal-tab,
-  .legal-rail .legal-tab {
+  .ts-legal-rail .ts-legal-tab {
     border-color: transparent;
     background: transparent;
     padding: 0 12px;
   }
 
-  .ts-legal-tab:hover,
-  .legal-tab:hover {
+  .ts-legal-tab:hover {
     color: var(--ts-ink);
     background: var(--ts-hover);
   }
 
   .ts-legal-tab.active,
   .ts-legal-tab.is-active,
-  .ts-legal-tab[aria-current="page"],
-  .legal-tab.active,
-  .legal-tab.is-active,
-  .legal-tab[aria-current="page"] {
+  .ts-legal-tab[aria-current="page"] {
     border-color: var(--ts-line-strong);
     background: var(--ts-surface-raised);
     color: var(--ts-ink);
   }
 
-  .ts-legal-toc,
-  .legal-toc {
+  .ts-legal-toc {
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -339,16 +320,14 @@
     border-top: 1px solid var(--ts-line);
   }
 
-  .ts-legal-toc-title,
-  .legal-toc-title {
+  .ts-legal-toc-title {
     margin: 0;
     color: var(--ts-ink);
     font-size: var(--ts-t-label);
     font-weight: var(--ts-w-medium);
   }
 
-  .ts-legal-toc-list,
-  .legal-toc-list {
+  .ts-legal-toc-list {
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -358,9 +337,7 @@
   }
 
   .ts-legal-toc-link,
-  .legal-toc-link,
-  .ts-legal-toc-list a,
-  .legal-toc-list a {
+  .ts-legal-toc-list a {
     display: flex;
     align-items: center;
     min-height: 36px;
@@ -374,15 +351,12 @@
   }
 
   .ts-legal-toc-link:hover,
-  .legal-toc-link:hover,
-  .ts-legal-toc-list a:hover,
-  .legal-toc-list a:hover {
+  .ts-legal-toc-list a:hover {
     color: var(--ts-ink);
     border-left-color: var(--ts-accent);
   }
 
-  .ts-legal-toc-mobile,
-  .legal-toc-mobile {
+  .ts-legal-toc-mobile {
     display: none;
     margin: var(--ts-s-4) 0 var(--ts-s-5);
     border: 1px solid var(--ts-line);
@@ -390,8 +364,7 @@
     background: var(--ts-surface);
   }
 
-  .ts-legal-toc-mobile > summary,
-  .legal-toc-mobile > summary {
+  .ts-legal-toc-mobile > summary {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -404,24 +377,20 @@
     list-style: none;
   }
 
-  .ts-legal-toc-mobile > summary::-webkit-details-marker,
-  .legal-toc-mobile > summary::-webkit-details-marker {
+  .ts-legal-toc-mobile > summary::-webkit-details-marker {
     display: none;
   }
 
-  .ts-legal-toc-mobile .ts-legal-toc-list,
-  .legal-toc-mobile .legal-toc-list {
+  .ts-legal-toc-mobile .ts-legal-toc-list {
     padding: 4px 8px 12px;
     border-top: 1px solid var(--ts-line);
   }
 
-  .ts-legal-print-btn,
-  .legal-print-btn {
+  .ts-legal-print-btn {
     align-self: flex-start;
   }
 
-  .ts-legal-header,
-  .legal-header {
+  .ts-legal-header {
     display: flex;
     flex-direction: column;
     gap: 12px;

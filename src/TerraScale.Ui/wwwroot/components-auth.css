@@ -534,13 +534,6 @@
 
   .auth-page .ts-btn { min-height: 44px; border-radius: var(--ts-r-md); }
 
-  .field-label-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
   .field-link { font-size: var(--ts-t-label); font-weight: var(--ts-w-body); }
 
   .password-control {

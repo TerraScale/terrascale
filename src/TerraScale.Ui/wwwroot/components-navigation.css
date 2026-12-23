@@ -309,11 +309,7 @@
     color: var(--ts-muted);
   }
 
-  .ts-status-pill,
-
-  .status-pill,
-
-  .live-pill {
+  .ts-status-pill {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -330,14 +326,9 @@
     white-space: nowrap;
   }
 
-  .ts-status-pill:hover,
-
-  .status-pill:hover { border-color: var(--ts-accent); color: var(--ts-ink); }
+  .ts-status-pill:hover { border-color: var(--ts-accent); color: var(--ts-ink); }
 
   .ts-status-dot,
-
-  .live-dot,
-
   .badge-dot {
     display: inline-block;
     width: 7px;
@@ -348,30 +339,17 @@
   }
 
   .ts-status-pill.is-ok,
+  .ts-status-dot.is-ok { color: var(--ts-ok); }
 
-  .ts-status-dot.is-ok,
-
-  .live-pill-on,
-
-  .status-ok { color: var(--ts-ok); }
-
-  .ts-status-pill.is-ok,
-
-  .live-pill-on { border-color: color-mix(in oklab, var(--ts-ok) 32%, transparent); background: var(--ts-ok-soft); }
+  .ts-status-pill.is-ok { border-color: color-mix(in oklab, var(--ts-ok) 32%, transparent); background: var(--ts-ok-soft); }
 
   .ts-status-pill.is-warn,
-
-  .ts-status-dot.is-warn,
-
-  .status-warn { color: var(--ts-warn); }
+  .ts-status-dot.is-warn { color: var(--ts-warn); }
 
   .ts-status-pill.is-warn { border-color: color-mix(in oklab, var(--ts-warn) 32%, transparent); background: var(--ts-warn-soft); }
 
   .ts-status-pill.is-danger,
-
-  .ts-status-dot.is-danger,
-
-  .status-danger { color: var(--ts-danger); }
+  .ts-status-dot.is-danger { color: var(--ts-danger); }
 
   .ts-status-pill.is-danger { border-color: color-mix(in oklab, var(--ts-danger) 32%, transparent); background: var(--ts-danger-soft); }
 
@@ -398,10 +376,6 @@
   .ts-status-dot.is-emerald { color: var(--ts-cat-emerald); }
 
   .ts-status-dot.is-slate { color: var(--ts-cat-slate); }
-
-  .status-pill-label { color: var(--ts-ink); font-weight: var(--ts-w-medium); }
-
-  .live-pill > span:last-child { color: var(--ts-muted); }
 
   .badge {
     display: inline-flex;
@@ -658,10 +632,6 @@
   .stat-danger .stat-value { color: var(--ts-danger); }
 
   .stat-accent .stat-value { color: var(--ts-link); }
-
-  .hero-status { align-self: flex-start; }
-
-  .hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ts-s-3); }
 
   .ts-breakdown {
     display: flex;

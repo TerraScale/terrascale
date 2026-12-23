@@ -331,25 +331,6 @@
     overflow-x: auto;
   }
 
-  .docs-plan-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 14px;
-  }
-
-  .docs-endpoint {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 10px 14px;
-    border: 1px solid var(--ts-line);
-    border-radius: var(--ts-r-md);
-    background: var(--ts-surface);
-    font-family: var(--ts-font-mono);
-    font-size: var(--ts-t-label);
-  }
-
   .docs-home {
     display: flex;
     flex-direction: column;
