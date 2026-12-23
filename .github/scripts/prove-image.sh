@@ -61,7 +61,7 @@ start() {
   mapping=$(podman port "$current" 8080/tcp)
   mapping=${mapping%%$'\n'*}
   base="http://127.0.0.1:${mapping##*:}"
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 300); do
     if [[ "$(podman inspect -f '{{.State.Running}}' "$current")" != true ]]; then
       fail "$name exited before /ready"
     fi
@@ -69,7 +69,7 @@ start() {
       echo "$name ready at $base"
       return
     fi
-    sleep 1
+    sleep 0.2
   done
   fail "$name never reported ready"
 }

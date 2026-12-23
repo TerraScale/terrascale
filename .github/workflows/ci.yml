@@ -380,6 +380,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
+      - name: Prepare Podman and pull the base image
+        id: podman
+        background: true
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends podman crun catatonit netavark aardvark-dns
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          if ! grep -q "^${USER}:" /etc/subuid 2>/dev/null; then
+            printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subuid >/dev/null
+          fi
+          if ! grep -q "^${USER}:" /etc/subgid 2>/dev/null; then
+            printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subgid >/dev/null
+          fi
+          base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
+          [[ $base =~ @sha256:[0-9a-f]{64}$ ]]
+          podman pull --quiet --platform "linux/$ARCH" "$base"
+
       - name: Select the SDK and name the caches
         id: keys
         uses: ./.github/actions/compile-cache
@@ -425,6 +447,7 @@ jobs:
         run: find ~/.nuget/packages -name '*.nupkg' -delete
       - name: Save packages
         if: steps.packages.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
+        background: true
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -432,6 +455,7 @@ jobs:
           key: ${{ steps.keys.outputs.packages-key }}
       - name: Save compiled projects
         if: steps.compiled.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
+        background: true
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -439,51 +463,36 @@ jobs:
           key: ${{ steps.keys.outputs.compile-key }}
       - name: Save the published server
         if: steps.published.outputs.cache-hit != 'true'
+        background: true
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/publish
           key: ${{ steps.keys.outputs.publish-key }}
 
-      - name: Prepare Podman and the image files
-        env:
-          ARCH: ${{ matrix.arch }}
-          CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          if ! command -v podman >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends podman crun catatonit netavark aardvark-dns
-          fi
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
-          if ! grep -q "^${USER}:" /etc/subuid 2>/dev/null; then
-            printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subuid >/dev/null
-          fi
-          if ! grep -q "^${USER}:" /etc/subgid 2>/dev/null; then
-            printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subgid >/dev/null
-          fi
-          base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
-          [[ $base =~ @sha256:[0-9a-f]{64}$ ]]
-          podman pull --quiet --platform "linux/$ARCH" "$base"
-          mkdir "$RUNNER_TEMP/runtime"
-          cp -a "$RUNNER_TEMP/publish" "$RUNNER_TEMP/runtime/out"
-          bash scripts/prepare-image.sh "$RUNNER_TEMP/runtime"
-          echo "$ARCH publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
-          du -sh "$RUNNER_TEMP/runtime/"{deps,out} >> "$GITHUB_STEP_SUMMARY"
+      - name: Wait for the base image
+        wait: podman
 
       - name: Build linux/${{ matrix.arch }} image once
         id: build
         env:
           ARCH: ${{ matrix.arch }}
+          CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          mkdir "$RUNNER_TEMP/runtime"
+          cp -a "$RUNNER_TEMP/publish" "$RUNNER_TEMP/runtime/out"
+          bash scripts/prepare-image.sh "$RUNNER_TEMP/runtime"
+          echo "$ARCH publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
+          du -sh "$RUNNER_TEMP/runtime/"{deps,out} >> "$GITHUB_STEP_SUMMARY"
           podman build \
             --platform "linux/$ARCH" \
             --format oci \
             --timestamp 0 \
             --file ./Dockerfile \
-            --build-arg PUBLISH_STAGE=native \
+            --build-arg PUBLISH_STAGE=scratch \
+            --build-context "published=$RUNNER_TEMP/runtime" \
             --build-arg "TS_SENTRY_RELEASE=terrascale@${GITHUB_SHA}" \
             --label "org.opencontainers.image.source=https://github.com/${REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
@@ -500,6 +509,25 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      - name: Set up ORAS
+        id: oras
+        if: github.ref == 'refs/heads/main' && !inputs.verify_only
+        background: true
+        uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
+        with:
+          version: 1.3.6
+
+      - name: Authenticate to OCIR with GitHub OIDC
+        id: login
+        if: github.ref == 'refs/heads/main' && !inputs.verify_only
+        background: true
+        uses: ./.github/actions/ocir-login
+        with:
+          regions: sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1
+          domain-url: ${{ vars.OCI_IDENTITY_DOMAIN_URL }}
+          client-id: ${{ vars.OCI_TOKEN_EXCHANGE_CLIENT_ID }}
+          client-secret: ${{ secrets.OCI_TOKEN_EXCHANGE_CLIENT_SECRET }}
+
       - name: Prove the image with data (register, project, database, write, read, SIGTERM, restart, read)
         id: prove
         env:
@@ -511,6 +539,9 @@ jobs:
           bash .github/scripts/prove-image.sh "$IMAGE"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "proven linux/${ARCH} image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for ORAS and the registry login
+        wait: [oras, login]
 
       - name: Stage only the proven revision in the regional registries
         id: stage
