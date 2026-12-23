@@ -151,49 +151,77 @@ else
         @<SlideOverForm Id="databases-tenant-add"
                         FormId="@DatabasesRoutes.FormId(DatabasesRoutes.TenantCreateFormId, Model.ProjectId)"
                         Title="Add tenant"
+                        Description="A tenant is one customer of your app, with its own isolated databases."
                         TriggerLabel="Add tenant"
                         TriggerIcon="UserPlus"
                         TriggerShortcut="N"
                         TriggerClass="ts-btn ts-btn-primary ts-btn-sm"
                         Action="@Model.StateActionUrl("tenants/ensure")"
+                        Size="DialogSize.Panel"
                         SubmitLabel="Add tenant"
+                        BusyLabel="Adding tenant…"
+                        SubmitDisabled="@AllTypesBlocked"
+                        DisabledReason="@(AllTypesBlocked ? CapacityWarning(Model.Tenancy.Types[0]) : null)"
                         SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("tenants/ensure"))">
             <div class="ts-stack" data-signals__ifmissing="@TypeSignal">
-                <FormField Label="Type" For="databases-tenant-add-type" Required="true">
-                    <select class="ts-select select" id="databases-tenant-add-type" name="type" data-bind="_tenantType" required>
-                        @foreach (var type in Model.Tenancy.Types)
-                        {
-                            <option value="@type.Key">@type.Label</option>
-                        }
-                    </select>
+                @if (Model.Tenancy.Types.Count > 1)
+                {
+                    <FormField Label="Type" For="databases-tenant-add-type" Required="true">
+                        <select class="ts-select select" id="databases-tenant-add-type" name="type" data-bind="_tenantType" required>
+                            @foreach (var type in Model.Tenancy.Types)
+                            {
+                                <option value="@type.Key">@type.Label</option>
+                            }
+                        </select>
+                    </FormField>
+                }
+                else
+                {
+                    <input type="hidden" name="type" value="@FirstType" />
+                }
+                <FormField Label="Name" For="databases-tenant-add-name" Required="true">
+                    <input class="ts-input input" id="databases-tenant-add-name" name="displayName" maxlength="128" required autocomplete="off"
+                           placeholder="@NamePlaceholder(FirstType)" data-attr:placeholder="@PlaceholderExpression(true)" />
                 </FormField>
-                <FormField Label="Display name" For="databases-tenant-add-name" Required="true">
-                    <input class="ts-input input" id="databases-tenant-add-name" name="displayName" maxlength="128" required autocomplete="off" placeholder="Acme Inc." />
-                </FormField>
-                <FormField Label="External ID" For="databases-tenant-add-external" Required="true" Hint="The ID your app already uses, such as a user or organization ID.">
-                    <input class="ts-input input mono" id="databases-tenant-add-external" name="externalId" maxlength="256" required autocomplete="off" spellcheck="false" placeholder="org_123" />
+                <FormField Label="External ID" For="databases-tenant-add-external" Required="true" Hint="The ID your app already uses for this customer, such as a user or organization ID. Your backend finds the tenant with it.">
+                    <input class="ts-input input mono" id="databases-tenant-add-external" name="externalId" maxlength="256" required autocomplete="off" spellcheck="false"
+                           placeholder="@IdPlaceholder(FirstType)" data-attr:placeholder="@PlaceholderExpression(false)" />
                 </FormField>
                 @foreach (var type in Model.Tenancy.Types)
                 {
-                    <fieldset class="ts-field ts-stack-sm" data-attr:disabled="@($"$_tenantType !== {DashboardJson.JsString(type.Key)}")" data-show="@($"$_tenantType === {DashboardJson.JsString(type.Key)}")" style="@(type.Key == FirstType ? null : "display: none")">
+                    <fieldset class="ts-field ts-db-regions-fieldset" data-attr:disabled="@($"$_tenantType !== {DashboardJson.JsString(type.Key)}")" data-show="@($"$_tenantType === {DashboardJson.JsString(type.Key)}")" style="@(type.Key == FirstType ? null : "display: none")">
                         @if (type.Fields is { Count: > 0 } fields)
                         {
                             <legend class="ts-label">@($"{type.Label} details")</legend>
                             @foreach (var tenantField in fields)
                             {
                                 var fieldId = $"databases-tenant-add-{type.Key}-{tenantField.Name}";
+                                var fieldName = $"attr.{type.Key}.{tenantField.Name}";
                                 <input type="hidden" name="attrKeys" value="@($"{type.Key}.{tenantField.Name}")" />
-                                <FormField Label="@tenantField.Name" For="@fieldId" Hint="@(tenantField.Required ? $"{tenantField.Type}, required" : tenantField.Type)">
-                                    <input class="ts-input input" id="@fieldId" name="@($"attr.{type.Key}.{tenantField.Name}")" type="@InputType(tenantField.Type)" required="@tenantField.Required" autocomplete="off" />
+                                <FormField Label="@FieldLabel(tenantField.Name)" For="@fieldId" Required="@tenantField.Required" Hint="@FieldHint(tenantField)">
+                                    @if (tenantField.Type == "boolean")
+                                    {
+                                        <select class="ts-select select" id="@fieldId" name="@fieldName" required="@tenantField.Required">
+                                            <option value="">@(tenantField.Required ? "Choose" : "Not set")</option>
+                                            <option value="true">Yes</option>
+                                            <option value="false">No</option>
+                                        </select>
+                                    }
+                                    else
+                                    {
+                                        <input class="@(tenantField.Type is "text" or "email" or "url" or "date" or "datetime" ? "ts-input input" : "ts-input input mono")" id="@fieldId" name="@fieldName"
+                                               type="@InputType(tenantField.Type)" step="@(tenantField.Type == "integer" ? "1" : tenantField.Type == "number" ? "any" : null)"
+                                               required="@tenantField.Required" autocomplete="off" />
+                                    }
                                 </FormField>
                             }
                         }
                         <p class="ts-hint">@DefaultsHint(type)</p>
+                        @if (CapacityWarning(type) is { } capacity)
+                        {
+                            <p class="ts-hint ts-db-capacity is-warn" role="status">@capacity</p>
+                        }
                     </fieldset>
-                }
-                @if (Model.Capacity.DatabaseHint is { } hint)
-                {
-                    <p class="@(Model.Capacity.AtDatabaseLimit ? "ts-hint ts-db-capacity is-danger" : "ts-hint ts-db-capacity")">@hint</p>
                 }
             </div>
         </SlideOverForm>;
@@ -202,9 +230,62 @@ else
 
     private string TypeSignal => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { ["_tenantType"] = FirstType });
 
-    private static string DefaultsHint(TenantTypeDefinition type) => type.Databases is { Count: > 0 } databases
-        ? $"Default databases: {string.Join(", ", databases.Select(static spec => $"{spec.Environment}/{spec.Service}/{spec.Name}"))}."
-        : "This type has no default databases. Add databases after creating the tenant.";
+    private static string DefaultsHint(TenantTypeDefinition type) => type.Databases switch
+    {
+        [var single] => $"Gets its own database right away: {single.Name} ({single.Environment}, {single.Service}).",
+        { Count: > 1 } databases => $"Gets {databases.Count} databases right away: {string.Join(", ", databases.Select(static spec => $"{spec.Name} ({spec.Environment}, {spec.Service})"))}.",
+        _ => "This type has no default databases. Create them on the tenant's page afterwards.",
+    };
+
+    private long? FreeSlots => Model.Capacity.DatabaseLimit is { } limit && Model.Capacity.Known ? Math.Max(0, limit - Model.Capacity.Databases) : null;
+
+    private bool Blocked(TenantTypeDefinition type) => FreeSlots is { } free && type.Databases is { Count: > 0 } databases && databases.Count > free;
+
+    private bool AllTypesBlocked => Model.Tenancy.Types.Count > 0 && Model.Tenancy.Types.All(Blocked);
+
+    private string? CapacityWarning(TenantTypeDefinition type)
+    {
+        if (FreeSlots is not { } free || type.Databases is not { Count: > 0 } databases)
+        {
+            return null;
+        }
+
+        var needs = databases.Count == 1 ? "1 database" : $"{databases.Count} databases";
+        var left = free switch
+        {
+            0 => "none are left",
+            1 => "only 1 is left",
+            _ => $"only {DashboardFormat.Count(free)} are left",
+        };
+        return Blocked(type)
+            ? $"A new {type.Label} tenant needs {needs}, and {left} on your plan. Delete a database or upgrade before you add one."
+            : Model.Capacity.DatabaseRatio is >= 0.8
+                ? $"A new {type.Label} tenant uses {needs} of the {DashboardFormat.Count(free)} left on your plan."
+                : null;
+    }
+
+    private static string NamePlaceholder(string type) => type == "person" ? "Ada Lovelace" : "Acme Inc.";
+
+    private static string IdPlaceholder(string type) => type == "person" ? "user_123" : "org_123";
+
+    private static string PlaceholderExpression(bool name) => name
+        ? "$_tenantType === 'person' ? 'Ada Lovelace' : 'Acme Inc.'"
+        : "$_tenantType === 'person' ? 'user_123' : 'org_123'";
+
+    private static string FieldLabel(string name)
+    {
+        var words = name.Replace('_', ' ').Replace('-', ' ').Trim();
+        return words.Length == 0 ? name : string.Concat(char.ToUpperInvariant(words[0]).ToString(), words[1..]);
+    }
+
+    private static string? FieldHint(TenantFieldDefinition field) => field.Type switch
+    {
+        "email" => "An email address, like name@example.com.",
+        "url" => "A full URL, starting with https://.",
+        "integer" => "A whole number.",
+        "number" => "A number.",
+        _ => null,
+    };
 
     private static string InputType(string type) => type switch
     {

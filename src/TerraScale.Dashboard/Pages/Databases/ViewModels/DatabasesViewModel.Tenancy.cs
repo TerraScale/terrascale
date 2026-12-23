@@ -109,9 +109,16 @@ public sealed partial class DatabasesViewModel
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
-        if (input.Type.Length == 0 || input.ExternalId.Trim().Length == 0 || input.DisplayName.Trim().Length == 0)
+        var missing = (input.Type.Length == 0, input.DisplayName.Trim().Length == 0, input.ExternalId.Trim().Length == 0) switch
         {
-            return new DatabaseValidationFailed("Choose a tenant type and enter an external ID and a display name.");
+            (true, _, _) => "Choose a tenant type.",
+            (false, true, _) => "Enter a name for this tenant.",
+            (false, false, true) => "Enter the external ID, the ID your app already uses for this customer.",
+            (false, false, false) => null,
+        };
+        if (missing is not null)
+        {
+            return new DatabaseValidationFailed(missing);
         }
 
         var tenancy = sdk.Tenancy(projectId);

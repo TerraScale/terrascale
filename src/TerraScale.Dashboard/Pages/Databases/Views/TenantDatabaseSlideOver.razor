@@ -1,35 +1,25 @@
 <SlideOverForm Id="@SlideOverId"
                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.TenantDatabaseFormId, Model.ProjectId, Tenant.Id)"
-               Title="@($"New database for {Tenant.DisplayName}")"
-               TriggerLabel="New tenant database"
+               Title="Create database"
+               Description="@($"Only {Tenant.DisplayName} can reach this database. It counts toward your plan's database limit.")"
+               Badge="@Tenant.DisplayName"
+               TriggerLabel="New database"
                TriggerIcon="Plus"
                TriggerClass="@TriggerClass"
                Action="@Model.StateActionUrl("tenants/databases/create")"
+               Size="DialogSize.Panel"
                SubmitLabel="Create database"
+               BusyLabel="Creating database…"
+               SubmitDisabled="@Model.Capacity.AtDatabaseLimit"
+               DisabledReason="@(Model.Capacity.AtDatabaseLimit ? Model.Capacity.DatabaseHint : null)"
                SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("tenants/databases/create"))">
     <input type="hidden" name="tenantId" value="@Tenant.Id" />
-    @if (Model.Capacity.DatabaseHint is { } hint)
-    {
-        <p class="@(Model.Capacity.AtDatabaseLimit ? "ts-hint ts-db-capacity is-danger" : Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint ts-db-capacity")" role="status">@hint</p>
-    }
-    <FormField Label="Name" For="@($"{SlideOverId}-name")" Required="true" Hint="Unique per environment and service for this tenant.">
-        <input class="ts-input input mono" id="@($"{SlideOverId}-name")" name="name" value="main" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+    <FormField Label="Name" For="@($"{SlideOverId}-name")" Required="true" Hint="@NameHint">
+        <input class="ts-input input mono" id="@($"{SlideOverId}-name")" name="name" value="@SuggestedName" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false"
+               data-error-message="Start with a lowercase letter, then use lowercase letters, digits or _." />
     </FormField>
-    <div class="ts-db-form-pair">
-        <FormField Label="Environment" For="@($"{SlideOverId}-env")" Required="true">
-            <input class="ts-input input mono" id="@($"{SlideOverId}-env")" name="environment" value="@TenancyForms.DefaultEnvironment" required pattern="[a-z][a-z0-9_]{0,31}" list="@($"{SlideOverId}-envs")" autocomplete="off" spellcheck="false" />
-            <datalist id="@($"{SlideOverId}-envs")">
-                <option value="production"></option>
-                <option value="staging"></option>
-                <option value="development"></option>
-            </datalist>
-        </FormField>
-        <FormField Label="Service" For="@($"{SlideOverId}-service")" Required="true">
-            <input class="ts-input input mono" id="@($"{SlideOverId}-service")" name="service" value="@TenancyForms.DefaultService" required pattern="[a-z][a-z0-9_]{0,31}" autocomplete="off" spellcheck="false" />
-        </FormField>
-    </div>
-    <FormField Label="Schema version" For="@($"{SlideOverId}-template")" Hint="@(Templates.Count == 0 ? "No schema versions yet." : "Pinned until you roll out another version.")">
-        <select class="ts-select select" id="@($"{SlideOverId}-template")" name="template">
+    <FormField Label="Schema version" For="@($"{SlideOverId}-template")" Hint="@(Templates.Count == 0 ? "No schema versions yet. The database starts empty and accepts any document." : "The database keeps this version until you roll out another one.")">
+        <select class="ts-select select" id="@($"{SlideOverId}-template")" name="template" disabled="@(Templates.Count == 0)">
             <option value="">No schema version</option>
             @foreach (var template in Templates)
             {
@@ -37,22 +27,47 @@
             }
         </select>
     </FormField>
-    @if (Model.Regions.Count > 1)
-    {
-        <fieldset class="ts-field ts-stack-sm">
-            <legend class="ts-label">Regions</legend>
-            <div class="region-picker">
-                @foreach (var peer in Model.Regions)
-                {
-                    var meta = RegionCatalog.Resolve(peer.Region);
-                    <label class="region-option">
-                        <input type="checkbox" name="regions" value="@peer.Region" />
-                        <span>@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</span>
-                    </label>
-                }
+    <details class="ts-dialog-more">
+        <summary>Environment, service and regions<span class="ts-dialog-more-value">@MoreValue</span></summary>
+        <div class="ts-dialog-more-body ts-stack">
+            <div class="ts-db-form-pair">
+                <FormField Label="Environment" For="@($"{SlideOverId}-env")" Required="true">
+                    <input class="ts-input input mono" id="@($"{SlideOverId}-env")" name="environment" value="@TenancyForms.DefaultEnvironment" required pattern="[a-z][a-z0-9_]{0,31}" maxlength="32" list="@($"{SlideOverId}-envs")" autocomplete="off" spellcheck="false"
+                           data-error-message="Start with a lowercase letter, then use lowercase letters, digits or _." />
+                    <datalist id="@($"{SlideOverId}-envs")">
+                        <option value="production"></option>
+                        <option value="staging"></option>
+                        <option value="development"></option>
+                    </datalist>
+                </FormField>
+                <FormField Label="Service" For="@($"{SlideOverId}-service")" Required="true">
+                    <input class="ts-input input mono" id="@($"{SlideOverId}-service")" name="service" value="@TenancyForms.DefaultService" required pattern="[a-z][a-z0-9_]{0,31}" maxlength="32" autocomplete="off" spellcheck="false"
+                           data-error-message="Start with a lowercase letter, then use lowercase letters, digits or _." />
+                </FormField>
             </div>
-            <p class="ts-hint">Leave blank for the plan default.</p>
-        </fieldset>
+            <p class="ts-hint">Keep separate copies per environment, such as staging, or per backend service.</p>
+            @if (Model.Regions.Count > 1)
+            {
+                <fieldset class="ts-field ts-db-regions-fieldset">
+                    <legend class="ts-label">Regions</legend>
+                    <div class="region-picker">
+                        @foreach (var peer in Model.Regions)
+                        {
+                            var meta = RegionCatalog.Resolve(peer.Region);
+                            <label class="region-option">
+                                <input type="checkbox" name="regions" value="@peer.Region" />
+                                <span>@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</span>
+                            </label>
+                        }
+                    </div>
+                    <p class="ts-hint">Leave all unchecked to use your plan's default regions.</p>
+                </fieldset>
+            }
+        </div>
+    </details>
+    @if (!Model.Capacity.AtDatabaseLimit && Model.Capacity.DatabaseRatio is >= 0.8 && Model.Capacity.DatabaseHint is { } hint)
+    {
+        <p class="ts-hint ts-db-capacity is-warn" role="status">@hint</p>
     }
 </SlideOverForm>
 
@@ -67,7 +82,18 @@
     public IReadOnlyList<SchemaTemplateInfo> Templates { get; set; } = [];
 
     [Parameter]
+    public IReadOnlyList<string> Taken { get; set; } = [];
+
+    [Parameter]
     public string TriggerClass { get; set; } = "ts-btn ts-btn-primary ts-btn-sm";
 
     private string SlideOverId => $"databases-tenant-db-{Tenant.Id}";
+
+    private string SuggestedName => Taken.Contains("main", StringComparer.Ordinal) ? string.Empty : "main";
+
+    private string NameHint => Taken.Count == 0
+        ? "Unique for this tenant in each environment and service."
+        : $"Unique for this tenant in each environment and service. Already used in production, app: {string.Join(", ", Taken.Take(5))}{(Taken.Count > 5 ? $" and {Taken.Count - 5} more" : string.Empty)}.";
+
+    private static string MoreValue => $"{TenancyForms.DefaultEnvironment} · {TenancyForms.DefaultService}";
 }

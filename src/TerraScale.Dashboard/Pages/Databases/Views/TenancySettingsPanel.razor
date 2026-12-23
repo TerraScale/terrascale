@@ -36,11 +36,19 @@
                             </span>
                             <span class="ts-row">
                                 @TypeForm(type)
-                                <form action="@Model.StateActionUrl("tenancy/types/delete")" method="post"
-                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("tenancy/types/delete"), $"New {type.Label} tenants cannot be added after this. Existing tenants and their databases are kept.", $"Remove {type.Label}?", "Remove type")">
-                                    <input type="hidden" name="key" value="@type.Key" />
-                                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" aria-label="@($"Remove {type.Label}")">@UiIcons.Svg("Trash", 14)</button>
-                                </form>
+                                @if (PersonLocked(type))
+                                {
+                                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" aria-label="@($"Remove the {type.Label} type. Turn off personal databases first.")" aria-disabled="true"
+                                            title="Turn off personal databases above before removing the Person type.">@UiIcons.Svg("Trash", 14)</button>
+                                }
+                                else
+                                {
+                                    <form action="@Model.StateActionUrl("tenancy/types/delete")" method="post"
+                                          data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("tenancy/types/delete"), RemoveMessage(type), "Remove this tenant type?", "Remove type", target: type.Label, targetKind: "Tenant type", busyLabel: "Removing type…")">
+                                        <input type="hidden" name="key" value="@type.Key" />
+                                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm" aria-label="@($"Remove the {type.Label} type")" title="Remove type">@UiIcons.Svg("Trash", 14)</button>
+                                    </form>
+                                }
                             </span>
                         </div>
                         <dl class="ts-db-type-meta">
@@ -90,6 +98,21 @@
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 
+    private bool PersonLocked(TenantTypeDefinition type) => type.Key == "person" && (Model.Tenancy.Settings?.PersonalDatabases ?? false);
+
+    private string KeyHint(TenantTypeDefinition? type) => type switch
+    {
+        null => "Your backend passes this key when it adds a tenant. Filled in from the name.",
+        _ when PersonLocked(type) => "Personal databases use this key. Turn them off before you change it.",
+        _ => "Your backend passes this key when it adds a tenant. If you change it, update your code first: calls with the old key fail.",
+    };
+
+    private static string RemoveMessage(TenantTypeDefinition type) =>
+        $"You can no longer add {type.Label} tenants, from the console or the SDK. Existing {type.Label} tenants and their databases stay.";
+
+    private static string KeyFromLabel(string id) =>
+        $"const key = document.getElementById({DashboardJson.JsString($"{id}-key")}); if (key && !key.dataset.edited) {{ key.value = el.value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+|_+$/g, '').slice(0, 32); key.dispatchEvent(new Event('input', {{ bubbles: true }})); delete key.dataset.edited; }}";
+
     private static string SpecLabel(TenantDatabaseSpec spec)
     {
         var pin = spec.Template is { Length: > 0 } template ? spec.Version is { } version ? $" · {template} v{version}" : $" · {template}" : string.Empty;
@@ -103,17 +126,20 @@
         var action = Model.StateActionUrl("tenancy/types/save");
         return @<SlideOverForm Id="@id"
                                FormId="@(type is null ? DatabasesRoutes.FormId(DatabasesRoutes.TenantTypeFormId, Model.ProjectId) : $"{id}-fields")"
-                               Title="@(type is null ? "Add tenant type" : $"Edit {type.Label}")"
-                               Description="Define a tenant type, its metadata fields, and default databases."
+                               Title="@(type is null ? "Add tenant type" : $"Edit the {type.Label} type")"
+                               Description="@(type is null ? "A type groups tenants of one kind, such as people or organizations, with the details you keep and the databases each one gets." : $"Changes apply to {type.Label} tenants added from now on. Existing tenants and their databases stay as they are.")"
                                TriggerLabel="@(type is null ? "Add type" : "Edit")"
                                TriggerIcon="@(type is null ? "Plus" : "Pencil")"
                                TriggerClass="@(type is null ? "ts-btn ts-btn-secondary ts-btn-sm" : "ts-btn ts-btn-ghost ts-btn-sm")"
                                Action="@action"
-                               SubmitLabel="Save type"
+                               Size="DialogSize.Panel"
+                               SubmitLabel="@(type is null ? "Add type" : "Save type")"
+                               BusyLabel="@(type is null ? "Adding type…" : "Saving type…")"
                                SubmitExpression="@ConsoleActions.Submit(action)">
             <input type="hidden" name="originalKey" value="@type?.Key" />
-            <FormField Label="Label" For="@($"{id}-label")" Required="true" Hint="Shown in the console, for example Person, Organization or Workspace.">
-                <input class="ts-input input" id="@($"{id}-label")" name="label" value="@type?.Label" maxlength="@TenancyForms.MaxLabelLength" required autocomplete="off" list="@($"{id}-labels")" />
+            <FormField Label="Name" For="@($"{id}-label")" Required="true" Hint="Shown in the console, for example Person, Organization or Workspace.">
+                <input class="ts-input input" id="@($"{id}-label")" name="label" value="@type?.Label" maxlength="@TenancyForms.MaxLabelLength" required autocomplete="off" list="@($"{id}-labels")"
+                       data-on:input="@(type is null ? KeyFromLabel(id) : null)" />
                 <datalist id="@($"{id}-labels")">
                     <option value="Person"></option>
                     <option value="Organization"></option>
@@ -121,18 +147,20 @@
                     <option value="Team"></option>
                 </datalist>
             </FormField>
-            <FormField Label="Key" For="@($"{id}-key")" Required="true" Hint="Used by the SDK when you ensure a tenant. Lowercase letters, digits or _.">
-                <input class="ts-input input mono" id="@($"{id}-key")" name="key" value="@type?.Key" pattern="[a-z][a-z0-9_]{0,31}" maxlength="@TenancyForms.MaxKeyLength" required autocomplete="off" spellcheck="false" placeholder="organization" />
+            <FormField Label="Key" For="@($"{id}-key")" Required="true" Hint="@KeyHint(type)">
+                <input class="ts-input input mono" id="@($"{id}-key")" name="key" value="@type?.Key" pattern="[a-z][a-z0-9_]{0,31}" maxlength="@TenancyForms.MaxKeyLength" required autocomplete="off" spellcheck="false" placeholder="organization" readonly="@(type is not null && PersonLocked(type))"
+                       data-error-message="Start with a lowercase letter, then use lowercase letters, digits or _ (up to 32 characters)."
+                       data-on:input="@(type is null ? "el.dataset.edited = '1'" : null)" />
             </FormField>
-            <FormField Label="Fields" For="@($"{id}-fields-input")" Hint="@($"One per line: name type [required]. Types: {string.Join(", ", TenancyForms.FieldTypes)}.")">
-                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-fields-input")" name="fields" rows="4" spellcheck="false" placeholder="email email required&#10;plan text">@TenancyForms.FieldsText(type?.Fields)</textarea>
+            <FormField Label="Details to keep" For="@($"{id}-fields-input")" Hint="@($"Optional. One per line: name, type, and required if it must be filled in. Types: {string.Join(", ", TenancyForms.FieldTypes)}.")">
+                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-fields-input")" name="fields" rows="3" spellcheck="false" placeholder="email email required&#10;plan text">@TenancyForms.FieldsText(type?.Fields)</textarea>
             </FormField>
-            <FormField Label="Default databases" For="@($"{id}-databases")" Hint="One per line: name [env=production] [service=app] [schema=name@version] [regions=gru,fra]. Each new tenant of this type gets these databases.">
-                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-databases")" name="databases" rows="4" spellcheck="false" placeholder="main&#10;analytics env=production service=reporting schema=events@2">@TenancyForms.DatabasesText(type?.Databases)</textarea>
+            <FormField Label="Databases each tenant gets" For="@($"{id}-databases")" Hint="Optional. One database name per line. Add env=, service=, schema=name@version or regions= to change the defaults (production, app, no schema, plan regions).">
+                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-databases")" name="databases" rows="3" spellcheck="false" placeholder="main&#10;analytics env=production service=reporting">@TenancyForms.DatabasesText(type?.Databases)</textarea>
             </FormField>
-            @if (Model.Capacity.DatabaseHint is { } hint)
+            @if (Model.Capacity.DatabaseRatio is >= 0.8 && Model.Capacity.DatabaseHint is { } hint)
             {
-                <p class="ts-hint">@hint</p>
+                <p class="ts-hint ts-db-capacity is-warn" role="status">@hint</p>
             }
         </SlideOverForm>;
     }

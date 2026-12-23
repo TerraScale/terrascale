@@ -30,7 +30,7 @@
                 }
                 @if (!Model.IsPlatform)
                 {
-                    <TenantDatabaseSlideOver Model="@Model" Tenant="@Group.Tenant" Templates="@Group.Templates" />
+                    <TenantDatabaseSlideOver Model="@Model" Tenant="@Group.Tenant" Templates="@Group.Templates" Taken="@TakenDefaults" />
                 }
             </div>
         </div>
@@ -108,6 +108,16 @@
         (false, false, true) => "Provision the defaults for this tenant type or create a database for one environment and service.",
         (false, false, false) => "Create a database for one environment and service.",
     };
+
+    private IReadOnlyList<string> TakenDefaults => Model.Query.Search.Length > 0 ? [] :
+    [
+        .. Group.Page.Rows
+            .Select(static row => row.Binding)
+            .Where(static binding => binding is { } b && b.Environment == TenancyForms.DefaultEnvironment && b.Service == TenancyForms.DefaultService)
+            .Select(static binding => binding!.Name)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal),
+    ];
 
     private IReadOnlyList<TenantDatabaseSpec> Defaults => Model.Tenancy.Type(Group.Tenant.Type)?.Databases ?? [];
 }
