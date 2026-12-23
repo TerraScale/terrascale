@@ -378,13 +378,13 @@ internal static class QueryingSnippets
             { "location": "north", "variant": "red", "quantity": 1240 },
             { "location": "south", "variant": "blue", "quantity": 385 }
           ],
-          "explain": {
+          "plan": {
             "access": "indexSearch",
             "index": "by_group_period_quantity",
             "covering": true,
-            "sortsGroups": false,
+            "sorted": true,
             "warning": null,
-            "warningMessage": null
+            "summary": "This aggregate reads only the index, which holds every field it uses."
           }
         }
         """;

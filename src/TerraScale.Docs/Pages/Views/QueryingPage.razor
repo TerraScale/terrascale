@@ -176,7 +176,7 @@
     <li><code>Eq</code> and <code>Neq</code> with <code>null</code> compile to <code>IS NULL</code> and <code>IS NOT NULL</code>. <code>Neq</code> with a value also matches documents where the field is <code>null</code>.</li>
     <li><code>Contains</code>, <code>StartsWith</code> and <code>EndsWith</code> are exact, case-sensitive substring matches. <code>IContains</code> is case-insensitive for ASCII letters (<code>LIKE</code> with escaped wildcards). An empty string matches any non-null value.</li>
     <li><code>In</code> and <code>NotIn</code> take an array and may include <code>null</code>. An empty <code>In</code> matches nothing and an empty <code>NotIn</code> matches everything. <code>NotIn</code> without <code>null</code> in the list also matches documents where the field is <code>null</code>.</li>
-    <li><code>In</code> and <code>NotIn</code> with <code>fields</code> match whole groups of values: a document matches when its values for all the listed fields equal one inner array. Use 1 to 4 distinct fields and up to 500 groups, each with one value per field. <code>null</code> is refused inside a group; combine with <code>IsNull</code> instead.</li>
+    <li><code>In</code> and <code>NotIn</code> with <code>fields</code> match whole groups of values: a document matches when its values for all the listed fields equal one inner array. Use 1 to 4 distinct fields and up to 500 groups, each with one value per field. <code>null</code> is refused inside a group; combine with <code>IsNull</code> instead. On a field without a declared type, <code>true</code> matches only <code>true</code>, <code>1</code> only numbers and <code>"1"</code> only text, as with <code>In</code> on one field. Servers older than this form answer <code>400 validation_error</code>.</li>
     <li><code>ArrayContains</code> matches when the field is a JSON array holding the value, such as <code>tags</code> containing <code>"intro"</code>. Non-array values never match.</li>
     <li><code>Exists</code> tests whether a key is present. On a JSON path, a key explicitly set to <code>null</code> counts as present, unlike <code>IsNull</code>. On a typed column, it is the same as <code>IsNull</code> with <code>"value": false</code>.</li>
     <li>An empty <code>And</code> matches everything; an empty <code>Or</code> matches nothing.</li>
@@ -224,8 +224,8 @@
     <tr><td><code>metrics[].as</code></td><td>Output key matching <code>^[a-z][a-z0-9_]{0,62}$</code></td></tr>
     <tr><td><code>metrics[].function</code></td><td><code>Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> or <code>Max</code></td></tr>
     <tr><td><code>metrics[].field</code></td><td>Required for everything except <code>Count</code>. <code>Count</code> without a field counts rows</td></tr>
-    <tr><td><code>explain</code></td><td>Optional <code>true</code>. Adds an <code>explain</code> object to the answer that says how the aggregate reads the collection</td></tr>
-    <tr><td><code>numbers</code></td><td><code>Json</code> (default) or <code>Text</code>. With <code>Text</code>, whole-number results such as <code>Sum</code> and <code>Count</code> are returned as strings, so values above 2<sup>53</sup> stay exact in JavaScript</td></tr>
+    <tr><td><code>explain</code></td><td>Optional <code>true</code>. Adds a <code>plan</code> object to the answer that says how the aggregate reads the collection</td></tr>
+    <tr><td><code>numbers</code></td><td><code>Json</code> (default) or <code>Text</code>. With <code>Text</code>, metrics with a whole-number result (<code>Count</code>, and <code>Sum</code>, <code>Min</code> and <code>Max</code> of whole numbers) are returned as strings, so values above 2<sup>53</sup> stay exact in JavaScript. <code>Avg</code> and results over <code>Real</code> fields stay numbers, and <code>groupBy</code> keys keep their type. The answer then holds <code>"numbers": "Text"</code>; the SDKs refuse an answer without it, which comes from a server that does not support the option yet</td></tr>
 </ApiParameterTable>
 <DocsHeadingAnchor Level="3" Id="fast-aggregates" Text="Fast aggregates" />
 <p>An aggregate reads every matching document unless an index holds all the fields it needs. Declare one index whose fields come in this order:</p>
@@ -237,15 +237,16 @@
 </ol>
 <p>Then the aggregate reads only that index. Add <code>"explain": true</code> to see whether it does:</p>
 <CodeSnippet Title="Request: aggregate with explain" Language="JSON" Code="@QueryingSnippets.S35" Id="querying-code-35" />
-<CodeSnippet Title="Response: rows and explain" Language="JSON" Code="@QueryingSnippets.S36" Id="querying-code-36" />
-<ApiParameterTable Caption="AggregateResponse explain properties" Headers="@PropertyNotesShortHeaders">
+<CodeSnippet Title="Response: rows and plan" Language="JSON" Code="@QueryingSnippets.S36" Id="querying-code-36" />
+<ApiParameterTable Caption="AggregateResponse plan properties" Headers="@PropertyNotesShortHeaders">
     <tr><td><code>access</code></td><td><code>indexSearch</code> (the index narrows the rows), <code>indexScan</code> (the whole index is read), <code>scan</code> (every document is read) or <code>id</code></td></tr>
     <tr><td><code>index</code></td><td>Name of the declared index used, <code>unique:&lt;field&gt;</code> for a unique field, or <code>null</code></td></tr>
     <tr><td><code>covering</code></td><td><code>true</code> when the index holds every field the aggregate needs, so no document is read</td></tr>
-    <tr><td><code>sortsGroups</code></td><td><code>true</code> when the groups are sorted after reading because the index order does not match <code>groupBy</code></td></tr>
-    <tr><td><code>warning</code></td><td><code>aggregate_reads_documents</code>, <code>aggregate_scans_collection</code> or <code>null</code>, with <code>warningMessage</code> naming the fix</td></tr>
+    <tr><td><code>sorted</code></td><td><code>true</code> when the groups are sorted after reading. That happens when the index order does not match <code>groupBy</code>, and also with <code>In</code> over groups, because the index is read in the order of the list; a covering index is still fast then</td></tr>
+    <tr><td><code>warning</code></td><td><code>aggregate_reads_documents</code>, <code>aggregate_scans_collection</code> or <code>null</code></td></tr>
+    <tr><td><code>summary</code></td><td>One sentence that says how the aggregate reads, and with a warning, which index fixes it</td></tr>
 </ApiParameterTable>
-<p>Without <code>explain</code>, the answer holds only <code>rows</code>. An aggregate computes its result from the documents at the moment it runs; it does not keep a stored total.</p>
+<p>Without <code>explain</code>, the answer holds only <code>rows</code>. The SDKs refuse an answer without <code>plan</code> when they asked for one, because it comes from a server that does not support <code>explain</code> yet. An aggregate computes its result from the documents at the moment it runs; it does not keep a stored total.</p>
 <p>For a plain count, <code>GET .../count</code> is shorter. To keep an aggregate up to date, run it as a <DocsLink Href="/docs/realtime#query-kinds">Live aggregate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="full-text-search" Text="Full-text search" />
