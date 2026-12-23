@@ -144,10 +144,13 @@
     private string ClearConfirm(ProjectPlanOverrideInfo item) =>
         ConsoleActions.ConfirmSubmit(
             Model.ProjectPlanChangeUrl,
-            $"{item.ProjectName ?? item.ProjectId} will stop enforcing {item.PlanName} and return to its owner’s account plan.",
-            "Remove plan override?",
+            $"The project stops using {item.PlanName} and goes back to its owner’s account plan and limits.",
+            "Remove this plan override?",
             "Remove override",
-            danger: false);
+            danger: false,
+            target: item.ProjectName ?? item.ProjectId,
+            targetKind: "Project",
+            busyLabel: "Removing override…");
 
     private static string LimitsSummary(PlanLimits limits)
     {

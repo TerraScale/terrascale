@@ -26,9 +26,15 @@
     private string Confirm => ConsoleActions.ConfirmSubmit(
         Model.ChangeUrl,
         Effect,
-        $"{Action} {Gate.Definition.Label}?",
+        $"{Action} {Gate.Definition.Label} by default?",
         Action,
-        danger: Gate.DefaultEnabled);
+        danger: Gate.DefaultEnabled && StopsRunningWork(Gate.Key),
+        target: Gate.Definition.Label,
+        targetKind: "Feature gate",
+        busyLabel: Gate.DefaultEnabled ? "Turning off…" : "Turning on…");
+
+    internal static bool StopsRunningWork(string key) =>
+        key is PlatformGates.Apps or PlatformGates.Containers or PlatformGates.Registry;
 
     private string Effect
     {
@@ -49,6 +55,11 @@
             if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Containers)
             {
                 parts.Add("Those owners also lose Registry access. Running containers stay online.");
+            }
+
+            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Registry)
+            {
+                parts.Add("Their image pushes and pulls start failing.");
             }
 
             if (!Gate.DefaultEnabled && Gate.Definition.Requires is { } required && Model.Find(required) is { DefaultEnabled: false } dependency)

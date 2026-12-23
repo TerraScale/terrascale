@@ -207,14 +207,17 @@ public sealed record ContainersTabModel(
     {
         ArgumentNullException.ThrowIfNull(service);
         var current = service.Active is { } active
-            ? $"{VersionLabel(active.Version)} remains the active release on record until the operator confirms the change."
-            : "The operator must apply the release before it appears as active.";
+            ? $"{VersionLabel(active.Version)} stays the active release until an operator applies the change."
+            : "It becomes active once an operator applies it.";
         return ConsoleActions.ConfirmSubmit(
             DeployUrl,
-            $"This records {VersionLabel(service.Version + 1)} of {service.Service} with the image digest you entered. {current} Each service accepts {MaxReleasesPerDay} requests per day.",
-            $"Request a release of {service.Service}?",
+            $"This records {VersionLabel(service.Version + 1)} with the image you entered. {current} Each service allows {MaxReleasesPerDay} requests a day.",
+            "Request a release?",
             "Request release",
-            danger: false);
+            danger: false,
+            target: service.Service,
+            targetKind: "Service",
+            busyLabel: "Requesting release…");
     }
 
     public string ConfirmRollback(ContainerServiceView service, ContainerReleaseView release)
@@ -224,10 +227,13 @@ public sealed record ContainersTabModel(
         var active = service.Active is { } current ? VersionLabel(current.Version) : "The active release";
         return ConsoleActions.ConfirmSubmit(
             RollbackUrl,
-            $"This records {VersionLabel(service.Version + 1)} using the image of {VersionLabel(release.Version)} ({ShortDigest(release.Image)}). {active} remains the active release on record until the operator confirms the change.",
-            $"Roll back {service.Service} to {VersionLabel(release.Version)}?",
+            $"This records {VersionLabel(service.Version + 1)} with the image of {VersionLabel(release.Version)} ({ShortDigest(release.Image)}). {active} stays the active release until an operator applies the change.",
+            $"Request a rollback to {VersionLabel(release.Version)}?",
             "Request rollback",
-            danger: false);
+            danger: false,
+            target: service.Service,
+            targetKind: "Service",
+            busyLabel: "Requesting rollback…");
     }
 
     private static string Plural(int count, string one, string many) =>

@@ -75,11 +75,11 @@
         {
             <SettingsSectionRow Id="admin-reset-section"
                                 Title="Reset to built-in"
-                                Tone="@(Gate.AtBuiltInDefault ? null : DashboardTones.Danger)">
-                <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("reset")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, ResetEffect, $"Reset {Gate.Definition.Label}?", "Reset gate")">
+                                Tone="@(ResetStopsAccess ? DashboardTones.Danger : null)">
+                <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("reset")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, ResetEffect, "Reset this gate?", "Reset gate", danger: ResetStopsAccess, target: Gate.Definition.Label, targetKind: "Feature gate", busyLabel: "Resetting gate…")">
                     <input type="hidden" name="operation" value="reset" />
                     <input type="hidden" name="key" value="@Gate.Key" />
-                    <SubmitButton Busy="@Model.Busy("reset")" Variant="@(Gate.AtBuiltInDefault ? "secondary" : "danger")" Size="sm" Icon="RefreshCw" BusyLabel="Resetting…">Reset gate</SubmitButton>
+                    <SubmitButton Busy="@Model.Busy("reset")" Variant="@(ResetStopsAccess ? "danger" : "secondary")" Size="sm" Icon="RefreshCw" BusyLabel="Resetting gate…">Reset gate</SubmitButton>
                 </form>
             </SettingsSectionRow>
         }
@@ -134,7 +134,7 @@
                     </td>
                     <td data-label="Actions">
                         <div class="ts-row-actions">
-                            <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("inherit", item.TenantId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, $"{item.TenantId} will follow the default, currently {(Gate.DefaultEnabled ? "on" : "off")}.", "Remove override?", "Remove override", danger: false)">
+                            <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("inherit", item.TenantId)" data-on:submit__prevent="@InheritConfirm(item)">
                                 <input type="hidden" name="operation" value="inherit" />
                                 <input type="hidden" name="key" value="@Gate.Key" />
                                 <input type="hidden" name="tenantId" value="@item.TenantId" />
@@ -170,14 +170,32 @@
         ? "no overrides"
         : $"{DashboardFormat.Count(Gate.Overrides.Count)} owner {(Gate.Overrides.Count == 1 ? "override" : "overrides")}";
 
+    private bool ResetStopsAccess =>
+        AdminDefaultSwitch.StopsRunningWork(Gate.Key)
+        && ((Gate.DefaultEnabled && !Gate.Definition.EnabledWhenMissing) || (!Gate.Definition.EnabledWhenMissing && Gate.Overrides.Any(static item => item.Enabled)));
+
     private string ToggleConfirm(FeatureOverride item)
     {
         var action = item.Enabled ? "Turn off" : "Turn on";
         return ConsoleActions.ConfirmSubmit(
             Model.ChangeUrl,
-            $"{Gate.Definition.Label} turns {(item.Enabled ? "off" : "on")} for {item.TenantId}.",
-            $"{action} for this owner?",
+            $"{Gate.Definition.Label} turns {(item.Enabled ? "off" : "on")} for this owner, whatever the default is.",
+            $"{action} {Gate.Definition.Label} for this owner?",
             action,
-            danger: item.Enabled);
+            danger: item.Enabled && AdminDefaultSwitch.StopsRunningWork(Gate.Key),
+            target: item.TenantId,
+            targetKind: "Owner",
+            busyLabel: item.Enabled ? "Turning off…" : "Turning on…");
     }
+
+    private string InheritConfirm(FeatureOverride item) =>
+        ConsoleActions.ConfirmSubmit(
+            Model.ChangeUrl,
+            $"This owner follows the default again, so {Gate.Definition.Label} is {(Gate.DefaultEnabled ? "on" : "off")} for them.",
+            "Use the default for this owner?",
+            "Use default",
+            danger: item.Enabled && !Gate.DefaultEnabled && AdminDefaultSwitch.StopsRunningWork(Gate.Key),
+            target: item.TenantId,
+            targetKind: "Owner",
+            busyLabel: "Removing override…");
 }
