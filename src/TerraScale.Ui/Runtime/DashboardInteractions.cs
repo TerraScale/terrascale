@@ -80,23 +80,59 @@ public static class DashboardConfirm
     public const string MessageSignal = "_confirmMessage";
     public const string LabelSignal = "_confirmLabel";
     public const string DangerSignal = "_confirmDanger";
+    public const string TargetSignal = "_confirmTarget";
+    public const string TargetKindSignal = "_confirmTargetKind";
+    public const string TypedSignal = "_confirmTyped";
+    public const string EntrySignal = "_confirmEntry";
+    public const string BusySignal = "_confirmBusy";
+    public const string BusyLabelSignal = "_confirmBusyLabel";
+    public const string ErrorSignal = "_confirmError";
     public const string DialogId = "ts-confirm";
     public const string CancelId = "ts-confirm-cancel";
+    public const string InputId = "ts-confirm-input";
+    public const string TypedPlaceholder = "Type the name";
 
     private const string Target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]'), input => [input.name, input.value])])";
 
+    private const string FailedMessage = "Request failed. Check your connection and try again.";
+
+    public static readonly string Blocked = $"${BusySignal} || ${TypedSignal} !== '' && ${EntrySignal}.trim() !== ${TypedSignal}";
+
+    private static readonly string RestoreFocus =
+        "const back = pending?.submitter; "
+        + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
+
+    private static readonly string Close = $"${OpenSignal} = false; ${BusySignal} = false; window.__tsConfirmForm = null; window.__tsPending = null";
+
     public static readonly string Accept =
-        "const pending = window.__tsPending; window.__tsPending = null; "
-        + $"${OpenSignal} = false; "
+        $"if (!({Blocked})) {{ "
+        + "const pending = window.__tsPending; "
         + $"if (pending && pending.form.isConnected && pending.target === ({Target})(pending.form)) {{ "
-        + "const { form, submitter } = pending; form.__tsConfirmed = true; "
-        + "try { form.requestSubmit(submitter && submitter.isConnected && submitter.form === form ? submitter : undefined); } finally { form.__tsConfirmed = false; } }";
+        + "const { form, submitter } = pending; "
+        + $"if (form.checkValidity()) {{ window.__tsConfirmForm = form; form.__tsConfirmStarted = false; ${ErrorSignal} = ''; }} "
+        + $"else {{ window.__tsPending = null; ${OpenSignal} = false; }} "
+        + "form.__tsConfirmed = true; "
+        + "try { form.requestSubmit(submitter && submitter.isConnected && submitter.form === form ? submitter : undefined); } finally { form.__tsConfirmed = false; } "
+        + $"setTimeout(() => {{ if (window.__tsConfirmForm === form && !form.__tsConfirmStarted) {{ {Close}; {RestoreFocus}; }} }}, 1500); "
+        + $"}} else {{ {Close}; }} }}";
+
+    public static readonly string Track =
+        "const form = window.__tsConfirmForm, detail = evt.detail; "
+        + "if (form && detail?.el === form) { "
+        + $"if (detail.type === 'started') {{ form.__tsConfirmStarted = true; ${BusySignal} = true; }} "
+        + $"else if (detail.type === 'error' || detail.type === 'retries-failed') {{ ${ErrorSignal} = {DashboardJson.JsString(FailedMessage)}; }} "
+        + "else if (detail.argsRaw?.selector === '#ts-toast') { queueMicrotask(() => { const toast = document.querySelector('#ts-toast .toast:last-child:is(.toast-warn, .toast-danger)'); "
+        + $"if (toast) {{ ${ErrorSignal} = (toast.querySelector('.ts-toast-message') || toast).textContent.trim(); toast.remove(); }} }}); }} "
+        + "else if (detail.type === 'finished') { form.__tsConfirmStarted = false; window.__tsConfirmForm = null; "
+        + $"queueMicrotask(() => {{ ${BusySignal} = false; "
+        + $"if (${ErrorSignal}) {{ requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(CancelId)})?.focus()); }} "
+        + $"else {{ const pending = window.__tsPending; {Close}; {RestoreFocus}; }} }}); }} }}";
 
     public static readonly string Dismiss =
-        $"${OpenSignal} = false; const pending = window.__tsPending; window.__tsPending = null; "
+        $"if (!${BusySignal}) {{ ${OpenSignal} = false; const pending = window.__tsPending; window.__tsPending = null; window.__tsConfirmForm = null; "
         + "const back = pending?.submitter, dialog = pending?.form?.closest('dialog.action-dialog'); "
         + "if (dialog?.isConnected) { dialog.returnValue = ''; dialog.showModal(); } "
-        + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
+        + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus()); }}";
 
     public static readonly string Escape = $"${OpenSignal} && evt.key === 'Escape' && (evt.preventDefault(), {Wrap(Dismiss)})";
 
@@ -105,21 +141,25 @@ public static class DashboardConfirm
     public static readonly string FocusOnOpen =
         $"${OpenSignal} && (${DashboardTabs.LoadingSignal} "
         + $"? (window.__tsPending = null, ${OpenSignal} = false) "
-        + $": requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(CancelId)})?.focus()))";
+        + $": (window.tsDialogs?.openInline(el, ${TypedSignal} ? {DashboardJson.JsString("#" + InputId)} : {DashboardJson.JsString("#" + CancelId)}), "
+        + $"requestAnimationFrame(() => document.getElementById(${TypedSignal} ? {DashboardJson.JsString(InputId)} : {DashboardJson.JsString(CancelId)})?.focus())))";
 
-    public const string TrapFocus =
-        "evt.key === 'Tab' && (() => { const buttons = [...el.querySelectorAll('button')]; const first = buttons[0], last = buttons[buttons.length - 1]; "
-        + "if (evt.shiftKey && document.activeElement === first) { evt.preventDefault(); last.focus(); } "
-        + "else if (!evt.shiftKey && document.activeElement === last) { evt.preventDefault(); first.focus(); } })()";
+    public const string TrapFocus = DashboardDialog.TrapFocus;
 
-    public static string Guard(string postExpression, string title, string message, string label, bool danger = true)
+    public static string Guard(string postExpression, string title, string message, string label, bool danger = true, string? target = null, string? typed = null, string? busyLabel = null, string? targetKind = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(postExpression);
         return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {postExpression}) : "
             + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, target: ({Target})(el) }}, "
-            + $"${TitleSignal} = {DashboardJson.JsString(title)}, ${MessageSignal} = {DashboardJson.JsString(message)}, "
-            + $"${LabelSignal} = {DashboardJson.JsString(label)}, ${DangerSignal} = {(danger ? "true" : "false")}, ${OpenSignal} = true))";
+            + $"{Fill(DashboardJson.JsString(title), DashboardJson.JsString(message), label, danger, DashboardJson.JsString(target ?? string.Empty), typed, busyLabel, targetKind)}))";
     }
+
+    public static string Fill(string titleExpression, string messageExpression, string label, bool danger, string targetExpression, string? typed = null, string? busyLabel = null, string? targetKind = null) =>
+        $"${TitleSignal} = {titleExpression}, ${MessageSignal} = ({messageExpression}), "
+        + $"${LabelSignal} = {DashboardJson.JsString(label)}, ${DangerSignal} = {(danger ? "true" : "false")}, "
+        + $"${TargetSignal} = ({targetExpression}) || '', ${TargetKindSignal} = {DashboardJson.JsString(targetKind ?? string.Empty)}, "
+        + $"${TypedSignal} = {DashboardJson.JsString(typed ?? string.Empty)}, ${EntrySignal} = '', "
+        + $"${BusyLabelSignal} = {DashboardJson.JsString(busyLabel ?? string.Empty)}, ${BusySignal} = false, ${ErrorSignal} = '', ${OpenSignal} = true";
 
     public static IReadOnlyDictionary<string, object?> Signals() =>
         new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -129,6 +169,13 @@ public static class DashboardConfirm
             [MessageSignal] = string.Empty,
             [LabelSignal] = "Confirm",
             [DangerSignal] = true,
+            [TargetSignal] = string.Empty,
+            [TargetKindSignal] = string.Empty,
+            [TypedSignal] = string.Empty,
+            [EntrySignal] = string.Empty,
+            [BusySignal] = false,
+            [BusyLabelSignal] = string.Empty,
+            [ErrorSignal] = string.Empty,
         };
 
     private static string Wrap(string statements) => $"(() => {{ {statements}; }})()";
@@ -146,7 +193,7 @@ public static class DashboardDialog
     public const string TrackFocus = "window.__tsLastFocus = evt.target";
 
     public static readonly string Dismiss =
-        $"el.closest('[role=dialog]').remove(); ${DashboardTabs.DialogSignal} = false; {Restore}";
+        $"(!window.tsDialogs || window.tsDialogs.allowDismiss(el)) && (() => {{ el.closest('[role=dialog], [role=alertdialog]').remove(); ${DashboardTabs.DialogSignal} = false; {Restore}; }})()";
 
     public const string TrapFocus =
         "evt.key === 'Tab' && (() => { const items = [...el.querySelectorAll('" + Focusable + "')].filter(item => item.getClientRects().length > 0); "
@@ -155,12 +202,24 @@ public static class DashboardDialog
         + "else if (evt.shiftKey && document.activeElement === first) { evt.preventDefault(); last.focus(); } "
         + "else if (!evt.shiftKey && document.activeElement === last) { evt.preventDefault(); first.focus(); } })()";
 
-    public static string Open(string focusSelector)
+    public static string Open() => OpenCore(null, false);
+
+    public static string Open(string focusSelector, bool guard = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(focusSelector);
+        return OpenCore(focusSelector, guard);
+    }
+
+    private static string OpenCore(string? focusSelector, bool guard)
+    {
+        var focus = focusSelector is null ? "null" : DashboardJson.JsString(focusSelector);
+        var options = guard ? "{ guard: 'always' }" : "null";
+        var fallback = focusSelector is null
+            ? string.Empty
+            : $"; window.tsDialogs || requestAnimationFrame(() => el.querySelector({focus})?.focus())";
         return "window.__tsDialogReturn = document.activeElement && document.activeElement !== document.body ? document.activeElement : window.__tsLastFocus; "
             + $"${DashboardTabs.DialogSignal} = true; "
-            + $"requestAnimationFrame(() => el.querySelector({DashboardJson.JsString(focusSelector)})?.focus())";
+            + $"window.tsDialogs?.openInline(el, {focus}, {options}){fallback}";
     }
 
     public static string EscapeFocuses(string dismissSelector)

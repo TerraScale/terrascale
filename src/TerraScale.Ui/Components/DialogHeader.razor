@@ -1,0 +1,67 @@
+<header class="@HeaderClass">
+    @if (Icon?.Trim() is { Length: > 0 } icon)
+    {
+        <span class="@IconClass" aria-hidden="true">@UiIcons.Svg(icon, 18)</span>
+    }
+    <div class="ts-dialog-heading ts-slideover-heading">
+        <div class="ts-dialog-title-row ts-slideover-title-row">
+            <h2 class="ts-dialog-title ts-slideover-title @TitleClass" id="@TitleId" data-text="@TitleExpression">@Title</h2>
+            @if (Badge?.Trim() is { Length: > 0 } badge)
+            {
+                <span class="badge badge-accent ts-slideover-badge">@badge</span>
+            }
+        </div>
+        @if (Description?.Trim() is { Length: > 0 } description)
+        {
+            <p class="ts-dialog-desc ts-slideover-desc" id="@DescriptionId">@description</p>
+        }
+    </div>
+    <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" data-dialog-close @attributes="CloseAttributes" aria-label="@CloseLabel">
+        @UiIcons.Svg("X", 16)
+    </button>
+</header>
+
+@code {
+    [Parameter, EditorRequired]
+    public string TitleId { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? TitleExpression { get; set; }
+
+    [Parameter]
+    public string? TitleClass { get; set; }
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public string? DescriptionId { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public bool Danger { get; set; }
+
+    [Parameter]
+    public string? Badge { get; set; }
+
+    [Parameter]
+    public string CloseLabel { get; set; } = "Close dialog";
+
+    [Parameter]
+    public string? CloseAttribute { get; set; }
+
+    [Parameter]
+    public string? HeaderClass { get; set; } = "ts-dialog-header";
+
+    private string IconClass => Danger ? "ts-dialog-icon ts-dialog-icon-danger" : "ts-dialog-icon";
+
+    private IReadOnlyDictionary<string, object> CloseAttributes =>
+        CloseAttribute is { Length: > 0 } name
+            ? new Dictionary<string, object>(StringComparer.Ordinal) { [name] = true }
+            : new Dictionary<string, object>(StringComparer.Ordinal);
+}

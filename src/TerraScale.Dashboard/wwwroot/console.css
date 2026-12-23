@@ -291,12 +291,6 @@
   }
   .ts-cmdk-search:focus-within { border-color: var(--ts-accent); outline: 2px solid var(--ts-accent); outline-offset: -2px; }
   .ts-cmdk-empty { padding: 24px 16px; color: var(--ts-muted); font-size: var(--ts-t-ui); text-align: center; }
-  body:has(dialog[open]) { overflow: hidden; }
-  .ts-slideover-form[aria-busy="true"] .ts-slideover-footer button[type="submit"] { opacity: .65; cursor: progress; }
-  .ts-drawer-error {
-    padding: 12px 24px; max-height: 24dvh; overflow: auto; overflow-wrap: anywhere; color: var(--ts-danger);
-    background: var(--ts-danger-soft); font-size: var(--ts-t-ui);
-  }
   .ts-initial-fields, .ts-scope-group { min-width: 0; margin: 0; padding: 0; border: 0; }
   .ts-scope-group legend { padding: 0; margin-bottom: 6px; }
   .ts-scope-groups, .ts-scope-subgroup, .ts-scope-pills:has(.ts-scope-pill-desc) { display: grid; gap: 8px; }

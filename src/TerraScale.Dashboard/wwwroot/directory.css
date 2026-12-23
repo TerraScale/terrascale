@@ -552,12 +552,7 @@
     color: var(--ts-link);
   }
 
-  dialog.ts-slideover.ts-db-create-dialog:is([open], :not([open])) {
-    width: min(940px, calc(100vw - 32px));
-    max-width: 940px;
-    height: auto;
-    max-height: min(88dvh, calc(100dvh - 40px));
-  }
+  dialog.ts-slideover.ts-db-create-dialog { --ts-dialog-w: 940px; }
 
   .ts-db-create-dialog .ts-slideover-header {
     padding: 20px 24px;

@@ -312,7 +312,9 @@
                        TriggerShortcut="N"
                        TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                        Action="@Model.CreateUrl"
+                       Size="DialogSize.Panel"
                        SubmitLabel="Create webhook"
+                       BusyLabel="Creating webhook…"
                        SubmitExpression="@ConsoleActions.Submit(Model.CreateUrl)">
             <div class="ts-stack">
                 @if (Model.Database is { } scopedDatabase)

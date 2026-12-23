@@ -17,7 +17,7 @@
     <ChildContent>
         <input type="hidden" name="db" value="@Model.Detail?.Name" />
         <FormField Label="Database name" For="db-create-name" Required="true" Hint="Lowercase letters, digits or underscores (max 63).">
-            <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+            <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" data-error-message="Database names must start with a lowercase letter and use only lowercase letters, digits or underscores (up to 63 characters)." autocomplete="off" spellcheck="false" />
         </FormField>
         @if (Model.Regions.Count > 1)
         {

@@ -30,3 +30,27 @@ public sealed record BreakdownBarItem(
     double SharePercent,
     string? Detail = null,
     string Tone = "accent");
+
+public enum DialogSize
+{
+    Auto,
+    Compact,
+    Panel,
+}
+
+public static class DialogSizes
+{
+    public static DialogSize Resolve(DialogSize size, DialogSize fallback) => size switch
+    {
+        DialogSize.Auto => fallback,
+        DialogSize.Compact or DialogSize.Panel => size,
+        _ => fallback,
+    };
+
+    public static string ClassName(DialogSize size) => size switch
+    {
+        DialogSize.Compact => "ts-dialog-compact",
+        DialogSize.Auto or DialogSize.Panel => "ts-dialog-panel",
+        _ => "ts-dialog-panel",
+    };
+}

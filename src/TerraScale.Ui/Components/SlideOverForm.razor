@@ -16,35 +16,23 @@
     </button>
 }
 
-<dialog class="@DialogClasses" data-preserve-attr="open" id="@Id" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(HasDescription ? DescId : null)">
-    <div class="ts-slideover-panel">
-        <header class="ts-slideover-header">
-            @if (Icon?.Trim() is { Length: > 0 } icon)
-            {
-                <span class="ts-slideover-icon" aria-hidden="true">@UiIcons.Svg(icon, 18)</span>
-            }
-            <div class="ts-slideover-heading">
-                <div class="ts-slideover-title-row">
-                    <h2 class="ts-slideover-title" id="@TitleId">@Title</h2>
-                    @if (Badge?.Trim() is { Length: > 0 } badge)
-                    {
-                        <span class="badge badge-accent ts-slideover-badge">@badge</span>
-                    }
-                </div>
-                @if (HasDescription)
-                {
-                    <p class="ts-slideover-desc" id="@DescId">@Description</p>
-                }
-            </div>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-slideover-close aria-label="Close panel">
-                @UiIcons.Svg("X", 16)
-            </button>
-        </header>
-        <form class="ts-slideover-form" id="@FormId" enctype="@Encoding" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
+<dialog class="@DialogClasses" tabindex="-1" data-preserve-attr="open" id="@Id" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(HasDescription ? DescId : null)"
+        data-dialog data-dialog-guard="@(ConfirmDiscard ? string.Empty : null)" data-dialog-initial-focus="@(InitialFocus is { Length: > 0 } ? InitialFocus : null)">
+    <div class="ts-dialog-frame ts-slideover-panel">
+        <DialogHeader TitleId="@TitleId"
+                      Title="@Title"
+                      Description="@Description"
+                      DescriptionId="@DescId"
+                      Icon="@Icon"
+                      Badge="@Badge"
+                      CloseLabel="@CloseLabel"
+                      CloseAttribute="data-slideover-close"
+                      HeaderClass="ts-dialog-header ts-slideover-header" />
+        <form class="ts-dialog-form ts-slideover-form" id="@FormId" enctype="@Encoding" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
             @if (ContextPanel is not null)
             {
                 <div class="ts-dialog-split">
-                    <div class="ts-slideover-body">
+                    <div class="ts-dialog-body ts-slideover-body" data-dialog-body>
                         @ChildContent
                     </div>
                     <aside class="ts-dialog-context" aria-label="@(TrimmedContextTitle ?? "Context")">
@@ -60,24 +48,23 @@
             }
             else
             {
-                <div class="ts-slideover-body">
+                <div class="ts-dialog-body ts-slideover-body" data-dialog-body>
                     @ChildContent
                 </div>
             }
-            <div class="ts-drawer-error" role="alert" data-drawer-error hidden></div>
-            <footer class="ts-slideover-footer">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>
-                    <span>@CancelLabel</span>
-                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
-                </button>
-                <button type="submit" class="@SubmitButtonClass"
-                        data-busy-label="@(BusyLabel is { Length: > 0 } ? BusyLabel : null)"
-                        data-attr:disabled="@(BusySignal is { Length: > 0 } ? $"${BusySignal}" : null)"
-                        data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} ? 'true' : 'false'" : null)">
-                    <span data-submit-label>@SubmitLabel</span>
-                    <kbd class="ts-btn-kbd" data-kbd-mod="↵" aria-hidden="true">⌘↵</kbd>
-                </button>
-            </footer>
+            <DialogFooter DialogId="@Id"
+                          CancelLabel="@CancelLabel"
+                          CancelAttribute="data-slideover-close"
+                          SubmitLabel="@SubmitLabel"
+                          SubmitIcon="@SubmitIcon"
+                          SubmitClass="@SubmitButtonClass"
+                          SubmitDisabled="@SubmitDisabled"
+                          BusyLabel="@BusyLabel"
+                          BusySignal="@BusySignal"
+                          DisabledReason="@DisabledReason"
+                          DisabledReasonExpression="@DisabledReasonExpression"
+                          ConfirmDiscard="@ConfirmDiscard"
+                          FooterClass="ts-dialog-footer ts-slideover-footer" />
         </form>
     </div>
 </dialog>
@@ -120,7 +107,13 @@
     public string SubmitLabel { get; set; } = "Save";
 
     [Parameter]
+    public string? SubmitIcon { get; set; }
+
+    [Parameter]
     public string CancelLabel { get; set; } = "Cancel";
+
+    [Parameter]
+    public string CloseLabel { get; set; } = "Close dialog";
 
     [Parameter]
     public string? SubmitExpression { get; set; }
@@ -133,6 +126,24 @@
 
     [Parameter]
     public bool SubmitDanger { get; set; }
+
+    [Parameter]
+    public bool SubmitDisabled { get; set; }
+
+    [Parameter]
+    public string? DisabledReason { get; set; }
+
+    [Parameter]
+    public string? DisabledReasonExpression { get; set; }
+
+    [Parameter]
+    public DialogSize Size { get; set; } = DialogSize.Auto;
+
+    [Parameter]
+    public bool ConfirmDiscard { get; set; } = true;
+
+    [Parameter]
+    public string? InitialFocus { get; set; }
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
@@ -162,13 +173,14 @@
 
     private string DescId => $"{Id}-desc";
 
+    private DialogSize ResolvedSize => DialogSizes.Resolve(Size, DialogSize.Panel);
+
     private string DialogClasses
     {
         get
         {
-            var baseClasses = ContextPanel is not null
-                ? "ts-slideover ts-dialog-has-context"
-                : "ts-slideover";
+            var context = ContextPanel is not null ? " ts-dialog-has-context" : string.Empty;
+            var baseClasses = $"ts-dialog ts-slideover {DialogSizes.ClassName(ResolvedSize)}{context}";
             return DialogClass is { Length: > 0 } ? $"{baseClasses} {DialogClass}" : baseClasses;
         }
     }

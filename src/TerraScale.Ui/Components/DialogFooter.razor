@@ -1,0 +1,105 @@
+<div class="ts-dialog-error ts-drawer-error" role="alert" data-drawer-error hidden></div>
+<footer class="@FooterClass">
+    <span class="sr-only" data-dialog-live aria-live="assertive"></span>
+    <p class="ts-dialog-hint" id="@HintId" data-dialog-hint hidden="@(StaticReason is null)">
+        @UiIcons.Svg("Info", 14)
+        <span data-dialog-hint-text>@StaticReason</span>
+    </p>
+    <div class="ts-dialog-actions" data-dialog-actions>
+        <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-dialog-cancel @attributes="CancelAttributes">
+            <span>@CancelLabel</span>
+            <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+        </button>
+        <button type="submit" class="@SubmitClass"
+                disabled="@SubmitDisabled"
+                aria-describedby="@(StaticReason is null ? null : HintId)"
+                data-dialog-submit
+                data-disabled-reason="@DisabledReasonValue"
+                data-attr:data-disabled-reason="@(DisabledReasonExpression is { Length: > 0 } ? DisabledReasonExpression : null)"
+                data-busy-label="@(BusyLabel is { Length: > 0 } ? BusyLabel : string.Empty)"
+                data-attr:disabled="@(BusySignal is { Length: > 0 } ? $"${BusySignal} === true" : null)"
+                data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} === true ? 'true' : 'false'" : null)"
+                @attributes="SubmitAttributes">
+            @if (SubmitIcon?.Trim() is { Length: > 0 } icon)
+            {
+                @UiIcons.Svg(icon, 16)
+            }
+            <span data-submit-label>@SubmitLabel</span>
+            @if (ShowShortcut)
+            {
+                <kbd class="ts-btn-kbd" data-kbd-mod="↵" aria-hidden="true">⌘↵</kbd>
+            }
+        </button>
+    </div>
+    @if (ConfirmDiscard)
+    {
+        <div class="ts-dialog-discard" data-dialog-discard hidden>
+            <p class="ts-dialog-discard-text" id="@DiscardId">
+                <span class="ts-dialog-discard-title">Discard your changes?</span>
+                <span class="ts-dialog-discard-desc">What you entered in this form will be lost.</span>
+            </p>
+            <div class="ts-dialog-actions">
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-dialog-keep aria-describedby="@DiscardId">Keep editing</button>
+                <button type="button" class="ts-btn ts-btn-danger btn btn-danger" data-dialog-discard-confirm aria-describedby="@DiscardId">Discard changes</button>
+            </div>
+        </div>
+    }
+</footer>
+
+@code {
+    [Parameter, EditorRequired]
+    public string DialogId { get; set; } = string.Empty;
+
+    [Parameter]
+    public string CancelLabel { get; set; } = "Cancel";
+
+    [Parameter]
+    public string CancelAttribute { get; set; } = "data-dialog-close";
+
+    [Parameter]
+    public string SubmitLabel { get; set; } = "Save";
+
+    [Parameter]
+    public string? SubmitIcon { get; set; }
+
+    [Parameter]
+    public string SubmitClass { get; set; } = "ts-btn ts-btn-primary btn btn-primary";
+
+    [Parameter]
+    public bool SubmitDisabled { get; set; }
+
+    [Parameter]
+    public string? BusyLabel { get; set; }
+
+    [Parameter]
+    public string? BusySignal { get; set; }
+
+    [Parameter]
+    public bool ShowShortcut { get; set; } = true;
+
+    [Parameter]
+    public string? DisabledReason { get; set; }
+
+    [Parameter]
+    public string? DisabledReasonExpression { get; set; }
+
+    [Parameter]
+    public bool ConfirmDiscard { get; set; }
+
+    [Parameter]
+    public string? FooterClass { get; set; } = "ts-dialog-footer";
+
+    [Parameter(CaptureUnmatchedValues = true)]
+    public IReadOnlyDictionary<string, object>? SubmitAttributes { get; set; }
+
+    private string HintId => $"{DialogId}-hint";
+
+    private string DiscardId => $"{DialogId}-discard";
+
+    private string? DisabledReasonValue => DisabledReason?.Trim() is { Length: > 0 } reason ? reason : null;
+
+    private string? StaticReason => SubmitDisabled ? DisabledReasonValue : null;
+
+    private IReadOnlyDictionary<string, object> CancelAttributes =>
+        new Dictionary<string, object>(StringComparer.Ordinal) { [CancelAttribute] = true };
+}

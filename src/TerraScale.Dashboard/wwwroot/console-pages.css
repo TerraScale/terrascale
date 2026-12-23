@@ -590,9 +590,6 @@
     .ts-overview-region > .mono { display: none; }
     .ts-overview-feed { display: flex; }
     .ts-overview-feed-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
-    .ts-slideover-header, .ts-slideover-body, .ts-slideover-footer { padding: 16px; }
-    .ts-slideover-header > .ts-btn-icon { width: 44px; min-width: 44px; min-height: 44px; }
-    .ts-slideover-footer { flex-wrap: wrap; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
     .ts-quick-create-menu { position: fixed; top: 60px; right: 12px; }
     .ts-cmdk-dialog { margin-top: 16px; }
     .ts-cmdk-input, .ts-json-textarea { font-size: 1rem; }

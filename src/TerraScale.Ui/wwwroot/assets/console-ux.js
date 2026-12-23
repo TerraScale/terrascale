@@ -178,19 +178,8 @@
     count.classList.toggle('ts-field-error', !total);
   }
 
-  const drawerOpeners = new WeakMap();
-  const tabbableSelector = 'a[href], button:enabled, input:enabled:not([type="hidden"]), select:enabled, textarea:enabled, summary, [tabindex]:not([tabindex="-1"])';
-
-  function tabbables(root) {
-    return [...root.querySelectorAll(tabbableSelector)].filter(el =>
-      el.tabIndex >= 0 && el.getClientRects().length && !el.closest('[hidden], [inert]') &&
-      !(el.matches('input[type="radio"]') && !el.checked && root.querySelector(`input[type="radio"][name="${CSS.escape(el.name)}"]:checked`)));
-  }
-
   function openDrawer(drawer) {
     if (!drawer || modalOpen()) return;
-    const opener = document.activeElement;
-    if (opener && opener !== document.body && !drawer.contains(opener)) drawerOpeners.set(drawer, opener);
     drawer.showModal();
     syncEvents(drawer);
     const fields = drawer.querySelectorAll('input:enabled:not([type="hidden"]), select:enabled, textarea:enabled');
@@ -241,44 +230,27 @@
       if (e.target.closest('[data-slideover-close], [data-modal-close]') || e.target === dialog) dialog.close();
     });
 
-    document.addEventListener('keydown', e => {
-      if (e.key !== 'Tab' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      const drawer = document.querySelector('dialog.ts-slideover[open]');
-      if (!drawer) return;
-      const items = tabbables(drawer);
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      const outside = !drawer.contains(active);
-      if (e.shiftKey ? outside || active === first : outside || active === last) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      }
-    });
-
     document.addEventListener('close', e => {
-      if (e.target.matches?.('dialog.ts-slideover') && !e.target.open) {
-        const drawer = e.target;
-        const opener = drawerOpeners.get(drawer);
-        drawerOpeners.delete(drawer);
-        if (opener?.isConnected) queueMicrotask(() => {
-          const active = document.activeElement;
-          if (!active || active === document.body || drawer.contains(active)) opener.focus({ preventScroll: true });
-        });
-      }
       if (!e.target.matches?.('dialog') || e.target.open) return;
-      e.target.querySelector('form')?.reset();
+      const form = e.target.querySelector('form');
+      if (form?.__tsSaved) {
+        form.__tsSaved = false;
+        form.reset();
+      }
       const confirm = e.target.querySelector('[data-confirm-input]');
-      confirm?.dispatchEvent(new Event('input', { bubbles: true }));
+      if (confirm) {
+        confirm.value = '';
+        confirm.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     }, true);
 
     document.addEventListener('reset', e => {
       const form = e.target;
-      if (!form.matches('.ts-slideover-form')) return;
+      if (!form.matches?.('.ts-slideover-form, .ts-dialog-form')) return;
       const drawer = form.closest('dialog');
-      if (drawer.open) drawer.close();
-      form.querySelector('[data-drawer-error]').hidden = true;
+      if (drawer?.open) drawer.close();
+      const error = form.querySelector('[data-drawer-error]');
+      if (error) error.hidden = true;
       if (form.getAttribute('aria-busy') !== 'true') setSubmitBusy(form, false);
       const slot = form.querySelector('[data-replace-slot]');
       if (slot) {
@@ -295,13 +267,15 @@
     });
 
     function setSubmitBusy(form, busy) {
-      const button = form.querySelector('button[type="submit"][data-busy-label]');
-      const label = button?.querySelector('[data-submit-label]');
-      if (!label) return;
+      const button = form.querySelector('button[data-dialog-submit], button[type="submit"][data-busy-label]');
+      if (!button) return;
+      const label = button.querySelector('[data-submit-label]');
       if (busy) {
-        if (button.dataset.idleLabel === undefined) button.dataset.idleLabel = label.textContent;
-        label.textContent = button.dataset.busyLabel;
-      } else if (button.dataset.idleLabel !== undefined) {
+        if (label && button.dataset.busyLabel && button.dataset.idleLabel === undefined) {
+          button.dataset.idleLabel = label.textContent;
+          label.textContent = button.dataset.busyLabel;
+        }
+      } else if (label && button.dataset.idleLabel !== undefined) {
         label.textContent = button.dataset.idleLabel;
         delete button.dataset.idleLabel;
       }
@@ -313,65 +287,48 @@
 
     document.addEventListener('datastar-fetch', e => {
       const { el, type, argsRaw } = e.detail;
-      if (!el?.matches?.('.ts-slideover-form')) return;
+      if (!el?.matches?.('.ts-slideover-form, .ts-dialog-form')) return;
+      const dialog = el.closest('dialog');
       if (type === 'finished') {
         el.removeAttribute('aria-busy');
         setSubmitBusy(el, false);
+        window.tsDialogs?.sync(dialog);
+        if (!el.__tsFailed) {
+          el.__tsSaved = true;
+          if (dialog?.open) window.tsDialogs?.markSaved(dialog);
+          else {
+            el.__tsSaved = false;
+            el.reset();
+          }
+        }
       }
-      if (!el.closest('dialog[open]')) return;
-      const error = el.querySelector('[data-drawer-error]');
+      if (!dialog?.open) return;
+      const error = el.querySelector('[data-drawer-error]') || dialog.querySelector('[data-drawer-error]');
       if (type === 'started') {
-        error.hidden = true;
+        el.__tsFailed = false;
+        el.__tsSaved = false;
+        if (error) error.hidden = true;
         el.setAttribute('aria-busy', 'true');
         setSubmitBusy(el, true);
       } else if (type === 'error' || type === 'retries-failed' || argsRaw?.selector === '#ts-toast') {
+        if (!error) return;
         queueMicrotask(() => {
           const toast = document.querySelector('#ts-toast .toast:last-child:is(.toast-warn, .toast-danger) .ts-toast-message');
           if (el.querySelector('[data-replace-slot]:not([hidden])')) return;
           if (!toast && argsRaw?.selector === '#ts-toast') return;
+          el.__tsFailed = true;
           error.textContent = toast?.textContent || 'Request failed. Check your connection and try again.';
           error.hidden = false;
-          delete error.dataset.nameInvalid;
-          const name = el.querySelector('#db-create-name');
+          toast?.closest('.toast')?.remove();
+          window.tsDialogs?.sync(dialog);
           const active = document.activeElement;
-          if (name && !name.disabled && (!active || active === document.body || active === el.closest('dialog') || active.matches('button[type="submit"]') && el.contains(active))) {
-            name.focus({ preventScroll: true });
+          const field = el.querySelector('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled');
+          if (field && (!active || active === document.body || active === el.closest('dialog') || active.matches('button[type="submit"]') && el.contains(active))) {
+            field.focus({ preventScroll: true });
           }
         });
       }
     });
-    function nameError(field) {
-      const error = field.form?.querySelector('[data-drawer-error]');
-      if (!error) return;
-      if (field.validity.valid) {
-        field.removeAttribute('aria-invalid');
-        if (error.dataset.nameInvalid !== undefined) {
-          error.hidden = true;
-          error.textContent = '';
-          delete error.dataset.nameInvalid;
-        }
-        return;
-      }
-      field.setAttribute('aria-invalid', 'true');
-      error.textContent = field.validity.valueMissing ? 'Enter a database name.'
-        : 'Database names must start with a lowercase letter and use only lowercase letters, digits or underscores (up to 63 characters).';
-      error.dataset.nameInvalid = '';
-      error.hidden = false;
-    }
-    document.addEventListener('invalid', e => {
-      if (e.target.id === 'db-create-name') nameError(e.target);
-    }, true);
-    document.addEventListener('input', e => {
-      if (e.target.id === 'db-create-name' && e.target.hasAttribute('aria-invalid')) nameError(e.target);
-    });
-    document.addEventListener('reset', e => {
-      const name = e.target.querySelector?.('#db-create-name');
-      if (!name) return;
-      name.removeAttribute('aria-invalid');
-      const error = e.target.querySelector('[data-drawer-error]');
-      if (error) delete error.dataset.nameInvalid;
-    });
-
     document.addEventListener('submit', e => {
       const replacement = e.target.querySelector('[data-replace-slot]:not([hidden])');
       if (replacement && !replacement.contains(e.submitter)) {
@@ -380,7 +337,7 @@
         replacement.querySelector('button')?.focus();
         return;
       }
-      if (e.target.matches('.ts-slideover-form[aria-busy="true"]')) {
+      if (e.target.matches('.ts-slideover-form[aria-busy="true"], .ts-dialog-form[aria-busy="true"]')) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -956,10 +913,9 @@
     window.addEventListener('keydown', e => {
       if (e.isComposing || e.defaultPrevented) return;
 
-      const openSlideOver = document.querySelector('dialog.ts-slideover[open]');
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter') {
-        const form = openSlideOver
-          ? openSlideOver.querySelector('form.ts-slideover-form')
+        const form = document.querySelector('dialog[open]')
+          ? null
           : e.target?.closest?.('form:has([data-kbd-mod="↵"])');
         if (form && form.getAttribute('aria-busy') !== 'true') {
           e.preventDefault();

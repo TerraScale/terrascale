@@ -24,29 +24,26 @@
                                     Description="@($"Permanently delete '{Detail.Name}' and {DeleteConsequence}. This cannot be undone.")"
                                     Tone="@DashboardTones.Danger"
                                     Id="database-danger-delete">
-                    <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-on:click="@OpenDeleteModal">
-                        @UiIcons.Svg("Trash", 14)
-                        <span>Delete database</span>
-                    </button>
+                    <ConfirmModal Id="@DeleteModalId"
+                                  Title="Delete this database?"
+                                  Target="@Detail.Name"
+                                  TargetKind="Database"
+                                  Message="@($"This permanently removes {DeleteConsequence}. Applications will lose access immediately. This cannot be undone.")"
+                                  ConfirmLabel="Delete database"
+                                  BusyLabel="Deleting database…"
+                                  Danger="true"
+                                  ConfirmText="@Detail.Name"
+                                  Action="@Model.ActionUrl("delete")"
+                                  SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("delete"))"
+                                  TriggerLabel="Delete database"
+                                  TriggerIcon="Trash"
+                                  TriggerClass="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                    </ConfirmModal>
                 </SettingsSectionRow>
             </div>
         </div>
     </section>
-
-    <div data-on:click="@CloseModalHandler">
-        <ConfirmModal Id="@DeleteModalId"
-                      Title="@($"Delete database '{Detail.Name}'?")"
-                      Message="@($"Deleting '{Detail.Name}' permanently removes {DeleteConsequence}. Applications will lose access immediately. This cannot be undone.")"
-                      ConfirmLabel="Delete database"
-                      CancelLabel="Cancel"
-                      Danger="true"
-                      ConfirmText="@Detail.Name"
-                      ConfirmPlaceholder="@Detail.Name"
-                      Action="@Model.ActionUrl("delete")"
-                      SubmitExpression="@DeleteSubmitExpression">
-            <input type="hidden" name="db" value="@Detail.Name" />
-        </ConfirmModal>
-    </div>
 </div>
 
 @code {
@@ -61,13 +58,4 @@
     private string DeleteConsequence => Detail.Cold || Detail.CollectionsError is not null || Detail.BackupsError is not null
         ? "all collections, documents, and backups across every region"
         : $"all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region";
-
-    private string OpenDeleteModal =>
-        $"const d = document.getElementById({DashboardJson.JsString(DeleteModalId)}); if (d) {{ const i = d.querySelector('[data-confirm-input]'); if (i) {{ i.value = ''; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }} d.showModal(); }}";
-
-    private string DeleteSubmitExpression =>
-        $"{ConsoleActions.Submit(Model.ActionUrl("delete"))}; el.closest('dialog')?.close()";
-
-    private const string CloseModalHandler =
-        "const d = evt.target.closest('dialog'); if (d && (evt.target.closest('[data-modal-close]') || evt.target === d)) d.close()";
 }

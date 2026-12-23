@@ -1,70 +1,122 @@
 @if (IsStandalone)
 {
-    <dialog class="@StandaloneDialogClass" id="@Id" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(Message is { Length: > 0 } ? MessageId : null)">
-        <div class="ts-modal-head">
-            <span class="confirm-icon ts-modal-icon" aria-hidden="true">@UiIcons.Svg(Danger ? "AlertTriangle" : "HelpCircle", 18)</span>
-            <div class="confirm-copy">
-                <h2 class="confirm-title" id="@TitleId">@Title</h2>
-                @if (Message is { Length: > 0 })
-                {
-                    <p class="confirm-message" id="@MessageId">@Message</p>
-                }
-            </div>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-modal-close aria-label="Close dialog">
-                @UiIcons.Svg("X", 16)
-            </button>
-        </div>
-        <form method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
-            @if (ChildContent is not null || ConfirmText is { Length: > 0 })
+    @if (TriggerLabel?.Trim() is { Length: > 0 } triggerLabel)
+    {
+        <button type="button" class="@ResolvedTriggerClass" data-dialog-open="@Id" aria-haspopup="dialog" aria-controls="@Id">
+            @if (TriggerIcon?.Trim() is { Length: > 0 } triggerIcon)
             {
-                <div class="ts-modal-body">
+                @UiIcons.Svg(triggerIcon, 14)
+            }
+            <span>@triggerLabel</span>
+        </button>
+    }
+    <dialog class="@StandaloneDialogClass" tabindex="-1" data-preserve-attr="open" id="@Id" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(Message is { Length: > 0 } ? MessageId : null)" data-dialog>
+        <div class="ts-dialog-frame">
+            <DialogHeader TitleId="@TitleId"
+                          Title="@Title"
+                          Icon="@(Danger ? "AlertTriangle" : "HelpCircle")"
+                          Danger="@Danger"
+                          CloseAttribute="data-modal-close"
+                          HeaderClass="ts-dialog-header ts-modal-head" />
+            <form class="ts-dialog-form" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
+                <div class="ts-dialog-body ts-modal-body" data-dialog-body>
+                    @if (Target?.Trim() is { Length: > 0 } target)
+                    {
+                        <p class="ts-dialog-target">
+                            @if (TargetKind?.Trim() is { Length: > 0 } kind)
+                            {
+                                <span class="ts-dialog-target-kind">@kind</span>
+                            }
+                            <strong class="ts-dialog-target-name">@target</strong>
+                        </p>
+                    }
+                    @if (Message is { Length: > 0 })
+                    {
+                        <p class="confirm-message" id="@MessageId">@Message</p>
+                    }
                     @ChildContent
                     @if (ConfirmText is { Length: > 0 } expected)
                     {
-                        <div class="ts-field">
+                        <div class="ts-field ts-dialog-confirm-field">
                             <label class="ts-label" for="@ConfirmInputId">Type <code class="mono">@expected</code> to confirm</label>
-                            <input class="ts-input input" type="text" id="@ConfirmInputId" autocomplete="off" spellcheck="false"
-                                   placeholder="@(ConfirmPlaceholder ?? expected)" data-confirm-input="@expected" />
+                            <input class="ts-input input" type="text" id="@ConfirmInputId" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
+                                   placeholder="@ResolvedPlaceholder" data-confirm-input="@expected" />
                         </div>
                     }
                 </div>
-            }
-            <div class="confirm-actions ts-modal-footer">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" autofocus data-modal-close>
-                    <span>@CancelLabel</span>
-                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
-                </button>
-                <button type="submit" class="@StandaloneAcceptClass" disabled="@(ConfirmText is { Length: > 0 })" data-confirm-submit>@(ConfirmLabel ?? "Confirm")</button>
-            </div>
-        </form>
+                <DialogFooter DialogId="@Id"
+                              CancelLabel="@CancelLabel"
+                              CancelAttribute="data-modal-close"
+                              SubmitLabel="@(ConfirmLabel ?? "Confirm")"
+                              SubmitClass="@StandaloneAcceptClass"
+                              SubmitDisabled="@(ConfirmText is { Length: > 0 })"
+                              BusyLabel="@BusyLabel"
+                              ShowShortcut="@(!Danger || ConfirmText is { Length: > 0 })"
+                              DisabledReason="@StandaloneDisabledReason"
+                              FooterClass="ts-dialog-footer ts-modal-footer confirm-actions"
+                              data-confirm-submit="true" />
+            </form>
+        </div>
     </dialog>
 }
 else
 {
-    <div class="confirm-backdrop ts-modal-backdrop" id="@Id" style="display: none" data-show="@($"${DashboardConfirm.OpenSignal}")" data-on:click="@DashboardConfirm.Backdrop" data-on:keydown__window="@DashboardConfirm.Escape" data-effect="@DashboardConfirm.FocusOnOpen">
-        <div class="confirm-dialog ts-modal" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@MessageId" data-on:keydown="@DashboardConfirm.TrapFocus" data-class:confirm-dialog-danger="@($"${DashboardConfirm.DangerSignal}")">
-            <div class="confirm-icon ts-modal-icon" aria-hidden="true">
-                @UiIcons.Svg("AlertTriangle", 18)
-            </div>
-            <div class="confirm-copy">
-                <h2 class="confirm-title" id="@TitleId" data-text="@($"${DashboardConfirm.TitleSignal}")">Please confirm</h2>
+    <div class="confirm-backdrop ts-modal-backdrop ts-dialog-scrim" id="@Id" style="display: none" data-show="@($"${DashboardConfirm.OpenSignal}")" data-attr:aria-busy="@($"${DashboardConfirm.BusySignal} ? 'true' : 'false'")" data-on:click="@DashboardConfirm.Backdrop" data-on:keydown__window="@DashboardConfirm.Escape" data-on:datastar-fetch__window="@DashboardConfirm.Track" data-effect="@DashboardConfirm.FocusOnOpen">
+        <div class="confirm-dialog ts-modal ts-dialog ts-dialog-compact" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@MessageId" data-on:keydown="@DashboardConfirm.TrapFocus" data-class:confirm-dialog-danger="@($"${DashboardConfirm.DangerSignal}")">
+            <header class="ts-dialog-header">
+                <span class="ts-dialog-icon confirm-icon" aria-hidden="true" data-class:ts-dialog-icon-danger="@($"${DashboardConfirm.DangerSignal}")">
+                    @UiIcons.Svg("AlertTriangle", 18)
+                </span>
+                <div class="ts-dialog-heading confirm-copy">
+                    <h2 class="ts-dialog-title confirm-title" id="@TitleId" data-text="@($"${DashboardConfirm.TitleSignal}")">Please confirm</h2>
+                </div>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close dialog" data-attr:disabled="@($"${DashboardConfirm.BusySignal}")" data-on:click="@DashboardConfirm.Dismiss">
+                    @UiIcons.Svg("X", 16)
+                </button>
+            </header>
+            <div class="ts-dialog-body" data-dialog-body data-attr:inert="@($"${DashboardConfirm.BusySignal}")">
+                <p class="ts-dialog-target" style="display: none" data-show="@($"${DashboardConfirm.TargetSignal} !== ''")">
+                    <span class="ts-dialog-target-kind" data-show="@($"${DashboardConfirm.TargetKindSignal} !== ''")" data-text="@($"${DashboardConfirm.TargetKindSignal}")"></span>
+                    <strong class="ts-dialog-target-name" data-text="@($"${DashboardConfirm.TargetSignal}")"></strong>
+                </p>
                 <p class="confirm-message" id="@MessageId" data-text="@($"${DashboardConfirm.MessageSignal}")"></p>
                 @if (ConfirmText is { Length: > 0 } expected)
                 {
-                    <div class="ts-field">
+                    <div class="ts-field ts-dialog-confirm-field">
                         <label class="ts-label" for="@ConfirmInputId">Type <code class="mono">@expected</code> to confirm</label>
-                        <input class="ts-input input" type="text" id="@ConfirmInputId" autocomplete="off" spellcheck="false"
-                               placeholder="@(ConfirmPlaceholder ?? expected)" data-confirm-input="@expected" />
+                        <input class="ts-input input" type="text" id="@ConfirmInputId" autocomplete="off" spellcheck="false" autocapitalize="off"
+                               placeholder="@ResolvedPlaceholder" data-confirm-input="@expected" />
+                    </div>
+                }
+                else
+                {
+                    <div class="ts-field ts-dialog-confirm-field" style="display: none" data-show="@($"${DashboardConfirm.TypedSignal} !== ''")">
+                        <label class="ts-label" for="@DashboardConfirm.InputId">Type <code class="mono" data-text="@($"${DashboardConfirm.TypedSignal}")"></code> to confirm</label>
+                        <input class="ts-input input" type="text" id="@DashboardConfirm.InputId" autocomplete="off" spellcheck="false" autocapitalize="off"
+                               placeholder="@DashboardConfirm.TypedPlaceholder" data-bind="@DashboardConfirm.EntrySignal" data-on:keydown="@AcceptOnEnter" />
                     </div>
                 }
             </div>
-            <div class="confirm-actions ts-modal-footer">
-                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="@DashboardConfirm.CancelId" data-on:click="@DashboardConfirm.Dismiss">
-                    <span>@CancelLabel</span>
-                    <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
-                </button>
-                <button type="button" class="ts-btn btn btn-danger" id="ts-confirm-accept" disabled="@(ConfirmText is { Length: > 0 })" data-confirm-submit data-class:btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:ts-btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-class:ts-btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-text="@($"${DashboardConfirm.LabelSignal}")" data-on:click="@DashboardConfirm.Accept">@(ConfirmLabel ?? "Confirm")</button>
-            </div>
+            <div class="ts-dialog-error" role="alert" style="display: none" data-show="@($"${DashboardConfirm.ErrorSignal} !== ''")" data-text="@($"${DashboardConfirm.ErrorSignal}")"></div>
+            <footer class="ts-dialog-footer confirm-actions ts-modal-footer">
+                <p class="ts-dialog-hint" id="ts-confirm-hint" style="display: none" data-show="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal}")">
+                    @UiIcons.Svg("Info", 14)
+                    <span data-text="@($"'Type ' + ${DashboardConfirm.TypedSignal} + ' to confirm.'")"></span>
+                </p>
+                <div class="ts-dialog-actions">
+                    <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="@DashboardConfirm.CancelId" data-dialog-cancel data-attr:disabled="@($"${DashboardConfirm.BusySignal}")" data-on:click="@DashboardConfirm.Dismiss">
+                        <span>@CancelLabel</span>
+                        <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                    </button>
+                    <button type="button" class="ts-btn btn btn-danger" id="ts-confirm-accept" disabled="@(ConfirmText is { Length: > 0 })" data-confirm-submit
+                            data-attr:disabled="@(ConfirmText is { Length: > 0 } ? null : DashboardConfirm.Blocked)"
+                            data-attr:aria-busy="@($"${DashboardConfirm.BusySignal} ? 'true' : 'false'")"
+                            data-attr:aria-describedby="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal} ? 'ts-confirm-hint' : null")"
+                            data-class:is-loading="@($"${DashboardConfirm.BusySignal}")"
+                            data-class:btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:ts-btn-danger="@($"${DashboardConfirm.DangerSignal}")" data-class:btn-primary="@($"!${DashboardConfirm.DangerSignal}")" data-class:ts-btn-primary="@($"!${DashboardConfirm.DangerSignal}")"
+                            data-text="@($"${DashboardConfirm.BusySignal} && ${DashboardConfirm.BusyLabelSignal} ? ${DashboardConfirm.BusyLabelSignal} : ${DashboardConfirm.LabelSignal}")" data-on:click="@DashboardConfirm.Accept">@(ConfirmLabel ?? "Confirm")</button>
+                </div>
+            </footer>
         </div>
     </div>
 }
@@ -104,7 +156,30 @@ else
     public string? SubmitExpression { get; set; }
 
     [Parameter]
+    public string? BusyLabel { get; set; }
+
+    [Parameter]
+    public string? Target { get; set; }
+
+    [Parameter]
+    public string? TargetKind { get; set; }
+
+    [Parameter]
+    public string? TriggerLabel { get; set; }
+
+    [Parameter]
+    public string? TriggerIcon { get; set; }
+
+    [Parameter]
+    public string? TriggerClass { get; set; }
+
+    [Parameter]
+    public DialogSize Size { get; set; } = DialogSize.Compact;
+
+    [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private static readonly string AcceptOnEnter = "evt.key === 'Enter' && !evt.isComposing && (evt.preventDefault(), document.getElementById('ts-confirm-accept')?.click())";
 
     private bool IsStandalone => Title is { Length: > 0 } || Action is { Length: > 0 };
 
@@ -114,8 +189,27 @@ else
 
     private string ConfirmInputId => $"{Id}-confirm-input";
 
-    private string StandaloneDialogClass =>
-        Danger ? "ts-modal confirm-dialog confirm-dialog-danger" : "ts-modal confirm-dialog";
+    private string? ResolvedPlaceholder =>
+        ConfirmPlaceholder is { Length: > 0 } placeholder && !string.Equals(placeholder, ConfirmText, StringComparison.Ordinal)
+            ? placeholder
+            : null;
+
+    private string? StandaloneDisabledReason => ConfirmText is { Length: > 0 } expected ? $"Type {expected} to confirm." : null;
+
+    private string ResolvedTriggerClass => TriggerClass is { Length: > 0 } cls
+        ? cls
+        : Danger ? "ts-btn ts-btn-danger btn btn-danger" : "ts-btn ts-btn-secondary btn btn-secondary";
+
+    private string StandaloneDialogClass
+    {
+        get
+        {
+            var size = DialogSizes.ClassName(DialogSizes.Resolve(Size, DialogSize.Compact));
+            return Danger
+                ? $"ts-dialog {size} ts-modal confirm-dialog confirm-dialog-danger"
+                : $"ts-dialog {size} ts-modal confirm-dialog";
+        }
+    }
 
     private string StandaloneAcceptClass =>
         Danger ? "ts-btn ts-btn-danger btn btn-danger" : "ts-btn ts-btn-primary btn btn-primary";

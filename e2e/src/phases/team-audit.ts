@@ -5,6 +5,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+import { assertDialogContract } from "../dialog-contract.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
 type Person = {
@@ -157,6 +158,23 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     const auditTab = await http.get(`/app/_/tabs/audit?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${owner.userToken}` } });
     expectStatus(auditTab, 200, "audit tab");
     ok(auditTab.text.includes("api_key.created"), "audit tab renders key creation");
+  });
+
+  await step("console dialogs keep the shared dialog contract", async () => {
+    if (owner === undefined) {
+      throw new Error("team setup missing");
+    }
+    const cookie = { headers: { cookie: `ts_session=${owner.userToken}` } };
+    const page = async (path: string): Promise<string> => {
+      const res = await http.get(`${path}?projectId=${owner?.projectId}&db=teamdb`, cookie);
+      expectStatus(res, 200, `GET ${path}`);
+      return res.text;
+    };
+    const database = await page("/app/databases");
+    assertDialogContract(database, "ts-delete-db-teamdb", { kind: "confirm", size: "compact", confirmText: "teamdb", busyLabel: "Deleting database…" });
+    assertDialogContract(await page("/app/webhooks"), "webhooks-create", { kind: "form", size: "panel", busyLabel: "Creating webhook…" });
+    assertDialogContract(await page("/app/keys"), "keys-api-form", { kind: "form", size: "panel" });
+    assertDialogContract(database, "databases-create-slideover", { kind: "form", size: "panel" });
   });
 
   await step("member export lists memberships; removal revokes their keys by default and lists them; governance audit", async () => {

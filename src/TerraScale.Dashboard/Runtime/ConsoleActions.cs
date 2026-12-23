@@ -32,18 +32,17 @@ public static class ConsoleActions
 
     public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled', retryMaxCount: 0}})";
 
-    public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
-        DashboardConfirm.Guard(Submit(url), title, question, label, danger);
+    public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true, string? target = null, string? typed = null, string? busyLabel = null, string? targetKind = null) =>
+        DashboardConfirm.Guard(Submit(url), title, question, label, danger, target, typed, busyLabel, targetKind);
 
-    public static string ConfirmSubmitDynamic(string url, string messageExpression, string title, string label = "Confirm", bool danger = false)
+    public static string ConfirmSubmitDynamic(string url, string messageExpression, string title, string label = "Confirm", bool danger = false, string? targetExpression = null, string? busyLabel = null, string? targetKind = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageExpression);
         const string target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]'), input => [input.name, input.value])])";
         return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {Submit(url)}) : "
             + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, target: ({target})(el) }}, "
-            + $"${DashboardConfirm.TitleSignal} = {DashboardJson.JsString(title)}, ${DashboardConfirm.MessageSignal} = ({messageExpression}), "
-            + $"${DashboardConfirm.LabelSignal} = {DashboardJson.JsString(label)}, ${DashboardConfirm.DangerSignal} = {(danger ? "true" : "false")}, ${DashboardConfirm.OpenSignal} = true))";
+            + $"{DashboardConfirm.Fill(DashboardJson.JsString(title), messageExpression, label, danger, targetExpression ?? "''", null, busyLabel, targetKind)}))";
     }
 
     public static string Get(string url) => $"@get({DashboardJson.JsString(url)})";
