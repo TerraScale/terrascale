@@ -39,7 +39,7 @@
                     {
                         <div class="ts-field ts-dialog-confirm-field">
                             <label class="ts-label" for="@ConfirmInputId">Type <code class="mono">@expected</code> to confirm</label>
-                            <input class="ts-input input" type="text" id="@ConfirmInputId" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
+                            <input class="ts-input input" type="text" id="@ConfirmInputId" name="@DashboardConfirm.NameField" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
                                    placeholder="@ResolvedPlaceholder" data-confirm-input="@expected" />
                         </div>
                     }
@@ -49,7 +49,7 @@
                               CancelAttribute="data-modal-close"
                               SubmitLabel="@(ConfirmLabel ?? "Confirm")"
                               SubmitClass="@StandaloneAcceptClass"
-                              SubmitDisabled="@(ConfirmText is { Length: > 0 })"
+                              SubmitDisabled="@(ConfirmText is { Length: > 0 } || LoadingReason is { Length: > 0 })"
                               BusyLabel="@BusyLabel"
                               ShowShortcut="@(!Danger || ConfirmText is { Length: > 0 })"
                               DisabledReason="@StandaloneDisabledReason"
@@ -99,9 +99,9 @@ else
             </div>
             <div class="ts-dialog-error" role="alert" style="display: none" data-show="@($"${DashboardConfirm.ErrorSignal} !== ''")" data-text="@($"${DashboardConfirm.ErrorSignal}")"></div>
             <footer class="ts-dialog-footer confirm-actions ts-modal-footer">
-                <p class="ts-dialog-hint" id="ts-confirm-hint" style="display: none" data-class:sr-only="@($"${DashboardConfirm.EntrySignal}.trim() === ''")" data-show="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal}")">
+                <p class="ts-dialog-hint" id="ts-confirm-hint" style="display: none" data-class:sr-only="@($"${DashboardConfirm.TypedSignal}.startsWith(${DashboardConfirm.EntrySignal}.trim())")" data-show="@($"!${DashboardConfirm.BusySignal} && ${DashboardConfirm.TypedSignal} !== '' && ${DashboardConfirm.EntrySignal}.trim() !== ${DashboardConfirm.TypedSignal}")">
                     @UiIcons.Svg("Info", 14)
-                    <span data-text="@($"${DashboardConfirm.EntrySignal}.trim() === '' ? 'Type ' + ${DashboardConfirm.TypedSignal} + ' to confirm.' : 'This does not match ' + ${DashboardConfirm.TypedSignal} + '.'")"></span>
+                    <span data-text="@($"${DashboardConfirm.TypedSignal}.startsWith(${DashboardConfirm.EntrySignal}.trim()) ? 'Type ' + ${DashboardConfirm.TypedSignal} + ' to confirm.' : 'This does not match ' + ${DashboardConfirm.TypedSignal} + '.'")"></span>
                 </p>
                 <div class="ts-dialog-actions">
                     <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="@DashboardConfirm.CancelId" data-dialog-cancel data-attr:disabled="@($"${DashboardConfirm.BusySignal}")" data-on:click="@DashboardConfirm.Dismiss">
@@ -165,6 +165,9 @@ else
     public string? TargetKind { get; set; }
 
     [Parameter]
+    public string? LoadingReason { get; set; }
+
+    [Parameter]
     public bool OpenOnRender { get; set; }
 
     [Parameter]
@@ -202,7 +205,8 @@ else
             ? placeholder
             : null;
 
-    private string? StandaloneDisabledReason => ConfirmText is { Length: > 0 } expected ? $"Type {expected} to confirm." : null;
+    private string? StandaloneDisabledReason => LoadingReason is { Length: > 0 } loading ? loading
+        : ConfirmText is { Length: > 0 } expected ? $"Type {expected} to confirm." : null;
 
     private string ResolvedTriggerClass => TriggerClass is { Length: > 0 } cls
         ? cls

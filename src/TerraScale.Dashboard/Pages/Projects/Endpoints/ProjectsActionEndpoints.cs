@@ -96,7 +96,7 @@ public sealed class ProjectsDeleteEndpoint(DashboardTabScopes scopes, ProjectsVi
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ProjectsViewModel.DeleteAsync(scope.Client, scope.ProjectId, new DeleteProjectInput(form["target"], form.Raw("confirmName")), cancellationToken);
+        ProjectsViewModel.DeleteAsync(scope.Client, scope.ProjectId, new DeleteProjectInput(form["target"], form[DashboardConfirm.NameField]), cancellationToken);
 }
 
 public sealed class ProjectsSeedStarterEndpoint(DashboardTabScopes scopes, ProjectsViewModel viewModel) : ProjectsActionEndpoint(scopes, viewModel)

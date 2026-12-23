@@ -153,9 +153,29 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         FilesClient files,
         string projectId,
         string bucket,
+        string confirmName,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(confirmName);
+        if (confirmName.Length > 0 && !string.Equals(confirmName, bucket, StringComparison.Ordinal))
+        {
+            return new FilesValidationFailed($"The name you typed does not match '{bucket}'. Nothing was deleted.");
+        }
+
+        if (confirmName.Length == 0)
+        {
+            switch (await files.ListObjectsAsync(bucket, new PageOptions(1, null), null, cancellationToken))
+            {
+                case ItemPage<ObjectInfo> { Items.Count: > 0 }:
+                    return new FilesValidationFailed($"{bucket} holds files. Type the bucket name to delete it with its files. Nothing was deleted.");
+                case ItemPage<ObjectInfo>:
+                    break;
+                case ApiFailure failure:
+                    return new FilesApiFailed(failure);
+            }
+        }
+
         var deleted = await files.DeleteBucketAsync(bucket, cancellationToken);
         return deleted switch
         {

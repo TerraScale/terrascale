@@ -103,7 +103,7 @@ public sealed class BucketDeleteEndpoint(DashboardTabScopes scopes, FilesViewMod
         string bucket,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        FilesViewModel.DeleteBucketAsync(files, projectId, bucket, cancellationToken);
+        FilesViewModel.DeleteBucketAsync(files, projectId, bucket, form[DashboardConfirm.NameField], cancellationToken);
 }
 
 public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdkFactory sdk, FilesViewModel viewModel)

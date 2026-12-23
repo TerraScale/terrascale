@@ -39,7 +39,7 @@ public static class ConsoleActions
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(messageExpression);
-        const string target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]'), input => [input.name, input.value])])";
+        const string target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]:not([name=confirmName])'), input => [input.name, input.value])])";
         return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {Submit(url)}) : "
             + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, opener: document.activeElement && document.activeElement !== document.body ? document.activeElement : null, target: ({target})(el) }}, "
             + $"{DashboardConfirm.Fill(DashboardJson.JsString(title), messageExpression, label, danger, targetExpression ?? "''", null, busyLabel, targetKind)}))";

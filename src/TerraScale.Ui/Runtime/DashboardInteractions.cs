@@ -87,8 +87,9 @@ public static class DashboardConfirm
     public const string CancelId = "ts-confirm-cancel";
     public const string InputId = "ts-confirm-input";
     public const string TypedPlaceholder = "Type the name";
+    public const string NameField = "confirmName";
 
-    private const string Target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]'), input => [input.name, input.value])])";
+    private const string Target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]:not([name=confirmName])'), input => [input.name, input.value])])";
 
     private const string FailedMessage = "Request failed. Check your connection and try again.";
 
@@ -109,6 +110,7 @@ public static class DashboardConfirm
         + "if (form) { "
         + "const previous = pending.submitter, submitter = previous && previous.isConnected && previous.form === form ? previous : previous && previous.name ? Array.from(form.querySelectorAll('button[type=submit], input[type=submit]')).find(button => button.name === previous.name && button.value === previous.value) : undefined; "
         + "pending.form = form; pending.submitter = submitter || null; "
+        + $"if (${TypedSignal}) {{ const typed = form.querySelector('input[name={NameField}]') || form.appendChild(Object.assign(document.createElement('input'), {{ type: 'hidden', name: '{NameField}' }})); typed.value = ${EntrySignal}.trim(); }} "
         + $"if (form.checkValidity()) {{ window.__tsConfirmForm = form; form.__tsConfirmStarted = false; ${ErrorSignal} = ''; }} "
         + $"else {{ window.__tsPending = null; ${OpenSignal} = false; }} "
         + "form.__tsConfirmed = true; "

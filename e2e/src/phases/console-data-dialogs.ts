@@ -87,11 +87,20 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     const deleteGuard = guardOf(withBackup, formAction(dialogMarkup(withBackup, restoreId)).replace("backups/restore", "backups/delete"));
     ok(deleteGuard.includes("Delete this backup?") && deleteGuard.includes("before-migration") && !deleteGuard.includes(backupId), "delete backup confirm names the backup instead of its id");
 
-    const restored = await post(formAction(dialogMarkup(withBackup, restoreId)), { db, backupId });
+    const restoreAction = formAction(dialogMarkup(withBackup, restoreId));
+    const misRestored = await post(restoreAction, { db, backupId, confirmName: `${db}x` });
+    expectStatus(misRestored, 200, "console restore backup with a wrong typed name");
+    ok(decode(misRestored.text).includes(`does not match '${db}'. Nothing was restored.`), "a wrong typed name stops the restore");
+    const unRestored = await post(restoreAction, { db, backupId });
+    ok(decode(unRestored.text).includes("Type the database name to confirm the restore."), "a restore without the typed name is refused");
+    const restored = await post(restoreAction, { db, backupId, confirmName: db });
     expectStatus(restored, 200, "console restore backup");
     ok(restored.text.includes("Backup restored") && restored.text.includes("dialog[open]"), "restore succeeds and closes its dialog");
 
-    const deleted = await post(formAction(dialogMarkup(opened, `ts-delete-db-${db}`)), { db: "scratchdb" });
+    const deleteAction = formAction(dialogMarkup(opened, `ts-delete-db-${db}`));
+    const misDeleted = await post(deleteAction, { db: "scratchdb", confirmName: db });
+    ok(decode(misDeleted.text).includes("does not match 'scratchdb'. Nothing was deleted.") && (await names()).includes("scratchdb"), "a typed name for another database deletes nothing");
+    const deleted = await post(deleteAction, { db: "scratchdb", confirmName: "scratchdb" });
     expectStatus(deleted, 200, "console delete database");
     ok(deleted.text.includes("Database deleted"), "console delete database reports success");
     ok(!(await names()).includes("scratchdb"), "console delete database removes it");
@@ -124,7 +133,10 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     ok(/\$_confirmTyped = ""/.test(spareGuard), "deleting an empty bucket is one clear confirmation");
 
     const action = /<form\b[^>]*action="([^"]*buckets\/delete[^"]*)"/.exec(full)?.[1];
-    expectStatus(await post(decode(str(action, "bucket delete action")), { bucket: "photos" }), 200, "console delete bucket");
+    const bucketDelete = decode(str(action, "bucket delete action"));
+    const untyped = await post(bucketDelete, { bucket: "photos" });
+    ok(decode(untyped.text).includes("photos holds files.") && (await buckets()).includes("photos"), "a bucket with files is not deleted without its typed name");
+    expectStatus(await post(bucketDelete, { bucket: "photos", confirmName: "photos" }), 200, "console delete bucket");
     equal(await buckets(), ["spare"], "console delete bucket removes it with its files");
   });
 

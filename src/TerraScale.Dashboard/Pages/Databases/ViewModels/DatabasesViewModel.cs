@@ -149,6 +149,11 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         };
     }
 
+    internal static string? TypedNameRefusal(string expected, string typed, string missing, string unchanged) =>
+        typed.Length == 0 ? missing
+        : string.Equals(expected, typed, StringComparison.Ordinal) ? null
+        : $"The name you typed does not match '{expected}'. {unchanged}";
+
     private static bool IsDuplicateName(ApiFailure failure) =>
         failure is Conflict { Code: ApiErrorCodes.Conflict or ApiErrorCodes.UniqueViolation } conflict &&
         conflict.Message.EndsWith("already exists in project.", StringComparison.Ordinal);
@@ -157,13 +162,20 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         TerraScaleClient sdk,
         string projectId,
         string database,
+        string confirmName,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(database);
+        ArgumentNullException.ThrowIfNull(confirmName);
         if (database.Length == 0)
         {
             return new DatabaseValidationFailed("Choose a database to delete.");
+        }
+
+        if (TypedNameRefusal(database, confirmName, "Type the database name to confirm the deletion.", "Nothing was deleted.") is { } refused)
+        {
+            return new DatabaseValidationFailed(refused);
         }
 
         return await sdk.Projects.DeleteDatabaseAsync(projectId, database, cancellationToken) switch
@@ -251,13 +263,20 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         TerraScaleClient sdk,
         string projectId,
         BackupTargetInput input,
+        string confirmName,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(confirmName);
         if (input.Database.Length == 0 || input.BackupId.Length == 0)
         {
             return new DatabaseValidationFailed("Choose a backup to restore.");
+        }
+
+        if (TypedNameRefusal(input.Database, confirmName, "Type the database name to confirm the restore.", "Nothing was restored.") is { } refused)
+        {
+            return new DatabaseValidationFailed(refused);
         }
 
         return await sdk.Database(projectId, input.Database).RestoreBackupAsync(input.BackupId, cancellationToken) switch

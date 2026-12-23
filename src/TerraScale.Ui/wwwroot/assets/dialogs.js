@@ -161,8 +161,9 @@
     const expected = confirm?.dataset.confirmInput || '';
     const typing = !!confirm && confirm.value.trim() !== expected;
     const reason = submit.disabled && !busy ? blockedReason(dialog, submit) : '';
-    const text = reason && typing && confirm.value.trim() ? `This does not match ${expected}.` : reason;
-    hint.classList.toggle('sr-only', !!text && typing && !confirm.value.trim());
+    const wrong = typing && !expected.startsWith(confirm.value.trim());
+    const text = reason && wrong ? `This does not match ${expected}.` : reason;
+    hint.classList.toggle('sr-only', !!text && typing && !wrong);
     const slot = hint.querySelector('[data-dialog-hint-text]');
     if (slot && slot.textContent !== text) slot.textContent = text;
     hint.hidden = !text;

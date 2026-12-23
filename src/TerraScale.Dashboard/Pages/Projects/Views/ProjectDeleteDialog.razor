@@ -8,9 +8,8 @@
               Danger="true"
               ConfirmText="@Project.Name"
               Action="@ActionUrl"
-              SubmitExpression="@DeleteSubmitExpression">
+              SubmitExpression="@ConsoleActions.Submit(ActionUrl)">
     <input type="hidden" name="target" value="@Project.Id" />
-    <input type="hidden" name="confirmName" value="" />
     <div class="stack-sm">
         <span class="ts-label">What is deleted</span>
         <ul class="danger-list">
@@ -34,7 +33,4 @@
     public static string DialogIdFor(string projectId) => $"project-delete-{projectId}";
 
     private string DialogId => DialogIdFor(Project.Id);
-
-    private string DeleteSubmitExpression =>
-        $"const c = el.querySelector('[data-confirm-input]'); const h = el.querySelector('input[name=confirmName]'); if (c && h) h.value = c.value; {ConsoleActions.Submit(ActionUrl)}";
 }

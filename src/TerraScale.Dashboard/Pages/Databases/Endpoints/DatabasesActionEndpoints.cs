@@ -98,7 +98,7 @@ public sealed class DatabasesDeleteEndpoint(DashboardTabScopes scopes, Databases
         DashboardForm form,
         WorkspaceView view,
         CancellationToken cancellationToken) =>
-        DatabasesViewModel.DeleteAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], cancellationToken);
+        DatabasesViewModel.DeleteAsync(scope.Client, projectId, form[DatabasesRoutes.DatabaseField], form[DashboardConfirm.NameField], cancellationToken);
 }
 
 public sealed class DatabasesEvictEndpoint(DashboardTabScopes scopes, DatabasesViewModel viewModel) : DatabaseActionEndpoint(scopes, viewModel)
@@ -162,6 +162,7 @@ public sealed class DatabaseBackupRestoreEndpoint(DashboardTabScopes scopes, Dat
             scope.Client,
             projectId,
             new BackupTargetInput(form[DatabasesRoutes.DatabaseField], form["backupId"]),
+            form[DashboardConfirm.NameField],
             cancellationToken);
 }
 
