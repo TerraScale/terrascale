@@ -1,0 +1,48 @@
+<Project>
+  <PropertyGroup>
+    <_CacheRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</_CacheRoot>
+  </PropertyGroup>
+
+  <Target Name="ShareSentryAttributes" AfterTargets="WriteSentryAttributes" Condition="'$(SentryAttributesFilePath)' != ''">
+    <WriteLinesToFile File="$(IntermediateOutputPath)Shared.$(SentryAttributesFile)" Lines="$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(SentryAttributesFilePath)').Replace('$(_CacheRoot)', '/_/'))))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Remove="$(SentryAttributesFilePath)" />
+      <Compile Include="$(IntermediateOutputPath)Shared.$(SentryAttributesFile)" />
+      <FileWrites Include="$(IntermediateOutputPath)Shared.$(SentryAttributesFile)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="UseCompileCache" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true' and '$(EmitCompilerGeneratedFiles)' != 'true' and '$(ReportAnalyzer)' != 'true' and '$(ErrorLog)' == '' and '$(Win32Resource)$(ApplicationIcon)$(ApplicationManifest)' == '' and '$(TreatWarningsAsErrors)' == 'true' and '$(WarningsNotAsErrors)' == ''">
+    <GetFileHash Files="@(Analyzer)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_CacheAnalyzer" />
+    </GetFileHash>
+    <ItemGroup>
+      <_CacheConfig Include="@(EditorConfigFiles->'%(FullPath)')" />
+      <_CacheConfig Update="@(_CacheConfig)" ContentHash="$([MSBuild]::StableStringHash($([System.IO.File]::ReadAllText('%(FullPath)').Replace('$(_CacheRoot)', '/_/')), 'Sha256'))" />
+      <_CacheEmbedded Include="@(EmbeddedFiles->'%(FullPath)')" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_CacheListed>@(EditorConfigFiles);@(Analyzer)</_CacheListed>
+      <_CacheInputs>@(_CacheConfig->'%(Filename)%(Extension)|%(ContentHash)');@(_CacheAnalyzer->'%(Filename)%(Extension)|%(FileHash)');@(_CacheEmbedded);$(EmbedAllSources);$(NoWin32Manifest)</_CacheInputs>
+      <_CacheInputs>$(_CacheInputs.Replace('$(_CacheRoot)', '/_/'))</_CacheInputs>
+      <_CacheUsed>true</_CacheUsed>
+      <Features>$(Features);use-global-cache=$(TerraScaleBuildCache)/compile;terrascale-inputs=$([MSBuild]::StableStringHash('$(_CacheInputs)', 'Sha256'))</Features>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="CheckCompileCache" AfterTargets="CoreCompile" Condition="'$(_CacheUsed)' == 'true'">
+    <Error Condition="'@(EditorConfigFiles);@(Analyzer)' != '$(_CacheListed)'" Text="A build step added analyzers or analyzer settings after the build cache read them, so this result cannot be trusted. Build with TS_BUILD_CACHE=off and fix scripts/BuildCache.targets." />
+    <GetAssemblyIdentity AssemblyFiles="@(IntermediateAssembly)" ContinueOnError="ErrorAndContinue" />
+    <PropertyGroup>
+      <_CacheDamaged Condition="'$(MSBuildLastTaskResult)' == 'false'">$(TerraScaleBuildCache)/compile/@(IntermediateAssembly->'%(Filename)%(Extension)')</_CacheDamaged>
+    </PropertyGroup>
+    <RemoveDir Condition="'$(_CacheDamaged)' != ''" Directories="$(_CacheDamaged)" />
+    <Delete Condition="'$(_CacheDamaged)' != ''" Files="@(IntermediateAssembly)" />
+    <Error Condition="'$(_CacheDamaged)' != ''" Text="A damaged build cache entry was removed. Build again." />
+  </Target>
+
+  <Target Name="TrimCompileCache" AfterTargets="CheckCompileCache" Condition="'$(_CacheUsed)' == 'true' and $([System.IO.File]::GetLastWriteTimeUtc('$(TerraScaleBuildCache)/compile.trimmed').AddDays(1).CompareTo($([System.DateTime]::UtcNow))) &lt; 0">
+    <Touch Files="$(TerraScaleBuildCache)/compile.trimmed" AlwaysCreate="true" ContinueOnError="true" />
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; exec &quot;$(RoslynTargetsPath)/bincore/VBCSCompiler.dll&quot; -purgecache:$([System.DateTime]::UtcNow.AddDays(-2).ToString('yyyy-MM-ddTHH:mm:ssZ')) &quot;-cachepath:$(TerraScaleBuildCache)/compile&quot;" StandardOutputImportance="low" IgnoreExitCode="true" />
+  </Target>
+</Project>

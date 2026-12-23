@@ -4,6 +4,17 @@
     <EnableSourceLink>false</EnableSourceLink>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' != 'true' and '$(Configuration)' == 'Release' and '$(TS_COMPILE_CACHE)' == '' and '$(TS_BUILD_CACHE)' != 'off' and Exists('$(MSBuildThisFileDirectory)scripts/BuildCache.targets')">
+    <TerraScaleBuildCache>$(TS_BUILD_CACHE)</TerraScaleBuildCache>
+    <TerraScaleBuildCache Condition="'$(TerraScaleBuildCache)' == '' and '$(XDG_CACHE_HOME)' != ''">$(XDG_CACHE_HOME)/terrascale/build</TerraScaleBuildCache>
+    <TerraScaleBuildCache Condition="'$(TerraScaleBuildCache)' == '' and '$(HOME)' != ''">$(HOME)/.cache/terrascale/build</TerraScaleBuildCache>
+    <TerraScaleBuildCache Condition="$(TerraScaleBuildCache.IndexOfAny(' ,;=')) &gt;= 0"></TerraScaleBuildCache>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TerraScaleBuildCache)' != ''">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+    <AfterMicrosoftNETSdkTargets>$(AfterMicrosoftNETSdkTargets);$(MSBuildThisFileDirectory)scripts/BuildCache.targets</AfterMicrosoftNETSdkTargets>
+  </PropertyGroup>
+
   <Target Name="RequireSingleFileAnalyzer" BeforeTargets="CoreCompile" Condition="'$(TS_SINGLE_FILE_ANALYSIS)' == 'true' and '$(EnableSingleFileAnalyzer)' == 'true' and '$(RunAnalyzers)' != 'false' and '$(DesignTimeBuild)' != 'true'">
     <ItemGroup>
       <_SingleFileAnalyzer Include="@(Analyzer)" Condition="'%(Filename)' == 'ILLink.RoslynAnalyzer'" />
