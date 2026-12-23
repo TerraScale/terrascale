@@ -20,6 +20,7 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         PaymentFailedMail failed => RenderPaymentFailedAsync(failed, cancellationToken),
         CancellationScheduledMail scheduled => RenderCancellationScheduledAsync(scheduled, cancellationToken),
         SubscriptionEndedMail ended => RenderSubscriptionEndedAsync(ended, cancellationToken),
+        TransferNoticeMail transfer => RenderTransferNoticeAsync(transfer, cancellationToken),
     };
 
     private static BillingNoticeSliceModel UsageNotice(RequestThresholdMail usage) => new(
@@ -338,6 +339,28 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             model.ActionUrl,
             model.Footnote);
         return new OutgoingMail(to, model.Heading, text, html, MailPriority.Normal);
+    }
+
+    private static async ValueTask<OutgoingMail> RenderTransferNoticeAsync(
+        TransferNoticeMail mail,
+        CancellationToken cancellationToken)
+    {
+        var html = await TransferNotice.Create(mail).RenderAsync(cancellationToken: cancellationToken);
+        List<string> details = [.. mail.Details.Select(static detail => $"{detail.Label}: {detail.Value}")];
+        if (mail.Note is { Length: > 0 } note)
+        {
+            details.Insert(0, $"Note from the sender: {note}");
+        }
+
+        details.AddRange(mail.Links.Select(static link => $"{link.Label} {link.Url}"));
+        var text = BuildPlainText(
+            mail.RecipientName,
+            string.Join(Environment.NewLine + Environment.NewLine, mail.Paragraphs),
+            details,
+            mail.ActionLabel,
+            mail.ActionUrl,
+            mail.Footnote);
+        return new OutgoingMail(mail.To, mail.Subject, text, html, mail.Priority, mail.IdempotencyKey);
     }
 
     private static string ResolveRecipientName(string name, string to) =>

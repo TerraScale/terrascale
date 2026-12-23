@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Projects.Transfers;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -15,7 +16,7 @@ public readonly record struct ProjectRoleGranted(AuthenticatedUser User, Project
 
 public readonly union ProjectRoleOutcome(ProjectRoleGranted, AccessDenied);
 
-public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team, AuthCache authCache)
+public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStore team, AuthCache authCache, OwnershipFence fence)
 {
     public const string SessionCookieName = "ts_session";
 
@@ -26,6 +27,8 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     private const string CallerItem = "ts.auth.caller";
 
     internal AuthCache AuthCache => authCache;
+
+    internal OwnershipFence Fence => fence;
 
     public ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
     {
@@ -170,7 +173,9 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
             AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
             AuthenticatedApiKey key when KeyRouteDenial(context, rule, key, requestId) is { } limited => ValueTask.FromResult<ProjectAccessOutcome>(limited),
             AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing, requestId)),
+            AuthenticatedApiKey when fence.Refuse(projectId, null, rule.MinimumRole, rule.KeyScope, context.Request.Method, requestId) is { } switching => ValueTask.FromResult<ProjectAccessOutcome>(switching),
             AuthenticatedApiKey => LookupProjectForKeyAsync(projectId, requestId, cancellationToken),
+            AuthenticatedUser user when fence.Refuse(projectId, user.UserId, rule.MinimumRole, ApiKeyScopes.None, context.Request.Method, requestId) is { } switching => ValueTask.FromResult<ProjectAccessOutcome>(switching),
             AuthenticatedUser user => LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, requestId, cancellationToken),
         };
     }
@@ -195,6 +200,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
             AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
             AuthenticatedApiKey key when KeyRouteDenial(context, rule, key, requestId) is { } limited => ValueTask.FromResult<ProjectAccessOutcome>(limited),
             AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing, requestId)),
+            AuthenticatedApiKey key when fence.Refuse(key.ProjectId, null, rule.MinimumRole, rule.KeyScope, context.Request.Method, requestId) is { } switching => ValueTask.FromResult<ProjectAccessOutcome>(switching),
             AuthenticatedApiKey key => LookupProjectForKeyAsync(key.ProjectId, requestId, cancellationToken),
         };
     }

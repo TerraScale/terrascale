@@ -8,6 +8,7 @@ using TerraScale.Functions.Hosting;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
 using TerraScale.Server.Features.Projects;
+using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Components;
 using TerraScale.Ui.Runtime;
@@ -59,6 +60,7 @@ builder.Services
     .AddTerraScaleHttp(config)
     .AddTerraScaleMcp()
     .AddTerraScaleProjects()
+    .AddTerraScaleTransfers()
     .AddTerraScaleAuth(config)
     .AddTerraScaleBilling()
     .AddHostedApps(config)

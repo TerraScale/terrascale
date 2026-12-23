@@ -14,6 +14,7 @@ public sealed partial class RequestAuth
         var requestId = context.TraceIdentifier;
         return caller switch
         {
+            AuthenticatedUser user when fence.Refuse(projectId, user.UserId, ProjectAccessPolicy.For(context).MinimumRole, ApiKeyScopes.None, context.Request.Method, requestId) is { } switching => switching,
             AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, ProjectAccessPolicy.For(context).MinimumRole, requestId, cancellationToken),
             AuthenticatedApiKey => SessionRequired(requestId),
             UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId)),

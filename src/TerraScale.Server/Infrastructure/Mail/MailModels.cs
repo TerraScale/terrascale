@@ -134,4 +134,5 @@ public readonly union TransactionalMail(
     RequestThresholdMail,
     PaymentFailedMail,
     CancellationScheduledMail,
-    SubscriptionEndedMail);
+    SubscriptionEndedMail,
+    TransferNoticeMail);

@@ -20,6 +20,7 @@ public static class OwnerSessionAccess
         var caller = await auth.ResolveCallerAsync(context, cancellationToken);
         return caller switch
         {
+            AuthenticatedUser user when auth.Fence.Refuse(projectId, user.UserId, ProjectRole.Owner, ApiKeyScopes.None, context.Request.Method, context.TraceIdentifier) is { } switching => switching,
             AuthenticatedUser user => await LookupOwnedProjectAsync(systemStore, context, user, projectId, cancellationToken),
             AuthenticatedApiKey => new AccessDenied(
                 StatusCodes.Status403Forbidden,
