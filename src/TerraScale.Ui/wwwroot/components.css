@@ -567,6 +567,10 @@
     line-height: 1.4;
   }
 
+  .ts-name-fix { align-self: flex-start; max-width: 100%; }
+
+  .ts-name-fix code { font-family: var(--ts-font-mono); overflow-wrap: anywhere; }
+
   .ts-input,
 
   .ts-select,

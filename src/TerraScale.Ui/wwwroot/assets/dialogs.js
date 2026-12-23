@@ -646,12 +646,15 @@
   }, true);
 
   function markTouched(e) {
-    if (!e.isTrusted) return;
-    const dialog = e.target.closest?.(openSelector);
+    if (e.isTrusted) touch(e.target);
+  }
+
+  function touch(field) {
+    const dialog = field.closest?.(openSelector);
     if (!dialog) return;
     const state = states.get(dialog);
     if (state) state.touched = true;
-    const form = e.target.form;
+    const form = field.form;
     queueMicrotask(() => {
       if (form && form.closest('dialog') === dialog) recheck(form);
       syncBlocked(dialog);
@@ -722,5 +725,5 @@
 
   for (const dialog of document.querySelectorAll('dialog[open]')) onOpen(dialog);
 
-  window.tsDialogs = { open, requestClose, top: topDialog, isDirty, syncBlocked, sync, markSaved, openInline, closeInline, allowDismiss };
+  window.tsDialogs = { open, requestClose, top: topDialog, isDirty, syncBlocked, sync, markSaved, openInline, closeInline, allowDismiss, touch };
 })();
