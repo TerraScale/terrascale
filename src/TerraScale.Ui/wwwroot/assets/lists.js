@@ -75,7 +75,12 @@
     }
   });
 
-  const visible = (element) => element.checkVisibility() && !element.closest('[inert]');
+  const drawn = (element) =>
+    element.checkVisibility
+      ? element.checkVisibility()
+      : element.getClientRects().length > 0 || getComputedStyle(element).display === 'contents';
+
+  const visible = (element) => drawn(element) && !element.closest('[inert]');
 
   const rowsOf = (list) => {
     const selector = list.dataset.list;
