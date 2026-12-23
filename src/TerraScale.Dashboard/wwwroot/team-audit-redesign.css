@@ -747,4 +747,12 @@
   .ts-matrix-cell.is-none {
     color: var(--ts-subtle);
   }
+
+  @media (max-width: 640px) {
+    :is(.ts-console-page[data-tab="team"], .ts-console-page[data-tab="audit"]) .ts-page-header-bar > .section-header-actions {
+      flex: 1 1 100%;
+      min-width: 0;
+      margin-left: 0;
+    }
+  }
 }
