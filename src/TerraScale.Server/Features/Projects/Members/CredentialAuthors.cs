@@ -60,7 +60,7 @@ public sealed class CredentialAuthors(
         {
             if (keyAuthor.GrantId is not { } grant)
             {
-                return new CredentialAuthor(actor, keyAuthor.User, null);
+                return await OfLegacyKeyCreatorAsync(projectId, keyAuthor.User, actor, cancellationToken);
             }
 
             return await ledger.DeniedGrantsAsync([grant], cancellationToken) switch
