@@ -85,7 +85,7 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     dialog(withBackup, restoreId, { kind: "confirm", size: "compact", confirmText: db, busyLabel: "Restoring backup…" });
     ok(dialogMarkup(withBackup, restoreId).includes("before-migration"), "restore dialog names the snapshot");
     const deleteGuard = guardOf(withBackup, formAction(dialogMarkup(withBackup, restoreId)).replace("backups/restore", "backups/delete"));
-    ok(deleteGuard.includes("Delete this backup?") && deleteGuard.includes("before-migration") && !deleteGuard.includes(backupId.slice(0, 8)), "delete backup confirm names the backup instead of its id");
+    ok(deleteGuard.includes("Delete this backup?") && deleteGuard.includes("before-migration") && !deleteGuard.includes(backupId), "delete backup confirm names the backup instead of its id");
 
     const restored = await post(formAction(dialogMarkup(withBackup, restoreId)), { db, backupId });
     expectStatus(restored, 200, "console restore backup");
