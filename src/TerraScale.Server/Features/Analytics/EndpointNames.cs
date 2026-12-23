@@ -85,8 +85,13 @@ public sealed class EndpointNames
 
         if (unnamed.Count > 0 || clashes.Count > 0)
         {
-            throw new InvalidOperationException(
-                $"Every project route needs a plain name, which the console shows in Top endpoints. Add Summary(\"...\") next to the route for: [{string.Join(", ", unnamed)}]. These routes share a stored key; rename one of them: [{string.Join(", ", clashes)}].");
+            var missing = unnamed.Count > 0
+                ? $"Every project route needs a plain name, which the console shows in Top endpoints. Add Summary(\"...\") next to: {string.Join(", ", unnamed)}. "
+                : "";
+            var shared = clashes.Count > 0
+                ? $"These routes share a stored key, so rename one of them: {string.Join(", ", clashes)}."
+                : "";
+            throw new InvalidOperationException((missing + shared).TrimEnd());
         }
 
         var groups = EndpointGroups.All;
