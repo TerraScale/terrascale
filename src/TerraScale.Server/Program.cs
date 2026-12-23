@@ -11,6 +11,12 @@ using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Components;
 using TerraScale.Ui.Runtime;
 
+if (args is ["build-id"])
+{
+    Console.WriteLine(TerraScale.Functions.Protocol.BuildIdentity.Current);
+    return;
+}
+
 if (args is ["platform-migration" or "platform-maintenance", .. var command])
 {
     Environment.ExitCode = await PlatformOperator.ExecuteAsync(command);

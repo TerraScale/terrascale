@@ -13,6 +13,9 @@ switch (mode)
 {
     case "launch":
         return await Launch(options).ConfigureAwait(false);
+    case "version":
+        Console.WriteLine(BuildIdentity.Current);
+        return 0;
     case "run" or "canary":
         return await Run(mode == "canary", options, args).ConfigureAwait(false);
     default:
