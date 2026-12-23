@@ -1,0 +1,51 @@
+@using TerraScale.Dashboard.Pages.Projects.Endpoints
+<SlideOverForm Id="@ProjectTransferForm.DialogIdFor(Project.Id)"
+               Title="@($"Transfer {Project.Name}")"
+               Description="Give this project to another account. Nothing changes until they accept."
+               Action="@ActionUrl"
+               BusySignal="@BusySignal"
+               BusyLabel="Sending offer…"
+               SubmitLabel="Send offer"
+               SubmitExpression="@ConsoleActions.Submit(ActionUrl)">
+    <input type="hidden" name="target" value="@Project.Id" />
+    <FormField Label="Receiver's email" For="@($"project-transfer-email-{Project.Id}")" Required="true" Hint="The account that will own the project. If the address has no account yet, it gets a short notice to sign up.">
+        <input class="ts-input input" id="@($"project-transfer-email-{Project.Id}")" name="toEmail" type="email" required maxlength="254" autocomplete="off" spellcheck="false" />
+    </FormField>
+    <FormField Label="After the move, you" For="@($"project-transfer-role-{Project.Id}")" Hint="The receiver can change this when accepting.">
+        <select class="ts-select select" id="@($"project-transfer-role-{Project.Id}")" name="previousOwnerRole">
+            <option value="@PreviousOwnerRoles.Leave" selected>Leave the project</option>
+            <option value="@PreviousOwnerRoles.Viewer">Stay as viewer</option>
+            <option value="@PreviousOwnerRoles.Member">Stay as member</option>
+            <option value="@PreviousOwnerRoles.Admin">Stay as admin</option>
+        </select>
+    </FormField>
+    <FormField Label="Note" For="@($"project-transfer-note-{Project.Id}")" Hint="Optional, up to 140 characters, no links or email addresses.">
+        <textarea class="ts-input input" id="@($"project-transfer-note-{Project.Id}")" name="note" rows="2" maxlength="140"></textarea>
+    </FormField>
+    <FormField Label="@($"Type {Project.Name} to confirm")" For="@($"project-transfer-confirm-{Project.Id}")" Required="true">
+        <input class="ts-input input mono" id="@($"project-transfer-confirm-{Project.Id}")" name="confirmName" type="text" required placeholder="@Project.Name" autocomplete="off" spellcheck="false" />
+    </FormField>
+    <FormField Label="Your password" For="@($"project-transfer-password-{Project.Id}")" Required="true">
+        <input class="ts-input input" id="@($"project-transfer-password-{Project.Id}")" name="password" type="password" required autocomplete="current-password" />
+    </FormField>
+    <FormField Label="Authenticator code" For="@($"project-transfer-code-{Project.Id}")" Hint="Only if you use two-step sign-in. With it, and no account changes in the last 7 days, the project moves about a minute after acceptance instead of 24 hours.">
+        <input class="ts-input input mono" id="@($"project-transfer-code-{Project.Id}")" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" />
+    </FormField>
+    <ul class="ts-stack-xs muted">
+        <li>Data, keys, members, webhooks and apps stay as they are; only the owner changes.</li>
+        <li>The receiver sees counts of what the project holds and how it fits their plan before accepting.</li>
+        <li>Until the move you can use the project as before, except renaming or deleting it, and cancel at any time.</li>
+        <li>Usage until the move is billed to you, after it to the receiver.</li>
+    </ul>
+</SlideOverForm>
+
+@code {
+    [Parameter, EditorRequired]
+    public ProjectInfo Project { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string ActionUrl { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? BusySignal { get; set; }
+}

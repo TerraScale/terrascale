@@ -1,0 +1,114 @@
+@if (Model.Access is { } access)
+{
+    <AuthLayout PageTitle="Inherited access · TerraScale" Heading="Access that came with the project" Subtitle="@($"Created by {access.PreviousOwner} or their team before the move. Keep what you need and revoke the rest.")" ShowAside="false">
+        <ChildContent>
+            <ErrorBanner Error="@Model.Error" Id="transfer-access-error" />
+            @if (Model.Notice is { } notice)
+            {
+                <div class="ts-callout ts-callout-info" role="status" id="transfer-access-notice">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+                    <div class="ts-callout-body"><p class="ts-callout-text">@notice</p></div>
+                </div>
+            }
+            @if (access.Items.Count == 0)
+            {
+                <p>Nothing to review. The project has no keys, sign-in clients, webhooks, members or invites.</p>
+            }
+            <ul class="ts-stack" id="transfer-access-items" style="list-style: none; padding: 0;">
+                @foreach (var item in access.Items)
+                {
+                    <li class="ts-stack-xs" style="padding: 12px 0; border-top: 1px solid var(--ts-line);">
+                        <div class="ts-row-between">
+                            <div class="ts-stack-xs">
+                                <strong class="ts-break">@item.Name</strong>
+                                <span class="muted">@KindLabel(item.Kind)@(item.Detail is { Length: > 0 } detail ? $" · {detail}" : "")@(item.FromPreviousOwner ? " · made by the previous owner" : "")</span>
+                            </div>
+                            @if (item.Decision is { } decision)
+                            {
+                                <StatusPill Label="@DecisionLabel(decision, item.RevokeAt)" Tone="@(decision == InheritedAccessDecisions.Keep ? DashboardTones.Ok : DashboardTones.Muted)" />
+                            }
+                        </div>
+                        @if (item.Kind == InheritedAccessKinds.ApiKey && item.Decision is null or InheritedAccessDecisions.RevokeLater)
+                        {
+                            <div class="ts-row" style="gap: 8px; flex-wrap: wrap;">
+                                @Decide(item, InheritedAccessDecisions.Keep, "Keep", "ts-btn-secondary btn-secondary")
+                                @Decide(item, InheritedAccessDecisions.Revoke, "Revoke now", "ts-btn-danger btn-danger")
+                                <form method="post" action="@TransferRoutes.AccessUrl(access.TransferId)" class="ts-row" style="gap: 8px;">
+                                    <input type="hidden" name="kind" value="@item.Kind" />
+                                    <input type="hidden" name="id" value="@item.Id" />
+                                    <input type="hidden" name="decision" value="@InheritedAccessDecisions.RevokeLater" />
+                                    <label class="muted" for="@($"days-{item.Id}")">Revoke in</label>
+                                    <select class="ts-select select input-sm" id="@($"days-{item.Id}")" name="days">
+                                        <option value="1">1 day</option>
+                                        <option value="7" selected>7 days</option>
+                                        <option value="14">14 days</option>
+                                        <option value="30">30 days</option>
+                                    </select>
+                                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Schedule</button>
+                                </form>
+                            </div>
+                        }
+                        else if (item.Kind != InheritedAccessKinds.ApiKey && item.Decision is null)
+                        {
+                            <div class="ts-row" style="gap: 8px;">
+                                @Decide(item, InheritedAccessDecisions.Keep, "Mark as reviewed", "ts-btn-secondary btn-secondary")
+                                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@ManageUrl(access.ProjectId, item.Kind)">Manage</a>
+                            </div>
+                        }
+                    </li>
+                }
+            </ul>
+            <a class="ts-btn ts-btn-ghost ts-btn-block btn btn-ghost btn-block" href="@DashboardTabs.PageUrl("projects", access.ProjectId)">Open the project</a>
+        </ChildContent>
+    </AuthLayout>
+}
+else
+{
+    <DocumentShell Title="Inherited access · TerraScale" BodyClass="auth-page">
+        <ChildContent>
+            <StatusPage Title="@(Model.Error?.Title ?? "Transfer unavailable")"
+                        Description="@(Model.Error?.Message ?? "This page is for the new owner after a project has moved.")"
+                        Tone="@(Model.Error?.Tone ?? DashboardTones.Warn)"
+                        PrimaryHref="@DashboardUrls.AppHome"
+                        PrimaryLabel="Back to projects" />
+        </ChildContent>
+    </DocumentShell>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public TransferAccessModel Model { get; set; } = default!;
+
+    private RenderFragment Decide(InheritedAccessItem item, string decision, string label, string style) =>
+        @<form method="post" action="@TransferRoutes.AccessUrl(Model.TransferId)">
+            <input type="hidden" name="kind" value="@item.Kind" />
+            <input type="hidden" name="id" value="@item.Id" />
+            <input type="hidden" name="decision" value="@decision" />
+            <button type="submit" class="@($"ts-btn ts-btn-sm btn btn-sm {style}")">@label</button>
+        </form>;
+
+    private static string KindLabel(string kind) => kind switch
+    {
+        InheritedAccessKinds.ApiKey => "API key",
+        InheritedAccessKinds.OAuthClient => "Sign-in client",
+        InheritedAccessKinds.Webhook => "Webhook",
+        InheritedAccessKinds.Member => "Member",
+        InheritedAccessKinds.Invite => "Pending invite",
+        string => kind,
+    };
+
+    private static string DecisionLabel(string decision, DateTimeOffset? revokeAt) => decision switch
+    {
+        InheritedAccessDecisions.Keep => "Kept",
+        InheritedAccessDecisions.Revoke => "Revoked",
+        InheritedAccessDecisions.RevokeLater => $"Revoked on {TransferRoutes.When(revokeAt)}",
+        string => decision,
+    };
+
+    private static string ManageUrl(string projectId, string kind) => kind switch
+    {
+        InheritedAccessKinds.Webhook => DashboardTabs.PageUrl("webhooks", projectId),
+        InheritedAccessKinds.OAuthClient => DashboardTabs.PageUrl("keys", projectId),
+        string => DashboardTabs.PageUrl("team", projectId),
+    };
+}

@@ -1,0 +1,63 @@
+@if (Rows.Count > 0)
+{
+    <section class="ts-stack-sm" id="projects-transfers" aria-labelledby="projects-transfers-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="projects-transfers-title">Project transfers</h2>
+            <CountBadge Count="@CollectionCounts.Known(Rows.Count, true)" Noun="@TransferNoun" Id="projects-transfers-count" />
+        </header>
+        <ul class="ts-stack-xs" style="list-style: none; padding: 0;">
+            @foreach (var row in Rows)
+            {
+                <li class="ts-row-between" style="padding: 10px 0; border-top: 1px solid var(--ts-line);" id="@($"projects-transfer-{row.Id}")">
+                    <div class="ts-stack-xs">
+                        <strong class="ts-break">@row.ProjectName</strong>
+                        <span class="muted">@Describe(row)</span>
+                    </div>
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Link(row)">@LinkLabel(row)</a>
+                </li>
+            }
+        </ul>
+    </section>
+}
+
+@code {
+    [Parameter]
+    public ProjectTransferList? Transfers { get; set; }
+
+    [Parameter]
+    public DateTimeOffset Now { get; set; }
+
+    private static readonly CountNoun TransferNoun = new("transfer", "transfers");
+
+    private IReadOnlyList<ProjectTransferInfo> Rows =>
+        Transfers is { } list
+            ? [.. list.Incoming.Where(Show), .. list.Outgoing.Where(static item => Open(item))]
+            : [];
+
+    private bool Show(ProjectTransferInfo item) =>
+        Open(item) || (item.State == "completed" && item.SwitchedAt is { } at && at > Now.AddDays(-30));
+
+    private static bool Open(ProjectTransferInfo item) => item.State is "pending" or "accepting" or "scheduled";
+
+    private static string Describe(ProjectTransferInfo item) => (item.Direction, item.State) switch
+    {
+        ("incoming", "pending") => $"Offered to you by {item.FromName}",
+        ("incoming", "completed") => $"Moved to you from {item.FromName}",
+        ("incoming", string) => $"From {item.FromName}, moves {Moment(item.SwitchAt)}",
+        (string, "pending") => $"Offered to {item.ToEmail}, waiting for an answer",
+        (string, string) => $"Moves to {item.ToEmail} {Moment(item.SwitchAt)}",
+    };
+
+    private static string Moment(DateTimeOffset? at) =>
+        at is { } value ? $"on {value.UtcDateTime.ToString("MMM d, HH:mm 'UTC'", CultureInfo.InvariantCulture)}" : "soon";
+
+    private static string Link(ProjectTransferInfo item) =>
+        item is { Direction: "incoming", State: "completed" } ? $"/transfers/{Uri.EscapeDataString(item.Id)}/access" : $"/transfers/{Uri.EscapeDataString(item.Id)}";
+
+    private static string LinkLabel(ProjectTransferInfo item) => (item.Direction, item.State) switch
+    {
+        ("incoming", "pending") => "Review offer",
+        ("incoming", "completed") => "Review access",
+        (string, string) => "View",
+    };
+}

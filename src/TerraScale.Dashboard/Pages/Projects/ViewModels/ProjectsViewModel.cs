@@ -20,9 +20,15 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
         var now = timeProvider.GetUtcNow();
         var state = scope.InitialShell ?? await ShellViewModel.LoadAsync(scope.Client, scope.ProjectId ?? string.Empty, null, cancellationToken);
         var activeProjectId = ActiveOf(state.Projects, scope.ProjectId);
+        var transfers = scope.Client.Projects.ListTransfersAsync(cancellationToken);
         var (metrics, truncated) = await LoadMetricsAsync(scope.Client, state.Projects, activeProjectId, cancellationToken);
         return new ProjectsModel(state.Projects, activeProjectId, state.ProjectsError ?? actionError, now, trigger)
         {
+            Transfers = await transfers switch
+            {
+                ProjectTransferList list => list,
+                ApiFailure => null,
+            },
             Metrics = metrics,
             Summary = state.Summary,
             MetricsTruncated = truncated,

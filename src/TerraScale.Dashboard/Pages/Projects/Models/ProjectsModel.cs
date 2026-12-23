@@ -31,6 +31,8 @@ public sealed record ProjectsModel(
 
     public AccountSummary? Summary { get; init; }
 
+    public ProjectTransferList? Transfers { get; init; }
+
     public bool MetricsTruncated { get; init; }
 
     public ProjectInfo? Active => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));

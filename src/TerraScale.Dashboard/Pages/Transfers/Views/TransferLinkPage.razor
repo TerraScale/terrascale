@@ -1,0 +1,42 @@
+<AuthLayout PageTitle="@Title" Heading="@Heading" Subtitle="@Subtitle" ShowAside="false">
+    <ChildContent>
+        <ErrorBanner Error="@Model.Error" Id="transfer-link-error" />
+        @if (Model.Done && Model.Message is { } message)
+        {
+            <div class="ts-callout ts-callout-info" role="status" id="transfer-link-done">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+                <div class="ts-callout-body"><p class="ts-callout-text">@message</p></div>
+            </div>
+        }
+        else if (Model.Error is null)
+        {
+            <form class="ts-stack-sm" method="post" action="@Action" id="transfer-link-form" onsubmit="this.querySelector('button').disabled = true;">
+                <input type="hidden" name="@TransferRoutes.TokenField" value="@Model.Token" />
+                <p>@Explanation</p>
+                <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" style="min-height: 48px;">@ButtonLabel</button>
+            </form>
+        }
+        <a class="ts-btn ts-btn-ghost ts-btn-block btn btn-ghost btn-block" href="@DashboardUrls.Login">Sign in to TerraScale</a>
+    </ChildContent>
+</AuthLayout>
+
+@code {
+    [Parameter, EditorRequired]
+    public TransferLinkModel Model { get; set; } = default!;
+
+    private bool Block => Model.Kind == "block";
+
+    private string Title => Block ? "Stop project offers · TerraScale" : "Cancel project transfer · TerraScale";
+
+    private string Heading => Block ? "Stop project offers to this address" : "Cancel the project transfer";
+
+    private string? Subtitle => Block ? "Someone offered a TerraScale project to this email address." : "The project stays in your account.";
+
+    private string Action => Block ? TransferRoutes.BlockLink : TransferRoutes.CancelLink;
+
+    private string Explanation => Block
+        ? "TerraScale will decline the open offer and will not send this address project offers again. Nothing else changes, and you do not need an account."
+        : "This stops the transfer at once, before the project moves. You do not need to sign in. If you did not start the transfer, change your password afterwards.";
+
+    private string ButtonLabel => Block ? "Stop offers" : "Cancel transfer";
+}

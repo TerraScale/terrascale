@@ -1,0 +1,235 @@
+@if (Model.Transfer is { } transfer)
+{
+    <AuthLayout PageTitle="Project transfer · TerraScale" Heading="@Heading(transfer)" Subtitle="@Subtitle(transfer)" ShowAside="false">
+        <ChildContent>
+            <ErrorBanner Error="@Model.Error" Id="transfer-error" />
+            @if (Model.Notice is { } notice)
+            {
+                <div class="ts-callout ts-callout-info" role="status" id="transfer-notice">
+                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+                    <div class="ts-callout-body"><p class="ts-callout-text">@notice</p></div>
+                </div>
+            }
+            <div class="ts-stack" style="padding: 16px 0; border-top: 1px solid var(--ts-line); border-bottom: 1px solid var(--ts-line);">
+                <div class="ts-row-between">
+                    <div class="ts-stack-xs">
+                        <strong class="ts-break">@Model.User.DisplayName</strong>
+                        <span class="muted mono ts-break">@Model.User.Email</span>
+                    </div>
+                    <form method="post" action="@DashboardUrls.Logout">
+                        <input type="hidden" name="next" value="@TransferRoutes.ReviewUrl(transfer.Id)" />
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Switch account</button>
+                    </form>
+                </div>
+                <KeyValueMetaRow AriaLabel="Transfer summary">
+                    <div class="ts-kv-item">
+                        <dt class="ts-label">Project</dt>
+                        <dd class="ts-break"><strong>@transfer.ProjectName</strong></dd>
+                    </div>
+                    <div class="ts-kv-item">
+                        <dt class="ts-label">@(Incoming(transfer) ? "From" : "To")</dt>
+                        <dd class="ts-break">@(Incoming(transfer) ? transfer.FromName : transfer.ToEmail)</dd>
+                    </div>
+                    <div class="ts-kv-item">
+                        <dt class="ts-label">Status</dt>
+                        <dd><StatusPill Label="@TransferRoutes.StateLabel(transfer)" Tone="@TransferRoutes.StateTone(transfer)" /></dd>
+                    </div>
+                    <div class="ts-kv-item">
+                        <dt class="ts-label">@WhenLabel(transfer)</dt>
+                        <dd class="tabular-nums">@TransferRoutes.When(WhenValue(transfer))</dd>
+                    </div>
+                </KeyValueMetaRow>
+                @if (transfer.Note is { Length: > 0 } note)
+                {
+                    <p class="ts-hint">Note from @transfer.FromName: “@note”</p>
+                }
+                <p class="ts-hint">@(Incoming(transfer) ? $"{transfer.FromName} {TransferRoutes.RoleLabel(transfer.PreviousOwnerRole).ToLowerInvariant()} after the move." : (transfer.PreviousOwnerRole == PreviousOwnerRoles.Leave ? "You leave the project after the move." : $"You stay in the project as {transfer.PreviousOwnerRole} after the move."))</p>
+            </div>
+
+            @if (Model.Review is { } review)
+            {
+                var c = review.Contents;
+                <section class="ts-stack-sm" aria-labelledby="transfer-contents-title">
+                    <h2 class="ts-flat-title" id="transfer-contents-title">What comes with it</h2>
+                    <ul class="ts-stack-xs" id="transfer-contents">
+                        <li>@Count(c.Databases, "database") · @Count(c.Buckets, "bucket") · @TransferRoutes.FormatBytes(c.StorageBytes) stored</li>
+                        <li>@Count(c.Apps, "app") · @Count(c.CustomDomains, "custom domain")</li>
+                        <li>@Count(c.Members, "member") · @Count(c.PendingInvites, "pending invite")</li>
+                        <li>@Count(c.ApiKeys, "API key") (@c.ApiKeysFromSender from the sender) · @Count(c.Webhooks, "webhook") · @Count(c.OAuthClients, "sign-in client")</li>
+                    </ul>
+                    @if (review.Details is null)
+                    {
+                        <p class="ts-hint">Names of members, invited addresses and keys appear after you accept. Keys and sign-in clients keep working; you can review and revoke them after the move.</p>
+                    }
+                </section>
+
+                <section class="ts-stack-sm" aria-labelledby="transfer-fit-title">
+                    <h2 class="ts-flat-title" id="transfer-fit-title">Your @review.Fit.PlanName plan after the move</h2>
+                    <div class="ts-table-wrap">
+                        <table class="table ts-table ts-table-compact" aria-label="Plan limits after the move">
+                            <thead><tr><th scope="col">Limit</th><th scope="col">Now</th><th scope="col">After</th><th scope="col">Your plan</th></tr></thead>
+                            <tbody>
+                                @foreach (var row in review.Fit.Limits)
+                                {
+                                    <tr>
+                                        <td>@row.Label</td>
+                                        <td class="tabular-nums">@row.Now.ToString("N0", CultureInfo.InvariantCulture)</td>
+                                        <td class="tabular-nums">@row.After.ToString("N0", CultureInfo.InvariantCulture)</td>
+                                        <td class="tabular-nums">@TransferRoutes.Limit(row.Limit)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="ts-hint tabular-nums">The project used @review.Fit.ProjectOperationsLast30Days.ToString("N0", CultureInfo.InvariantCulture) operations in the last 30 days. About @review.Fit.ExpectedOperationsRestOfMonth.ToString("N0", CultureInfo.InvariantCulture) more are expected this month, billed to you after the move.</p>
+                    @foreach (var blocker in review.Fit.Blockers)
+                    {
+                        <div class="ts-callout ts-callout-warn" role="status">
+                            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+                            <div class="ts-callout-body"><p class="ts-callout-text">@blocker.Message</p></div>
+                        </div>
+                    }
+                    @foreach (var warning in review.Fit.Warnings)
+                    {
+                        <div class="ts-callout ts-callout-info" role="status">
+                            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+                            <div class="ts-callout-body"><p class="ts-callout-text">@warning.Message</p></div>
+                        </div>
+                    }
+                </section>
+
+                @if (review.Details is { } details)
+                {
+                    <section class="ts-stack-sm" aria-labelledby="transfer-details-title">
+                        <h2 class="ts-flat-title" id="transfer-details-title">People and keys</h2>
+                        <ul class="ts-stack-xs" id="transfer-details">
+                            @foreach (var member in details.Members)
+                            {
+                                <li><span class="mono">@member.Email</span> · @member.Role</li>
+                            }
+                            @foreach (var invite in details.Invites)
+                            {
+                                <li><span class="mono">@invite.Email</span> · invited as @invite.Role</li>
+                            }
+                            @foreach (var key in details.Keys)
+                            {
+                                <li>Key <span class="mono">@key.Name</span> (<span class="mono">@key.Prefix</span>)</li>
+                            }
+                        </ul>
+                    </section>
+                }
+
+                @if (transfer.State == "pending")
+                {
+                    <form class="ts-stack-sm" method="post" action="@TransferRoutes.ReviewUrl(transfer.Id)" id="transfer-accept-form" onsubmit="this.querySelector('button[type=submit]').disabled = true;">
+                        <input type="hidden" name="@TransferRoutes.IntentField" value="accept" />
+                        <FormField Label="Type the project name to confirm" For="transfer-confirm-name" Required="true">
+                            <input class="ts-input input mono" id="transfer-confirm-name" name="confirmName" type="text" required autocomplete="off" spellcheck="false" placeholder="@transfer.ProjectName" />
+                        </FormField>
+                        @if (review.NameTaken)
+                        {
+                            <FormField Label="New name" For="transfer-new-name" Required="true" Hint="You already have a project with this name.">
+                                <input class="ts-input input mono" id="transfer-new-name" name="newName" type="text" required value="@review.SuggestedName" pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+                            </FormField>
+                        }
+                        <FormField Label="@($"What {transfer.FromName} keeps")" For="transfer-role">
+                            <select class="ts-select select" id="transfer-role" name="previousOwnerRole">
+                                @foreach (var role in Roles)
+                                {
+                                    <option value="@role" selected="@(role == transfer.PreviousOwnerRole)">@TransferRoutes.RoleLabel(role)</option>
+                                }
+                            </select>
+                        </FormField>
+                        <FormField Label="Your password" For="transfer-password" Required="true">
+                            <input class="ts-input input" id="transfer-password" name="password" type="password" required autocomplete="current-password" />
+                        </FormField>
+                        @if (Model.MfaEnabled)
+                        {
+                            <FormField Label="Authenticator code" For="transfer-code" Required="true">
+                                <input class="ts-input input mono" id="transfer-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required />
+                            </FormField>
+                        }
+                        <p class="ts-hint">@HoldText(review)</p>
+                        <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" style="min-height: 48px;" disabled="@(!review.Fit.Fits)">Accept project</button>
+                    </form>
+                    <form method="post" action="@TransferRoutes.ReviewUrl(transfer.Id)" id="transfer-decline-form">
+                        <input type="hidden" name="@TransferRoutes.IntentField" value="decline" />
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block">Decline</button>
+                    </form>
+                }
+            }
+
+            @if (!Incoming(transfer) && transfer.State is "pending" or "accepting" or "scheduled")
+            {
+                <p class="ts-hint">During the hold you can use the project as before, except renaming or deleting it. Cancelling keeps everything as it is.</p>
+                <form method="post" action="@TransferRoutes.ReviewUrl(transfer.Id)" id="transfer-cancel-form" onsubmit="this.querySelector('button').disabled = true;">
+                    <input type="hidden" name="@TransferRoutes.IntentField" value="cancel" />
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block">Cancel transfer</button>
+                </form>
+            }
+
+            @if (Incoming(transfer) && transfer.State == "completed")
+            {
+                <a class="ts-btn ts-btn-primary ts-btn-block btn btn-primary btn-block" href="@TransferRoutes.AccessUrl(transfer.Id)">Review inherited access</a>
+            }
+            <a class="ts-btn ts-btn-ghost ts-btn-block btn btn-ghost btn-block" href="@DashboardUrls.AppHome">Back to projects</a>
+        </ChildContent>
+    </AuthLayout>
+}
+else
+{
+    <DocumentShell Title="Project transfer · TerraScale" BodyClass="auth-page">
+        <ChildContent>
+            <StatusPage Title="@(Model.Error?.Title ?? "Transfer unavailable")"
+                        Description="@(Model.Error?.Message ?? "This transfer could not be loaded.")"
+                        Tone="@(Model.Error?.Tone ?? DashboardTones.Warn)"
+                        PrimaryHref="@DashboardUrls.AppHome"
+                        PrimaryLabel="Back to projects" />
+        </ChildContent>
+    </DocumentShell>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public TransferPageModel Model { get; set; } = default!;
+
+    private static readonly string[] Roles = [PreviousOwnerRoles.Leave, PreviousOwnerRoles.Viewer, PreviousOwnerRoles.Member, PreviousOwnerRoles.Admin];
+
+    private static bool Incoming(ProjectTransferInfo transfer) => transfer.Direction == "incoming";
+
+    private static string Heading(ProjectTransferInfo transfer) =>
+        Incoming(transfer) ? $"{transfer.FromName} offers you a project" : $"You offered {transfer.ProjectName}";
+
+    private static string Subtitle(ProjectTransferInfo transfer) => transfer.State switch
+    {
+        "pending" when Incoming(transfer) => "Review what comes with it and how it fits your plan before accepting.",
+        "pending" => "Nothing changes until they accept.",
+        "accepting" or "scheduled" => "The project moves at the time shown. The sender can cancel until then.",
+        "completed" => "The project has moved.",
+        string => "Nothing changed.",
+    };
+
+    private static string WhenLabel(ProjectTransferInfo transfer) => transfer.State switch
+    {
+        "pending" => "Offer ends",
+        "accepting" or "scheduled" => "Moves at",
+        "completed" => "Moved",
+        string => "Ended",
+    };
+
+    private static DateTimeOffset? WhenValue(ProjectTransferInfo transfer) => transfer.State switch
+    {
+        "pending" => transfer.ExpiresAt,
+        "accepting" or "scheduled" => transfer.SwitchAt,
+        "completed" => transfer.SwitchedAt,
+        string => transfer.EndedAt,
+    };
+
+    private static string HoldText(ProjectTransferReview review) =>
+        review.HoldHours == 0
+            ? "After you accept, the project moves in about a minute."
+            : $"After you accept, the project moves in {review.HoldHours} hours. The sender can cancel until then.";
+
+    private static string Count(int value, string noun) =>
+        value == 1 ? $"1 {noun}" : $"{value.ToString("N0", CultureInfo.InvariantCulture)} {noun}s";
+}
