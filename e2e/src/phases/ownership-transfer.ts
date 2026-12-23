@@ -466,7 +466,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: to.email, confirmName: "store", password }, { token: from.token }), 201, "offer");
     const id = str(offer["id"], "id");
     const review = await eventually("review", 15_000, async () => expectJson(await h1.get(`/ownership-transfers/${id}/review`, { token: to.token }), 200, "review"));
-    const storage = arr(obj(review["fit"], "fit")["rows"], "rows").map((row) => obj(row, "row")).find((row) => row["resource"] === "storage_bytes");
+    const storage = arr(obj(review["fit"], "fit")["limits"], "limits").map((row) => obj(row, "row")).find((row) => row["resource"] === "storage_bytes");
     const after = num(obj(storage, "storage row")["after"], "storage after");
     await n1.stop();
     await startGru({ TS_TRANSFER_TEST_STORAGE_LIMIT_BYTES: String(after + 1_000_000) });
