@@ -20,13 +20,14 @@ public sealed class VectorCacheTrial : ITearTest
     private const int UnknownFields = 200;
     private const string LateField = "late";
     private const int SearchLimit = 100;
+    private const long LaterMilliseconds = 30L * 24 * 60 * 60 * 1000;
     private const double Tolerance = 1e-9;
 
     private static readonly double[] Probe = [1, 0.5, -0.25];
     private static readonly string[] Ids = [.. Enumerable.Range(0, 12).Select(static i => "m" + i.ToString(CultureInfo.InvariantCulture))];
 
     private static readonly (string Op, int Weight)[] Ops =
-        [("write", 10), ("field", 3), ("race", 2), ("wide", 1), ("delete-database", 1)];
+        [("write", 10), ("field", 3), ("race", 2), ("wide", 1), ("delete-database", 1), ("later", 1)];
 
     private readonly DocumentEngine _engine;
     private readonly TrialClock _clock;
@@ -110,6 +111,9 @@ public sealed class VectorCacheTrial : ITearTest
                 break;
             case "wide":
                 await SearchManyFieldsAsync().ConfigureAwait(false);
+                break;
+            case "later":
+                _clock.Advance(LaterMilliseconds);
                 break;
             case "delete-database":
                 await DeleteDatabaseAsync().ConfigureAwait(false);

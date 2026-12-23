@@ -11,12 +11,13 @@ namespace TerraScale.TearHost;
 public sealed class LiveRefreshTrial : ITearTest
 {
     private const int FirstWrites = 60;
+    private const long LaterMilliseconds = 30L * 24 * 60 * 60 * 1000;
 
     private static readonly string[] NodeNames = ["nodeA", "nodeB", "nodeC"];
 
     private static readonly (string Op, int Weight)[] Ops =
     [
-        ("write", 12), ("send", 8), ("schema", 2), ("bulk", 2), ("compact", 1), ("restore", 1), ("scene", 3),
+        ("write", 12), ("send", 8), ("schema", 2), ("bulk", 2), ("compact", 1), ("restore", 1), ("scene", 3), ("later", 1),
     ];
 
     private readonly LiveNode[] _nodes;
@@ -154,6 +155,13 @@ public sealed class LiveRefreshTrial : ITearTest
                 break;
             case "restore":
                 await RestoreAsync(node).ConfigureAwait(false);
+                break;
+            case "later":
+                foreach (var waiting in _nodes)
+                {
+                    waiting.Clock.Advance(LaterMilliseconds);
+                }
+
                 break;
             case "scene":
                 await new LiveScene(_nodes[0], _nodes[1], seed).PlayAsync().ConfigureAwait(false);

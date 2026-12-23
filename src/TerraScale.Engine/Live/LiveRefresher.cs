@@ -76,18 +76,21 @@ internal sealed class LiveRefresher
 
     public bool StillCurrent(LiveQuerySpec spec, LiveBasis basis)
     {
+        var (root, query, aggregate, search, _, _, _, _) = spec;
+        var (_, _, _, _, _, offset, cursor, _) = query ?? new QueryRequest();
         if (!Comparable(basis)
-            || spec.Query is { Offset: not 0 } or { Cursor: not null }
-            || spec.Aggregate is not null
-            || spec.Search is not null
-            || !_catalog.TryGetCollection(spec.Collection, out var compiled)
+            || offset != 0
+            || cursor is not null
+            || aggregate is not null
+            || search is not null
+            || !_catalog.TryGetCollection(root, out var compiled)
             || LiveDependencyAnalyzer.ReadsBesideRoot(spec, _catalog.Schemas) is not { } beside)
         {
             return false;
         }
 
         var since = basis.Through.Seq;
-        var window = ChangesIn(spec.Collection).Since(since);
+        var window = ChangesIn(root).Since(since);
         if (window.Opaque || (compiled.HasUniqueGroups && !_source.UniquesSettled))
         {
             return false;
@@ -95,14 +98,14 @@ internal sealed class LiveRefresher
 
         var dependencies = LiveDependencyAnalyzer.AnalyzeBatch([spec], _catalog.Schemas);
         if ((window.Foreign && !ForeignWritesStayInPlace(compiled, beside))
-            || (window.Deletes && LiveDependencyAnalyzer.DeletesReachBack(spec.Collection, dependencies.ReplicatedCollections, _catalog.Schemas, window.Foreign)))
+            || (window.Deletes && LiveDependencyAnalyzer.DeletesReachBack(root, dependencies.ReplicatedCollections, _catalog.Schemas, window.Foreign)))
         {
             return false;
         }
 
         foreach (var collection in dependencies.ReplicatedCollections)
         {
-            if (!string.Equals(collection, spec.Collection, StringComparison.Ordinal) && HeadOf(collection) > since)
+            if (!string.Equals(collection, root, StringComparison.Ordinal) && HeadOf(collection) > since)
             {
                 return false;
             }
