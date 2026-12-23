@@ -124,3 +124,14 @@ public sealed class BillingStorageBudgetActionEndpoint(DashboardTabScopes scopes
         };
     }
 }
+
+public sealed class BillingProjectPlanActionEndpoint(DashboardTabScopes scopes, BillingViewModel viewModel, DashboardOptions options) : BillingActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => BillingRoutes.ProjectPlanAction;
+
+    protected override async ValueTask<BillingCommandOutcome> ExecuteAsync(DashboardTabScope scope, CancellationToken cancellationToken)
+    {
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        return await BillingViewModel.ChangeProjectPlanAsync(scope, options.PlatformProjectId, form["planSlug"], cancellationToken);
+    }
+}

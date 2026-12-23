@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Dashboard.Pages.Admin.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Billing.Models;
@@ -52,6 +53,23 @@ public sealed record BillingTabModel(
     public IReadOnlyList<PaymentProviderInfo> Providers { get; init; } = [];
 
     public DateTimeOffset NowUtc { get; init; }
+
+    public bool CanChangeProjectPlan { get; init; }
+
+    public ProjectPlanOverrideInfo? ProjectPlanOverride { get; init; }
+
+    public IReadOnlyList<ProjectPlanChoice> PlanChoices { get; init; } = [];
+
+    public bool ProjectPlanAssigned => ProjectPlanOverride is not null || Project?.Usage.PlanOverride == true;
+
+    public string ProjectPlanSlug =>
+        ProjectPlanOverride?.PlanSlug ?? Project?.Usage.EffectivePlanSlug ?? Project?.Usage.PlanSlug ?? EffectiveSlug;
+
+    public string ProjectPlanName => ProjectPlanOverride?.PlanName ?? NameOf(ProjectPlanSlug);
+
+    public string ProjectPlanSelection => ProjectPlanAssigned ? ProjectPlanSlug : ProjectPlanChoices.Inherit;
+
+    public string ProjectPlanUrl => BillingRoutes.ProjectPlanUrl(ProjectId);
 
     public BillingCycleProgress CycleProgress => BillingForecastCalculator.ComputeCycle(this);
 

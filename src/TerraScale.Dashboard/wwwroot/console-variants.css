@@ -176,3 +176,5 @@
     #admin-gate-list .ts-switch { min-width: 44px; min-height: 44px; }
   }
 }
+.ts-admin-plan-form { flex-wrap: nowrap; }
+.ts-admin-plan-form select { min-width: 0; flex: 1 1 auto; }

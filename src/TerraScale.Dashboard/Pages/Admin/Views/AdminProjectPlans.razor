@@ -1,163 +1,97 @@
 <section class="ts-flat-section" id="admin-project-plans" aria-labelledby="admin-project-plans-heading">
     <header class="ts-flat-head">
         <div class="ts-row">
-            <h2 class="ts-flat-title" id="admin-project-plans-heading">Project plan overrides</h2>
-            <CountBadge Count="@OverrideCount" Noun="@OverrideNoun" Id="admin-project-plans-count" />
+            <h2 class="ts-flat-title" id="admin-project-plans-heading">Project plans</h2>
+            <CountBadge Count="@ProjectCount" Noun="@ProjectNoun" Id="admin-project-plans-count" />
         </div>
-        @if (Model.ProjectPlans.Count > 0)
+        @if (Model.ProjectRows.Count > 0)
         {
-            <TableFilter Signal="@Model.ProjectPlanFilter" TableId="admin-project-plan-list" Placeholder="Search projects or plans…" Label="Search project plan overrides" Total="@Model.ProjectPlans.Count" Noun="@OverrideNoun" />
+            <TableFilter Signal="@Model.ProjectPlanFilter" TableId="admin-project-plan-list" Placeholder="Search projects by name…" Label="Search projects by name" Total="@Model.ProjectRows.Count" Noun="@ProjectNoun" />
         }
     </header>
 
-    <p class="ts-hint">Assign any plan to any non-platform project without billing. Assigned projects enforce that plan’s limits against their own usage; the internal <code>terrascale</code> project always stays unlimited.</p>
+    <p class="ts-hint">Choose the plan for each project. A chosen plan is billed $0 and its limits count against that project's own usage. “@ProjectPlanChoices.InheritName” takes the choice away, so the project follows its owner's account plan. The internal <code>terrascale</code> project always stays unlimited.</p>
 
-    <ErrorBanner Error="@Model.ProjectPlansError" Title="Project plan overrides unavailable" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-project-plans-error" />
+    <ErrorBanner Error="@(Model.ProjectPlansError ?? Model.ProjectRowsError)" Title="Project plans unavailable" RetryUrl="@AdminTabModel.Page(Model.SelectedKey, Model.LookupOwner)" Id="admin-project-plans-error" />
 
-    <form class="stack" id="@AdminTabModel.ProjectPlanForm" method="post" action="@Model.ProjectPlanChangeUrl" data-indicator="@Model.Busy("project-plan-set")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ProjectPlanChangeUrl)">
-        <input type="hidden" name="operation" value="set" />
-        <div class="ts-row" style="align-items: end; flex-wrap: wrap; gap: 12px">
-            <FormField Label="Project ID" For="admin-project-plan-id" Required="true">
-                <input id="admin-project-plan-id"
-                       class="ts-input input mono"
-                       name="projectId"
-                       list="admin-owner-projects"
-                       placeholder="Project ID (any non-platform project)"
-                       autocomplete="off"
-                       spellcheck="false"
-                       required
-                       maxlength="128" />
-                @if (Model.OwnerProjects.Count > 0)
-                {
-                    <datalist id="admin-owner-projects">
-                        @foreach (var project in Model.OwnerProjects)
-                        {
-                            <option value="@project.Id">@($"{project.Name} ({project.Id})")</option>
-                        }
-                    </datalist>
-                }
-            </FormField>
-            <FormField Label="Assigned plan" For="admin-project-plan-slug" Required="true">
-                <select id="admin-project-plan-slug" class="ts-input input" name="planSlug" required>
-                    @foreach (var plan in AdminTabModel.AssignablePlans)
-                    {
-                        <option value="@plan.Slug">@plan.Label</option>
-                    }
-                </select>
-            </FormField>
-            <FormField Label="Note (optional)" For="admin-project-plan-note">
-                <input id="admin-project-plan-note"
-                       class="ts-input input"
-                       name="note"
-                       placeholder="Reason or owner note"
-                       autocomplete="off"
-                       maxlength="200" />
-            </FormField>
-            <div class="row">
-                <SubmitButton Busy="@Model.Busy("project-plan-set")" Variant="primary" Size="sm" Icon="Check" BusyLabel="Assigning…">Assign plan</SubmitButton>
-            </div>
-        </div>
-    </form>
-
-    <DataTable TItem="ProjectPlanOverrideInfo"
-               Items="@Model.ProjectPlans"
+    <DataTable TItem="AdminProjectPlanRow"
+               Items="@Model.ProjectRows"
                Id="admin-project-plan-list"
                Flush="true"
-               Caption="Project plan overrides"
-               EmptyTitle="No project plan overrides"
-               EmptyMessage="Projects follow their owner’s account plan. Platform owner projects are unrestricted until a plan override is assigned."
+               Caption="Project plans"
+               EmptyTitle="No projects"
+               EmptyMessage="Projects appear here once they exist."
                EmptyIcon="Sliders">
         <Header>
             <th>Project</th>
-            <th>Owner</th>
-            <th>Assigned plan</th>
-            <th>Limits</th>
+            <th>Plan</th>
+            <th>Limits in effect</th>
             <th>Updated</th>
-            <th><span class="sr-only">Actions</span></th>
         </Header>
-        <Row Context="item">
-            <tr data-project-plan="@item.ProjectId"
-                data-plan-slug="@item.PlanSlug"
-                data-filter-text="@DashboardFilter.Text(item.ProjectId, item.ProjectName, item.OwnerId, item.PlanSlug, item.PlanName, item.Note)"
+        <Row Context="row">
+            <tr data-project-plan="@row.ProjectId"
+                data-plan-slug="@row.Choice"
+                data-filter-text="@DashboardFilter.Text(row.Name, row.ProjectId, row.Override?.PlanName)"
                 data-show="@DashboardFilter.Show(Model.ProjectPlanFilter)">
                 <td data-label="Project">
                     <div class="stack-xs">
-                        <strong>@(item.ProjectName ?? item.ProjectId)</strong>
-                        <span class="mono muted">@item.ProjectId</span>
-                        @if (item.Note is { Length: > 0 } note)
-                        {
-                            <span class="ts-hint">@note</span>
-                        }
+                        <div class="ts-row">
+                            <strong>@row.Name</strong>
+                            @if (row.OwnerId is { Length: > 0 } ownerId && string.Equals(ownerId, Model.OwnerId, StringComparison.Ordinal))
+                            {
+                                <Badge Tone="@DashboardTones.Info" Text="You own it" />
+                            }
+                        </div>
+                        <span class="mono muted">@row.ProjectId</span>
                     </div>
                 </td>
-                <td class="mono muted" data-label="Owner">
-                    @if (item.OwnerId is { Length: > 0 } ownerId)
-                    {
-                        <div class="ts-row">
-                            <span class="ts-break">@ownerId</span>
-                            @if (string.Equals(ownerId, Model.OwnerId, StringComparison.Ordinal))
+                <td data-label="Plan">
+                    <form class="ts-row ts-admin-plan-form"
+                          method="post"
+                          action="@Model.ProjectPlanChangeUrl"
+                          data-indicator="@Model.Busy("project-plan", row.ProjectId)"
+                          data-on:submit__prevent="@ConsoleActions.Submit(Model.ProjectPlanChangeUrl)">
+                        <input type="hidden" name="projectId" value="@row.ProjectId" />
+                        <input type="hidden" name="projectName" value="@row.Name" />
+                        <select class="ts-input input" name="planSlug" id="@AdminTabModel.ControlId("admin-project-plan", row.ProjectId)" aria-label="@($"Plan for {row.Name}")">
+                            <option value="@ProjectPlanChoices.Inherit" selected="@(row.Override is null)">@ProjectPlanChoices.InheritName</option>
+                            @foreach (var plan in Model.PlanChoices)
                             {
-                                <Badge Tone="@DashboardTones.Info" Text="You" />
+                                <option value="@plan.Slug" selected="@(string.Equals(row.Choice, plan.Slug, StringComparison.Ordinal))">@($"{plan.Name} · {plan.Limits}")</option>
                             }
+                        </select>
+                        <SubmitButton Busy="@Model.Busy("project-plan", row.ProjectId)" Variant="secondary" Size="sm" BusyLabel="Saving…" AriaLabel="@($"Save plan for {row.Name}")">Save</SubmitButton>
+                    </form>
+                </td>
+                <td class="muted" data-label="Limits in effect">
+                    @if (row.Override is { } assigned)
+                    {
+                        <div class="stack-xs">
+                            <div class="ts-row">
+                                <Badge Tone="@DashboardTones.Info" Text="@assigned.PlanName" />
+                                <span>$0 billed</span>
+                            </div>
+                            <span class="mono tabular-nums">@ProjectPlanChoices.LimitsSummary(assigned.Limits)</span>
                         </div>
                     }
                     else
                     {
-                        <span>—</span>
+                        <span>The owner's account plan</span>
                     }
                 </td>
-                <td data-label="Assigned plan">
-                    <div class="ts-row">
-                        <Badge Tone="@DashboardTones.Info" Text="@item.PlanName" />
-                        <span class="muted">$0 billed</span>
-                    </div>
-                </td>
-                <td class="mono tabular-nums muted" data-label="Limits">@LimitsSummary(item.Limits)</td>
-                <td class="muted ts-nowrap tabular-nums" data-label="Updated">@DashboardFormat.Date(item.UpdatedAt)</td>
-                <td data-label="Actions">
-                    <div class="ts-row-actions">
-                        <form method="post"
-                              action="@Model.ProjectPlanChangeUrl"
-                              data-indicator="@Model.Busy("project-plan-clear", item.ProjectId)"
-                              data-on:submit__prevent="@ClearConfirm(item)">
-                            <input type="hidden" name="operation" value="clear" />
-                            <input type="hidden" name="projectId" value="@item.ProjectId" />
-                            <SubmitButton Busy="@Model.Busy("project-plan-clear", item.ProjectId)" Variant="ghost" Size="sm" AriaLabel="@($"Remove plan override for {item.ProjectName ?? item.ProjectId}")">Remove</SubmitButton>
-                        </form>
-                    </div>
-                </td>
+                <td class="muted ts-nowrap tabular-nums" data-label="Updated">@(row.Override is { } changed ? DashboardFormat.Date(changed.UpdatedAt) : "—")</td>
             </tr>
         </Row>
     </DataTable>
 </section>
 
 @code {
-    private static readonly CountNoun OverrideNoun = new("override", "overrides");
+    private static readonly CountNoun ProjectNoun = new("project", "projects");
 
     [Parameter, EditorRequired]
     public AdminTabModel Model { get; set; } = default!;
 
-    private CollectionCount OverrideCount => Model.ProjectPlansError is not null
+    private CollectionCount ProjectCount => Model.ProjectRowsError is not null
         ? CollectionCounts.Unknown
-        : CollectionCounts.Of(Model.ProjectPlans.Count);
-
-    private string ClearConfirm(ProjectPlanOverrideInfo item) =>
-        ConsoleActions.ConfirmSubmit(
-            Model.ProjectPlanChangeUrl,
-            $"The project stops using {item.PlanName} and goes back to its owner’s account plan and limits.",
-            "Remove this plan override?",
-            "Remove override",
-            danger: false,
-            target: item.ProjectName ?? item.ProjectId,
-            targetKind: "Project",
-            busyLabel: "Removing override…");
-
-    private static string LimitsSummary(PlanLimits limits)
-    {
-        var ops = limits.MaxMonthlyRequests > 0 ? $"{DashboardFormat.Compact(limits.MaxMonthlyRequests)} ops" : "Unlimited ops";
-        var storage = limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(limits.MaxStorageBytes) : "Unlimited storage";
-        var dbs = limits.MaxDatabasesPerProject > 0 ? $"{DashboardFormat.Count(limits.MaxDatabasesPerProject)} DBs" : "Unlimited DBs";
-        var regions = limits.MaxRegionsPerDatabase is { } r ? $"{r} {(r == 1 ? "region" : "regions")}" : "All regions";
-        return $"{ops} · {storage} · {dbs} · {regions}";
-    }
+        : CollectionCounts.Of(Model.ProjectRows.Count);
 }

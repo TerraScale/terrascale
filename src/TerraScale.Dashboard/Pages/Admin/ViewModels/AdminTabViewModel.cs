@@ -18,7 +18,6 @@ internal static class AdminTabViewModel
     private const int OwnerIdMaxLength = 128;
     private const int OwnerInputMaxLength = 320;
     private const int AccountBatch = 500;
-    private const int MaxNoteLength = 200;
 
     internal static async ValueTask<AdminAccessOutcome> AuthorizeAsync(DashboardTabScope scope, string platformProjectId, CancellationToken cancellationToken)
     {
@@ -66,10 +65,11 @@ internal static class AdminTabViewModel
         var features = scope.Client.Auth.Features(platformProjectId);
         var gatesTask = features.ListAsync(cancellationToken);
         var projectPlansTask = scope.Client.Billing.ListProjectPlanOverridesAsync(cancellationToken);
-        var projectsTask = scope.Client.Projects.ListAsync(new PageOptions(100), cancellationToken);
+        var projectsTask = scope.Client.Projects.ListAsync(cancellationToken);
+        var plansTask = scope.Client.Billing.ListPlansAsync(cancellationToken);
         var auditLimit = model.ShowAudit ? AdminTabModel.FullAuditCount : AdminTabModel.AuditCount;
         var auditTask = scope.Client.Projects.ListAuditLogsAsync(platformProjectId, new PageOptions(auditLimit), null, AuditPrefix, cancellationToken);
-        await Task.WhenAll(gatesTask, projectPlansTask, projectsTask, auditTask);
+        await Task.WhenAll(gatesTask, projectPlansTask, projectsTask, plansTask, auditTask);
         model = await gatesTask switch
         {
             IReadOnlyList<FeatureGate> items => model with
@@ -84,13 +84,15 @@ internal static class AdminTabViewModel
             IReadOnlyList<ProjectPlanOverrideInfo> overrides => model with { ProjectPlans = overrides },
             ApiFailure failure => model with { ProjectPlansError = DashboardErrorMapper.Map(failure) },
         };
+        model = await plansTask switch
+        {
+            IReadOnlyList<BillingPlan> plans => model with { PlanChoices = ProjectPlanChoices.From(plans) },
+            ApiFailure => model,
+        };
         model = await projectsTask switch
         {
-            ItemPage<ProjectInfo> page => model with
-            {
-                OwnerProjects = [.. page.Items.Where(static project => !project.IsPlatform).OrderBy(static project => project.Name, StringComparer.Ordinal)],
-            },
-            ApiFailure => model,
+            IReadOnlyList<ProjectInfo> projects => model with { ProjectRows = Rows(projects, model.ProjectPlans) },
+            ApiFailure failure => model with { ProjectRows = Rows([], model.ProjectPlans), ProjectRowsError = DashboardErrorMapper.Map(failure) },
         };
         model = await auditTask switch
         {
@@ -98,6 +100,20 @@ internal static class AdminTabViewModel
             ApiFailure failure => model with { AuditError = DashboardErrorMapper.Map(failure) },
         };
         return await WithAccountsAsync(scope, model, cancellationToken);
+    }
+
+    private static IReadOnlyList<AdminProjectPlanRow> Rows(IReadOnlyList<ProjectInfo> projects, IReadOnlyList<ProjectPlanOverrideInfo> overrides)
+    {
+        var byProject = overrides.ToDictionary(static item => item.ProjectId, StringComparer.Ordinal);
+        var rows = projects
+            .Where(static project => !project.IsPlatform)
+            .Select(project => new AdminProjectPlanRow(project.Id, project.Name, project.OwnerId, byProject.GetValueOrDefault(project.Id)))
+            .ToList();
+        var listed = rows.Select(static row => row.ProjectId).ToHashSet(StringComparer.Ordinal);
+        rows.AddRange(overrides
+            .Where(item => !listed.Contains(item.ProjectId))
+            .Select(static item => new AdminProjectPlanRow(item.ProjectId, item.ProjectName ?? item.ProjectId, item.OwnerId, item)));
+        return [.. rows.OrderBy(static row => row.Name, StringComparer.Ordinal).ThenBy(static row => row.ProjectId, StringComparer.Ordinal)];
     }
 
     private static async ValueTask<AdminTabModel> WithAccountsAsync(DashboardTabScope scope, AdminTabModel model, CancellationToken cancellationToken)
@@ -241,58 +257,47 @@ internal static class AdminTabViewModel
         DashboardForm form,
         CancellationToken cancellationToken)
     {
-        var operation = form["operation"];
         var projectId = form["projectId"];
         if (projectId.Length == 0 || projectId.Length > OwnerIdMaxLength)
         {
-            return new ConsoleInvalid("Project ID required", "Enter the ID of the project to update.");
+            return new ConsoleInvalid("Project required", "Reload the admin page and choose a project from the list.");
         }
 
         if (string.Equals(projectId, platformProjectId, StringComparison.Ordinal))
         {
-            return new ConsoleInvalid("Platform project is unlimited", "The internal terrascale project stays unlimited and cannot be assigned a plan override.");
+            return new ConsoleInvalid("Platform project is unlimited", "The internal terrascale project stays unlimited and cannot be assigned a plan.");
         }
 
-        if (operation == "clear")
+        var planSlug = form["planSlug"];
+        var name = form["projectName"] is { Length: > 0 and <= OwnerIdMaxLength } given ? given : projectId;
+        if (string.Equals(planSlug, ProjectPlanChoices.Inherit, StringComparison.Ordinal))
         {
             return await scope.Client.Billing.ClearProjectPlanOverrideAsync(projectId, cancellationToken) switch
             {
                 ProjectPlanCleared => new ConsoleApplied(
                     null,
                     DashboardTones.Ok,
-                    $"Removed plan override for {projectId}. The project now follows its owner's plan.",
-                    "Plan override removed"),
+                    $"{name} now follows its owner's account plan.",
+                    "Project plan changed"),
                 ApiFailure failure => new ConsoleApiFailed(failure),
             };
         }
 
-        if (operation != "set")
+        if (!ProjectPlanChoices.IsAssignable(planSlug))
         {
-            return new ConsoleInvalid("Unknown change", "Reload the admin page and try again.");
-        }
-
-        var planSlug = form["planSlug"];
-        if (!AdminTabModel.AssignablePlans.Any(plan => string.Equals(plan.Slug, planSlug, StringComparison.Ordinal)))
-        {
-            return new ConsoleInvalid("Choose a valid plan", "Select Free, Hobby, Pro, Enterprise, or Platform.");
-        }
-
-        var note = form["note"];
-        if (note.Length > MaxNoteLength)
-        {
-            return new ConsoleInvalid("Note too long", $"Notes are at most {MaxNoteLength} characters.");
+            return new ConsoleInvalid("Choose a valid plan", "Select Same as the account, Free, Hobby, Pro, Enterprise or Platform.");
         }
 
         return await scope.Client.Billing.SetProjectPlanOverrideAsync(
             projectId,
-            new SetProjectPlanRequest(planSlug, note.Length > 0 ? note : null),
+            new SetProjectPlanRequest(planSlug),
             cancellationToken) switch
         {
             ProjectPlanOverrideInfo saved => new ConsoleApplied(
-                AdminTabModel.ProjectPlanForm,
+                null,
                 DashboardTones.Ok,
-                $"{saved.ProjectName ?? saved.ProjectId} now enforces {saved.PlanName} limits with $0 billing.",
-                "Project plan assigned"),
+                $"{saved.ProjectName ?? saved.ProjectId} now uses {saved.PlanName} limits with $0 billed.",
+                "Project plan changed"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }

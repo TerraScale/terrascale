@@ -41,9 +41,17 @@
             <div class="ts-bu-cycle-left">
                 <div class="ts-bu-cycle-head">
                     <div class="ts-row">
-                        <h2 class="ts-flat-title" id="billing-subscribed-plan">@Model.SubscribedName</h2>
+                        <h2 class="ts-flat-title" id="billing-subscribed-plan">@(Model.ProjectPlanAssigned ? Model.ProjectPlanName : Model.SubscribedName)</h2>
                         <span id="billing-status"><StatusPill Label="@StatusText" Tone="@StatusTone" ShowDot="true" /></span>
+                        @if (Model.CanChangeProjectPlan)
+                        {
+                            <BillingProjectPlan Model="@Model" />
+                        }
                     </div>
+                    @if (Model.ProjectPlanAssigned)
+                    {
+                        <span class="ts-hint" id="billing-account-plan">@($"Account plan: {Model.SubscribedName}. The account's other projects follow it.")</span>
+                    }
                     <div class="ts-row">
                         <span class="ts-bu-cycle-price" id="billing-price">
                             @priceAmount
@@ -90,7 +98,18 @@
                             <dd title="@($"{Model.Account.ProjectsCount:N0} projects")">@Count(Model.Account.ProjectsCount) / @Limit(Model.Account.Limits.MaxProjects, Count)</dd>
                         </div>
                     }
-                    @if (Model.Account is { } account)
+                    @if (Model.ProjectPlanAssigned && Model.Project is { Usage: var projectUsage })
+                    {
+                        <div>
+                            <dt>Operations</dt>
+                            <dd title="@($"{projectUsage.MonthlyRequests:N0} database operations in this project")">@DashboardFormat.Compact(projectUsage.MonthlyRequests) / @Limit(projectUsage.Limits.MaxMonthlyRequests, DashboardFormat.Compact)</dd>
+                        </div>
+                        <div>
+                            <dt>Storage</dt>
+                            <dd title="@($"{projectUsage.StorageBytes:N0} bytes in this project")">@DashboardFormat.Bytes(projectUsage.StorageBytes) / @Limit(projectUsage.Limits.MaxStorageBytes, DashboardFormat.Bytes)</dd>
+                        </div>
+                    }
+                    else if (Model.Account is { } account)
                     {
                         <div>
                             <dt>Operations</dt>
@@ -224,13 +243,15 @@
         && Model.SubscriptionError is null
         && (!Model.EmailVerified || Model.Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
 
-    private string StatusText => Model.SubscriptionError is not null ? "Status unavailable"
+    private string StatusText => Model.ProjectPlanAssigned ? "This project's plan"
+        : Model.SubscriptionError is not null ? "Status unavailable"
         : Model.IsPlatformOwnerAccount ? "Unrestricted"
         : Model.Suspended ? BillingRoutes.StatusText(Model.Status)
         : Model.HasLiveSubscription ? BillingRoutes.StatusText(Model.Status)
         : "No subscription";
 
-    private string StatusTone => Model.SubscriptionError is not null ? DashboardTones.Muted
+    private string StatusTone => Model.ProjectPlanAssigned ? DashboardTones.Info
+        : Model.SubscriptionError is not null ? DashboardTones.Muted
         : Model.IsPlatformOwnerAccount ? DashboardTones.Info
         : Model.Paused ? DashboardTones.Warn
         : Model.Suspended ? DashboardTones.Danger
@@ -263,8 +284,12 @@
         : "ts-bu-cycle-fill";
 
     private string EstimateNote =>
-        Model.IsPlatformOwnerAccount
-            ? "Unrestricted platform access without billing. Assign per-project plan limits in Admin."
+        Model.ProjectPlanAssigned
+            ? $"{Model.ProjectPlanName} limits apply to this project's own usage, billed $0."
+        : Model.CanChangeProjectPlan
+            ? "This project follows the account's unrestricted platform plan, without billing. Use Change plan to give it its own plan."
+        : Model.IsPlatformOwnerAccount
+            ? "Unrestricted platform access without billing. Choose a plan per project in Admin."
         : !Model.IsPrepaidPass && Model.Account?.EstimatedMonthlyCostCents is not null
             ? $"Includes base fee and authorized usage; {Model.ProviderName} settles metered usage after UTC month close."
         : Model.AccountError is not null || Model.SubscriptionError is not null
@@ -289,6 +314,11 @@
 
     private (string Amount, string? Unit) ActivePriceParts()
     {
+        if (Model.ProjectPlanAssigned)
+        {
+            return ("$0", "billed");
+        }
+
         if (Model.IsPrepaidPass && Model.ActivePlanPriceLabel is { Length: > 0 } prepaidPrice)
         {
             var split = prepaidPrice.IndexOf(" / ", StringComparison.Ordinal);

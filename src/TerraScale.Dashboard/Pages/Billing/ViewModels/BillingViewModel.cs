@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Admin.Models;
 using TerraScale.Dashboard.Pages.Billing.Models;
 using TerraScale.Dashboard.Runtime;
 
@@ -23,7 +24,7 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
         var (account, accountError) = AccountOf(await accountTask);
         var (project, projectError) = await ProjectOfAsync(billing, scope.ProjectId, account, accountError, cancellationToken);
         var now = timeProvider.GetUtcNow();
-        return new BillingTabModel(
+        var model = new BillingTabModel(
             scope.ProjectId,
             plans,
             plansError,
@@ -40,7 +41,68 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
             Providers = providers,
             NowUtc = now,
         };
+        return await WithProjectPlanAsync(billing, model, cancellationToken);
     }
+
+    private async ValueTask<BillingTabModel> WithProjectPlanAsync(BillingClient billing, BillingTabModel model, CancellationToken cancellationToken)
+    {
+        if (model.ProjectId is not { Length: > 0 } projectId
+            || string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal)
+            || !model.IsPlatformOwnerAccount)
+        {
+            return model;
+        }
+
+        var choices = ProjectPlanChoices.From(model.Plans);
+        return await billing.GetProjectPlanOverrideAsync(projectId, cancellationToken) switch
+        {
+            ProjectPlanOverrideInfo assigned => model with { CanChangeProjectPlan = true, ProjectPlanOverride = assigned, PlanChoices = choices },
+            ApiFailure failure => failure is NotFound ? model with { CanChangeProjectPlan = true, PlanChoices = choices } : model,
+        };
+    }
+
+    public static async ValueTask<BillingCommandOutcome> ChangeProjectPlanAsync(
+        DashboardTabScope scope,
+        string platformProjectId,
+        string planSlug,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            return new BillingValidationFailed("Project required", "Open the Billing page of a project to change its plan.");
+        }
+
+        if (string.Equals(projectId, platformProjectId, StringComparison.Ordinal))
+        {
+            return new BillingValidationFailed("Platform project is unlimited", "The internal terrascale project stays unlimited and cannot be assigned a plan.");
+        }
+
+        if (string.Equals(planSlug, ProjectPlanChoices.Inherit, StringComparison.Ordinal))
+        {
+            return await scope.Client.Billing.ClearProjectPlanOverrideAsync(projectId, cancellationToken) switch
+            {
+                ProjectPlanCleared => new BillingApplied("Project plan changed", "This project now follows the account plan."),
+                ApiFailure failure => ProjectPlanFailure(failure),
+            };
+        }
+
+        if (!ProjectPlanChoices.IsAssignable(planSlug))
+        {
+            return new BillingValidationFailed("Choose a valid plan", "Select Same as the account, Free, Hobby, Pro, Enterprise or Platform.");
+        }
+
+        return await scope.Client.Billing.SetProjectPlanOverrideAsync(projectId, new SetProjectPlanRequest(planSlug), cancellationToken) switch
+        {
+            ProjectPlanOverrideInfo saved => new BillingApplied("Project plan changed", $"{saved.ProjectName ?? saved.ProjectId} now uses {saved.PlanName} limits with $0 billed."),
+            ApiFailure failure => ProjectPlanFailure(failure),
+        };
+    }
+
+    private static BillingCommandOutcome ProjectPlanFailure(ApiFailure failure) =>
+        failure is Forbidden or Unauthorized
+            ? new BillingValidationFailed("Not allowed", "Only the platform owner can change a project's plan.")
+            : new BillingApiFailed(DashboardErrorMapper.Map(failure));
 
     public async ValueTask<BillingCommandOutcome> CreateCheckoutAsync(
         TerraScaleClient sdk,

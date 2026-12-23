@@ -5,6 +5,7 @@ import { expectJson, expectStatus } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { invoiceEvent, postStripe } from "./files-billing.ts";
+import { projectPlanChoiceStep } from "./project-plan-choice.ts";
 import { projectPlanProStep } from "./project-plan-pro.ts";
 import { PLATFORM_OWNER_EMAIL } from "../server.ts";
 
@@ -330,7 +331,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectJson(await http.post(`/projects/${pCap}/buckets`, { name: "cap_b_6" }, { token }), 201, "pCap 6th bucket allowed on hobby");
 
     const adminHeaders = { cookie: ownerCookie, origin: http.baseUrl, "datastar-request": "true" };
-    const setViaAdmin = await http.form("/app/_/admin/project-plans/change", { operation: "set", projectId: a.id, planSlug: "free", note: "e2e customer cap" }, { headers: adminHeaders });
+    const setViaAdmin = await http.form("/app/_/admin/project-plans/change", { projectId: a.id, planSlug: "free" }, { headers: adminHeaders });
     expectStatus(setViaAdmin, 200, "assign free to customer project via Admin");
     ok(setViaAdmin.text.includes("admin-project-plans") && setViaAdmin.text.includes(a.id), "Admin renders updated project plan overrides");
     const adminPage = await http.get("/app/admin", { headers: { cookie: ownerCookie } });
@@ -342,7 +343,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
       expectJson(await http.post(`/projects/${a.id}/buckets`, { name: `pro_ov_${i}` }, { token: customer.token }), 201, `customer capped bucket ${i}`);
     }
     equal(expectJson(await http.post(`/projects/${a.id}/buckets`, { name: "pro_ov_6" }, { token: customer.token }), 402, "customer 6th bucket blocked by free override")["code"], "plan_limit_exceeded", "customer project enforces free override bucket cap");
-    expectStatus(await http.form("/app/_/admin/project-plans/change", { operation: "clear", projectId: a.id }, { headers: adminHeaders }), 200, "clear customer override via Admin");
+    expectStatus(await http.form("/app/_/admin/project-plans/change", { projectId: a.id, planSlug: "inherit" }, { headers: adminHeaders }), 200, "clear customer override via Admin");
     const customerRestored = expectJson(await http.get(`/projects/${a.id}/usage`, { token: customer.token }), 200, "customer project restored");
     equal([customerRestored["effectivePlanSlug"], customerRestored["planOverride"]], ["pro", false], "customer project returns to account plan");
     expectJson(await http.post(`/projects/${a.id}/buckets`, { name: "pro_ov_6" }, { token: customer.token }), 201, "customer 6th bucket allowed after clearing override");
@@ -364,6 +365,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
   });
 
   await projectPlanProStep(ctx, step, token);
+  await projectPlanChoiceStep(ctx, step, token);
 
   await step("outsiders and delegation are denied and platform resources are protected", async () => {
     const outsiderEmail = `outsider-${randomUUID().slice(0, 8)}@example.com`;

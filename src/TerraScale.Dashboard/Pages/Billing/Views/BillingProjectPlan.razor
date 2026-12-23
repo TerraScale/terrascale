@@ -1,0 +1,38 @@
+<details class="ts-bu-plan-change" id="billing-project-plan">
+    <summary class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="billing-change-plan">Change plan</summary>
+    <form class="stack-sm" method="post" action="@Model.ProjectPlanUrl" data-indicator="@Busy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ProjectPlanUrl)">
+        <fieldset class="ts-bu-plan-choices">
+            <legend class="ts-label">Plan for this project</legend>
+            <label class="ts-bu-plan-choice">
+                <input type="radio" name="planSlug" value="@ProjectPlanChoices.Inherit" checked="@IsSelected(ProjectPlanChoices.Inherit)" />
+                <span class="stack-xs">
+                    <strong>@ProjectPlanChoices.InheritName</strong>
+                    <span class="ts-hint">@($"{Model.SubscribedName} limits, shared with the account's other projects")</span>
+                </span>
+            </label>
+            @foreach (var plan in Model.PlanChoices)
+            {
+                <label class="ts-bu-plan-choice" data-plan-choice="@plan.Slug">
+                    <input type="radio" name="planSlug" value="@plan.Slug" checked="@IsSelected(plan.Slug)" />
+                    <span class="stack-xs">
+                        <strong>@plan.Name · $0 billed</strong>
+                        <span class="ts-hint mono tabular-nums">@plan.Limits</span>
+                    </span>
+                </label>
+            }
+        </fieldset>
+        <p class="ts-hint">The chosen plan's limits count against this project's own usage. Nothing is billed.</p>
+        <div>
+            <SubmitButton Busy="@Busy" Variant="primary" Size="sm" BusyLabel="Saving…" Id="billing-project-plan-save">Save plan</SubmitButton>
+        </div>
+    </form>
+</details>
+
+@code {
+    private static readonly string Busy = DashboardBusy.Signal(BillingRoutes.Key, BillingRoutes.ProjectPlanAction);
+
+    [Parameter, EditorRequired]
+    public BillingTabModel Model { get; set; } = default!;
+
+    private bool IsSelected(string slug) => string.Equals(Model.ProjectPlanSelection, slug, StringComparison.Ordinal);
+}

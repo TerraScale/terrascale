@@ -118,6 +118,10 @@ public static class BillingRoutes
 
     public static string PortalUrl(string? projectId) => ConsoleActions.Url(Key, "portal", projectId);
 
+    public static string ProjectPlanUrl(string? projectId) => ConsoleActions.Url(Key, ProjectPlanAction, projectId);
+
+    public const string ProjectPlanAction = "project-plan";
+
     private static bool IsLoopbackHost(string host) =>
         string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
         || string.Equals(host, "127.0.0.1", StringComparison.Ordinal)

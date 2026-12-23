@@ -673,3 +673,10 @@
     font-variant-numeric: tabular-nums;
   }
 }
+.ts-bu-cycle-head .ts-row { flex-wrap: wrap; }
+.ts-bu-plan-change[open] { flex-basis: 100%; display: flex; flex-direction: column; gap: 12px; }
+.ts-bu-plan-change > summary { list-style: none; width: fit-content; }
+.ts-bu-plan-change > summary::-webkit-details-marker { display: none; }
+.ts-bu-plan-choices { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.ts-bu-plan-choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--ts-line); border-radius: var(--ts-r-md); cursor: pointer; }
+.ts-bu-plan-choice:has(input:checked) { border-color: var(--ts-accent); background: var(--ts-hover); }

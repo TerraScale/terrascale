@@ -12,6 +12,11 @@ public sealed record AdminGate(PlatformGateDefinition Definition, bool Saved, bo
         Overrides.FirstOrDefault(item => string.Equals(item.TenantId, ownerId, StringComparison.Ordinal));
 }
 
+public sealed record AdminProjectPlanRow(string ProjectId, string Name, string? OwnerId, ProjectPlanOverrideInfo? Override)
+{
+    public string Choice => Override?.PlanSlug ?? ProjectPlanChoices.Inherit;
+}
+
 public sealed record AdminDecision(AdminGate Gate, bool Enabled, string Source, string Tone);
 
 public sealed record AdminTabModel(string ProjectId, string OwnerId, string SelectedKey, string LookupOwner)
@@ -24,18 +29,8 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public const string FindOwnerAction = "owners/find";
     public const string ProjectPlanAction = "project-plans/change";
     public const string OverrideForm = "feature-override";
-    public const string ProjectPlanForm = "admin-project-plan-form";
     public const int AuditCount = 8;
     public const int FullAuditCount = 100;
-
-    public static IReadOnlyList<(string Slug, string Label)> AssignablePlans { get; } =
-    [
-        ("free", "Free ($0 limits)"),
-        ("hobby", "Hobby ($3 limits)"),
-        ("pro", "Pro ($29 limits)"),
-        ("enterprise", "Enterprise (high limits)"),
-        ("platform", "Platform (unlimited)"),
-    ];
 
     public IReadOnlyList<AdminGate> Gates { get; init; } = [];
 
@@ -43,7 +38,11 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public DashboardError? ProjectPlansError { get; init; }
 
-    public IReadOnlyList<ProjectInfo> OwnerProjects { get; init; } = [];
+    public IReadOnlyList<AdminProjectPlanRow> ProjectRows { get; init; } = [];
+
+    public DashboardError? ProjectRowsError { get; init; }
+
+    public IReadOnlyList<ProjectPlanChoice> PlanChoices { get; init; } = ProjectPlanChoices.From([]);
 
     public int OtherGateCount { get; init; }
 
