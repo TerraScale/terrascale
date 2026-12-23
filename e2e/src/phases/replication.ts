@@ -14,11 +14,12 @@ import { linkToken, waitForMail } from "../mail.ts";
 import { sharedCrossRegionRelease } from "../replication-containers.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
-import { usageAlertsStep } from "./usage-alerts.ts";
 import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
-const [peerHeader, bookmarkHeader, regionsHeader] = ["x-terrascale-peer-secret", "x-terrascale-bookmark", "x-terrascale-regions"];
+const peerHeader = "x-terrascale-peer-secret";
+const bookmarkHeader = "x-terrascale-bookmark";
+const regionsHeader = "x-terrascale-regions";
 
 function findFilesContaining(dir: string, needle: string): string[] {
   const hits: string[] = [];
@@ -106,8 +107,6 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_PLATFORM_SPLIT: "true",
     TS_TENANCY_AUTHORITY_NODE: "gru-1",
     TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
-    TS_METRICS_FLUSH_INTERVAL_SECONDS: "1", TS_USAGE_ALERT_INTERVAL_SECONDS: "1",
-    TS_WEBHOOKS_ALLOW_LOOPBACK: "true",
   };
   fs.mkdirSync(sharedEnv.TS_SMTP_CAPTURE_DIR);
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
@@ -118,8 +117,10 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     nodes.push(node);
     return node;
   };
-  const [n1, n2] = [makeNode("gru-1", "gru", p1, i1), makeNode("fra-1", "fra", p2, i2)];
-  const [h1, h2] = [new HttpClient(n1.url), new HttpClient(n2.url)];
+  const n1 = makeNode("gru-1", "gru", p1, i1);
+  const n2 = makeNode("fra-1", "fra", p2, i2);
+  const h1 = new HttpClient(n1.url);
+  const h2 = new HttpClient(n2.url);
   const peerAuth = { [peerHeader]: peerSecret };
 
   await step("boot 2-node cluster and enforce internal port + peer secret isolation", async () => {
@@ -796,5 +797,4 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const html = await tab(h2, token, `projectId=${projectId}&view=tenants&tenant=${tenantId}`, "tenant databases tab on fra-1");
     ok(html.includes("Split Club") && html.includes(str(databases[0], "tenant database")), "fra-1 console navigates to the tenant and its database");
   });
-  await usageAlertsStep(step, { nodes: [h1, h2], ownerToken: platformOwnerToken, customerToken: token, customerEmail: accountEmail, mailDir: sharedEnv.TS_SMTP_CAPTURE_DIR });
 }

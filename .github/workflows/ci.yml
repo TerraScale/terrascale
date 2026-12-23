@@ -293,7 +293,7 @@ jobs:
           NUGET_PACKAGES: ${{ runner.temp }}/app-packages
           APPS: apps,app_payments
           REPLICATION: replication
-          RETIREMENT: retirement,tiering_backups
+          RETIREMENT: retirement,tiering_backups,usage_alerts
           UPGRADE: beside_live
           LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
         run: |

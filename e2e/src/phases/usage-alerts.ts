@@ -1,12 +1,19 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
-import { expectJson, expectStatus, type HttpClient } from "../http.ts";
+import { ClusterNode } from "../cluster.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus, HttpClient } from "../http.ts";
+import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
+import { upgradeToPro } from "./files-billing.ts";
 
-export type UsageAlertsCluster = {
+type UsageAlertsCluster = {
   readonly nodes: readonly HttpClient[];
   readonly ownerToken: string;
   readonly customerToken: string;
@@ -31,7 +38,77 @@ async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T
   throw new Error(`${label}: not reached within ${timeoutMs}ms`);
 }
 
-export async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise<void> {
+export async function usageAlertsPhase(_ctx: Context, step: Step): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-alerts-e2e-"));
+  const nodes: ClusterNode[] = [];
+  try {
+    const [p1, i1, p2, i2] = (await reservePorts(4)).ports;
+    ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four reserved ports");
+    const writeFile = (name: string, content: string): string => {
+      const file = path.join(root, name);
+      fs.writeFileSync(file, content, { mode: 0o600 });
+      return file;
+    };
+    const mailDir = path.join(root, "mail");
+    fs.mkdirSync(mailDir);
+    const env = {
+      TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+      TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+      TS_MASTER_KEY_FILE: writeFile("master_key", `alerts-master-${randomBytes(24).toString("hex")}`),
+      TS_PEER_SECRET_FILE: writeFile("peer_secret", `alerts-peer-${randomBytes(24).toString("hex")}`),
+      TS_PEERS_FILE: writeFile("peers.json", JSON.stringify([
+        { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: i1 },
+        { nodeId: "fra-1", region: "fra", host: "127.0.0.1", internalHttpPort: i2 },
+      ])),
+      TS_REPLICATION_INTERVAL_MS: "250",
+      TS_INTERNAL_BIND: "127.0.0.1",
+      TS_OIDC_ISSUER: "http://alerts-cluster.test",
+      TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
+      TS_SMTP_CAPTURE_DIR: mailDir,
+      TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
+      TS_PLATFORM_SPLIT: "true",
+      TS_TENANCY_AUTHORITY_NODE: "gru-1",
+      TS_CONTAINERS_AUTHORITY_NODE: "gru-1",
+      TS_METRICS_FLUSH_INTERVAL_SECONDS: "1",
+      TS_USAGE_ALERT_INTERVAL_SECONDS: "1",
+      TS_WEBHOOKS_ALLOW_LOOPBACK: "true",
+    };
+    for (const [region, port, internalPort] of [["gru", p1, i1], ["fra", p2, i2]] as const) {
+      const dataDir = path.join(root, `${region}-data`);
+      fs.mkdirSync(dataDir);
+      nodes.push(new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name: `${region}-1`, region, port, internalPort, dataDir, env: { ...env, TS_INTERNAL_PORT: String(internalPort) } }));
+    }
+    const clients = nodes.map((node) => new HttpClient(node.url));
+    const [gru] = clients;
+    ok(gru !== undefined, "gru-1");
+    const customerEmail = `alerts-${randomBytes(4).toString("hex")}@example.com`;
+    let ownerToken = "";
+    let customerToken = "";
+
+    await step("boot two regions with a Pro customer and the platform owner", async () => {
+      await Promise.all(nodes.map(async (node) => {
+        node.start();
+        await node.waitReady(startLimitMs);
+      }));
+      const customer = expectJson(await gru.post("/auth/register", { email: customerEmail, password: "correct-horse-battery-staple", name: "Alerts" }), 201, "register customer");
+      customerToken = str(customer["token"], "customer token");
+      const verification = await waitForMail(mailDir, customerEmail, "Verify", new Set<string>(), 15_000);
+      expectStatus(await gru.post("/auth/verify-email", { token: linkToken(verification, "/verify-email") }, { token: customerToken }), 200, "verify customer");
+      expectJson(await gru.post("/projects", { name: "personal" }, { token: customerToken }), 201, "personal project");
+      await upgradeToPro(gru, str(obj(customer["user"], "user")["id"], "customer id"));
+      expectStatus(await gru.post("/auth/login/code", { email: PLATFORM_OWNER_EMAIL }), 202, "request platform owner code");
+      const signIn = await waitForMail(mailDir, PLATFORM_OWNER_EMAIL, "sign-in code", new Set<string>(), 15_000);
+      const code = str(/Sign-in code:\s*([0-9]{6})/.exec(signIn.text)?.[1], "owner sign-in code");
+      ownerToken = str(expectJson(await gru.post("/auth/login/code/verify", { email: PLATFORM_OWNER_EMAIL, code }), 200, "owner code login")["token"], "owner token");
+    });
+    await usageAlertsStep(step, { nodes: clients, ownerToken, customerToken, customerEmail, mailDir });
+  } finally {
+    await Promise.all(nodes.map((node) => node.stop()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise<void> {
   await step("usage alerts send one mail and one webhook per new level, only the highest, while two servers check at the same time", async () => {
     const [h1, h2] = cluster.nodes;
     ok(h1 !== undefined && h2 !== undefined, "two nodes");

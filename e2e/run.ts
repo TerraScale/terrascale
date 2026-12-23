@@ -20,6 +20,7 @@ import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
+import { usageAlertsPhase } from "./src/phases/usage-alerts.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess, startLimitMs } from "./src/server.ts";
 
@@ -43,6 +44,7 @@ const phases = {
   retirement: retirementPhase,
   upload_budget: uploadBudgetPhase,
   app_payments: appPaymentsPhase,
+  usage_alerts: usageAlertsPhase,
   rolling_upgrade: rollingUpgradePhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
@@ -52,7 +54,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "app_payments"], ["rolling_upgrade"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "app_payments"], ["usage_alerts"], ["rolling_upgrade"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 
