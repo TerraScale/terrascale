@@ -185,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [main, apps, replication, retirement]
+        part: [main, apps, replication, alerts]
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
@@ -292,17 +292,21 @@ jobs:
           PART: ${{ matrix.part }}
           NUGET_PACKAGES: ${{ runner.temp }}/app-packages
           APPS: apps,app_payments
-          REPLICATION: replication
-          RETIREMENT: retirement,tiering_backups,usage_alerts
+          REPLICATION: replication,retirement,tiering_backups
+          ALERTS: usage_alerts,response_sizes
           UPGRADE: beside_live
           LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
         run: |
+          if [[ $UPGRADE != beside_live ]]; then
+            echo "::error title=Wrong test group::Only beside_live may be in UPGRADE. The deploy repeats those steps and then goes on even when the job e2e (upgrade) failed, so the failure of any other phase there would be lost."
+            exit 1
+          fi
           [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
           case "$PART" in
-            main) bun run e2e --except "$APPS,$REPLICATION,$RETIREMENT,$UPGRADE" ;;
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$UPGRADE" ;;
             apps) bun run e2e --filter "$APPS" ;;
             replication) bun run e2e --filter "$REPLICATION" ;;
-            retirement) bun run e2e --filter "$RETIREMENT" ;;
+            alerts) bun run e2e --filter "$ALERTS" ;;
             upgrade) bun run e2e --filter "$UPGRADE" ;;
             *) exit 2 ;;
           esac
