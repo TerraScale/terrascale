@@ -267,18 +267,24 @@ build_dotnet() {
     cache_args+=("-p:CustomAfterMicrosoftCommonTargets=$PWD/.github/scripts/CompileCache.targets")
   fi
   dotnet build TerraScale.slnx -c Release -warnaserror "${cache_args[@]}"
-  if [[ -d sdk/dotnet ]]; then
-    local solution_projects project
-    local -a sdk_projects
-    solution_projects="$(dotnet sln TerraScale.slnx list)"
-    mapfile -t sdk_projects < <(find sdk/dotnet sdk/ui \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print 2>/dev/null | sort)
-    for project in "${sdk_projects[@]}"; do
-      if ! grep -Fxq -- "$project" <<< "$solution_projects"; then
-        step "sdk build $project"
-        dotnet build "$project" -c Release -warnaserror
-      fi
-    done
-  fi
+}
+
+build_dotnet_samples() {
+  local solution_projects project
+  local -a sdk_projects
+  solution_projects="$(sed -n 's/.*<Project Path="\([^"]*\)".*/\1/p' TerraScale.slnx)"
+  mapfile -t sdk_projects < <(find sdk/dotnet sdk/ui \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print 2>/dev/null | sort)
+  for project in "${sdk_projects[@]}"; do
+    if ! grep -Fxq -- "$project" <<< "$solution_projects"; then
+      step "sdk build $project"
+      dotnet build "$project" -c Release -warnaserror
+    fi
+  done
+}
+
+check_dotnet_sdk() {
+  check_dotnet_sdk_package
+  build_dotnet_samples
 }
 
 dotnet_sdk_packages=(
@@ -591,7 +597,7 @@ fi
 if finish_check build_dotnet; then
   if ((run_dotnet)); then
     if [[ -f sdk/dotnet/TerraScale/TerraScale.csproj ]]; then
-      start_check check_dotnet_sdk_package
+      start_check check_dotnet_sdk
     fi
     if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
       start_check check_dotnet_cli_package
@@ -605,7 +611,7 @@ if ((run_e2e && failed == 0)); then
   start_check check_e2e
 fi
 
-for check in check_dotnet_sdk_package check_dotnet_cli_package check_go_sdk check_rust_sdk check_e2e; do
+for check in check_dotnet_sdk check_dotnet_cli_package check_go_sdk check_rust_sdk check_e2e; do
   finish_check "$check" || failed=1
 done
 if ((failed)); then
