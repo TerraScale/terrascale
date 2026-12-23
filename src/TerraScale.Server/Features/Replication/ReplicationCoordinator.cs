@@ -284,7 +284,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
                 var registration = RegisterPulse(databaseKey);
                 try
                 {
-                    var effective = EffectiveBookmark(bookmark, targeted?.Task, _timeProvider);
+                    var effective = EffectiveBookmark(bookmark, targeted is { } fresh && fresh.StartedAt >= started ? fresh.Task : null, _timeProvider);
                     CheckWatermarkOutcome check = effective.Hlc <= 0
                         ? true
                         : isFiles
@@ -299,6 +299,12 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
                     if (outcome is { } done)
                     {
                         return done;
+                    }
+
+                    if (targeted is { Task.IsCompleted: true } stale && stale.StartedAt < started)
+                    {
+                        stale.Dispose();
+                        targeted = null;
                     }
 
                     if (targeted is { Task.IsCompletedSuccessfully: true } completedTargeted
