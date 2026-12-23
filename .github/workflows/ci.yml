@@ -116,15 +116,18 @@ jobs:
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          options=(-m:1)
+          [[ $RESTORED != true ]] || options+=(--no-restore)
           (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
           sdk_pid=$!
           (cd e2e && bun install --frozen-lockfile) &
           e2e_pid=$!
           projects=(src/TerraScale.Server/TerraScale.Server.csproj tools/TerraScale.Cli/TerraScale.Cli.csproj)
           jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
-          dotnet build e2e.slnf -c Release -warnaserror -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
           wait "$e2e_pid"
       - name: Drop the package archives that a restore never reads
@@ -259,7 +262,11 @@ jobs:
         env:
           DOTNET_TieredPGO: '0'
           DOTNET_TC_CallCountingDelayMs: '0'
-        run: bash .github/scripts/publish-native.sh
+          RESTORED: ${{ steps.packages.outputs.cache-hit }}
+        run: |
+          options=(-m:1)
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          bash .github/scripts/publish-native.sh "${options[@]}"
 
       - name: Drop the package archives that a restore never reads
         if: steps.packages.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
