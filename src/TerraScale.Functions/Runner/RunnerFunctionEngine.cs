@@ -1,0 +1,422 @@
+using System.Security.Cryptography;
+using TerraScale.Functions.Host;
+using TerraScale.Functions.Protocol;
+using TerraScale.Functions.Runtime;
+
+namespace TerraScale.Functions.Runner;
+
+public sealed class RemotePreparedFunction(FunctionArtifact artifact, IReadOnlyList<string> exports, ReadOnlyMemory<byte> manifestJson, long approximateBytes) : PreparedFunction
+{
+    public FunctionArtifact Artifact { get; } = artifact;
+
+    public override string Sha256 => Artifact.Sha256;
+
+    public override long ApproximateBytes { get; } = approximateBytes;
+
+    public override IReadOnlyList<string> Exports { get; } = exports;
+
+    public override ReadOnlyMemory<byte> ManifestJson { get; } = manifestJson;
+
+    protected override void Dispose(bool disposing)
+    {
+    }
+}
+
+public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngineDescription description, IRunnerPool pool, TimeProvider time) : IFunctionEngine
+{
+    private static readonly TimeSpan ReplyGrace = TimeSpan.FromSeconds(2);
+
+    public FunctionLanguage Language => language;
+
+    public FunctionEngineDescription Describe() => description;
+
+    public void Dispose()
+    {
+    }
+
+    public async ValueTask<FunctionPrepareOutcome> PrepareAsync(FunctionArtifact artifact, string projectId, FunctionBudget budget, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        ArgumentNullException.ThrowIfNull(budget);
+        if (Validate(artifact) is { } invalid)
+        {
+            return new FunctionBuildFailed([invalid]);
+        }
+
+        RemoteRunner runner;
+        RunnerLease lease;
+        try
+        {
+            lease = await pool.AcquireAsync(projectId, language, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return Failed("cancelled", "preparing the function was cancelled");
+        }
+
+        switch (lease)
+        {
+            case RemoteRunner leased:
+                runner = leased;
+                break;
+            case RunnerUnavailable unavailable:
+                return new FunctionBusy(unavailable.RetryAfter);
+            default:
+                return new FunctionBusy(TimeSpan.FromSeconds(1));
+        }
+
+        try
+        {
+            if (!await LoadAsync(runner, artifact, cancellationToken).ConfigureAwait(false))
+            {
+                return Failed("runner_lost", "the runner stopped before the function could be prepared");
+            }
+
+            var id = NewId();
+            if (!await runner.SendAsync(Frame.Create(FrameKind.Prepare, 0, id, new PrepareMessage(artifact.Sha256, projectId, budget.ToWire())), cancellationToken).ConfigureAwait(false))
+            {
+                return Failed("runner_lost", "the runner stopped before the function could be prepared");
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(budget.PrepareTime + ReplyGrace);
+            while (true)
+            {
+                Frame frame;
+                try
+                {
+                    frame = await runner.ReceiveAsync(deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    runner.Stop();
+                    return Failed("prepare_time", $"preparing the function took longer than {budget.PrepareTime.TotalSeconds:0.#} s");
+                }
+
+                switch (frame.Kind)
+                {
+                    case FrameKind.Prepared when frame.Id == id:
+                        if (frame.Read<PreparedMessage>() is FrameHeaderValue<PreparedMessage> { Value.Retiring: true })
+                        {
+                            runner.Retire();
+                        }
+
+                        return Prepared(artifact, frame);
+                    case FrameKind.Exited:
+                        var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
+                        return exited?.KilledFor is { } kind
+                            ? Failed("compile_" + kind, $"preparing the function exceeded its {kind.Replace('_', ' ')} limit")
+                            : Failed("runner_lost", "the runner stopped while preparing the function: " + (exited?.Reason ?? "exited"));
+                    default:
+                        continue;
+                }
+            }
+        }
+        finally
+        {
+            pool.Release(runner);
+        }
+    }
+
+    public async ValueTask<FunctionRunOutcome> RunAsync(PreparedFunction prepared, FunctionInvocation invocation, IFunctionHost host, FunctionBudget budget, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(prepared);
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(budget);
+        if (prepared is not RemotePreparedFunction remote || remote.Artifact.Language != language)
+        {
+            return new FunctionFailed(new EngineFault("the prepared function belongs to another engine"), FunctionUsage.None, []);
+        }
+
+        RemoteRunner runner;
+        RunnerLease lease;
+        try
+        {
+            lease = await pool.AcquireAsync(invocation.ProjectId, language, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new FunctionFailed(new Cancelled("the invocation was cancelled before it started"), FunctionUsage.None, []);
+        }
+
+        switch (lease)
+        {
+            case RemoteRunner leased:
+                runner = leased;
+                break;
+            case RunnerUnavailable unavailable:
+                return new FunctionBusy(unavailable.RetryAfter);
+            default:
+                return new FunctionBusy(TimeSpan.FromSeconds(1));
+        }
+
+        var started = time.GetTimestamp();
+        using var gate = new FunctionHostGate(host, budget, description.MaxConcurrentHostCalls);
+        try
+        {
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (!await LoadAsync(runner, remote.Artifact, cancellationToken).ConfigureAwait(false))
+                {
+                    return Lost(gate, started, 0, null, budget);
+                }
+
+                var outcome = await ExchangeAsync(runner, remote, invocation, gate, budget, started, cancellationToken).ConfigureAwait(false);
+                if (outcome is { } value)
+                {
+                    return value;
+                }
+
+                runner.Forget(remote.Sha256);
+            }
+
+            return new FunctionFailed(new EngineFault("the runner lost the module twice"), Usage(gate, started, 0), gate.Logs);
+        }
+        finally
+        {
+            pool.Release(runner);
+        }
+    }
+
+    private async ValueTask<FunctionRunOutcome?> ExchangeAsync(RemoteRunner runner, RemotePreparedFunction prepared, FunctionInvocation invocation, FunctionHostGate gate, FunctionBudget budget, long started, CancellationToken cancellationToken)
+    {
+        var id = NewId();
+        if (!await runner.SendAsync(Frame.Create(FrameKind.Run, 0, id, new RunMessage(prepared.Sha256, invocation.ToWire(), budget.ToWire())), cancellationToken).ConfigureAwait(false))
+        {
+            return Lost(gate, started, 0, null, budget);
+        }
+
+        using var calls = new CancellationTokenSource();
+        var cpu = 0L;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(budget.WallClock + ReplyGrace + ReplyGrace);
+        using var grace = new CancellationTokenSource();
+        var cancelled = false;
+        try
+        {
+            while (true)
+            {
+                Frame frame;
+                try
+                {
+                    frame = await runner.ReceiveAsync(cancelled ? grace.Token : deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancelled && cancellationToken.IsCancellationRequested)
+                {
+                    cancelled = true;
+                    grace.CancelAfter(ReplyGrace);
+                    _ = await runner.SendAsync(Frame.Create(FrameKind.Cancel, 0, id, new CancelMessage("cancelled")), CancellationToken.None).ConfigureAwait(false);
+                    continue;
+                }
+                catch (OperationCanceledException) when (cancelled)
+                {
+                    runner.Stop();
+                    return new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs);
+                }
+                catch (OperationCanceledException)
+                {
+                    runner.Stop();
+                    return new FunctionFailed(new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)time.GetElapsedTime(started).TotalMilliseconds), Usage(gate, started, cpu), gate.Logs);
+                }
+
+                switch (frame.Kind)
+                {
+                    case FrameKind.HostCall when frame.Id == id:
+                        _ = AnswerAsync(runner, frame, gate, calls.Token);
+                        break;
+                    case FrameKind.Log when frame.Id == id && frame.Read<LogMessage>() is FrameHeaderValue<LogMessage> line:
+                        gate.Log(line.Value.FromWire());
+                        break;
+                    case FrameKind.Measured when frame.Id == id && frame.Read<MeasuredMessage>() is FrameHeaderValue<MeasuredMessage> measured:
+                        cpu = measured.Value.CpuNanoseconds;
+                        break;
+                    case FrameKind.Done when frame.Id == id:
+                        if (frame.Read<DoneMessage>() is not FrameHeaderValue<DoneMessage> done)
+                        {
+                            runner.Stop();
+                            return new FunctionFailed(new EngineFault("the runner sent a malformed result"), Usage(gate, started, cpu), gate.Logs);
+                        }
+
+                        if (done.Value.Retiring)
+                        {
+                            runner.Retire();
+                        }
+
+                        if (done.Value.Outcome.Kind == "missing")
+                        {
+                            return null;
+                        }
+
+                        return cancelled
+                            ? new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs)
+                            : OutcomeCodec.Decode(done.Value.Outcome, frame.Payload, Usage(gate, started, cpu), gate.Logs);
+                    case FrameKind.Exited:
+                        var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
+                        return cancelled
+                            ? new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs)
+                            : Lost(gate, started, exited?.CpuNanoseconds ?? cpu, exited, budget);
+                    default:
+                        break;
+                }
+            }
+        }
+        finally
+        {
+            await calls.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task AnswerAsync(RemoteRunner runner, Frame frame, FunctionHostGate gate, CancellationToken cancellationToken)
+    {
+        if (frame.Read<HostCallMessage>() is not FrameHeaderValue<HostCallMessage> call)
+        {
+            runner.Stop();
+            return;
+        }
+
+        HostCallResult result;
+        try
+        {
+            result = await gate.CallAsync(call.Value.Op, frame.Payload, call.Value.Synchronous, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        var reply = result switch
+        {
+            HostCallAnswer answer => Frame.Create(FrameKind.HostReply, 0, frame.Id, new HostReplyMessage(call.Value.Call, true, false, null, null), answer.Json),
+            HostCallRefused refused => Frame.Create(FrameKind.HostReply, 0, frame.Id, new HostReplyMessage(call.Value.Call, false, refused.LimitExceeded, refused.Kind, refused.Message)),
+        };
+        if (reply.Payload.Length + reply.Header.Length > FrameLimits.MaxBodyBytes(FrameKind.HostReply))
+        {
+            reply = Frame.Create(FrameKind.HostReply, 0, frame.Id, new HostReplyMessage(call.Value.Call, false, true, "response_size", "the host answer is larger than the frame limit"));
+        }
+
+        _ = await runner.SendAsync(reply, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<bool> LoadAsync(RemoteRunner runner, FunctionArtifact artifact, CancellationToken cancellationToken)
+    {
+        if (runner.Holds(artifact.Sha256))
+        {
+            return true;
+        }
+
+        var payload = new byte[artifact.Parts.Sum(static part => part.Bytes.Length)];
+        var offset = 0;
+        foreach (var part in artifact.Parts)
+        {
+            part.Bytes.Span.CopyTo(payload.AsSpan(offset));
+            offset += part.Bytes.Length;
+        }
+
+        var parts = artifact.Parts.Select(static part => new PartWire(part.Name, part.Role, part.Bytes.Length, part.Sha256)).ToArray();
+        var sent = await runner.SendAsync(Frame.Create(FrameKind.Load, 0, NewId(), new LoadMessage(artifact.Sha256, artifact.Language, parts), payload), cancellationToken).ConfigureAwait(false);
+        if (sent)
+        {
+            runner.MarkLoaded(artifact.Sha256, 16);
+        }
+
+        return sent;
+    }
+
+    private FunctionUsage Usage(FunctionHostGate gate, long started, long cpuNanoseconds) =>
+        new(time.GetElapsedTime(started), TimeSpan.FromTicks(cpuNanoseconds / 100), null, gate.HostCalls, 0, 0, 0, gate.LogBytes);
+
+    private FunctionFailed Lost(FunctionHostGate gate, long started, long cpuNanoseconds, ExitedMessage? exited, FunctionBudget budget)
+    {
+        var usage = Usage(gate, started, cpuNanoseconds);
+        FunctionFailure failure = exited?.KilledFor switch
+        {
+            "cpu" => new LimitExceeded("cpu", (long)budget.Cpu.TotalMilliseconds, (long)usage.Cpu.TotalMilliseconds),
+            "memory" => new LimitExceeded("memory", budget.MemoryBytes, exited.PeakResidentBytes),
+            "wall_clock" => new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)usage.Wall.TotalMilliseconds),
+            _ => new Cancelled("the runner stopped: " + (exited?.Reason ?? "it was lost") + (exited?.ExitCode is { } code ? $" (exit code {code})" : "")),
+        };
+        return new FunctionFailed(failure, usage, gate.Logs);
+    }
+
+    private static FunctionDiagnostic? Validate(FunctionArtifact artifact)
+    {
+        var problem = Problem(artifact);
+        return problem is null ? null : new FunctionDiagnostic(FunctionDiagnosticSeverity.Error, "invalid_artifact", problem, null);
+    }
+
+    private static string? Problem(FunctionArtifact artifact)
+    {
+        var parts = artifact.Parts;
+        if (parts.Count is 0 or > FrameLimits.MaxArtifactParts)
+        {
+            return $"the artifact must have 1 to {FrameLimits.MaxArtifactParts} parts";
+        }
+
+        if (parts.Count(static part => part.Role == FunctionArtifactRole.Module) != 1)
+        {
+            return "the artifact must have exactly one module";
+        }
+
+        if (parts.Count(static part => part.Role == FunctionArtifactRole.LineMap) > 1)
+        {
+            return "the artifact may have at most one line map";
+        }
+
+        if (artifact.Language == FunctionLanguage.JavaScript && parts.Any(static part => part.Role == FunctionArtifactRole.Dependency))
+        {
+            return "a JavaScript artifact has no dependency parts; bundle them into the module";
+        }
+
+        if (parts.Any(static part => part.Name.Length is 0 or > 256 || part.Name.Any(char.IsControl))
+            || parts.Select(static part => part.Name).Distinct(StringComparer.Ordinal).Count() != parts.Count)
+        {
+            return "every part needs a unique name of 1 to 256 printable characters";
+        }
+
+        var codeBytes = parts.Where(static part => part.Role != FunctionArtifactRole.LineMap).Sum(static part => (long)part.Bytes.Length);
+        if (codeBytes > FrameLimits.MaxCodeBytes(artifact.Language) || parts.Any(static part => part.Bytes.Length == 0))
+        {
+            return $"the code parts must be non-empty and at most {FrameLimits.MaxCodeBytes(artifact.Language) / (1024 * 1024)} MiB together";
+        }
+
+        if (artifact.LineMap is { Bytes.Length: > FrameLimits.MaxLineMapBytes })
+        {
+            return $"the line map must be at most {FrameLimits.MaxLineMapBytes / (1024 * 1024)} MiB";
+        }
+
+        foreach (var part in parts)
+        {
+            if (!string.Equals(Convert.ToHexStringLower(SHA256.HashData(part.Bytes.Span)), part.Sha256, StringComparison.Ordinal))
+            {
+                return $"the part {part.Name} does not match its SHA-256";
+            }
+        }
+
+        return string.Equals(FunctionArtifact.CanonicalSha256(parts), artifact.Sha256, StringComparison.Ordinal)
+            ? null
+            : "the artifact does not match its SHA-256";
+    }
+
+    private static FunctionPrepareOutcome Prepared(FunctionArtifact artifact, Frame frame)
+    {
+        if (frame.Read<PreparedMessage>() is not FrameHeaderValue<PreparedMessage> prepared)
+        {
+            return Failed("runner_fault", "the runner sent a malformed prepare result");
+        }
+
+        return prepared.Value.Kind switch
+        {
+            "prepared" => new RemotePreparedFunction(artifact, prepared.Value.Exports ?? [], frame.Payload.ToArray(), prepared.Value.ApproximateBytes),
+            "busy" => new FunctionBusy(TimeSpan.FromMilliseconds(prepared.Value.RetryAfterMilliseconds)),
+            _ => new FunctionBuildFailed([.. (prepared.Value.Diagnostics ?? []).Select(static diagnostic => diagnostic.FromWire())]),
+        };
+    }
+
+    private static FunctionBuildFailed Failed(string code, string message) =>
+        new([new FunctionDiagnostic(FunctionDiagnosticSeverity.Error, code, message, null)]);
+
+    private static long NewId() => Interlocked.Increment(ref nextId);
+
+    private static long nextId;
+}

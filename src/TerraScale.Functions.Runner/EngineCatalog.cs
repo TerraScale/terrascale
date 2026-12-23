@@ -1,0 +1,28 @@
+using TerraScale.Functions.Runtime;
+
+namespace TerraScale.Functions.Runner;
+
+internal static class EngineCatalog
+{
+    public static ReadOnlyMemory<byte> WarmArtifact(FunctionLanguage language) => language switch
+    {
+        FunctionLanguage.JavaScript => "export default async (ctx, event) => ({ ok: true, size: JSON.stringify(event).length });"u8.ToArray(),
+        FunctionLanguage.CSharp => ReadOnlyMemory<byte>.Empty,
+        _ => ReadOnlyMemory<byte>.Empty,
+    };
+
+    public static IFunctionEngine? Create(FunctionLanguage language, bool roundTrip)
+    {
+        if (roundTrip)
+        {
+            return new RoundTripEngine(language);
+        }
+
+        return language switch
+        {
+            FunctionLanguage.JavaScript => null,
+            FunctionLanguage.CSharp => null,
+            _ => null,
+        };
+    }
+}
