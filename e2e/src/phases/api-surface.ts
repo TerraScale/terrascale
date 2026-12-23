@@ -182,7 +182,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
   await step("fingerprinted files survive a rollout: another build's fingerprint gets this node's file uncached, a missing file is never cached", async () => {
     const login = await http.get("/login");
     expectStatus(login, 200, "GET /login");
-    const version = /<meta name="ts-assets" content="([0-9a-f]{12})"/.exec(login.text)?.[1];
+    const version = /<meta name="ts-assets" content="([0-9]+-[0-9a-f]{12})"/.exec(login.text)?.[1];
     ok(version !== undefined, "pages name their asset set");
     const [shell, health] = await Promise.all([http.get("/app", { redirect: "manual" }), http.get("/health")]);
     equal(shell.headers.get("x-ts-assets"), version, "console responses carry the same asset set as the page");

@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -79,10 +80,14 @@ public sealed partial class DashboardAssets(IServiceProvider services)
 
             var joined = string.Join('\n', Routes().Values.Where(IsCode).Order(StringComparer.Ordinal));
             var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(joined)))[..12];
-            version = hash;
-            return hash;
+            var stamped = $"{BuildTime()}-{hash}";
+            version = stamped;
+            return stamped;
         }
     }
+
+    private static long BuildTime() =>
+        long.TryParse(System.Environment.GetEnvironmentVariable("TS_BUILD_TIME"), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? seconds : 0;
 
     public StaleAsset Stale(string path)
     {

@@ -42,7 +42,9 @@ COPY --from=published /deps/ /app/
 COPY --from=published /out/ /app/
 COPY --from=published --chown=1654:1654 /data /data
 ARG TS_SENTRY_RELEASE
+ARG TS_BUILD_TIME=0
 ENV TS_SENTRY_RELEASE=${TS_SENTRY_RELEASE} \
+    TS_BUILD_TIME=${TS_BUILD_TIME} \
     ASPNETCORE_HTTP_PORTS= \
     TS_PORT=8080 \
     TS_DATA_DIR=/data

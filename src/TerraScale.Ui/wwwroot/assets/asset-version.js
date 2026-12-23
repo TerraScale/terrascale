@@ -1,15 +1,31 @@
 (() => {
   const loaded = document.querySelector('meta[name="ts-assets"]')?.content;
   if (!loaded || typeof window.fetch !== 'function') return;
+  const stamp = value => {
+    const match = /^(\d+)-([0-9a-f]+)$/.exec(value || '');
+    return match ? { time: Number(match[1]), hash: match[2] } : null;
+  };
+  const mine = stamp(loaded);
+  const isNewer = served => {
+    const theirs = stamp(served);
+    if (!mine || !theirs || theirs.hash === mine.hash) return false;
+    return mine.time > 0 && theirs.time > 0 ? theirs.time > mine.time : mine.time === 0 && theirs.time === 0;
+  };
   let newer = false;
   let leaving = false;
+  let writing = 0;
   const nativeFetch = window.fetch;
   window.fetch = function (...args) {
     if (leaving) return new Promise(() => {});
     const request = new URL(args[0] instanceof Request ? args[0].url : String(args[0]), location.href);
+    const method = String(args[1]?.method || (args[0] instanceof Request ? args[0].method : 'GET')).toUpperCase();
+    const write = method !== 'GET' && method !== 'HEAD';
+    if (write) writing++;
+    const done = () => { if (write) writing--; };
     return nativeFetch.apply(this, args).then(response => {
+      done();
       const served = response.headers.get('x-ts-assets');
-      if (!served || served === loaded) return response;
+      if (!served || !isNewer(served)) return response;
       newer = true;
       if (leaving || request.origin !== location.origin || request.pathname !== '/app/_/navigate' || typed()) return response;
       const to = request.searchParams.get('to') || '';
@@ -17,6 +33,9 @@
       if (to.startsWith('/') && !to.startsWith('//')) location.assign(to);
       else location.reload();
       return new Promise(() => {});
+    }, error => {
+      done();
+      throw error;
     });
   };
 
@@ -24,9 +43,14 @@
     for (const dialog of document.querySelectorAll('dialog[open], [data-dialog-inline]')) {
       if (window.tsDialogs?.isDirty?.(dialog)) return true;
     }
-    for (const field of document.querySelectorAll('main input, main textarea')) {
+    if (writing > 0 || document.querySelector('form[aria-busy="true"]')) return true;
+    for (const field of document.querySelectorAll('main input, main textarea, main select, dialog[open] select, [data-dialog-inline] select')) {
       if (field.type === 'hidden' || field.type === 'search' || field.readOnly || field.disabled) continue;
-      if (field.type === 'checkbox' || field.type === 'radio' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue) return true;
+      if (field instanceof HTMLSelectElement) {
+        if ([...field.options].some(option => option.selected !== option.defaultSelected)) return true;
+        continue;
+      }
+      if (field.type === 'file' ? field.files?.length > 0 : field.type === 'checkbox' || field.type === 'radio' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue) return true;
     }
     return false;
   };
