@@ -22,7 +22,8 @@ public sealed record InvokeRequest(
     bool DryRun,
     string? Version,
     int CallDepth,
-    string? Caller);
+    string? Caller,
+    Action? Running = null);
 
 public sealed record InvokeCompleted(
     InvocationDetail Detail,
@@ -158,6 +159,7 @@ public sealed partial class FunctionInvoker(
             var host = new FunctionHost(hostServices, context, (call, token) => NestedAsync(request, context, call, token));
             using var gate = new FunctionHostGate(host, budget, engine.Describe().MaxConcurrentHostCalls);
             var invocation = new FunctionInvocation(invocationId, request.ProjectId, record.Name, version.Id, handler.Name, 1, request.CallDepth, started, functionEvent, env.Settings);
+            request.Running?.Invoke();
             var outcome = await engine.RunAsync(ready, invocation, gate, budget, cancellationToken);
             return await FinishAsync(request, record, version, deployment, candidate, env, plan, context, host, outcome, started, cancellationToken);
         }

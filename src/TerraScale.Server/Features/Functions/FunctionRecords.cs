@@ -114,4 +114,6 @@ public sealed record IdempotencyRecordInfo(
     IReadOnlyDictionary<string, string> Headers,
     DateTimeOffset CreatedAt,
     DateTimeOffset BodyUntil,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    string? RunningToken = null,
+    string? Server = null);

@@ -61,7 +61,7 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
     {
         Post("/projects/{projectId}/functions/{function}/handlers/{handler}/call");
         Alias("/functions/{function}/handlers/{handler}/call");
-        Document("Call a handler", "Runs a call handler of the active version (or of a gradual rollout candidate for its share of calls) with the JSON body as its arguments, and answers its JSON output with X-TerraScale-Invocation and X-TerraScale-Version. A UserError answers its own 4xx status with { code, message, invocationId }; a crash answers 500 function_failed, a wall clock limit 504 function_limit_exceeded, a runner lost after the call may have had an effect 502 function_outcome_unknown (never retried), a full server 503 functions_busy and a project at its plan concurrency 429 functions_project_busy, both with Retry-After and not billed. With Idempotency-Key the answer is kept for Idempotency-Retention days (1 to 30, default 1): a repeat answers it again with Idempotent-Replayed: true, and the same key with a different body answers 422 idempotency_key_reused. The environment comes from the environment query or X-TerraScale-Environment. A function reads and writes with its own grants, also for a key that cannot reach those databases itself. Requires Member, or functions:invoke for API keys.");
+        Document("Call a handler", "Runs a call handler of the active version (or of a gradual rollout candidate for its share of calls) with the JSON body as its arguments, and answers its JSON output with X-TerraScale-Invocation and X-TerraScale-Version. A UserError answers its own 4xx status with { code, message, invocationId }; a crash answers 500 function_failed, a wall clock limit 504 function_limit_exceeded, a runner lost after the call may have had an effect 502 function_outcome_unknown (never retried), a full server 503 functions_busy and a project at its plan concurrency 429 functions_project_busy, both with Retry-After and not billed. With Idempotency-Key the answer is kept for Idempotency-Retention days (1 to 30, default 1): a repeat answers it again with Idempotent-Replayed: true, and the same key with a different body answers 422 idempotency_key_reused. When the server was lost during the first call, a repeat answers 502 function_outcome_unknown and does not run again. The environment comes from the environment query or X-TerraScale-Environment. A function reads and writes with its own grants, also for a key that cannot reach those databases itself. Requires Member, or functions:invoke for API keys.");
         Produces(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<ApiError>(StatusCodes.Status422UnprocessableEntity);
@@ -106,7 +106,17 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
     {
         using (claim)
         {
-            return await InvokeAsync(caller, function, handler, environment, body, args, claim, cancellationToken);
+            try
+            {
+                return await InvokeAsync(caller, function, handler, environment, body, args, claim, cancellationToken);
+            }
+            finally
+            {
+                if (!claim.MayHaveRun)
+                {
+                    await idempotency.AbandonAsync(claim);
+                }
+            }
         }
     }
 
@@ -115,8 +125,13 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
         var label = caller.Creator.Kind + ":" + caller.Creator.Id;
         var request = new InvokeRequest(
             caller.ProjectId, caller.OwnerId, function, handler, environment, "call",
-            new CallEvent(body.Length == 0 ? "null"u8.ToArray() : body, label), args, false, null, 0, label);
+            new CallEvent(body.Length == 0 ? "null"u8.ToArray() : body, label), args, false, null, 0, label, claim is null ? null : claim.Running);
         var outcome = await invoker.InvokeAsync(request, cancellationToken);
+        if (outcome is not InvokeCompleted { Started: true })
+        {
+            claim?.NothingRan();
+        }
+
         if (outcome is not InvokeCompleted done)
         {
             return outcome switch
@@ -129,7 +144,7 @@ public sealed class CallHandlerEndpoint(FunctionsAccess access, FunctionInvoker 
         var answer = InvokeAnswer.From(done);
         if (claim is not null && done.Started)
         {
-            await idempotency.SaveAsync(claim, answer, done.Detail.Id, CancellationToken.None);
+            await idempotency.SaveAsync(claim, answer, done.Detail.Id);
         }
 
         return new InvokeAnswer(answer, false);

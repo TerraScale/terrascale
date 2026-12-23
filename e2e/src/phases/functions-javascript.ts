@@ -129,6 +129,27 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
       equal(await writes(), 1, "the repeats wrote nothing");
     });
 
+    await step("functions javascript: a call whose server is killed after its write is not run again by a repeat with the same Idempotency-Key", async () => {
+      const writes = async (marker: string): Promise<number> =>
+        arr(expectJson(await http.get(`${p}/databases/main/collections/slow/documents`, { token: tenant.key }), 200, "list slow")["items"], "items").filter((item) => JSON.stringify(item).includes(marker)).length;
+      const headers = { "Idempotency-Key": `e2e-${randomUUID()}` };
+      const args = { marker: randomUUID() };
+      const lost = callOnce(http, caller, tenant.projectId, fn, "slow", args, headers).catch(() => undefined);
+      await until("the write to land", 15_000, async () => ((await writes(args.marker)) === 1 ? true : undefined));
+      await fnNode.node.kill();
+      equal(await lost, undefined, "the caller loses the connection");
+      fnNode.node.start();
+      await fnNode.node.waitReady(60_000);
+      await until("functions to run again", 60_000, async () => ((await call("refuse", {})).status === 409 ? true : undefined));
+      for (const label of ["the first repeat", "the second repeat"]) {
+        const repeat = await callOnce(http, caller, tenant.projectId, fn, "slow", args, headers);
+        equal([repeat.status, obj(repeat.body, "repeat")["code"]], [502, "function_outcome_unknown"], `${label}: ${repeat.text}`);
+      }
+      const other = await callOnce(http, caller, tenant.projectId, fn, "slow", { marker: randomUUID() }, headers);
+      equal([other.status, obj(other.body, "other")["code"]], [422, "idempotency_key_reused"], `another body with the lost key: ${other.text}`);
+      equal(await writes(args.marker), 1, "the repeats wrote nothing");
+    });
+
     await step("functions javascript: a second version replaces the first and going back restores it", async () => {
       const v2 = await ready(second, ["order"]);
       await activate(http, tenant.userToken, tenant.projectId, fn, v2);
