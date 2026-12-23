@@ -176,7 +176,7 @@
     private string ViewBox => $"0 0 {Width} {Height}";
     private string HeightStyle => $"height: {Height.ToString(CultureInfo.InvariantCulture)}px";
     private string FigureClass =>
-        $"chart ts-chart{(Hero ? " ts-chart-hero" : string.Empty)}{(Compact ? " ts-chart-compact" : string.Empty)}{(AllZero ? " ts-chart-is-zero" : string.Empty)}";
+        $"chart ts-chart{(Hero ? " ts-chart-hero" : string.Empty)}{(Compact ? " ts-chart-compact" : string.Empty)}{(AllZero ? " ts-chart-is-zero" : string.Empty)}{(ShowLegendTotals ? " ts-chart-has-totals" : string.Empty)}";
 
     protected override void OnParametersSet()
     {

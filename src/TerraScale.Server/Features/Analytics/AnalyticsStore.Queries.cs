@@ -252,7 +252,7 @@ public sealed partial class AnalyticsStore
             var command = Connection.CreateCommand();
             command.CommandTimeout = timeoutSeconds;
             var sql = new System.Text.StringBuilder(256 + (databaseCount * 6));
-            sql.Append("SELECT database_key, SUM(requests), SUM(status_4xx + status_5xx) FROM ")
+            sql.Append("SELECT database_key, SUM(requests), SUM(status_4xx + status_5xx), SUM(status_5xx) FROM ")
                 .Append(AnalyticsWindow.HourTable)
                 .Append(" WHERE project_id = @project AND bucket_epoch IN (")
                 .Append(BucketEpochPlaceholders)

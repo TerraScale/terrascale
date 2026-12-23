@@ -121,6 +121,7 @@ type DatabaseDirectoryEntry struct {
 	TenantDisplayName string       `json:"tenantDisplayName,omitempty"`
 	TenantType        string       `json:"tenantType,omitempty"`
 	StorageState      string       `json:"storageState,omitempty"`
+	ServerErrors      *int64       `json:"serverErrors,omitempty"`
 }
 
 type DatabaseDirectoryPage struct {

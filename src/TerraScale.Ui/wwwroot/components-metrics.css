@@ -326,6 +326,9 @@
 
   .ts-chart-legend-total { color: var(--ts-subtle); font-weight: var(--ts-w-body); }
 
+  ts-chart-group:not([data-inspecting]) .ts-chart-has-totals :is(.chart-time, .chart-legend strong),
+  ts-chart-group[data-inspecting] .ts-chart-has-totals .ts-chart-legend-total { display: none; }
+
   .chart-swatch {
     width: 10px;
     height: 10px;

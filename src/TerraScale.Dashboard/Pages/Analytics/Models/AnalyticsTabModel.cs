@@ -96,6 +96,8 @@ public sealed record AnalyticsTabModel(
 
     public long ServerErrors => Analytics?.Totals.Status5xx ?? 0L;
 
+    public string ErrorTone => AnalyticsRoutes.ErrorTone(Errors, ServerErrors);
+
     public long ClientClosed => Analytics?.Totals.ClientClosed ?? Summary?.ClientClosed ?? 0L;
 
     public long? LatencySamples => Analytics?.Totals.LatencyMs.Samples ?? Summary?.LatencySamples;
@@ -133,25 +135,27 @@ public sealed record AnalyticsTabModel(
         ]
         : [];
 
+    private static string? ExactBytes(long bytes) => bytes < 1024 ? null : $"{DashboardFormat.Count(bytes)} B";
+
     public IReadOnlyList<BreakdownBarItem> StorageBreakdown => Storage is { TotalBytes: > 0 } storage
         ? [
             new BreakdownBarItem(
                 "Hot DB",
                 DashboardFormat.Bytes(storage.HotDbBytes),
                 Share(storage.HotDbBytes, storage.TotalBytes),
-                $"{DashboardFormat.Count(storage.HotDbBytes)} B",
+                ExactBytes(storage.HotDbBytes),
                 DashboardTones.Accent),
             new BreakdownBarItem(
                 "Cold DB",
                 DashboardFormat.Bytes(storage.ColdDbBytes),
                 Share(storage.ColdDbBytes, storage.TotalBytes),
-                $"{DashboardFormat.Count(storage.ColdDbBytes)} B",
+                ExactBytes(storage.ColdDbBytes),
                 "sky"),
             new BreakdownBarItem(
                 "Object blobs",
                 DashboardFormat.Bytes(storage.BlobBytes),
                 Share(storage.BlobBytes, storage.TotalBytes),
-                $"{DashboardFormat.Count(storage.BlobBytes)} B",
+                ExactBytes(storage.BlobBytes),
                 "teal"),
         ]
         : [];

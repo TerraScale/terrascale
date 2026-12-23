@@ -94,10 +94,12 @@ internal static class DatabaseDirectoryEnricher
 
             long? requests = null;
             long? errors = null;
+            long? serverErrors = null;
             if (trafficMap is not null && trafficMap.TryGetValue(db.Name, out var traffic))
             {
                 requests = traffic.Requests;
                 errors = traffic.Errors;
+                serverErrors = traffic.ServerErrors;
             }
 
             long? storageBytes = null;
@@ -128,7 +130,8 @@ internal static class DatabaseDirectoryEnricher
                 tier,
                 tenantDisplayName,
                 tenantType,
-                storageState);
+                storageState,
+                serverErrors);
         }
 
         return Results.Json(new DatabaseDirectoryPage(entries, slice.NextCursor, slice.Total), ServerJson.Options);

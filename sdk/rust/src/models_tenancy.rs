@@ -202,6 +202,8 @@ pub struct DatabaseDirectoryEntry {
     pub tenant_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_errors: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

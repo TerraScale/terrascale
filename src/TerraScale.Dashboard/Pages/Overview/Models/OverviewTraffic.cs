@@ -121,7 +121,7 @@ public sealed record OverviewTraffic(
     public string StatusTone => Health switch
     {
         OverviewHealth.Unavailable or OverviewHealth.NoTraffic => DashboardTones.Muted,
-        OverviewHealth.ServerErrors => ServerErrorRate >= ServerErrorDanger ? DashboardTones.Danger : DashboardTones.Warn,
+        OverviewHealth.ServerErrors => DashboardTones.Danger,
         OverviewHealth.ClientErrors => DashboardTones.Warn,
         _ => DashboardTones.Ok,
     };
@@ -154,14 +154,7 @@ public sealed record OverviewTraffic(
             + (ClientClosed > 0 ? $" · {DashboardFormat.Compact(ClientClosed)} closed by client" : string.Empty),
     };
 
-    public string ErrorTone => this switch
-    {
-        { HasTraffic: false } => DashboardTones.Muted,
-        { ServerErrorRate: >= ServerErrorDanger } => DashboardTones.Danger,
-        { ErrorRate: >= ErrorWarn } => DashboardTones.Warn,
-        { ServerErrorRate: >= ServerErrorWarn } => DashboardTones.Warn,
-        _ => DashboardTones.Muted,
-    };
+    public string ErrorTone => AnalyticsRoutes.ErrorTone(Errors, Status5xx);
 
     public string SuccessDisplay => HasTraffic ? AnalyticsCharts.ServedPercent(Requests, Status5xx) : "—";
 
@@ -172,13 +165,7 @@ public sealed record OverviewTraffic(
         _ => $"{DashboardFormat.Count(Requests - Status5xx)} of {DashboardFormat.Count(Requests)} without 5xx",
     };
 
-    public string SuccessTone => this switch
-    {
-        { HasTraffic: false } => DashboardTones.Muted,
-        { ServerErrorRate: >= ServerErrorDanger } => DashboardTones.Danger,
-        { ServerErrorRate: >= ServerErrorWarn } => DashboardTones.Warn,
-        _ => DashboardTones.Muted,
-    };
+    public string SuccessTone => Status5xx > 0 ? DashboardTones.Danger : DashboardTones.Muted;
 
     public string LatencyDisplay => Latency is { } latency ? AnalyticsRoutes.Milliseconds(latency.P95) : "—";
 

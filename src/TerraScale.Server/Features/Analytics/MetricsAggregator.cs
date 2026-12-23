@@ -487,10 +487,10 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             var bucket = selected[i];
             var key = bucket.Key;
             if (key.MinuteEpoch < fromEpoch || key.MinuteEpoch >= toEpoch) { continue; }
-            var (requests, errors) = bucket.SnapshotTraffic();
+            var (requests, errors, serverErrors) = bucket.SnapshotTraffic();
             if (requests == 0 && errors == 0) { continue; }
             var existing = totals.GetValueOrDefault(key.Database);
-            totals[key.Database] = new DatabaseTrafficSummary(existing.Requests + requests, existing.Errors + errors);
+            totals[key.Database] = new DatabaseTrafficSummary(existing.Requests + requests, existing.Errors + errors, existing.ServerErrors + serverErrors);
         }
     }
 
@@ -637,17 +637,19 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
         public MetricTotals? SnapshotTotals() => CollectTotals(drain: false);
 
-        public (long Requests, long Errors) SnapshotTraffic()
+        public (long Requests, long Errors, long ServerErrors) SnapshotTraffic()
         {
-            long requests = 0, errors = 0;
+            long requests = 0, errors = 0, serverErrors = 0;
             for (var i = 0; i < Shards.Length; i++)
             {
                 ref var shard = ref Shards[i];
+                var failed = Volatile.Read(ref shard.Status5xx);
                 requests += Volatile.Read(ref shard.Requests);
-                errors += Volatile.Read(ref shard.Status4xx) + Volatile.Read(ref shard.Status5xx);
+                errors += Volatile.Read(ref shard.Status4xx) + failed;
+                serverErrors += failed;
             }
 
-            return (requests, errors);
+            return (requests, errors, serverErrors);
         }
 
         private MetricTotals? CollectTotals(bool drain)

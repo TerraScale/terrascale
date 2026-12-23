@@ -1,4 +1,5 @@
 using System.Globalization;
+using TerraScale.Dashboard.Pages.Analytics.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
@@ -23,12 +24,7 @@ public sealed record DirectoryRow(DatabaseDirectoryEntry Entry)
 
     public double? ErrorRate => Entry.Requests is > 0 && Entry.Errors is { } errors ? errors / (double)Entry.Requests.Value : null;
 
-    public string ErrorTone => ErrorRate switch
-    {
-        >= 0.05 => DashboardTones.Danger,
-        > 0 => DashboardTones.Warn,
-        _ => DashboardTones.Muted,
-    };
+    public string ErrorTone => AnalyticsRoutes.ErrorTone(Errors, Entry.ServerErrors ?? 0);
 
     public bool Cold => string.Equals(Entry.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 

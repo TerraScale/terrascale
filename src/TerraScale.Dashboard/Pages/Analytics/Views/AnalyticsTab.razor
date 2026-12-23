@@ -143,7 +143,7 @@
                           Compact="true"
                           ShowLegendTotals="true"
                           Summary="@ErrorsChartSummary"
-                          Kind="@(new BarChart())"
+                          Kind="@(new StackedBarChart())"
                           Height="128"
                           Labels="@charts.Labels"
                           Times="@charts.Times"
@@ -204,7 +204,7 @@
                             <td class="ts-grid-cell-num">
                                 @if (endpoint.Errors > 0)
                                 {
-                                    <Badge Tone="@DashboardTones.Danger" Mono="true" Text="@DashboardFormat.Count(endpoint.Errors)" />
+                                    <Badge Tone="@DashboardTones.Warn" Mono="true" Text="@DashboardFormat.Count(endpoint.Errors)" />
                                 }
                                 else
                                 {
@@ -285,7 +285,7 @@
     [
         new("traffic", "Traffic", Icon: "LineChart"),
         new("endpoints", "Endpoints", CollectionCounts.Known(Model.Endpoints.Count, Model.Analytics is not null), new CountNoun("endpoint group", "endpoint groups"), Icon: "Table"),
-        new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.Errors > 0 && Model.ErrorRate >= 0.05 ? DashboardTones.Danger : null, ToneLabel: "High error rate"),
+        new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.ErrorRate >= 0.05 ? Model.ErrorTone : null, ToneLabel: Model.ServerErrors > 0 ? "Many errors, some of them server errors" : "Many client errors"),
     ];
 
     private string RequestVolumeSummary =>
@@ -311,11 +311,7 @@
         ? $"p50 {AnalyticsRoutes.Milliseconds(Model.P50)} · p95 {AnalyticsRoutes.Milliseconds(Model.P95)} · p99 {AnalyticsRoutes.Milliseconds(Model.P99)}"
         : AnalyticsCharts.LatencyGap(Model.LatencySamples);
 
-    private string ErrorValueClass => Model.ErrorRate >= 0.05d
-        ? "text-danger"
-        : Model.ErrorRate > 0d
-            ? "text-warn"
-            : string.Empty;
+    private string ErrorValueClass => Model.Errors > 0 ? $"text-{Model.ErrorTone}" : string.Empty;
 
     private string LatencyValueClass => Model.HasLatency ? string.Empty : "muted";
 

@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public readonly record struct DatabaseTrafficSummary(long Requests, long Errors);
+public readonly record struct DatabaseTrafficSummary(long Requests, long Errors, long ServerErrors);
 
 public readonly record struct AnalyticsDirectorySkipped;
 
@@ -217,7 +217,8 @@ public sealed partial class AnalyticsStore
                 var database = reader.GetString(0);
                 var requests = reader.IsDBNull(1) ? 0L : reader.GetInt64(1);
                 var errors = reader.IsDBNull(2) ? 0L : reader.GetInt64(2);
-                totals[database] = new DatabaseTrafficSummary(requests, errors);
+                var serverErrors = reader.IsDBNull(3) ? 0L : reader.GetInt64(3);
+                totals[database] = new DatabaseTrafficSummary(requests, errors, serverErrors);
             }
         }
 

@@ -74,6 +74,13 @@ public static class AnalyticsRoutes
         return view[DatabaseQuery] is { Length: > 0 } selected && selected != AllDatabases && SchemaForms.IsName(selected) ? selected : null;
     }
 
+    public static string ErrorTone(long errors, long serverErrors) => (errors, serverErrors) switch
+    {
+        (_, > 0) => DashboardTones.Danger,
+        ( > 0, _) => DashboardTones.Warn,
+        _ => DashboardTones.Muted,
+    };
+
     public static string ErrorRate(double rate) => rate is > 0 and < 0.0001
         ? "<0.01%"
         : rate.ToString("0.##%", CultureInfo.InvariantCulture);

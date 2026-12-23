@@ -25,7 +25,6 @@ public sealed class AnalyticsCharts
         var err4xx = new double[size];
         var err5xx = new double[size];
         var closed = new double[size];
-        var errors = new double[size];
         var p50 = new double[size];
         var p95 = new double[size];
         var p99 = new double[size];
@@ -54,7 +53,6 @@ public sealed class AnalyticsCharts
             err4xx[i] = client;
             err5xx[i] = server;
             closed[i] = abandoned;
-            errors[i] = failed;
             var timed = requests > 0L && (bucket.P50Ms > 0d || bucket.P95Ms > 0d || bucket.P99Ms > 0d);
             p50[i] = timed ? bucket.P50Ms : double.NaN;
             p95[i] = timed ? bucket.P95Ms : double.NaN;
@@ -86,9 +84,14 @@ public sealed class AnalyticsCharts
             ]
             : [
                 new ChartSeries("OK", ok, "emerald"),
-                new ChartSeries("Errors", err4xx, DashboardTones.Danger),
+                new ChartSeries("Errors", err4xx, DashboardTones.Warn),
             ];
-        Errors = [new ChartSeries("Errors", errors, DashboardTones.Danger)];
+        Errors = split
+            ? [
+                new ChartSeries("4xx", err4xx, DashboardTones.Warn),
+                new ChartSeries("5xx", err5xx, DashboardTones.Danger),
+            ]
+            : [new ChartSeries("Errors", err4xx, DashboardTones.Warn)];
         Latency =
         [
             new ChartSeries("p50", p50, "sky"),

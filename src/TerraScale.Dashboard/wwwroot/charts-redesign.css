@@ -114,7 +114,7 @@
 
   #analytics-errors-chart .ts-chart-icon,
   #overview-errors-chart .ts-chart-icon {
-    color: var(--ts-danger);
+    color: var(--ts-muted);
   }
 
   #analytics-errors-chart.ts-chart-is-zero .ts-chart-icon,
@@ -386,7 +386,7 @@
   }
 
   #overview-errors .stat-label svg {
-    color: var(--ts-danger);
+    color: var(--ts-muted);
   }
 
   #analytics-p95 .stat-label svg,
