@@ -15,6 +15,12 @@ on:
         required: false
         type: boolean
         default: true
+      packages:
+        description: Publish every SDK, or only the .NET packages on NuGet.
+        required: false
+        type: choice
+        options: [all, dotnet]
+        default: all
 
 concurrency:
   group: release-sdks
@@ -32,6 +38,7 @@ jobs:
       id-token: write
     env:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+      DOTNET_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.packages == 'dotnet' && 'true' || 'false' }}
       USE_NUGET_OIDC: ${{ secrets.NUGET_USER != '' }}
       HAS_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
       HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
@@ -149,7 +156,7 @@ jobs:
           echo "Releasing SDK version $dotnet_version (dry run: $DRY_RUN)"
 
       - name: Check that npm accepts this workflow before anything is published
-        if: env.DRY_RUN != 'true' && env.HAS_NPM_TOKEN != 'true'
+        if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true' && env.HAS_NPM_TOKEN != 'true'
         working-directory: sdk/ts
         env:
           NPM_CONFIG_USERCONFIG: /dev/null
@@ -175,7 +182,7 @@ jobs:
           echo "npm accepts this workflow for @terrascale/sdk@$SDK_VERSION"
 
       - name: Verify Go module release tag
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -432,7 +439,7 @@ jobs:
 
       - name: Publish @terrascale/sdk to npm
         id: npm
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           SDK_VERSION: ${{ steps.version.outputs.version }}
@@ -454,7 +461,7 @@ jobs:
 
       - name: Publish the Rust crate
         id: rust
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true'
         working-directory: sdk/rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -474,7 +481,7 @@ jobs:
           echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Warm the Go module proxy
-        if: env.DRY_RUN != 'true'
+        if: env.DRY_RUN != 'true' && env.DOTNET_ONLY != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           GOPROXY: https://proxy.golang.org
@@ -500,8 +507,12 @@ jobs:
             else
               echo "- NuGet (TerraScale and UI kit): ${NUGET_STATUS:-unknown}"
               echo "- NuGet (\`TerraScale.Cli\`): ${CLI_STATUS:-unknown}"
-              echo "- crates.io (terrascale-sdk): ${RUST_STATUS:-unknown}"
-              echo "- Go: verified sdk/go/v$SDK_VERSION and warmed proxy.golang.org"
-              echo "- npm (\`@terrascale/sdk\`): ${NPM_STATUS:-unknown}"
+              if [ "$DOTNET_ONLY" = true ]; then
+                echo "- npm, crates.io and Go: not part of this release"
+              else
+                echo "- crates.io (terrascale-sdk): ${RUST_STATUS:-unknown}"
+                echo "- Go: verified sdk/go/v$SDK_VERSION and warmed proxy.golang.org"
+                echo "- npm (\`@terrascale/sdk\`): ${NPM_STATUS:-unknown}"
+              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
