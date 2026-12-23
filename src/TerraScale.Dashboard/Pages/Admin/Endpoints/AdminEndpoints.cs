@@ -39,94 +39,32 @@ public sealed class AdminTabEndpoint(DashboardTabScopes scopes, DashboardLiveFee
         AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, cancellationToken);
 }
 
-public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, DashboardOptions options) : WorkspaceActionEndpoint(scopes)
+public abstract class AdminCommandEndpoint(DashboardTabScopes scopes, DashboardOptions options) : ConsoleCommandEndpoint(scopes)
 {
     protected override string TabKey => AdminTabModel.Tab;
 
-    protected override string ActionPath => AdminTabModel.Action;
-
-    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
+    protected override ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        var adminScope = scope with { ProjectId = options.PlatformProjectId };
-        var outcome = await AdminTabViewModel.ChangeAsync(adminScope, options.PlatformProjectId, form, cancellationToken);
-        return outcome switch
-        {
-            ConsoleRevealed revealed => Applied(adminScope, view, revealed.Reveal, revealed.ResetFormId, revealed.Tone, revealed.Message, revealed.Title),
-            ConsoleApplied applied => Applied(adminScope, view, null, applied.ResetFormId, applied.Tone, applied.Message, applied.Title),
-            ConsoleInvalid invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),
-            ConsoleApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
-            ConsoleRedirected redirected => DatastarResults.Redirect(redirected.Url),
-        };
+        return base.ExecuteAsync(scope with { ProjectId = options.PlatformProjectId }, form, view, cancellationToken);
     }
 
-    private DatastarResponse Applied(
-        DashboardTabScope scope,
-        WorkspaceView view,
-        SecretReveal? reveal,
-        string? resetFormId,
-        string tone,
-        string message,
-        string title) =>
-        DatastarResults.Stream(async (writer, cancellationToken) =>
-        {
-            await AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
-            if (reveal is not null)
-            {
-                await reveal.PatchAsync(writer, cancellationToken);
-            }
-
-            if (resetFormId is { Length: > 0 })
-            {
-                await DashboardResponses.ResetFormAsync(writer, resetFormId, cancellationToken);
-            }
-
-            await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);
-        });
+    protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
 }
 
-public sealed class ChangeProjectPlanEndpoint(DashboardTabScopes scopes, DashboardOptions options) : WorkspaceActionEndpoint(scopes)
+public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, DashboardOptions options) : AdminCommandEndpoint(scopes, options)
 {
-    protected override string TabKey => AdminTabModel.Tab;
+    protected override string ActionPath => AdminTabModel.Action;
 
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AdminTabViewModel.ChangeAsync(scope, projectId, form, cancellationToken);
+}
+
+public sealed class ChangeProjectPlanEndpoint(DashboardTabScopes scopes, DashboardOptions options) : AdminCommandEndpoint(scopes, options)
+{
     protected override string ActionPath => AdminTabModel.ProjectPlanAction;
 
-    protected override async ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(scope);
-        var adminScope = scope with { ProjectId = options.PlatformProjectId };
-        var outcome = await AdminTabViewModel.ChangeProjectPlanAsync(adminScope, options.PlatformProjectId, form, cancellationToken);
-        return outcome switch
-        {
-            ConsoleRevealed revealed => Applied(adminScope, view, revealed.Reveal, revealed.ResetFormId, revealed.Tone, revealed.Message, revealed.Title),
-            ConsoleApplied applied => Applied(adminScope, view, null, applied.ResetFormId, applied.Tone, applied.Message, applied.Title),
-            ConsoleInvalid invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),
-            ConsoleApiFailed failed => DashboardErrorMapper.Toast(failed.Failure),
-            ConsoleRedirected redirected => DatastarResults.Redirect(redirected.Url),
-        };
-    }
-
-    private DatastarResponse Applied(
-        DashboardTabScope scope,
-        WorkspaceView view,
-        SecretReveal? reveal,
-        string? resetFormId,
-        string tone,
-        string message,
-        string title) =>
-        DatastarResults.Stream(async (writer, cancellationToken) =>
-        {
-            await AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
-            if (reveal is not null)
-            {
-                await reveal.PatchAsync(writer, cancellationToken);
-            }
-
-            if (resetFormId is { Length: > 0 })
-            {
-                await DashboardResponses.ResetFormAsync(writer, resetFormId, cancellationToken);
-            }
-
-            await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);
-        });
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AdminTabViewModel.ChangeProjectPlanAsync(scope, projectId, form, cancellationToken);
 }
