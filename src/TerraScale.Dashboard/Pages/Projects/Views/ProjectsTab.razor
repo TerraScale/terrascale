@@ -3,9 +3,7 @@
      id="projects-tab"
      data-signals__ifmissing="@InitialSignals"
      data-signals="@BusySignals"
-     data-on:datastar-fetch__window="@TrackDrawerBusy"
-     data-on:click="@HandleModalClick"
-     data-on:close__capture="@HandleDialogClose">
+     data-on:datastar-fetch__window="@TrackDrawerBusy">
     <PageHeader Id="projects-header"
                 Eyebrow="Workspace"
                 Title="Projects"
@@ -27,13 +25,15 @@
                                TriggerShortcut="N"
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.ActionUrl("create")"
+                               Size="DialogSize.Compact"
                                BusySignal="@Model.CreateBusy"
                                SubmitLabel="Create project"
+                               BusyLabel="Creating project…"
                                SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("create"))">
                     <FormField Label="Project name"
                                For="projects-create-name"
                                Required="true"
-                               Hint="1–63 chars: start with a-z, then lowercase letters, digits, or underscores.">
+                               Hint="@NameRule">
                         <input class="ts-input input mono"
                                id="projects-create-name"
                                name="name"
@@ -41,7 +41,7 @@
                                placeholder="acme_production"
                                required
                                pattern="[a-z][a-z0-9_]{0,62}"
-                               title="Start with a lowercase letter and use only a-z, 0-9, or underscores (up to 63 characters)."
+                               data-error-message="@NameError"
                                autocomplete="off"
                                spellcheck="false" />
                     </FormField>
@@ -225,16 +225,17 @@
                                                     class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
                                                     data-slideover-open="@($"project-rename-{project.Id}")"
                                                     aria-haspopup="dialog"
-                                                    aria-controls="@($"project-rename-{project.Id}")">
+                                                    aria-controls="@($"project-rename-{project.Id}")"
+                                                    aria-label="@($"Rename project {project.Name}")">
                                                 @UiIcons.Svg("Pencil", 14)
                                                 <span>Rename</span>
                                             </button>
                                             <button type="button"
                                                     class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm"
                                                     aria-haspopup="dialog"
-                                                    aria-controls="@($"project-delete-{project.Id}")"
+                                                    aria-controls="@ProjectDeleteDialog.DialogIdFor(project.Id)"
                                                     aria-label="@($"Delete project {project.Name}")"
-                                                    data-on:click="@OpenDeleteFor(project.Id)">
+                                                    data-dialog-open="@ProjectDeleteDialog.DialogIdFor(project.Id)">
                                                 @UiIcons.Svg("Trash2", 14)
                                                 <span>Delete</span>
                                             </button>
@@ -323,17 +324,19 @@
         @foreach (var owned in Model.Projects.Where(ProjectsModel.CanEditProject))
         {
             <SlideOverForm Id="@($"project-rename-{owned.Id}")"
-                           Title="@($"Rename {owned.Name}")"
-                           Description="Keeps the project ID, databases, API keys, and endpoints unchanged."
+                           Title="Rename project"
+                           Description="@($"Only the name of {owned.Name} changes. Its project ID, databases, API keys and endpoints stay the same.")"
                            Action="@Model.ActionUrl("rename")"
+                           Size="DialogSize.Compact"
                            BusySignal="@Model.RenameBusy"
-                           SubmitLabel="Save name"
+                           SubmitLabel="Rename project"
+                           BusyLabel="Renaming project…"
                            SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
                 <input type="hidden" name="target" value="@owned.Id" />
-                <FormField Label="Project name"
+                <FormField Label="New name"
                            For="@($"project-rename-name-{owned.Id}")"
                            Required="true"
-                           Hint="1–63 chars: start with a-z, then lowercase letters, digits, or underscores.">
+                           Hint="@NameRule">
                     <input class="ts-input input mono"
                            id="@($"project-rename-name-{owned.Id}")"
                            name="name"
@@ -341,12 +344,12 @@
                            value="@owned.Name"
                            required
                            pattern="[a-z][a-z0-9_]{0,62}"
-                           title="Start with a lowercase letter and use only a-z, 0-9, or underscores (up to 63 characters)."
+                           data-error-message="@NameError"
                            autocomplete="off"
                            spellcheck="false" />
                 </FormField>
             </SlideOverForm>
-            <ProjectDeleteDialog Project="@owned" ActionUrl="@Model.ActionUrl("delete")" ActiveSignal="@DeleteDialogSignal" />
+            <ProjectDeleteDialog Project="@owned" ActionUrl="@Model.ActionUrl("delete")" />
         }
     }
 </ConsolePage>
@@ -397,13 +400,14 @@
 
     private const string ProjectsFilter = "_projectsFilter";
 
-    private const string DeleteDialogSignal = "_projectsDeleteId";
+    private const string NameRule = "Lowercase letters, digits and underscores, starting with a letter. Up to 63 characters.";
+
+    private const string NameError = "Use lowercase letters, digits and underscores, and start with a letter.";
 
     private static readonly string InitialSignals = DashboardResponses.Signals(
         new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             [ProjectsFilter] = string.Empty,
-            [DeleteDialogSignal] = string.Empty,
         });
 
     private string BusySignals => DashboardResponses.Signals(
@@ -424,13 +428,4 @@
 
     private static readonly string NoCardMatches =
         $"${ProjectsFilter}.trim().length > 0 && ![...document.querySelectorAll('#projects-grid [data-filter-text]')].some(item => (item.dataset.filterText || '').includes(${ProjectsFilter}.trim().toLowerCase()))";
-
-    private static readonly string HandleModalClick =
-        $"(() => {{ const close = evt.target && evt.target.closest ? evt.target.closest('[data-modal-close]') : null; if (close) {{ const d = close.closest('dialog'); if (d) {{ d.querySelector('form')?.reset(); if (d.open) d.close(); }} ${DeleteDialogSignal} = ''; return; }} if (evt.target && evt.target.tagName === 'DIALOG' && evt.target.open && evt.target.id.startsWith('project-delete-')) {{ const r = evt.target.getBoundingClientRect(); if (evt.clientX < r.left || evt.clientX > r.right || evt.clientY < r.top || evt.clientY > r.bottom) {{ evt.target.querySelector('form')?.reset(); evt.target.close(); ${DeleteDialogSignal} = ''; }} }} }})()";
-
-    private static readonly string HandleDialogClose =
-        $"evt.target && evt.target.tagName === 'DIALOG' && evt.target.id.startsWith('project-delete-') && (evt.target.querySelector('form')?.reset(), ${DeleteDialogSignal} = '')";
-
-    private static string OpenDeleteFor(string projectId) =>
-        $"(() => {{ ${DeleteDialogSignal} = {DashboardJson.JsString(projectId)}; requestAnimationFrame(() => {{ const d = document.getElementById({DashboardJson.JsString($"project-delete-{projectId}")}); if (!d) return; d.querySelector('form')?.reset(); const input = d.querySelector('[data-confirm-input]'); if (input) input.dispatchEvent(new Event('input', {{ bubbles: true }})); if (!d.open) d.showModal(); input?.focus(); }}); }})()";
 }

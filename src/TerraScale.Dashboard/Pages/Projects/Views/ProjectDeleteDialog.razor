@@ -1,28 +1,28 @@
-<div data-show="@($"${ActiveSignal} === {DashboardJson.JsString(Project.Id)}")" style="display: none">
-    <ConfirmModal Id="@DialogId"
-                  Title="@($"Delete project {Project.Name}?")"
-                  Message="@($"This permanently deletes everything in {Project.Name} ({Project.Id}) and cannot be undone.")"
-                  ConfirmLabel="Delete project"
-                  CancelLabel="Cancel"
-                  Danger="true"
-                  ConfirmText="@Project.Name"
-                  ConfirmPlaceholder="@Project.Name"
-                  Action="@ActionUrl"
-                  SubmitExpression="@DeleteSubmitExpression">
-        <input type="hidden" name="target" value="@Project.Id" />
-        <input type="hidden" name="confirmName" value="" />
-        <div class="stack-sm">
-            <ul class="danger-list">
-                <li>Every database with its collections, documents and indexes</li>
-                <li>Every backup of those databases</li>
-                <li>Every bucket and file</li>
-                <li>All API keys and OAuth applications</li>
-                <li>All webhooks, delivery history, members and pending invites</li>
-            </ul>
-            <p class="muted">Your account, other projects, and subscription are not affected.</p>
-        </div>
-    </ConfirmModal>
-</div>
+<ConfirmModal Id="@DialogId"
+              Title="Delete this project?"
+              Target="@Project.Name"
+              TargetKind="Project"
+              Message="This permanently deletes everything in the project. Applications using its API keys stop working immediately. This cannot be undone."
+              ConfirmLabel="Delete project"
+              BusyLabel="Deleting project…"
+              Danger="true"
+              ConfirmText="@Project.Name"
+              Action="@ActionUrl"
+              SubmitExpression="@DeleteSubmitExpression">
+    <input type="hidden" name="target" value="@Project.Id" />
+    <input type="hidden" name="confirmName" value="" />
+    <div class="stack-sm">
+        <span class="ts-label">What is deleted</span>
+        <ul class="danger-list">
+            <li>Every database with its collections, documents and indexes</li>
+            <li>Every backup of those databases</li>
+            <li>Every bucket and file</li>
+            <li>All API keys and OAuth applications</li>
+            <li>All webhooks, delivery history, members and pending invites</li>
+        </ul>
+        <p class="muted">Your account, your other projects and your subscription are not affected.</p>
+    </div>
+</ConfirmModal>
 
 @code {
     [Parameter, EditorRequired]
@@ -31,10 +31,9 @@
     [Parameter, EditorRequired]
     public string ActionUrl { get; set; } = string.Empty;
 
-    [Parameter, EditorRequired]
-    public string ActiveSignal { get; set; } = string.Empty;
+    public static string DialogIdFor(string projectId) => $"project-delete-{projectId}";
 
-    private string DialogId => $"project-delete-{Project.Id}";
+    private string DialogId => DialogIdFor(Project.Id);
 
     private string DeleteSubmitExpression =>
         $"const c = el.querySelector('[data-confirm-input]'); const h = el.querySelector('input[name=confirmName]'); if (c && h) h.value = c.value; {ConsoleActions.Submit(ActionUrl)}";
