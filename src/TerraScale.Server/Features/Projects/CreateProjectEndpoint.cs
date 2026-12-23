@@ -1,12 +1,13 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth;
-using TerraScale.Server.Features.Billing;
+using System.Text.Json;
+using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore features, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateProjectRequest, IResult>
+public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore features, ProjectRouter router) : Endpoint<CreateProjectRequest, IResult>
 {
     public override void Configure()
     {
@@ -29,43 +30,27 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore fea
         return caller switch
         {
             AuthenticatedUser user => await PlatformFeatures.RunAsync(
-                features, PlatformFeatures.Projects, user.UserId, () => CheckQuotaAsync(user.UserId, request.Name, FirstRunContract.Requested(HttpContext.Request.Headers), cancellationToken), cancellationToken),
+                features, PlatformFeatures.Projects, user.UserId, () => CreateAsync(user, request.Name, FirstRunContract.Requested(HttpContext.Request.Headers), cancellationToken), cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required to create projects."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
         };
     }
 
-    private async ValueTask<IResult> CheckQuotaAsync(string ownerId, string? name, bool firstRun, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(AuthenticatedUser user, string? name, bool firstRun, CancellationToken cancellationToken)
     {
         if (name is null)
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "name is required.");
         }
 
-        using var gate = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
-        var personal = await billingStore.PersonalProjectAsync(ownerId, cancellationToken);
-        return personal switch
-        {
-            string when firstRun => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, FirstRunContract.ProjectExistsCode, "Your Personal Project already exists."),
-            string or BillingNotFound => await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken) switch
-            {
-                QuotaAvailable => await CreateForOwnerAsync(ownerId, name, personal is BillingNotFound, cancellationToken),
-                PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
-                BillingStorageError error => PlanQuotaHttp.StorageFailure(error),
-            },
-            BillingStorageError error => PlanQuotaHttp.StorageFailure(error),
-        };
-    }
-
-    private async ValueTask<IResult> CreateForOwnerAsync(string ownerId, string name, bool personal, CancellationToken cancellationToken)
-    {
-        var res = await systemStore.CreateProjectAsync(ownerId, name, personal, cancellationToken);
-        return res switch
-        {
-            ProjectInfo p => Results.Json(p, ServerJson.Options, statusCode: StatusCodes.Status201Created),
-            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
-            SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
-            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
-        };
+        var reply = await router.RunAsync(
+            new ProjectAuthorityCommand(
+                ProjectAuthorityKinds.CreateProject,
+                string.Empty,
+                user.UserId,
+                user.Email,
+                Payload: JsonSerializer.SerializeToElement(new ProjectCreatePayload(name, firstRun), ServerJson.Options)),
+            cancellationToken);
+        return ProjectRouter.ToResult(HttpContext, reply);
     }
 }

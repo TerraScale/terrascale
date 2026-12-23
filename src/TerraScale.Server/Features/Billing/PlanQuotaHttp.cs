@@ -25,6 +25,8 @@ public static partial class PlanQuotaHttp
             BillingStorageError failure => LogQuotaFailure(logger, projectId, failure),
         };
 
+    internal static ApiError LimitError(PlanLimitExceeded exceeded) => LimitDenied(exceeded).Error;
+
     private static AccessDenied LimitDenied(PlanLimitExceeded exceeded) =>
         new(StatusCodes.Status402PaymentRequired, new ApiError(
             "plan_limit_exceeded",

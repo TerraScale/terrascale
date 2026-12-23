@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemStore, ProjectRouter router) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -26,20 +27,15 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await DeleteAsync(projectId, cancellationToken),
+            OwnerSessionGranted granted => await DeleteAsync(granted.User, projectId, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> DeleteAsync(string projectId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> DeleteAsync(AuthenticatedUser user, string projectId, CancellationToken cancellationToken)
     {
-        var res = await systemStore.DeleteProjectAsync(projectId, cancellationToken);
-        return res switch
-        {
-            bool => Results.Json(new DeletedResponse(projectId), ServerJson.Options),
-            SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "project_not_found", nf.Message),
-            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_project_protected", c.Message),
-            SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
-            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
-        };
+        var reply = await router.RunAsync(
+            new ProjectAuthorityCommand(ProjectAuthorityKinds.DeleteProject, string.Empty, user.UserId, user.Email, projectId),
+            cancellationToken);
+        return ProjectRouter.ToResult(HttpContext, reply);
     }
 }
