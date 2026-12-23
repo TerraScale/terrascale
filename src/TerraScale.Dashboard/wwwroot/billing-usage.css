@@ -477,107 +477,33 @@
     outline-offset: 1px;
   }
 
-  dialog.ts-bu-upgrade-dialog,
-  .ts-bu-upgrade-dialog {
-    position: fixed;
-    inset: 0;
-    max-width: 780px;
-    width: min(780px, calc(100vw - 24px));
-    max-height: min(88dvh, calc(100dvh - 32px));
-    margin: auto;
-    padding: 0;
-    overflow: hidden;
-    border: 1px solid var(--ts-line-strong);
-    border-radius: var(--ts-r-lg);
-    background: var(--ts-surface);
-    color: var(--ts-ink);
-    box-shadow: none;
-    text-align: start;
-  }
-
-  dialog.ts-bu-upgrade-dialog:not([open]) {
-    display: none;
-  }
-
-  dialog.ts-bu-upgrade-dialog[open] {
+  .ts-bu-choice-group {
     display: flex;
     flex-direction: column;
-    animation: ts-bu-dialog-in 160ms var(--ts-ease-enter);
-  }
-
-  dialog.ts-bu-upgrade-dialog::backdrop {
-    background: var(--ts-scrim);
-  }
-
-  @keyframes ts-bu-dialog-in {
-    from {
-      opacity: 0;
-      transform: translateY(6px) scale(0.99);
-    }
-  }
-
-  .ts-bu-upgrade-dialog > form,
-  .ts-bu-upgrade-shell {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: hidden;
-    margin: 0;
-  }
-
-  .ts-bu-upgrade-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 22px;
-    border-bottom: 1px solid var(--ts-line);
-  }
-
-  .ts-bu-upgrade-dialog .ts-drawer-error {
-    margin: 0;
-    padding: 10px 22px;
-    border-bottom: 1px solid color-mix(in oklab, var(--ts-danger) 36%, transparent);
-    background: var(--ts-danger-soft);
-    color: var(--ts-danger);
-    font-size: var(--ts-t-label);
-    box-shadow: none;
-  }
-
-  .ts-bu-upgrade-foot {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 22px;
-    border-top: 1px solid var(--ts-line);
-    background: var(--ts-bg-alt);
-  }
-
-  .ts-bu-upgrade-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-    gap: 0;
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-
-  .ts-bu-upgrade-grid > :not(input[type="hidden"]) {
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
+    gap: 8px;
     min-width: 0;
-    padding: 20px 22px;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
 
-  .ts-bu-upgrade-grid > :not(input[type="hidden"]) + :not(input[type="hidden"]) {
-    justify-content: space-between;
-    border-left: 1px solid var(--ts-line);
-    background: var(--ts-bg-alt);
+  .ts-bu-choice-group > legend {
+    margin-bottom: 8px;
+    padding: 0;
+  }
+
+  .ts-bu-choice-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .ts-bu-context-lead {
+    margin: 0;
+    color: var(--ts-ink-body);
   }
 
   .ts-bu-tier-tabs {
@@ -587,6 +513,7 @@
   }
 
   .ts-bu-tier-btn {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -612,13 +539,13 @@
   }
 
   .ts-bu-tier-btn.is-active,
-  .ts-bu-tier-btn[aria-pressed="true"] {
+  .ts-bu-tier-btn:has(input:checked) {
     border-color: var(--ts-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
-  .ts-bu-tier-btn:focus-visible {
+  .ts-bu-tier-btn:has(input:focus-visible) {
     outline: 2px solid var(--ts-accent);
     outline-offset: 2px;
   }
@@ -642,6 +569,7 @@
   }
 
   .ts-bu-provider-option {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -668,25 +596,19 @@
   }
 
   .ts-bu-provider-option.is-active,
-  .ts-bu-provider-option[aria-pressed="true"],
   .ts-bu-provider-option:has(input:checked) {
     border-color: var(--ts-accent);
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
   }
 
-  .ts-bu-provider-option:focus-visible {
+  .ts-bu-provider-option:has(input:focus-visible) {
     outline: 2px solid var(--ts-accent);
     outline-offset: 2px;
   }
 
   .ts-bu-provider-option[hidden] {
     display: none;
-  }
-
-  .ts-bu-provider-option input[type="radio"] {
-    margin: 0;
-    accent-color: var(--ts-accent);
   }
 
   .ts-bu-provider-option > .ts-stack-xs {
@@ -731,7 +653,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding-top: 14px;
+    padding-top: 16px;
     border-top: 1px solid var(--ts-line);
   }
 

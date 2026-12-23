@@ -61,15 +61,6 @@
       border-left: 0;
       border-top: 1px solid var(--ts-line);
     }
-
-    .ts-bu-upgrade-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .ts-bu-upgrade-grid > :not(input[type="hidden"]) + :not(input[type="hidden"]) {
-      border-left: 0;
-      border-top: 1px solid var(--ts-line);
-    }
   }
 
   @media (max-width: 720px) {
@@ -137,22 +128,6 @@
       text-align: left;
     }
 
-    dialog.ts-bu-upgrade-dialog,
-    .ts-bu-upgrade-dialog {
-      width: calc(100vw - 16px);
-      max-height: calc(100dvh - 16px);
-    }
-
-    .ts-bu-upgrade-head,
-    .ts-bu-upgrade-foot,
-    .ts-bu-upgrade-grid > :not(input[type="hidden"]) {
-      padding: 16px;
-    }
-
-    .ts-bu-upgrade-dialog .ts-drawer-error {
-      padding: 10px 16px;
-    }
-
     .ts-bu-guard-form .ts-input,
     .ts-bu-guard-form .input {
       flex: 1 1 120px;
@@ -184,8 +159,7 @@
     .ts-bu-tier-btn,
     .ts-bu-provider-option,
     .ts-bu-trend-bar,
-    .ts-bu-plan-table tbody tr,
-    dialog.ts-bu-upgrade-dialog[open] {
+    .ts-bu-plan-table tbody tr {
       transition: none;
       animation: none;
     }

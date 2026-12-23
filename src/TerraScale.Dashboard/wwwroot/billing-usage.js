@@ -6,8 +6,7 @@
     rail: null,
     usageScope: null,
     estimatorDirty: false,
-    estimator: null,
-    lastOpener: null
+    estimator: null
   });
 
   var PROVIDER_LABELS = {
@@ -104,9 +103,7 @@
 
   var lastUsageUrl = '';
   var lastUpgradeNavKey = '';
-  let pendingDialogSubmit = false;
   var tabObserver = null;
-  var toastObserver = null;
   var morphRaf = 0;
 
   function providerDisplayName(id, el) {
@@ -237,10 +234,6 @@
       var hasOpt = Array.prototype.some.call(select.options, function (opt) { return opt.value === provider; });
       if (hasOpt) select.value = provider;
     });
-    document.querySelectorAll('#billing-upgrade-dialog select[id^="billing-provider-"]').forEach(function (select) {
-      var hasOpt = Array.prototype.some.call(select.options, function (opt) { return opt.value === provider; });
-      if (hasOpt) select.value = provider;
-    });
 
     var btnNote = matchedBtn.getAttribute('data-cadence-note') || matchedBtn.getAttribute('data-cadence') || '';
     var updatedCadence = new Set();
@@ -273,48 +266,12 @@
     applyRailSelection(provider);
   }
 
-  function getDialogErrorEl(dialog, createIfMissing) {
-    if (!dialog) return null;
-    var el = dialog.querySelector('[data-drawer-error]');
-    if (el || !createIfMissing) return el;
-    el = document.createElement('div');
-    el.className = 'ts-drawer-error';
-    el.setAttribute('data-drawer-error', '');
-    el.setAttribute('role', 'alert');
-    el.hidden = true;
-    var head = dialog.querySelector('.ts-bu-upgrade-head');
-    if (head && head.parentNode) {
-      head.parentNode.insertBefore(el, head.nextSibling);
-    } else {
-      var form = dialog.querySelector('form') || dialog;
-      form.insertBefore(el, form.firstChild);
-    }
-    return el;
+  function radioOf(label) {
+    return label ? label.querySelector('input[type="radio"]') : null;
   }
 
-  function clearDialogError(dialog) {
-    var errEl = getDialogErrorEl(dialog, false);
-    if (!errEl) return;
-    errEl.hidden = true;
-    errEl.textContent = '';
-  }
-
-  function showDialogError(dialog, message) {
-    if (!dialog || !dialog.open || !message) return;
-    var errEl = getDialogErrorEl(dialog, true);
-    if (!errEl) return;
-    errEl.textContent = message;
-    errEl.hidden = false;
-  }
-
-  function fetchErrorMessage(status) {
-    var code = Number(status || 0);
-    if (code === 403) return 'Reload the page and check your access before trying again.';
-    if (code === 413) return 'Reduce the size of your request and try again.';
-    if (code === 401) return 'Your session has expired. Sign in again to continue.';
-    if (code >= 500) return 'Something went wrong starting checkout. Try again in a moment.';
-    if (code >= 400) return 'Check your selection and try again.';
-    return 'The console could not reach the server. Check your connection and try again.';
+  function slugOf(label, attr) {
+    return (label.getAttribute(attr) || '').trim();
   }
 
   function syncUpgradeDialog(dialog) {
@@ -323,70 +280,44 @@
     var tiers = Array.prototype.slice.call(dialog.querySelectorAll('[data-bu-modal-tier]'));
     if (tiers.length === 0) return;
 
-    var activeTier = tiers.find(function (t) { return t.classList.contains('is-active') && !t.disabled; })
-      || tiers.find(function (t) { return !t.disabled; })
+    var activeTier = tiers.find(function (t) { var r = radioOf(t); return r && r.checked && !r.disabled; })
+      || tiers.find(function (t) { var r = radioOf(t); return r && !r.disabled; })
       || tiers[0];
 
     tiers.forEach(function (t) {
       var active = t === activeTier;
       t.classList.toggle('is-active', active);
-      if (t.hasAttribute('aria-pressed')) t.setAttribute('aria-pressed', active ? 'true' : 'false');
+      var r = radioOf(t);
+      if (r) r.checked = active;
     });
 
-    var planSlug = (activeTier.getAttribute('data-bu-modal-tier') || activeTier.getAttribute('data-plan') || '').trim();
+    var planSlug = slugOf(activeTier, 'data-bu-modal-tier');
 
     var providers = Array.prototype.slice.call(dialog.querySelectorAll('[data-bu-modal-provider]'));
     providers.forEach(function (opt) {
-      var wrap = opt.closest('.ts-bu-provider-option') || opt;
-      var hasPlansAttr = opt.hasAttribute('data-plans') || wrap.hasAttribute('data-plans');
-      var plansAttr = opt.hasAttribute('data-plans') ? opt.getAttribute('data-plans') : wrap.getAttribute('data-plans');
-      var supported = true;
-      if (hasPlansAttr) {
-        var trimmedPlans = (plansAttr || '').trim();
-        if (trimmedPlans === '') {
-          supported = false;
-        } else {
-          supported = trimmedPlans.split(/[\s,]+/).indexOf(planSlug) !== -1;
-        }
-      }
-      wrap.hidden = !supported;
-      if (opt !== wrap) opt.hidden = !supported;
-      if ('disabled' in opt) opt.disabled = !supported;
-      var radio = opt.type === 'radio' ? opt : opt.querySelector('input[type="radio"]');
-      if (radio) radio.disabled = !supported;
-
-      var perPlanPrice = opt.getAttribute('data-price-' + planSlug) || wrap.getAttribute('data-price-' + planSlug);
-      var priceTarget = wrap.querySelector('[data-bu-provider-price]');
-      if (priceTarget && perPlanPrice !== null && perPlanPrice !== '') {
-        priceTarget.textContent = perPlanPrice;
-      }
+      var plans = (opt.getAttribute('data-plans') || '').trim();
+      var supported = plans !== '' && plans.split(/[\s,]+/).indexOf(planSlug) !== -1;
+      opt.hidden = !supported;
+      var r = radioOf(opt);
+      if (r) r.disabled = !supported;
+      var perPlanPrice = opt.getAttribute('data-price-' + planSlug);
+      var priceTarget = opt.querySelector('[data-bu-provider-price]');
+      if (priceTarget && perPlanPrice) priceTarget.textContent = perPlanPrice;
     });
 
-    var visibleProviders = providers.filter(function (p) {
-      var wrap = p.closest('.ts-bu-provider-option') || p;
-      return !wrap.hidden && !p.hidden && !p.disabled;
-    });
-    var activeProv = visibleProviders.find(function (p) {
-      var wrap = p.closest('.ts-bu-provider-option') || p;
-      return p.classList.contains('is-active') || wrap.classList.contains('is-active') || p.checked === true;
-    })
+    var visibleProviders = providers.filter(function (p) { return !p.hidden; });
+    var activeProv = visibleProviders.find(function (p) { var r = radioOf(p); return r && r.checked; })
       || visibleProviders[0]
       || null;
 
     providers.forEach(function (p) {
       var active = p === activeProv;
-      var wrap = p.closest('.ts-bu-provider-option') || p;
       p.classList.toggle('is-active', active);
-      if (wrap !== p) wrap.classList.toggle('is-active', active);
-      if (p.hasAttribute('aria-pressed')) p.setAttribute('aria-pressed', active ? 'true' : 'false');
-      if (wrap !== p && wrap.hasAttribute('aria-pressed')) wrap.setAttribute('aria-pressed', active ? 'true' : 'false');
-      var radio = p.type === 'radio' ? p : p.querySelector('input[type="radio"]');
-      if (radio) radio.checked = active;
+      var r = radioOf(p);
+      if (r) r.checked = active;
     });
 
-    var provId = activeProv
-      ? (activeProv.getAttribute('data-bu-modal-provider') || activeProv.getAttribute('data-provider') || activeProv.value || '').trim()
-      : '';
+    var provId = activeProv ? slugOf(activeProv, 'data-bu-modal-provider') : '';
 
     tiers.forEach(function (tierBtn) {
       var priceEl = tierBtn.querySelector('[data-bu-tier-price]') || tierBtn.querySelector('span');
@@ -397,19 +328,6 @@
       if (tierPrice !== null && tierPrice !== '') {
         priceEl.textContent = tierPrice;
       }
-    });
-
-    var planInput = dialog.querySelector('input[name="planSlug"]');
-    if (planInput) planInput.value = planSlug;
-
-    var provInput = dialog.querySelector('input[type="hidden"][name="provider"]')
-      || dialog.querySelector('input[name="provider"]:not([type="radio"])');
-    if (provInput) provInput.value = provId;
-
-    dialog.querySelectorAll('select[id^="billing-provider-"], select[name="provider"]').forEach(function (sel) {
-      if (!provId) return;
-      var hasOpt = Array.prototype.some.call(sel.options, function (opt) { return opt.value === provId; });
-      if (hasOpt) sel.value = provId;
     });
 
     var allEls = dialog.querySelectorAll('*');
@@ -464,22 +382,17 @@
       });
     }
 
-    var submitBtn = dialog.querySelector('[data-bu-modal-submit], button[type="submit"]');
-    if (submitBtn) {
+    var submitBtn = dialog.querySelector('[data-dialog-submit]');
+    if (submitBtn && submitBtn.getAttribute('aria-busy') !== 'true') {
+      var providerName = providerDisplayName(provId, activeProv);
+      var submitLabel = submitBtn.querySelector('[data-submit-label]');
+      if (submitLabel) submitLabel.textContent = 'Upgrade with ' + providerName;
+      submitBtn.setAttribute('data-busy-label', 'Opening ' + providerName + '\u2026');
       submitBtn.disabled = visibleProviders.length === 0;
-      var nextLabel = 'Continue to ' + providerDisplayName(provId, activeProv) + ' \u2192';
-      var explicitLabel = submitBtn.querySelector('[data-bu-submit-label]');
-      if (explicitLabel) {
-        explicitLabel.textContent = nextLabel;
+      if (visibleProviders.length === 0) {
+        submitBtn.setAttribute('data-disabled-reason', 'No payment method can buy this plan yet. Choose another plan.');
       } else {
-        var labelEl = submitBtn.querySelector('.ts-btn-label') || submitBtn;
-        var kbd = labelEl.querySelector('kbd');
-        if (kbd) {
-          labelEl.textContent = nextLabel + ' ';
-          labelEl.appendChild(kbd);
-        } else {
-          labelEl.textContent = nextLabel;
-        }
+        submitBtn.removeAttribute('data-disabled-reason');
       }
     }
   }
@@ -500,43 +413,20 @@
     var dialog = document.getElementById('billing-upgrade-dialog');
     if (!dialog) return;
     if (event) event.preventDefault();
+    if (dialog.open) return;
 
-    if (trigger && trigger.isConnected) {
-      state.lastOpener = trigger;
-    } else if (document.activeElement && document.activeElement !== document.body && !dialog.contains(document.activeElement)) {
-      state.lastOpener = document.activeElement;
-    } else {
-      state.lastOpener = null;
-    }
-
-    pendingDialogSubmit = false;
-    clearDialogError(dialog);
-
+    var enabledTier = function (t) { var r = radioOf(t); return r && !r.disabled; };
     var tiers = Array.prototype.slice.call(dialog.querySelectorAll('[data-bu-modal-tier]'));
-    var chosenTier = null;
-    if (requestedPlan) {
-      chosenTier = tiers.find(function (t) {
-        return !t.disabled && (t.getAttribute('data-bu-modal-tier') || t.getAttribute('data-plan') || '').toLowerCase() === requestedPlan;
-      });
-    }
-    if (!chosenTier && !requestedPlan) {
-      var activeTierSlug = (dialog.querySelector('[data-bu-modal-tier].is-active')?.getAttribute('data-bu-modal-tier') || '').trim().toLowerCase();
-      if (activeTierSlug) {
-        chosenTier = tiers.find(function (t) {
-          return !t.disabled && (t.getAttribute('data-bu-modal-tier') || t.getAttribute('data-plan') || '').toLowerCase() === activeTierSlug;
-        });
-      }
-    }
-    if (!chosenTier) {
-      chosenTier = tiers.find(function (t) {
-        return !t.disabled && (t.getAttribute('data-bu-modal-tier') || t.getAttribute('data-plan') || '').toLowerCase() === 'pro';
-      });
-    }
-    if (!chosenTier) {
-      chosenTier = tiers.find(function (t) { return !t.disabled; }) || tiers[0] || null;
-    }
+    var tierNamed = function (slug) {
+      return tiers.find(function (t) { return enabledTier(t) && slugOf(t, 'data-bu-modal-tier').toLowerCase() === slug; }) || null;
+    };
+    var chosenTier = (requestedPlan ? tierNamed(requestedPlan) : null)
+      || tiers.find(function (t) { var r = radioOf(t); return enabledTier(t) && r.checked; })
+      || tierNamed('pro')
+      || tiers.find(enabledTier)
+      || null;
     if (chosenTier) {
-      tiers.forEach(function (t) { t.classList.toggle('is-active', t === chosenTier); });
+      tiers.forEach(function (t) { var r = radioOf(t); if (r) r.checked = t === chosenTier; });
     }
 
     var row = trigger && trigger.closest ? trigger.closest('tr') : null;
@@ -549,20 +439,18 @@
     if (requestedProv) {
       var providers = Array.prototype.slice.call(dialog.querySelectorAll('[data-bu-modal-provider]'));
       var matchProv = providers.find(function (p) {
-        return (p.getAttribute('data-bu-modal-provider') || p.getAttribute('data-provider') || '').toLowerCase() === requestedProv.toLowerCase();
+        return slugOf(p, 'data-bu-modal-provider').toLowerCase() === requestedProv.toLowerCase();
       });
       if (matchProv) {
-        providers.forEach(function (p) { p.classList.toggle('is-active', p === matchProv); });
+        providers.forEach(function (p) { var r = radioOf(p); if (r) r.checked = p === matchProv; });
       }
     }
 
     dialog.setAttribute('data-ignore-morph', '');
     syncUpgradeDialog(dialog);
 
-    if (!dialog.open) {
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else dialog.setAttribute('open', '');
-    }
+    if (window.tsDialogs) window.tsDialogs.open(dialog);
+    else if (typeof dialog.showModal === 'function') dialog.showModal();
   }
 
   function cloneCatalog(source) {
@@ -1312,26 +1200,6 @@
     });
   }
 
-  function mirrorToastError(toastNode) {
-    var dialog = document.getElementById('billing-upgrade-dialog');
-    if (!dialog || !dialog.open) return false;
-    if (!toastNode) return false;
-    var el = toastNode instanceof Element ? toastNode : toastNode.parentElement;
-    if (!el) return false;
-    var selector = pendingDialogSubmit
-      ? '.toast-danger, .toast-warn, [role="alert"], .toast-info'
-      : '.toast-danger, .toast-warn, [role="alert"]';
-    var matched = el.matches(selector)
-      ? el
-      : (el.querySelector(selector) || el.closest(selector));
-    if (!matched) return false;
-    var msgEl = matched.querySelector('.ts-toast-message') || matched;
-    var text = (msgEl.textContent || '').trim();
-    if (!text) return false;
-    showDialogError(dialog, text);
-    return true;
-  }
-
   function attachObservers() {
     var shellRoot = document.querySelector('.app-shell') || document.body;
     if (shellRoot && !tabObserver && typeof MutationObserver === 'function') {
@@ -1342,31 +1210,6 @@
         attributes: true,
         attributeFilter: ['inert', 'aria-busy', 'hidden']
       });
-    }
-
-    var toastRegion = document.getElementById('ts-toast');
-    if (toastRegion && !toastObserver && typeof MutationObserver === 'function') {
-      toastObserver = new MutationObserver(function (mutations) {
-        var dialog = document.getElementById('billing-upgrade-dialog');
-        if (!dialog || !dialog.open) return;
-        var hasCharData = false;
-        for (var i = 0; i < mutations.length; i++) {
-          var m = mutations[i];
-          if (m.type === 'characterData') {
-            hasCharData = true;
-            mirrorToastError(m.target);
-            continue;
-          }
-          var added = m.addedNodes;
-          for (var j = 0; j < added.length; j++) {
-            mirrorToastError(added[j]);
-          }
-        }
-        if (hasCharData) {
-          mirrorToastError(toastRegion.querySelector('.toast:last-child'));
-        }
-      });
-      toastObserver.observe(toastRegion, { childList: true, subtree: true, characterData: true });
     }
   }
 
@@ -1380,54 +1223,9 @@
     var target = event.target;
     if (!target || !target.closest) return;
 
-    if (target.tagName === 'DIALOG' && target.classList.contains('ts-bu-upgrade-dialog') && event.detail !== 0) {
-      var rect = target.getBoundingClientRect();
-      var outside = event.clientX < rect.left
-        || event.clientX > rect.right
-        || event.clientY < rect.top
-        || event.clientY > rect.bottom;
-      if (outside) {
-        target.close();
-        return;
-      }
-    }
-
-    var closeBtn = target.closest('[data-bu-modal-close]');
-    if (closeBtn) {
-      var closeDialog = closeBtn.closest('dialog') || document.getElementById('billing-upgrade-dialog');
-      if (closeDialog && typeof closeDialog.close === 'function') closeDialog.close();
-      return;
-    }
-
     var openBtn = target.closest('[data-bu-open-upgrade]');
     if (openBtn) {
       openUpgradeDialog(openBtn, event);
-      return;
-    }
-
-    var tierBtn = target.closest('[data-bu-modal-tier]');
-    if (tierBtn && !tierBtn.disabled) {
-      var tierDialog = tierBtn.closest('dialog') || document.getElementById('billing-upgrade-dialog');
-      if (tierDialog) {
-        tierDialog.querySelectorAll('[data-bu-modal-tier]').forEach(function (t) {
-          t.classList.toggle('is-active', t === tierBtn);
-        });
-        clearDialogError(tierDialog);
-        syncUpgradeDialog(tierDialog);
-      }
-      return;
-    }
-
-    var provBtn = target.closest('[data-bu-modal-provider]');
-    if (provBtn && !provBtn.disabled && !provBtn.hidden) {
-      var provDialog = provBtn.closest('dialog') || document.getElementById('billing-upgrade-dialog');
-      if (provDialog) {
-        provDialog.querySelectorAll('[data-bu-modal-provider]').forEach(function (p) {
-          p.classList.toggle('is-active', p === provBtn);
-        });
-        clearDialogError(provDialog);
-        syncUpgradeDialog(provDialog);
-      }
       return;
     }
 
@@ -1497,29 +1295,7 @@
     }
 
     if (target.matches('#billing-upgrade-dialog input[type="radio"]')) {
-      var provOpt = target.closest('[data-bu-modal-provider]');
-      var dialog = target.closest('dialog');
-      if (provOpt && dialog) {
-        dialog.querySelectorAll('[data-bu-modal-provider]').forEach(function (p) {
-          p.classList.toggle('is-active', p === provOpt);
-        });
-        clearDialogError(dialog);
-        syncUpgradeDialog(dialog);
-      }
-      return;
-    }
-
-    if (target.matches('#billing-upgrade-dialog select[id^="billing-provider-"], #billing-upgrade-dialog select[name="provider"]')) {
-      var selDialog = target.closest('dialog');
-      if (selDialog) {
-        var chosen = target.value;
-        selDialog.querySelectorAll('[data-bu-modal-provider]').forEach(function (p) {
-          var id = (p.getAttribute('data-bu-modal-provider') || p.getAttribute('data-provider') || '').trim();
-          p.classList.toggle('is-active', id === chosen);
-        });
-        clearDialogError(selDialog);
-        syncUpgradeDialog(selDialog);
-      }
+      syncUpgradeDialog(target.closest('dialog'));
       return;
     }
 
@@ -1540,77 +1316,10 @@
     }
   });
 
-  document.addEventListener('submit', function (event) {
-    var target = event.target;
-    if (!target || !target.matches) return;
-    if (target.matches('#billing-upgrade-dialog form')) {
-      pendingDialogSubmit = true;
-    }
-  }, true);
-
   document.addEventListener('close', function (event) {
     var target = event.target;
-    if (!target || target.id !== 'billing-upgrade-dialog') return;
-    pendingDialogSubmit = false;
-    target.removeAttribute('data-ignore-morph');
-    clearDialogError(target);
-    var opener = state.lastOpener;
-    state.lastOpener = null;
-    if (opener && opener.isConnected) {
-      queueMicrotask(function () {
-        var active = document.activeElement;
-        if (!active || active === document.body || target.contains(active)) {
-          opener.focus({ preventScroll: true });
-        }
-      });
-    }
+    if (target && target.id === 'billing-upgrade-dialog') target.removeAttribute('data-ignore-morph');
   }, true);
-
-  document.addEventListener('keydown', function (event) {
-    if (event.isComposing || event.defaultPrevented) return;
-    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.altKey) {
-      var dialog = document.getElementById('billing-upgrade-dialog');
-      if (!dialog || !dialog.open) return;
-      var form = dialog.querySelector('form');
-      if (!form) return;
-      var submitBtn = form.querySelector('[data-bu-modal-submit], button[type="submit"]');
-      if (submitBtn && submitBtn.disabled) return;
-      event.preventDefault();
-      if (typeof form.requestSubmit === 'function') {
-        form.requestSubmit(submitBtn || undefined);
-      } else {
-        form.submit();
-      }
-    }
-  });
-
-  document.addEventListener('datastar-fetch', function (event) {
-    var detail = event.detail || {};
-    var dialog = document.getElementById('billing-upgrade-dialog');
-    if (!dialog || !dialog.open) return;
-    var el = detail.el;
-    var inDialog = el && dialog.contains(el);
-    var type = detail.type;
-    var argsRaw = detail.argsRaw || {};
-
-    if (inDialog && type === 'started') {
-      pendingDialogSubmit = true;
-      clearDialogError(dialog);
-      return;
-    }
-
-    if ((inDialog && (type === 'error' || type === 'retries-failed' || type === 'finished')) || argsRaw.selector === '#ts-toast') {
-      queueMicrotask(function () {
-        if (!dialog.open) return;
-        var toastRegion = document.getElementById('ts-toast');
-        var lastToast = toastRegion ? toastRegion.querySelector('.toast:last-child') : null;
-        if (mirrorToastError(lastToast)) return;
-        if (inDialog && (type === 'error' || type === 'retries-failed')) {
-          showDialogError(dialog, fetchErrorMessage(argsRaw.status));
-        }
-      });
-    }
-  });
 
   document.addEventListener('mouseenter', function (event) {
     var target = event.target;
