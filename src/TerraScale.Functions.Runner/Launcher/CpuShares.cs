@@ -19,9 +19,12 @@ internal sealed class CpuShares
         this.time = time;
         this.refused = refused;
         periodStart = time.GetTimestamp();
-        TotalCpuMilli = Math.Max(1, containerCpuMilli);
+        CeilingMilli = Math.Max(1, containerCpuMilli);
+        TotalCpuMilli = CeilingMilli;
         PerRunnerCpuMilli = Math.Max(1, TotalCpuMilli / 4);
     }
+
+    public long CeilingMilli { get; }
 
     public long TotalCpuMilli { get; private set; }
 
@@ -66,7 +69,7 @@ internal sealed class CpuShares
         var thawed = new List<RunnerProcess>();
         lock (gate)
         {
-            TotalCpuMilli = Math.Max(1, limits.TotalCpuMilli);
+            TotalCpuMilli = Math.Clamp(limits.TotalCpuMilli, 1, CeilingMilli);
             PerRunnerCpuMilli = Math.Clamp(limits.PerRunnerCpuMilli, 1, TotalCpuMilli);
             frozen = [.. limits.FrozenRunners ?? []];
             var now = time.GetTimestamp();
@@ -82,7 +85,7 @@ internal sealed class CpuShares
                 {
                     runner.Frozen = true;
                     runner.FrozenAt = now;
-                    Signal(runner, "freeze", PosixSpawn.Pause(runner.Pid));
+                    Signal(runner, "freeze", runner.Signal(PosixSpawn.SignalStop));
                 }
                 else if (!wanted && runner.Frozen)
                 {
@@ -95,7 +98,7 @@ internal sealed class CpuShares
                     runner.Frozen = false;
                     if (!runner.Throttled)
                     {
-                        Signal(runner, "continue", PosixSpawn.Resume(runner.Pid));
+                        Signal(runner, "continue", runner.Signal(PosixSpawn.SignalContinue));
                     }
                 }
             }
@@ -108,7 +111,7 @@ internal sealed class CpuShares
     {
         lock (gate)
         {
-            var living = runners.Where(static runner => runner.State != RunnerState.Gone && runner.KilledFor is null).ToList();
+            var living = runners.Where(static runner => runner.State != RunnerState.Gone && runner.KilledFor is null && !runner.Canary).ToList();
             if (time.GetElapsedTime(periodStart, now) >= Period)
             {
                 periodStart = now;
@@ -120,11 +123,12 @@ internal sealed class CpuShares
                         runner.ThrottledNanoseconds += (long)time.GetElapsedTime(runner.ThrottledAt, now).TotalNanoseconds;
                         if (!runner.Frozen)
                         {
-                            Signal(runner, "continue", PosixSpawn.Resume(runner.Pid));
+                            Signal(runner, "continue", runner.Signal(PosixSpawn.SignalContinue));
                         }
                     }
 
                     runner.PeriodCpuStart = ProcessClock.ProcessTickNanoseconds(runner.Pid);
+                    runner.LastProcessCpu = Math.Max(runner.LastProcessCpu, runner.PeriodCpuStart);
                     runner.PeriodCpu = 0;
                 }
 
@@ -139,6 +143,7 @@ internal sealed class CpuShares
                 if (!runner.Throttled && !runner.Frozen && runner.PeriodCpuStart >= 0 && ProcessClock.ProcessTickNanoseconds(runner.Pid) is var cpu and >= 0)
                 {
                     runner.PeriodCpu = Math.Max(0, cpu - runner.PeriodCpuStart);
+                    runner.LastProcessCpu = Math.Max(runner.LastProcessCpu, cpu);
                 }
 
                 used += runner.PeriodCpu;
@@ -185,7 +190,7 @@ internal sealed class CpuShares
 
         runner.Throttled = true;
         runner.ThrottledAt = now;
-        Signal(runner, "throttle", PosixSpawn.Pause(runner.Pid));
+        Signal(runner, "throttle", runner.Signal(PosixSpawn.SignalStop));
     }
 
     private void Signal(RunnerProcess runner, string action, int error)

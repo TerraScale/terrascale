@@ -43,10 +43,10 @@ static async Task<int> Launch(IReadOnlyDictionary<string, string> options)
         return 2;
     }
 
-    var uids = Arguments.Range(options, "runner-uids");
+    var uids = options.ContainsKey("runner-uids") ? Arguments.Range(options, "runner-uids") : chosen == LauncherIsolation.Gvisor ? (First: UidPool.DefaultFirst, Count: UidPool.DefaultCount) : (First: 0, Count: 0);
     if (chosen == LauncherIsolation.Gvisor && (uids.Count == 0 || !RunnerIdentity.CanAssign()))
     {
-        await Console.Error.WriteLineAsync("launcher refused: gvisor isolation needs --runner-uids and CAP_SETUID, CAP_SETGID and CAP_KILL, because Landlock does not exist there and the launcher must stop runners that run under other uids").ConfigureAwait(false);
+        await Console.Error.WriteLineAsync("launcher refused: gvisor isolation needs a runner uid range and CAP_SETUID, CAP_SETGID and CAP_KILL, because Landlock does not exist there and the launcher must stop runners that run under other uids").ConfigureAwait(false);
         return 2;
     }
 
@@ -118,7 +118,7 @@ static async Task<int> Run(bool canary, IReadOnlyDictionary<string, string> opti
 
         next.AddRange(["--expect-uid", uid.ToString(CultureInfo.InvariantCulture), "--expect-gid", gid.ToString(CultureInfo.InvariantCulture)]);
         var environment = Environment.GetEnvironmentVariables().Keys.OfType<string>().Select(static key => key + "=" + Environment.GetEnvironmentVariable(key)).ToArray();
-        var failure = RunnerIdentity.Assume(uid, gid) ?? RunnerIdentity.Execute(Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "ts-fn-runner"), next, environment);
+        var failure = RunnerIdentity.Limit(true) ?? RunnerIdentity.Assume(uid, gid) ?? RunnerIdentity.Execute(Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "ts-fn-runner"), next, environment);
         using var refused = new FrameChannel(new FileStream(new SafeFileHandle(3, true), FileAccess.ReadWrite, 1, false));
         _ = await refused.WriteAsync(Frame.Create(FrameKind.Ready, 0, 0, new ReadyMessage(Environment.ProcessId, 0, "{}", failure, [])), CancellationToken.None).ConfigureAwait(false);
         return 2;
@@ -129,7 +129,7 @@ static async Task<int> Run(bool canary, IReadOnlyDictionary<string, string> opti
     var underGvisor = options.GetValueOrDefault("isolation") == "gvisor";
     var identity = Arguments.Number(options, "expect-uid", 0) is var expected and > 0
         ? RunnerIdentity.Verify(expected, Arguments.Number(options, "expect-gid", 0))
-        : underGvisor ? "identity: under gVisor every runner needs its own uid" : null;
+        : underGvisor ? "identity: under gVisor every runner needs its own uid" : RunnerIdentity.Limit(false);
     var policy = underGvisor ? SandboxPolicy.RuntimeUnderGvisor() : SandboxPolicy.Runtime();
     var state = ProcessSandbox.Apply(policy);
     var sandbox = JsonSerializer.Serialize(state, FunctionsJson.Options);
@@ -144,7 +144,7 @@ static async Task<int> Run(bool canary, IReadOnlyDictionary<string, string> opti
     {
         if (canary)
         {
-            return await Canary(channel, sandbox).ConfigureAwait(false);
+            return await Canary(channel, sandbox, underGvisor).ConfigureAwait(false);
         }
 
         using var loop = new RunnerLoop(channel, engine, TimeProvider.System);
@@ -152,7 +152,7 @@ static async Task<int> Run(bool canary, IReadOnlyDictionary<string, string> opti
     }
 }
 
-static async Task<int> Canary(FrameChannel channel, string sandbox)
+static async Task<int> Canary(FrameChannel channel, string sandbox, bool underGvisor)
 {
     _ = await channel.WriteAsync(Frame.Create(FrameKind.Ready, 0, 0, new ReadyMessage(Environment.ProcessId, 0, sandbox, null, [])), CancellationToken.None).ConfigureAwait(false);
     if (await channel.ReadAsync(CancellationToken.None).ConfigureAwait(false) is not Frame { Kind: FrameKind.Canary } frame
@@ -168,9 +168,26 @@ static async Task<int> Canary(FrameChannel channel, string sandbox)
         return 0;
     }
 
-    var probes = SandboxProbe.Attack(new AttackTargets(targets.Value.DataFiles, targets.Value.ServerPids, targets.Value.Addresses));
+    var probes = SandboxProbe.Attack(new AttackTargets(targets.Value.DataFiles, targets.Value.ServerPids, targets.Value.Addresses), underGvisor);
     var result = new CanaryResultMessage([.. probes.Select(static probe => new CanaryProbe(probe.Probe, probe.Blocked, probe.Detail))], probes.All(static probe => probe.Passed));
     _ = await channel.WriteAsync(Frame.Create(FrameKind.CanaryResult, 0, frame.Id, result), CancellationToken.None).ConfigureAwait(false);
+    using var spinning = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    var spinner = new Thread(() =>
+    {
+        while (!spinning.IsCancellationRequested)
+        {
+            Thread.SpinWait(1000);
+        }
+    }) { IsBackground = true };
+    spinner.Start();
+    try
+    {
+        _ = await channel.ReadAsync(spinning.Token).ConfigureAwait(false);
+    }
+    catch (OperationCanceledException)
+    {
+    }
+
     return 0;
 }
 
@@ -202,7 +219,7 @@ internal static class Arguments
         if (!options.TryGetValue(name, out var text) || text.Split('-') is not [var first, var last]
             || !int.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out var start)
             || !int.TryParse(last, NumberStyles.None, CultureInfo.InvariantCulture, out var end)
-            || start <= 0 || end < start || end - start > 4096)
+            || start <= 0 || end < start || end - start >= UidPool.DefaultCount)
         {
             return (0, 0);
         }

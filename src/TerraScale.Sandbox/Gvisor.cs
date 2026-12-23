@@ -6,7 +6,8 @@ namespace TerraScale.Sandbox;
 public static partial class Gvisor
 {
     private const int FieldBytes = 65;
-    private const string Release = "4.4.0";
+    private const string OldRelease = "4.4.0";
+    private const string ReleaseSuffix = "-gvisor";
     private const string Version = "#1 SMP Sun Jan 10 15:06:54 PST 2016";
 
     public static bool Detected()
@@ -17,7 +18,9 @@ public static partial class Gvisor
             return false;
         }
 
-        return string.Equals(Field(buffer, 2), Release, StringComparison.Ordinal) && string.Equals(Field(buffer, 3), Version, StringComparison.Ordinal);
+        var release = Field(buffer, 2);
+        return (string.Equals(release, OldRelease, StringComparison.Ordinal) || release.EndsWith(ReleaseSuffix, StringComparison.Ordinal))
+            && string.Equals(Field(buffer, 3), Version, StringComparison.Ordinal);
     }
 
     public static string Describe()

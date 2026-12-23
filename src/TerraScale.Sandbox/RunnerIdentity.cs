@@ -14,12 +14,24 @@ public static partial class RunnerIdentity
     private const int PrCapAmbientClearAll = 4;
     private const uint IdentityBits = (1u << CapSetGid) | (1u << CapSetUid);
     private const uint LauncherBits = IdentityBits | (1u << CapKill);
+    private const int LimitProcesses = 6;
+    private const int LimitFiles = 7;
+
+    public const int MaxFiles = 128;
+    public const int MaxThreads = 64;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CapabilityHeader
     {
         public uint Version;
         public int Pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ResourceLimit
+    {
+        public ulong Current;
+        public ulong Maximum;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -88,6 +100,18 @@ public static partial class RunnerIdentity
         }
 
         return Native.Prctl(PrCapAmbient, PrCapAmbientClearAll, 0, 0, 0) == 0 ? null : "identity: the ambient capabilities could not be cleared";
+    }
+
+    public static string? Limit(bool ownUid)
+    {
+        var files = new ResourceLimit { Current = MaxFiles, Maximum = MaxFiles };
+        if (SetLimit(LimitFiles, ref files) != 0)
+        {
+            return $"identity: RLIMIT_NOFILE could not be set (errno {Marshal.GetLastPInvokeError()})";
+        }
+
+        var threads = new ResourceLimit { Current = MaxThreads, Maximum = MaxThreads };
+        return !ownUid || SetLimit(LimitProcesses, ref threads) == 0 ? null : $"identity: RLIMIT_NPROC could not be set (errno {Marshal.GetLastPInvokeError()})";
     }
 
     public static string Execute(string path, IReadOnlyList<string> arguments, IReadOnlyList<string> environment)
@@ -190,6 +214,9 @@ public static partial class RunnerIdentity
 
     [LibraryImport("libc", EntryPoint = "capset", SetLastError = true)]
     private static partial int CapSet(ref CapabilityHeader header, CapabilityData[] data);
+
+    [LibraryImport("libc", EntryPoint = "setrlimit", SetLastError = true)]
+    private static partial int SetLimit(int resource, ref ResourceLimit limit);
 
     [LibraryImport("libc", EntryPoint = "setgroups", SetLastError = true)]
     private static partial int SetGroups(nuint size, nint list);

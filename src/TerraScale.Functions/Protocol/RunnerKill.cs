@@ -8,6 +8,7 @@ public enum RunnerKill
     Stack,
     IdleCpu,
     Deferred,
+    Threads,
 }
 
 public static class RunnerKills
@@ -20,6 +21,7 @@ public static class RunnerKills
         RunnerKill.Stack => "stack",
         RunnerKill.IdleCpu => "idle_cpu",
         RunnerKill.Deferred => "deferred",
+        RunnerKill.Threads => "threads",
         _ => throw new ArgumentOutOfRangeException(nameof(kill)),
     };
 
@@ -31,6 +33,7 @@ public static class RunnerKills
         "stack" => RunnerKill.Stack,
         "idle_cpu" => RunnerKill.IdleCpu,
         "deferred" => RunnerKill.Deferred,
+        "threads" => RunnerKill.Threads,
         _ => null,
     };
 }

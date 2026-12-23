@@ -5,7 +5,7 @@ namespace TerraScale.Functions.Runner;
 
 public sealed record RunnerPoolOptions
 {
-    public int MaxRunnersPerProject { get; init; } = 2;
+    public int MaxRunnersPerProject { get; init; } = 8;
 
     public TimeSpan SpawnTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
@@ -36,6 +36,9 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
     {
         TotalCpuMilli = link.LastStatus?.TotalCpuMilli ?? 0,
         PerRunnerCpuMilli = link.LastStatus?.PerRunnerCpuMilli ?? 0,
+        CpuCeilingMilli = link.LastStatus?.CpuCeilingMilli ?? 0,
+        MemoryCeilingBytes = link.LastStatus?.MemoryCeilingBytes ?? 0,
+        CpuNanoseconds = link.LastStatus?.CpuNanoseconds ?? 0,
         Shares = [.. (link.LastStatus?.Shares ?? []).Select(static share => new RunnerShare(share.Runner, share.ThrottledMilliseconds, share.Frozen))],
         RetiredRunners = link.RetiredRunners,
         LastRetireReason = link.LastRetireReason,
@@ -59,7 +62,7 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
     {
         ArgumentNullException.ThrowIfNull(limits);
         var background = busy.Values.Where(static runner => runner.Background).Select(static runner => runner.Runner).ToHashSet();
-        return link.SendLimitsAsync(new LimitsMessage(limits.TotalCpuMilli, limits.PerRunnerCpuMilli, [.. limits.FrozenRunners.Where(background.Contains)]), cancellationToken);
+        return link.SendLimitsAsync(new LimitsMessage(limits.TotalCpuMilli, limits.PerRunnerCpuMilli, [.. limits.FrozenRunners.Where(background.Contains)], limits.MemoryLimitBytes), cancellationToken);
     }
 
     private CanaryReport? CurrentCanary => Canary is { } report && report.Generation == link.Generation ? report : null;

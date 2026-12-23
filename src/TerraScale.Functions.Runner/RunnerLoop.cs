@@ -156,6 +156,8 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
         }
     }
 
+    private static HashSet<string> Verified(IReadOnlyList<string>? packages) => new(packages ?? [], StringComparer.Ordinal);
+
     private bool Load(LoadMessage load, ReadOnlyMemory<byte> payload)
     {
         if (load.Language != engine.Language || load.Parts is not { Count: > 0 and <= FrameLimits.MaxArtifactParts } wires || wires.Any(static wire => wire.Bytes < 0)
@@ -173,7 +175,7 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
             offset += wire.Bytes;
         }
 
-        var artifact = new FunctionArtifact(load.Language, parts, load.Sha256, []);
+        var artifact = new FunctionArtifact(load.Language, parts, load.Sha256, []) { VerifiedPackageSha256 = Verified(load.VerifiedPackageSha256) };
         lock (gate)
         {
             artifacts[load.Sha256] = artifact;
@@ -229,10 +231,10 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
 
     private void Prepare(long id, PrepareMessage message)
     {
-        var artifact = Artifact(message.Sha256);
+        var artifact = Artifact(message.Sha256) is { } held ? held with { VerifiedPackageSha256 = Verified(message.VerifiedPackageSha256) } : null;
         if (artifact is null)
         {
-            _ = Finish(Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("buildFailed", null, [new DiagnosticWire(FunctionDiagnosticSeverity.Error, "module_missing", "the runner does not hold the artifact", null)], 0, 0)));
+            _ = Finish(Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("unavailable", null, [new DiagnosticWire(FunctionDiagnosticSeverity.Error, "module_missing", "the runner does not hold the artifact", null)], 100, 0)));
             return;
         }
 
@@ -244,7 +246,7 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
                 break;
             case EngineFault fault:
                 _ = Retire(4, "the engine failed while preparing a function");
-                _ = Finish(Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("buildFailed", null, [new DiagnosticWire(FunctionDiagnosticSeverity.Error, "engine_fault", fault.Message, null)], 0, 0)));
+                _ = Finish(Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("unavailable", null, [new DiagnosticWire(FunctionDiagnosticSeverity.Error, "engine_fault", fault.Message, null)], 1000, 0)));
                 break;
             case MemoryExhausted:
                 _ = Retire(4, "the engine ran out of memory while preparing a function");
@@ -273,6 +275,8 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
                 return Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("buildFailed", null, [.. failed.Diagnostics.Select(static diagnostic => diagnostic.ToWire())], 0, 0));
             case FunctionBusy busy:
                 return Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("busy", null, null, (long)busy.RetryAfter.TotalMilliseconds, 0));
+            case FunctionPrepareUnavailable unavailable:
+                return Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("unavailable", null, [new DiagnosticWire(FunctionDiagnosticSeverity.Error, unavailable.Code, unavailable.Reason, null)], (long)unavailable.RetryAfter.TotalMilliseconds, 0));
         }
 
         return Frame.Create(FrameKind.Prepared, 0, id, new PreparedMessage("buildFailed", null, null, 0, 0));

@@ -53,12 +53,13 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         }
         catch (OperationCanceledException)
         {
-            return Failed("cancelled", "preparing the function was cancelled");
+            return new FunctionPrepareUnavailable("cancelled", "preparing the function was cancelled before it started", TimeSpan.FromSeconds(1));
         }
 
         return lease switch
         {
             RemoteRunner runner => await PrepareOnAsync(runner, artifact, projectId, budget, cancellationToken).ConfigureAwait(false),
+            RunnerUnavailable { Code: "functions_unavailable" } unavailable => new FunctionPrepareUnavailable(unavailable.Code, unavailable.Reason, unavailable.RetryAfter),
             RunnerUnavailable unavailable => new FunctionBusy(unavailable.RetryAfter),
         };
     }
@@ -69,15 +70,17 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         {
             if (!await LoadAsync(runner, artifact, cancellationToken).ConfigureAwait(false))
             {
-                return Failed("runner_lost", "the runner stopped before the function could be prepared");
+                return new FunctionPrepareUnavailable("runner_lost", "the runner stopped before the function could be prepared", TimeSpan.FromSeconds(1));
             }
 
             var id = NewId();
-            if (!await runner.SendAsync(Frame.Create(FrameKind.Prepare, 0, id, new PrepareMessage(artifact.Sha256, projectId, budget.ToWire())), cancellationToken).ConfigureAwait(false))
+            if (!await runner.SendAsync(Frame.Create(FrameKind.Prepare, 0, id, new PrepareMessage(artifact.Sha256, projectId, budget.ToWire(), [.. artifact.VerifiedPackageSha256.Order(StringComparer.Ordinal)])), cancellationToken).ConfigureAwait(false))
             {
-                return Failed("runner_lost", "the runner stopped before the function could be prepared");
+                return new FunctionPrepareUnavailable("runner_lost", "the runner stopped before the function could be prepared", TimeSpan.FromSeconds(1));
             }
 
+            var started = time.GetTimestamp();
+            var frozen = 0L;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(budget.PrepareTime + ReplyGrace);
             while (true)
@@ -87,10 +90,17 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                 {
                     frame = await runner.ReceiveAsync(deadline.Token).ConfigureAwait(false);
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    runner.Stop();
+                    return new FunctionPrepareUnavailable("cancelled", "preparing the function was cancelled", TimeSpan.FromSeconds(1));
+                }
                 catch (OperationCanceledException)
                 {
                     runner.Stop();
-                    return Failed("prepare_time", $"preparing the function took longer than {budget.PrepareTime.TotalSeconds:0.#} s");
+                    return frozen > 0 || Throttled(runner)
+                        ? new FunctionPrepareUnavailable("prepare_time", "the server was busy while the function was prepared", TimeSpan.FromSeconds(2))
+                        : Failed("prepare_time", $"preparing the function took longer than {budget.PrepareTime.TotalSeconds:0.#} s");
                 }
 
                 switch (frame.Kind)
@@ -102,15 +112,26 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                         }
 
                         return Prepared(artifact, frame);
+                    case FrameKind.Measured when frame.Id == id && frame.Read<MeasuredMessage>() is FrameHeaderValue<MeasuredMessage> measured && measured.Value.FrozenMilliseconds > frozen:
+                        frozen = measured.Value.FrozenMilliseconds;
+                        var remaining = budget.PrepareTime + ReplyGrace + TimeSpan.FromMilliseconds(frozen) - time.GetElapsedTime(started);
+                        deadline.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+                        continue;
                     case FrameKind.Retiring:
                         return new FunctionBusy(TimeSpan.FromMilliseconds(100));
                     case FrameKind.Exited:
                         var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
                         return exited?.KilledFor switch
                         {
-                            null => Failed("runner_lost", "the runner stopped while preparing the function: " + (exited?.Reason ?? "exited")),
-                            { } name when RunnerKills.Parse(name) is { } kill => Failed("compile_" + RunnerKills.Name(kill), $"preparing the function exceeded its {RunnerKills.Name(kill).Replace('_', ' ')} limit"),
-                            { } name => Failed("runner_fault", $"protocol violation: the functions container sent the unknown kill reason {name}"),
+                            null => new FunctionPrepareUnavailable("runner_lost", "the runner stopped while preparing the function: " + Stopped(exited), TimeSpan.FromSeconds(1)),
+                            { } name => RunnerKills.Parse(name) switch
+                            {
+                                RunnerKill.Deferred => new FunctionPrepareUnavailable("compile_deferred", "the server deferred background work while the function was prepared", TimeSpan.FromSeconds(5)),
+                                RunnerKill.IdleCpu => new FunctionPrepareUnavailable("runner_lost", "the runner was stopped while preparing the function", TimeSpan.FromSeconds(1)),
+                                RunnerKill.WallClock or RunnerKill.Cpu when frozen > 0 || Throttled(runner) => new FunctionPrepareUnavailable("prepare_time", "the server was busy while the function was prepared", TimeSpan.FromSeconds(2)),
+                                { } kill => Failed("compile_" + RunnerKills.Name(kill), $"preparing the function exceeded its {RunnerKills.Name(kill).Replace('_', ' ')} limit"),
+                                null => Failed("runner_fault", $"protocol violation: the functions container sent the unknown kill reason {name}"),
+                            },
                         };
                     default:
                         continue;
@@ -150,6 +171,8 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
 
             switch (lease)
             {
+                case RunnerUnavailable { Code: "functions_unavailable" } unavailable:
+                    return new FunctionUnavailable(unavailable.Code, unavailable.Reason, unavailable.RetryAfter);
                 case RunnerUnavailable unavailable:
                     return new FunctionBusy(unavailable.RetryAfter);
                 case RemoteRunner runner:
@@ -213,6 +236,7 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         deadline.CancelAfter(backstop);
         using var grace = new CancellationTokenSource();
         var cancelled = false;
+        var touched = false;
         try
         {
             while (true)
@@ -243,9 +267,11 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                 switch (frame.Kind)
                 {
                     case FrameKind.HostCall when frame.Id == id:
+                        touched = true;
                         _ = AnswerAsync(runner, frame, gate, calls.Token);
                         break;
                     case FrameKind.Log when frame.Id == id && frame.Read<LogMessage>() is FrameHeaderValue<LogMessage> line:
+                        touched = true;
                         gate.Log(line.Value.FromWire());
                         break;
                     case FrameKind.Measured when frame.Id == id && frame.Read<MeasuredMessage>() is FrameHeaderValue<MeasuredMessage> measured:
@@ -258,8 +284,11 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                         }
 
                         break;
-                    case FrameKind.Retiring when !cancelled:
+                    case FrameKind.Retiring when !cancelled && !touched:
                         return new ExchangeNotStarted();
+                    case FrameKind.Retiring when !cancelled:
+                        runner.Stop();
+                        return Finished(new FunctionFailed(new EngineFault("the runner retired after the invocation had called the host or logged, so its outcome is unknown") { OutcomeUnknown = true }, Usage(gate, started, cpu), gate.Logs));
                     case FrameKind.Done when frame.Id == id:
                         if (frame.Read<DoneMessage>() is not FrameHeaderValue<DoneMessage> done)
                         {
@@ -282,9 +311,14 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                             : OutcomeCodec.Decode(done.Value.Outcome, frame.Payload, Usage(gate, started, cpu), gate.Logs));
                     case FrameKind.Exited:
                         var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
+                        if (!cancelled && !touched && exited is { KilledFor: null, Reason: "idle" or "recycled" or "unknown runner" or "retired" })
+                        {
+                            return new ExchangeNotStarted();
+                        }
+
                         return Finished(cancelled
                             ? new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs)
-                            : Lost(gate, started, exited?.CpuNanoseconds ?? cpu, exited, budget));
+                            : Lost(gate, started, exited?.CpuNanoseconds ?? cpu, exited, budget, touched));
                     default:
                         break;
                 }
@@ -343,7 +377,7 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         }
 
         var parts = artifact.Parts.Select(static part => new PartWire(part.Name, part.Role, part.Bytes.Length, part.Sha256)).ToArray();
-        var sent = await runner.SendAsync(Frame.Create(FrameKind.Load, 0, NewId(), new LoadMessage(artifact.Sha256, artifact.Language, parts), payload), cancellationToken).ConfigureAwait(false);
+        var sent = await runner.SendAsync(Frame.Create(FrameKind.Load, 0, NewId(), new LoadMessage(artifact.Sha256, artifact.Language, parts, [.. artifact.VerifiedPackageSha256.Order(StringComparer.Ordinal)]), payload), cancellationToken).ConfigureAwait(false);
         if (sent)
         {
             runner.MarkLoaded(artifact.Sha256, 16);
@@ -355,12 +389,12 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
     private FunctionUsage Usage(FunctionHostGate gate, long started, long cpuNanoseconds) =>
         new(time.GetElapsedTime(started), TimeSpan.FromTicks(cpuNanoseconds / 100), null, gate.HostCalls, 0, 0, 0, gate.LogBytes);
 
-    private FunctionFailed Lost(FunctionHostGate gate, long started, long cpuNanoseconds, ExitedMessage? exited, FunctionBudget budget)
+    private FunctionFailed Lost(FunctionHostGate gate, long started, long cpuNanoseconds, ExitedMessage? exited, FunctionBudget budget, bool touched)
     {
         var usage = Usage(gate, started, cpuNanoseconds);
         if (exited?.KilledFor is { } name && RunnerKills.Parse(name) is null)
         {
-            return new FunctionFailed(new EngineFault($"protocol violation: the functions container sent the unknown kill reason {name}"), usage, gate.Logs);
+            return new FunctionFailed(new EngineFault($"protocol violation: the functions container sent the unknown kill reason {name}") { OutcomeUnknown = touched }, usage, gate.Logs);
         }
 
         FunctionFailure failure = (exited?.KilledFor is { } known ? RunnerKills.Parse(known) : null) switch
@@ -371,12 +405,27 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             RunnerKill.Stack => new LimitExceeded("stack", budget.MaxStackBytes, budget.MaxStackBytes),
             RunnerKill.Deferred => new Cancelled(Cancelled.Deferred),
             RunnerKill.IdleCpu => new Cancelled("the runner used CPU while no invocation ran and was stopped; the call can be retried"),
+            RunnerKill.Threads => new LimitExceeded("threads", FrameLimits.MaxRunnerThreads, FrameLimits.MaxRunnerThreads + 1),
             null when exited?.Reason == "pressure" => new Cancelled("the server was short of memory for functions and stopped this runner; the call can be retried"),
-            null => new Cancelled("the runner stopped: " + (exited?.Reason ?? "it was lost") + (exited?.ExitCode is { } code ? $" (exit code {code})" : "")),
+            null => new EngineFault("the runner stopped: " + Stopped(exited) + (touched ? "; the invocation had called the host or logged, so its outcome is unknown" : ""))
+            {
+                OutcomeUnknown = touched,
+                EscapeAttempt = exited?.ExitCode == FrameLimits.SystemCallSignalExit,
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(exited)),
         };
         return new FunctionFailed(failure, usage, gate.Logs);
     }
+
+    public static string Stopped(ExitedMessage? exited) => (exited?.Reason ?? "it was lost") + exited?.ExitCode switch
+    {
+        null => "",
+        FrameLimits.SystemCallSignalExit => " (killed by the system call filter, SIGSYS)",
+        > 128 and var code => $" (signal {code - 128})",
+        var code => $" (exit code {code})",
+    };
+
+    private bool Throttled(RemoteRunner runner) => pool.Health.Shares.Any(share => share.Runner == runner.Id && (share.Frozen || share.ThrottledMilliseconds > 0));
 
     private static FunctionDiagnostic? Validate(FunctionArtifact artifact)
     {
@@ -432,6 +481,12 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             }
         }
 
+        var dependencies = parts.Where(static part => part.Role == FunctionArtifactRole.Dependency).Select(static part => part.Sha256).ToHashSet(StringComparer.Ordinal);
+        if (artifact.VerifiedPackageSha256.FirstOrDefault(sha => !dependencies.Contains(sha)) is { } stray)
+        {
+            return $"the verified package {stray} is not a dependency part of the artifact";
+        }
+
         return string.Equals(FunctionArtifact.CanonicalSha256(parts), artifact.Sha256, StringComparison.Ordinal)
             ? null
             : "the artifact does not match its SHA-256";
@@ -448,7 +503,12 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         {
             "prepared" => new RemotePreparedFunction(artifact, prepared.Value.Exports ?? [], frame.Payload.ToArray(), prepared.Value.ApproximateBytes),
             "busy" => new FunctionBusy(TimeSpan.FromMilliseconds(prepared.Value.RetryAfterMilliseconds)),
-            "buildFailed" => new FunctionBuildFailed([.. (prepared.Value.Diagnostics ?? []).Select(static diagnostic => diagnostic.FromWire())]),
+            "buildFailed" when prepared.Value.Diagnostics is { Count: > 0 } diagnostics => new FunctionBuildFailed([.. diagnostics.Select(static diagnostic => diagnostic.FromWire())]),
+            "buildFailed" => Failed("build_failed", "the function did not build and the engine gave no reason"),
+            "unavailable" => new FunctionPrepareUnavailable(
+                prepared.Value.Diagnostics is [var first, ..] ? first.Code : "runner_fault",
+                prepared.Value.Diagnostics is [var reason, ..] ? reason.Message : "the runner could not prepare the function",
+                TimeSpan.FromMilliseconds(Math.Max(100, prepared.Value.RetryAfterMilliseconds))),
             var unknown => Failed("runner_fault", $"protocol violation: the runner sent the unknown prepare result {unknown}"),
         };
     }

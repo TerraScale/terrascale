@@ -4,12 +4,6 @@ using System.Security.Cryptography;
 
 namespace TerraScale.Sandbox;
 
-public enum SandboxProfile
-{
-    Runtime,
-    Compiler,
-}
-
 [Flags]
 public enum SandboxLayers
 {
@@ -26,39 +20,16 @@ public enum SandboxIsolation
 }
 
 public sealed record SandboxPolicy(
-    SandboxProfile Profile,
     IReadOnlyList<string> ReadOnlyRoots,
-    string? WritableDirectory,
     SandboxLayers Layers = SandboxLayers.All)
 {
     public SandboxIsolation Isolation { get; init; } = SandboxIsolation.Kernel;
 
     public static SandboxPolicy Runtime(params string[] extraReadOnlyRoots) =>
-        new(SandboxProfile.Runtime, [.. DefaultRoots(), .. extraReadOnlyRoots], null);
+        new([.. DefaultRoots(), .. extraReadOnlyRoots]);
 
     public static SandboxPolicy RuntimeUnderGvisor() =>
-        new(SandboxProfile.Runtime, [], null, SandboxLayers.Seccomp) { Isolation = SandboxIsolation.Gvisor };
-
-    public static SandboxPolicy Compiler(string writableDirectory, params string[] toolRoots) =>
-        new(SandboxProfile.Compiler, [.. DefaultRoots(), .. toolRoots], writableDirectory);
-
-    public static string[] ToolRoots(params string[] tools)
-    {
-        var roots = new List<string>();
-        foreach (var tool in tools.Select(Path.GetFullPath))
-        {
-            var real = File.Exists(tool) ? new FileInfo(tool).ResolveLinkTarget(true)?.FullName : null;
-            foreach (var directory in new[] { Path.GetDirectoryName(tool), real is null ? null : Path.GetDirectoryName(real) })
-            {
-                if (directory is not null && !roots.Contains(directory))
-                {
-                    roots.Add(directory);
-                }
-            }
-        }
-
-        return [.. roots];
-    }
+        new([], SandboxLayers.Seccomp) { Isolation = SandboxIsolation.Gvisor };
 
     private static readonly string[] SystemLibraries = ["/usr/lib", "/lib", "/lib64", "/usr/lib64"];
 
@@ -81,7 +52,6 @@ public sealed record SandboxPolicy(
 }
 
 public sealed record SandboxState(
-    SandboxProfile Profile,
     int LandlockAbi,
     bool Landlock,
     bool Seccomp,
@@ -106,16 +76,12 @@ public static class ProcessSandbox
         ArgumentNullException.ThrowIfNull(policy);
         if (!OperatingSystem.IsLinux())
         {
-            return Refused(policy, "sandbox: Linux is required");
-        }
-
-        if (policy.Profile == SandboxProfile.Compiler && string.IsNullOrEmpty(policy.WritableDirectory))
-        {
-            return Refused(policy, "sandbox: the compiler profile needs a writable directory");
+            return Refused("sandbox: Linux is required");
         }
 
         Warm();
-        var firstToBeKilled = Priority.FirstToBeKilled();
+        var killProblem = policy.Isolation == SandboxIsolation.Gvisor ? null : Priority.FirstToBeKilled();
+        var firstToBeKilled = killProblem is null;
         var deathSignal = Native.Prctl(Native.PrSetPdeathsig, Native.SigKill, 0, 0, 0) == 0;
         var nonDumpable = Native.Prctl(Native.PrSetDumpable, 0, 0, 0, 0) == 0;
         var noNewPrivileges = Native.Prctl(Native.PrSetNoNewPrivs, 1, 0, 0, 0) == 0;
@@ -128,9 +94,9 @@ public static class ProcessSandbox
             ? "test: the landlock layer is switched off"
             : abi < MinimumLandlockAbi
                 ? $"landlock: the kernel offers ABI {abi}, and ABI {MinimumLandlockAbi} or newer is required (Linux 7.0)"
-                : Landlock.Restrict(policy.ReadOnlyRoots, policy.WritableDirectory);
+                : Landlock.Restrict(policy.ReadOnlyRoots);
         var seccompProblem = policy.Layers.HasFlag(SandboxLayers.Seccomp)
-            ? SeccompFilter.Install(policy.Profile)
+            ? SeccompFilter.Install()
             : "test: the seccomp layer is switched off";
         var problem = (deathSignal, noNewPrivileges, nonDumpable, lowest, firstToBeKilled) switch
         {
@@ -138,17 +104,17 @@ public static class ProcessSandbox
             (_, false, _, _, _) => "prctl: no_new_privs failed",
             (_, _, false, _, _) => "prctl: dumpable flag could not be cleared",
             (_, _, _, false, _) => "priority: the lowest CPU priority could not be set on every thread",
-            (_, _, _, _, false) => "memory: oom_score_adj could not be raised to 1000",
+            (_, _, _, _, false) => killProblem,
             (true, true, true, true, true) => landlockProblem ?? seccompProblem,
         };
         var landlock = policy.Isolation == SandboxIsolation.Kernel && landlockProblem is null;
-        return new SandboxState(policy.Profile, abi, landlock, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, firstToBeKilled, problem) { Gvisor = gvisor };
+        return new SandboxState(abi, landlock, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, policy.Isolation == SandboxIsolation.Kernel && firstToBeKilled, problem) { Gvisor = gvisor };
     }
 
     public static string? Steady() => OperatingSystem.IsLinux() ? SeccompFilter.InstallSteady() : "sandbox: Linux is required";
 
-    private static SandboxState Refused(SandboxPolicy policy, string problem) =>
-        new(policy.Profile, 0, false, false, false, false, false, false, false, problem);
+    private static SandboxState Refused(string problem) =>
+        new(0, false, false, false, false, false, false, false, problem);
 
     [SuppressMessage("Security", "CA5350", Justification = "Loads the SHA-1 provider before the sandbox closes the file system.")]
     private static void Warm()

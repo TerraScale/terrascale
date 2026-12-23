@@ -67,6 +67,8 @@ public static class FrameLimits
 {
     public const int ProtocolVersion = 1;
     public const int PrefixBytes = 24;
+    public const int MaxRunnerThreads = 64;
+    public const int SystemCallSignalExit = 159;
     public const int MaxHeaderBytes = 256 * 1024;
     public const int MaxJavaScriptCodeBytes = 10 * 1024 * 1024;
     public const int MaxCSharpCodeBytes = 30 * 1024 * 1024;

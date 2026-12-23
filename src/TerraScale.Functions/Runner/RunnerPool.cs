@@ -19,7 +19,7 @@ public interface IRunnerPool
 
 public sealed record BusyRunner(uint Runner, string ProjectId, string InvocationId, bool Background);
 
-public sealed record FunctionCpuLimits(long TotalCpuMilli, long PerRunnerCpuMilli, IReadOnlyList<uint> FrozenRunners);
+public sealed record FunctionCpuLimits(long TotalCpuMilli, long PerRunnerCpuMilli, IReadOnlyList<uint> FrozenRunners, long MemoryLimitBytes = 0);
 
 public sealed record RunnerShare(uint Runner, long ThrottledMilliseconds, bool Frozen);
 
@@ -42,6 +42,12 @@ public sealed record RunnerPoolHealth(
     public long TotalCpuMilli { get; init; }
 
     public long PerRunnerCpuMilli { get; init; }
+
+    public long CpuCeilingMilli { get; init; }
+
+    public long MemoryCeilingBytes { get; init; }
+
+    public long CpuNanoseconds { get; init; }
 
     public IReadOnlyList<RunnerShare> Shares { get; init; } = [];
 
