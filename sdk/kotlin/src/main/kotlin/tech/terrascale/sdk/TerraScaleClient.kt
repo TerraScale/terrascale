@@ -32,7 +32,7 @@ class TerraScaleClient private constructor(
             httpClient = httpClient ?: if (okHttpClient != null) {
                 OkHttpTerraScaleClient(client = okHttpClient, ownsClient = false)
             } else {
-                OkHttpTerraScaleClient(client = OkHttpClient(), ownsClient = true)
+                OkHttpTerraScaleClient(client = defaultOkHttpClient(), ownsClient = true)
             },
             ownsHttpClient = httpClient == null && okHttpClient == null,
             json = json,

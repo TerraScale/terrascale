@@ -3,11 +3,14 @@ package tech.terrascale.sdk
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
@@ -18,6 +21,19 @@ import kotlin.coroutines.resumeWithException
 
 private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
+
+internal fun defaultOkHttpClient(): OkHttpClient =
+    OkHttpClient.Builder().connectionPool(ConnectionPool(5, 100, TimeUnit.SECONDS)).build()
+
+private class SentOnceBody(private val body: RequestBody) : RequestBody() {
+    override fun contentType() = body.contentType()
+
+    override fun contentLength() = body.contentLength()
+
+    override fun isOneShot() = true
+
+    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+}
 
 class HttpResponseData(
     val statusCode: Int,
@@ -113,7 +129,7 @@ private fun lowercaseHeaders(response: Response): Map<String, String> {
 }
 
 class OkHttpTerraScaleClient(
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = defaultOkHttpClient(),
     private val ownsClient: Boolean = false,
 ) : TerraScaleStreamingHttpClient {
     override suspend fun openStream(
@@ -180,9 +196,9 @@ class OkHttpTerraScaleClient(
             requestBuilder.header(name, value)
         }
         val body = when {
-            bodyBytes != null -> bodyBytes.toRequestBody(JSON_MEDIA_TYPE)
-            method == "POST" || method == "PUT" || method == "PATCH" -> EMPTY_BODY
-            else -> null
+            bodyBytes != null -> SentOnceBody(bodyBytes.toRequestBody(JSON_MEDIA_TYPE))
+            method == "GET" || method == "HEAD" -> null
+            else -> SentOnceBody(EMPTY_BODY)
         }
         requestBuilder.method(method, body)
         val effectiveClient = if (timeoutMs != null && timeoutMs > 0L) {
