@@ -94,6 +94,12 @@ volume_created=1
 marker=$(openssl rand -hex 16)
 email="proof-$(openssl rand -hex 6)@example.com"
 
+server_build=$(podman run --rm --pull=never --entrypoint /app/TerraScale.Server "$image" build-id) || fail "the server could not report its build id"
+runner_build=$(podman run --rm --pull=never --network none --cap-drop all --security-opt no-new-privileges --entrypoint /app/fn/ts-fn-runner "$image" version) || fail "fn/ts-fn-runner did not start in the image"
+[[ "$server_build" =~ ^[0-9a-f]{32}$ ]] || fail "the image has no build id, the server reports '$server_build'"
+[[ "$runner_build" == "$server_build" ]] || fail "the server is build $server_build and fn/ts-fn-runner is build $runner_build"
+echo "server and fn/ts-fn-runner are build $server_build"
+
 start first
 user=$(podman inspect -f '{{.Config.User}}' "$current")
 [[ "$user" == "1654:1654" ]] || fail "image must run as 1654:1654, runs as '$user'"
