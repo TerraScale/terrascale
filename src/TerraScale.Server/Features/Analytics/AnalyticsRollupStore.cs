@@ -11,7 +11,7 @@ namespace TerraScale.Server.Features.Analytics;
 
 public sealed record NodeWatermark(string Node, string Region, long PublishedThrough, long DaysPublishedThrough, long? StoppedAt = null);
 
-public sealed record RollupDocument(string Node, string Region, long BucketEpoch, IReadOnlyList<RollupCell> Cells);
+public sealed record RollupDocument(string Node, string Region, long BucketEpoch, IReadOnlyList<RollupCell> Cells, long Part = 0, long Parts = 1);
 
 public readonly record struct RollupsPublished(IReadOnlyList<ClosedRollup> Settled, int ProjectsGone);
 
@@ -63,7 +63,48 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             }
         }
 
+        foreach (var field in PartFields)
+        {
+            if (await AddMissingFieldAsync(field, cancellationToken) is { } failure)
+            {
+                return failure;
+            }
+        }
+
         return null;
+    }
+
+    private async ValueTask<AnalyticsStorageFailure?> AddMissingFieldAsync(FieldDefinition field, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var current = await engine.GetCollectionAsync(Db, RollupsCollection, cancellationToken);
+            var present = current switch
+            {
+                CollectionDefinition definition => (bool?)definition.Fields.Any(existing => string.Equals(existing.Name, field.Name, StringComparison.Ordinal)),
+                CollectionNotFound => null,
+                StorageFailure => null,
+            };
+            if (present is true)
+            {
+                return null;
+            }
+
+            var added = await engine.AddFieldAsync(Db, RollupsCollection, field, cancellationToken);
+            AnalyticsStorageFailure? failed = added switch
+            {
+                CollectionDefinition => null,
+                CollectionNotFound nf => new AnalyticsStorageFailure($"Collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => new AnalyticsStorageFailure($"Invalid {RollupsCollection} field {field.Name}: {v.Message}"),
+                UniqueConstraintFailure u => new AnalyticsStorageFailure(u.Detail),
+                ForeignKeyFailure fk => new AnalyticsStorageFailure(fk.Detail),
+                StorageFailure s => new AnalyticsStorageFailure(s.Detail),
+            };
+            if (failed is null || attempt >= 2)
+            {
+                return failed;
+            }
+        }
     }
 
     public void Dispose() => _remoteListener?.Dispose();
@@ -123,7 +164,9 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
     private async ValueTask<(int Gone, string? Failure)> CommitAsync(List<RollupWrite> writes, CancellationToken cancellationToken)
     {
         var operations = writes
-            .Select(static write => new TransactionOperation(TransactionOpKind.Upsert, RollupsCollection, write.Id, write.Payload))
+            .SelectMany(static write => write.Stale
+                .Select(static stale => new TransactionOperation(TransactionOpKind.Delete, RollupsCollection, stale))
+                .Prepend(new TransactionOperation(TransactionOpKind.Upsert, RollupsCollection, write.Id, write.Payload)))
             .ToArray();
         var committed = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(operations), cancellationToken);
         return committed switch
@@ -160,6 +203,13 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             }
 
             gone += result.Vanished ? 1 : 0;
+            foreach (var stale in result.Vanished ? [] : write.Stale)
+            {
+                if (await DeleteAsync(RollupsCollection, stale, cancellationToken) is { } staleFailure)
+                {
+                    return (gone, staleFailure.Message);
+                }
+            }
         }
 
         return (gone, null);
@@ -275,7 +325,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
 
             if (items.Count < PageSize)
             {
-                return documents;
+                return CurrentParts(documents);
             }
 
             after = items[^1].Id;
@@ -338,7 +388,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             }
         }
 
-        return new RollupDocument(node, Text(item.Data, "region") ?? string.Empty, Number(item.Data, "bucket"), parsed);
+        return new RollupDocument(node, Text(item.Data, "region") ?? string.Empty, Number(item.Data, "bucket"), parsed, Number(item.Data, "part"), Math.Max(1, Number(item.Data, "parts")));
     }
 
     private static RollupCell? ToCell(JsonElement cell, string? filter)
@@ -405,6 +455,12 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             writer.WriteEndObject();
         });
 
+    private static readonly FieldDefinition[] PartFields =
+    [
+        new("part", FieldType.Whole, Required: false),
+        new("parts", FieldType.Whole, Required: false),
+    ];
+
     private static CreateCollectionRequest RollupsDefinition() => new(
         RollupsCollection,
         CollectionMode.Schema,
@@ -415,6 +471,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             new FieldDefinition("step", FieldType.Whole, Required: true),
             new FieldDefinition("bucket", FieldType.Whole, Required: true),
             new FieldDefinition("cells", FieldType.Json, Required: true),
+            .. PartFields,
         ],
         [
             new IndexDefinition("analytics_rollups_project_bucket", ["project_id", "step", "bucket"]),

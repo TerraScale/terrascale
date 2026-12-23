@@ -4,7 +4,7 @@ using TerraScale.Engine.Query;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public readonly record struct RollupWrite(ClosedRollup Rollup, string Id, JsonElement? Payload);
+public readonly record struct RollupWrite(ClosedRollup Rollup, string Id, JsonElement? Payload, IReadOnlyList<string> Stale);
 
 public readonly union RollupWriteOutcome(RollupWrite, AnalyticsStorageFailure);
 
@@ -17,12 +17,28 @@ public sealed partial class AnalyticsRollupStore
     private async ValueTask<RollupWriteOutcome> PrepareAsync(ClosedRollup rollup, CancellationToken cancellationToken)
     {
         var id = RollupId(rollup.ProjectId, rollup.Step, rollup.BucketEpoch, config.Node);
-        var existing = await engine.GetDocumentAsync(Db, RollupsCollection, id, cancellationToken: cancellationToken);
+        var existing = await engine.QueryAsync(
+            Db,
+            RollupsCollection,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.And, Children:
+                [
+                    new FilterNode(FilterOperator.Eq, "project_id", Json(rollup.ProjectId)),
+                    new FilterNode(FilterOperator.Eq, "step", Json(rollup.Step)),
+                    new FilterNode(FilterOperator.Eq, "bucket", Json(rollup.BucketEpoch)),
+                    new FilterNode(FilterOperator.Eq, "node_id", Json(config.Node)),
+                ]),
+                Sort: [new SortSpec("id")],
+                Limit: PageSize,
+                IncludeTotal: false),
+            cancellationToken);
+        var stale = existing is QueryResponse found
+            ? found.Items.Select(static item => item.Id).Where(other => !string.Equals(other, id, StringComparison.Ordinal)).ToArray()
+            : [];
         var published = existing switch
         {
-            StoredDocument document => (CellMapOutcome)Cells(ToRollup(document)?.Cells ?? []),
-            DocumentNotFound => new CellMap(),
-            CollectionNotFound nf => new AnalyticsStorageFailure($"Collection '{nf.Name}' is missing."),
+            QueryResponse response => (CellMapOutcome)Cells(CurrentParts([.. response.Items.Select(static item => ToRollup(item)).OfType<RollupDocument>()]).SelectMany(static document => document.Cells)),
+            CollectionNotFound => new CellMap(),
             EngineValidationFailure v => new AnalyticsStorageFailure(v.Message),
             StorageFailure s => new AnalyticsStorageFailure(s.Detail),
         };
@@ -33,19 +49,19 @@ public sealed partial class AnalyticsRollupStore
         {
             (AnalyticsStorageFailure failure, _) => failure,
             (_, AnalyticsStorageFailure failure) => failure,
-            (CellMap before, CellMap fresh) => Write(rollup, id, before, fresh),
+            (CellMap before, CellMap fresh) => Write(rollup, id, before, fresh, stale),
         };
     }
 
-    private RollupWrite Write(ClosedRollup rollup, string id, CellMap before, CellMap fresh)
+    private RollupWrite Write(ClosedRollup rollup, string id, CellMap before, CellMap fresh, IReadOnlyList<string> stale)
     {
         var floor = FoldOf(before);
         fresh = Folded(fresh, Max(floor, FoldOf(fresh)));
         MergePublished(fresh, before);
         fresh = Fit(fresh, floor);
         return Same(fresh, before)
-            ? new RollupWrite(rollup, id, null)
-            : new RollupWrite(rollup, id, Payload(rollup.ProjectId, rollup.Step, rollup.BucketEpoch, fresh));
+            ? new RollupWrite(rollup, id, null, [])
+            : new RollupWrite(rollup, id, Payload(rollup.ProjectId, rollup.Step, rollup.BucketEpoch, fresh), stale);
     }
 
     private async ValueTask<CellMapOutcome> DayCellsAsync(ClosedRollup day, CancellationToken cancellationToken)
@@ -63,7 +79,15 @@ public sealed partial class AnalyticsRollupStore
         var byHour = new Dictionary<long, CellMap>();
         foreach (var document in published)
         {
-            byHour[document.BucketEpoch] = Cells(document.Cells);
+            if (!byHour.TryGetValue(document.BucketEpoch, out var hourCells))
+            {
+                byHour[document.BucketEpoch] = hourCells = new CellMap();
+            }
+
+            foreach (var (key, values) in Cells(document.Cells))
+            {
+                SumInto(hourCells, key, values);
+            }
         }
 
         foreach (var hour in day.Hours)
@@ -88,6 +112,20 @@ public sealed partial class AnalyticsRollupStore
         }
 
         return total;
+    }
+
+    private static List<RollupDocument> CurrentParts(List<RollupDocument> documents)
+    {
+        var parts = new Dictionary<(string Node, long Bucket), long>();
+        foreach (var document in documents)
+        {
+            if (document.Part == 0)
+            {
+                parts[(document.Node, document.BucketEpoch)] = document.Parts;
+            }
+        }
+
+        return documents.FindAll(document => !parts.TryGetValue((document.Node, document.BucketEpoch), out var count) || document.Part < count);
     }
 
     private static CellMap Cells(IEnumerable<RollupCell> cells)
