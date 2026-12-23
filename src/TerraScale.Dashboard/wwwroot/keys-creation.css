@@ -751,7 +751,6 @@
 }
 
 @layer surface {
-  .ts-modal.ts-secret-modal .ts-secret-header { align-items: flex-start; }
   .ts-secret-once { align-items: flex-start; gap: 12px; padding: 14px 16px; }
   .ts-secret-once-title { color: var(--ts-ink); font-weight: var(--ts-w-medium); }
   .ts-secret-value-actions { display: flex; flex: none; gap: 8px; }

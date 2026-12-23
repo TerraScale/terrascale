@@ -179,7 +179,7 @@ internal static class AppSignInViewModel
     private static SecretReveal Reveal(string title, AppAuthClientCredentials credentials) =>
         new(
             title,
-            "Point your server's OpenID Connect handler at the issuer below with this client ID and secret. Keep the secret on the server.",
+            "Point your server's OpenID Connect handler at the issuer above with this client ID and secret. Keep the secret on the server.",
             "Client secret",
             credentials.ClientSecret,
             [
