@@ -73,7 +73,7 @@
                                       action="@Model.BudgetUrl"
                                       class="ts-bu-guard-form"
                                       data-indicator="@BudgetBusy"
-                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "Stopping is final for this month. Extra operations stop now and cannot be authorized again until next UTC month. Charges already incurred stay billed.", "Stop extra operations for this month?", "Stop extra operations")">
+                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.BudgetUrl, "From now on, requests beyond your plan's included operations are refused until the next UTC month, so apps that need them stop working. You can't turn extra operations back on this month. What you used so far stays billed.", "Stop extra operations for this month?", "Stop extra operations", target: $"{Dollars(budget.CapCents)} cap, {Dollars(budget.EstimatedExtraCents)} used in {account.Period}", targetKind: "Extra operations", busyLabel: "Stopping extra operations…")">
                                     <input type="hidden" name="period" value="@account.Period" />
                                     <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
                                     <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
