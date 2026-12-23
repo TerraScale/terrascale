@@ -45,6 +45,7 @@ public sealed record ProjectAuthorityCapability(string Value)
 {
     public const string Variable = "TS_PROJECT_AUTHORITY_CAPABILITY";
     public const string Current = "ownership-fence/1";
+    public const string Absent = "absent";
 
     public bool Supported => string.Equals(Value, Current, StringComparison.Ordinal);
 
@@ -131,6 +132,7 @@ public sealed partial class ProjectAuthority(
             }
 
             if (await NamedByAsync(client, peer, cancellationToken) is { } named
+                && named.Capability != ProjectAuthorityCapability.Absent
                 && !string.Equals(named.Authority, config.Node, StringComparison.Ordinal))
             {
                 LogDisagreement(logger, peer.Node, named.Authority ?? "none", config.Node ?? "none", TenantAuthorityConfig.NodeVariable);
@@ -167,6 +169,9 @@ public sealed partial class ProjectAuthority(
 
     private static ProjectAuthorityUnavailable NodesNotReady(string node) =>
         new(NodesNotReadyCode, $"Some servers are being updated ({node}). Try again in a few minutes; nothing was changed.", true);
+
+    public async ValueTask<bool> RunsOldBuildAsync(ProjectAuthorityClient client, PeerDescriptor peer, CancellationToken cancellationToken) =>
+        await NamedByAsync(client, peer, cancellationToken) is { Capability: ProjectAuthorityCapability.Absent };
 
     private async ValueTask<ProjectAuthorityNodeReply?> NamedByAsync(ProjectAuthorityClient client, PeerDescriptor peer, CancellationToken cancellationToken)
     {

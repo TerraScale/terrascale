@@ -73,7 +73,7 @@ public sealed partial class ProjectAuthorityClient : IDisposable
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token);
             return response.IsSuccessStatusCode
                 ? await response.Content.ReadFromJsonAsync<ProjectAuthorityNodeReply>(ServerJson.Options, linked.Token)
-                : new ProjectAuthorityNodeReply(null, "none", peer.Node);
+                : new ProjectAuthorityNodeReply(null, response.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectAuthorityCapability.Absent : "none", peer.Node);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {

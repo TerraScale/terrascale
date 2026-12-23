@@ -31,9 +31,13 @@ public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityCl
                 { } refused => Unavailable(refused),
                 null => await commands.ExecuteAsync(stamped, cancellationToken),
             },
+            ProjectAuthorityRemote remote when OldBuildsDecideLocally(stamped.Kind) && await authority.RunsOldBuildAsync(client, remote.Peer, cancellationToken) => await commands.ExecuteAsync(stamped, cancellationToken),
             ProjectAuthorityRemote remote => await client.SendAsync(remote.Peer, stamped, cancellationToken),
             ProjectAuthorityUnavailable unavailable => Unavailable(unavailable),
         };
+
+    private static bool OldBuildsDecideLocally(string kind) =>
+        kind is ProjectAuthorityKinds.CreateProject or ProjectAuthorityKinds.RenameProject or ProjectAuthorityKinds.DeleteProject or ProjectAuthorityKinds.CloseAccount;
 
     public static ProjectAuthorityReply Unavailable(ProjectAuthorityUnavailable unavailable) =>
         new(unavailable.Retryable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status501NotImplemented, unavailable.Code, unavailable.Message, unavailable.Retryable);

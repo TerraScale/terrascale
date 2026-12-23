@@ -1,6 +1,6 @@
 @if (Model.Access is { } access)
 {
-    <AuthLayout PageTitle="Inherited access · TerraScale" Heading="Access that came with the project" Subtitle="@($"Created by {access.PreviousOwner} or their team before the move. Keep what you need and revoke the rest.")" ShowAside="false">
+    <AuthLayout PageTitle="Inherited access · TerraScale" Heading="Access that came with the project" Subtitle="@($"Created by {access.PreviousOwner} or their team before the move. Keep what you need and revoke the rest.")">
         <ChildContent>
             <ErrorBanner Error="@Model.Error" Id="transfer-access-error" />
             @if (Model.Notice is { } notice)

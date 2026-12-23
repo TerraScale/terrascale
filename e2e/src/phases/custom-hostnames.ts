@@ -42,6 +42,7 @@ export async function customHostnamesStep(step: Step): Promise<void> {
       TS_PEERS_FILE: await file("peers.json", JSON.stringify(servers.map(({ region, internalPort }) => ({ nodeId: `${region}-1`, region, host: "127.0.0.1", internalHttpPort: internalPort })))),
       TS_REPLICATION_INTERVAL_MS: "250",
       TS_INTERNAL_BIND: "127.0.0.1",
+      TS_TENANCY_AUTHORITY_NODE: "gru-1",
       TS_OIDC_ISSUER: "http://domains-cluster.test",
     };
     await reservation.release();

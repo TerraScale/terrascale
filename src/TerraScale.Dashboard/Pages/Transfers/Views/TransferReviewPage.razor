@@ -1,6 +1,6 @@
 @if (Model.Transfer is { } transfer)
 {
-    <AuthLayout PageTitle="Project transfer · TerraScale" Heading="@Heading(transfer)" Subtitle="@Subtitle(transfer)" ShowAside="false">
+    <AuthLayout PageTitle="Project transfer · TerraScale" Heading="@Heading(transfer)" Subtitle="@Subtitle(transfer)">
         <ChildContent>
             <ErrorBanner Error="@Model.Error" Id="transfer-error" />
             @if (Model.Notice is { } notice)

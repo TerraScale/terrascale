@@ -225,12 +225,20 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     await exchange(round);
   };
 
+  let upgradeProject = "";
+  const renamesProject = async (round: string): Promise<void> => {
+    for (const site of sites) {
+      expectStatus(await site.http.send("PATCH", `/projects/${upgradeProject}`, { token, json: { name: `upgrade_${round}_${site.name.replace("-", "_")}` } }), 200, `${round}: the project is renamed through ${site.name} (${site.build})`);
+    }
+  };
+
   await step("the live server runs on both nodes with an account, a database, documents and files", async () => {
     await Promise.all(sites.map((site) => boot(site, previous)));
     token = str(expectJson(await first.http.post("/auth/register", { email, password, name: "Upgrade" }), 201, "register")["token"], "token");
     const mail = await waitForMail(mailDir, email, "Verify", new Set<string>(), 15_000);
     expectStatus(await first.http.post("/auth/verify-email", { token: linkToken(mail, "/verify-email") }, { token }), 200, "verify");
     const projectId = str(expectJson(await first.http.post("/projects", { name: "upgrade" }, { token }), 201, "project")["id"], "project id");
+    upgradeProject = projectId;
     expectJson(await first.http.post(`/projects/${projectId}/databases`, { name: "main" }, { token }), 201, "database");
     database = `/projects/${projectId}/databases/main`;
     orders = `${database}/collections/orders`;
@@ -250,6 +258,7 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     await replace(first, current, "half");
     await overruledDelete(first, second);
     await settled("half, after a delete was overruled");
+    await renamesProject("half");
   });
 
   await step("this build on both nodes keeps everything", async () => {
@@ -260,6 +269,7 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
 
   await step("a node rolled back to the live server reads what this build wrote and works beside it", async () => {
     await replace(first, previous, "back");
+    await renamesProject("back");
   });
 
   await step("rolled back completely and upgraded again, nothing is lost", async () => {
