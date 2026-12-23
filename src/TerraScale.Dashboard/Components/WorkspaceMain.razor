@@ -294,7 +294,7 @@ else
     public static string NavigationHref(string tabKey)
     {
         var href = DashboardNav.NavHref(tabKey);
-        return tabKey is DashboardTabs.DatabasesKey or DashboardTabs.MetricsKey or "explorer" or "webhooks"
+        return tabKey is DashboardTabs.DatabasesKey or DashboardTabs.MetricsKey or "explorer"
             ? $"window.tsDatabaseHref({href}, ${DashboardTabs.LoadingSignal})"
             : href;
     }
@@ -313,7 +313,7 @@ else
         get
         {
             List<CommandPaletteItem> items = [];
-            foreach (var item in DashboardTabs.All.Where(tab => tab.Key != "health" && Allowed(tab.Key)))
+            foreach (var item in DashboardTabs.All.Where(tab => Allowed(tab.Key)))
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"tab-{item.Key}",
@@ -467,11 +467,11 @@ else
                 Keywords: "openapi json schema spec"));
             items.Add(new CommandPaletteItem(
                 Id: "dev-status",
-                Label: "System status",
+                Label: "Public status page",
                 Href: DashboardUrls.Status,
                 Group: "Developers",
-                Description: "Live availability and incidents",
-                Icon: "Activity",
+                Description: "Incidents and past uptime, open to everyone",
+                Icon: "Globe",
                 Keywords: "status uptime incidents health service availability"));
             items.Add(new CommandPaletteItem(
                 Id: "dev-support",
@@ -508,6 +508,7 @@ else
         DashboardTabs.Audit => "L",
         "containers" => "C",
         "metrics" => "M",
+        "health" => "S",
         "usage" => "U",
         "billing" => "B",
         _ => null,

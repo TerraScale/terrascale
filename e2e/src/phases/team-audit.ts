@@ -116,6 +116,11 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     const palette = await http.get(`/app/_/palette?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${viewer.token}` } });
     expectStatus(palette, 200, "member palette");
     ok(palette.text.includes('"teamdb"') && palette.text.includes('"probe"'), "command palette finds the databases and collections a member may see");
+    const shell = await http.get(`/app/webhooks?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${viewer.token}` } });
+    const links = [...shell.text.matchAll(/<a class="nav-item[^>]*>/g)].map(([link]) => link);
+    const keyOf = (link: string): string => /data-tab="([^"]+)"/.exec(link)?.[1] ?? "";
+    equal(["webhooks", "health", "account"].filter((key) => !links.some((link) => keyOf(link) === key)), [], "the side menu links to Webhooks, Service status and Account");
+    equal(links.filter((link) => link.includes('aria-current="page"')).map(keyOf), ["webhooks"], "the Webhooks page marks Webhooks in the side menu");
     const [hook, fileHook, backup, readKey] = await Promise.all([
       http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["document.created"], enabled: false, database: "teamdb" }, { token: owner.key }),
       http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["file.uploaded"], enabled: false, database: "teamdb" }, { token: owner.key }),
