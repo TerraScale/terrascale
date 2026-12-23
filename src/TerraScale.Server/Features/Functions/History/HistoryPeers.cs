@@ -13,6 +13,8 @@ public sealed record HistoryPeerMissing(string Node, string Reason);
 
 public readonly union HistoryPeerOutcome(HistoryPeerResponse, HistoryPeerMissing);
 
+public readonly union PeerReply<T>(T, HistoryPeerMissing);
+
 public sealed class HistoryPeerClient : IDisposable
 {
     public const string Path = "internal/functions/history";
@@ -35,7 +37,7 @@ public sealed class HistoryPeerClient : IDisposable
                 AutomaticDecompression = DecompressionMethods.None,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
                 ConnectTimeout = Timeout,
-                MaxConnectionsPerServer = 4,
+                MaxConnectionsPerServer = 32,
             },
             disposeHandler: true)
         {
@@ -43,14 +45,22 @@ public sealed class HistoryPeerClient : IDisposable
         };
     }
 
-    public async Task<HistoryPeerOutcome> AskAsync(PeerDescriptor peer, HistoryPeerRequest request, CancellationToken cancellationToken)
+    public async Task<HistoryPeerOutcome> AskAsync(PeerDescriptor peer, HistoryPeerRequest request, CancellationToken cancellationToken) =>
+        await SendAsync<HistoryPeerRequest, HistoryPeerResponse>(peer, Path, request, cancellationToken) switch
+        {
+            HistoryPeerResponse body => body,
+            HistoryPeerMissing missing => missing,
+        };
+
+    public async Task<PeerReply<TResponse>> SendAsync<TRequest, TResponse>(PeerDescriptor peer, string path, TRequest request, CancellationToken cancellationToken)
+        where TResponse : class
     {
         ArgumentNullException.ThrowIfNull(peer);
         using var timeout = new CancellationTokenSource(Timeout, time);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
-            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri($"{peer.Url}/{Path}", UriKind.Absolute))
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri($"{peer.Url}/{path}", UriKind.Absolute))
             {
                 Content = JsonContent.Create(request, options: ServerJson.Options),
             };
@@ -60,11 +70,11 @@ public sealed class HistoryPeerClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 return new HistoryPeerMissing(peer.Node, response.StatusCode == HttpStatusCode.NotFound
-                    ? "the node does not serve functions history"
+                    ? "the node does not serve functions"
                     : $"the node answered {(int)response.StatusCode}");
             }
 
-            return await response.Content.ReadFromJsonAsync<HistoryPeerResponse>(ServerJson.Options, linked.Token) is { } body
+            return await response.Content.ReadFromJsonAsync<TResponse>(ServerJson.Options, linked.Token) is { } body
                 ? body
                 : new HistoryPeerMissing(peer.Node, "the node sent an empty answer");
         }

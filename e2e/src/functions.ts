@@ -49,11 +49,41 @@ export type FunctionsNode = {
   stop(): Promise<void>;
 };
 
-export async function startFunctionsNode(name: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<FunctionsNode> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `terrascale-${name}-e2e-`));
-  const [port, internalPort] = (await reservePorts(2)).ports;
-  ok(port !== undefined && internalPort !== undefined, "two reserved ports");
+export async function startFunctionsPair(name: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ readonly nodes: readonly [FunctionsNode, FunctionsNode]; stop(): Promise<void> }> {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), `terrascale-${name}-pair-e2e-`));
+  const [p1, i1, p2, i2] = (await reservePorts(4)).ports;
+  ok(p1 !== undefined && i1 !== undefined && p2 !== undefined && i2 !== undefined, "four reserved ports");
+  const names = [`${name}-1`, `${name}-2`] as const;
+  const file = (label: string, value: string): string => {
+    const target = path.join(shared, label);
+    fs.writeFileSync(target, value, { mode: 0o600 });
+    return target;
+  };
   const peerSecret = `functions-peer-${randomBytes(24).toString("hex")}`;
+  const env = {
+    TS_MASTER_KEY_FILE: file("master_key", `functions-master-${randomBytes(24).toString("hex")}`), TS_PEER_SECRET_FILE: file("peer_secret", peerSecret),
+    TS_PEERS_FILE: file("peers.json", JSON.stringify([[names[0], i1], [names[1], i2]].map(([nodeId, internalHttpPort]) => ({ nodeId, region: "local", host: "127.0.0.1", internalHttpPort })))),
+    TS_REPLICATION_INTERVAL_MS: "250", TS_PLATFORM_SPLIT: "true", TS_TENANCY_AUTHORITY_NODE: names[0], TS_CONTAINERS_AUTHORITY_NODE: names[0], TS_OIDC_ISSUER: `http://127.0.0.1:${p1}`,
+    TS_PLATFORM_OWNER_EMAIL: `fn-owner-${randomUUID().slice(0, 8)}@terrascale.test`, ...extraEnv,
+  };
+  const started = await Promise.allSettled([startFunctionsNode(names[0], env, { peerSecret, port: p1, internalPort: i1 }), startFunctionsNode(names[1], env, { peerSecret, port: p2, internalPort: i2 })]);
+  const stop = async (): Promise<void> => {
+    await Promise.all(started.map((result) => (result.status === "fulfilled" ? result.value.stop() : undefined)));
+    fs.rmSync(shared, { recursive: true, force: true });
+  };
+  const [first, second] = started;
+  if (first.status === "rejected" || second.status === "rejected") {
+    await stop();
+    throw first.status === "rejected" ? first.reason : (second as PromiseRejectedResult).reason;
+  }
+  return { nodes: [first.value, second.value], stop };
+}
+
+export async function startFunctionsNode(name: string, extraEnv: Readonly<Record<string, string>> = {}, member?: { readonly peerSecret: string; readonly port: number; readonly internalPort: number }): Promise<FunctionsNode> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `terrascale-${name}-e2e-`));
+  const [port, internalPort] = member === undefined ? (await reservePorts(2)).ports : [member.port, member.internalPort];
+  ok(port !== undefined && internalPort !== undefined, "two reserved ports");
+  const peerSecret = member?.peerSecret ?? `functions-peer-${randomBytes(24).toString("hex")}`;
   const secretFile = path.join(root, "peer_secret");
   fs.writeFileSync(secretFile, peerSecret, { mode: 0o600 });
   const dataDir = path.join(root, "data");
@@ -63,7 +93,7 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
   const dotnetRoot = resolveDotnetRoot();
   const pressureFile = path.join(root, "memory.pressure");
   fs.writeFileSync(pressureFile, "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
-  const ownerEmail = `fn-owner-${randomUUID().slice(0, 8)}@terrascale.test`;
+  const ownerEmail = extraEnv["TS_PLATFORM_OWNER_EMAIL"] ?? `fn-owner-${randomUUID().slice(0, 8)}@terrascale.test`;
   const node = new ClusterNode(resolveServerBinary(), dotnetRoot, {
     name, region: "local", port, internalPort, dataDir,
     env: {
@@ -80,7 +110,12 @@ export async function startFunctionsNode(name: string, extraEnv: Readonly<Record
     },
   });
   node.start();
-  await node.waitReady(60_000);
+  try {
+    await node.waitReady(60_000);
+  } catch (error) {
+    await node.stop();
+    throw error;
+  }
   const internal = new HttpClient(str(node.internalUrl, "internal url"));
   await until("functions to be ready", 120_000, async () => {
     const metrics = expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");

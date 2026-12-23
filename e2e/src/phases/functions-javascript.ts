@@ -4,7 +4,7 @@ import type { Context } from "../context.ts";
 import { expectJson, type HttpResponse } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { createKey, createTenant } from "../tenant.ts";
-import { activate, allowFunctions, call as callOnce, callWhenAdmitted, manifest, settled as settledUsage, signInByMail, startFunctionsNode, until, uploadModule } from "../functions.ts";
+import { activate, allowFunctions, call as callOnce, callWhenAdmitted, manifest, settled as settledUsage, signInByMail, startFunctionsNode, startFunctionsPair, until, uploadModule } from "../functions.ts";
 
 const first = `export async function order(ctx, args) {
   const saved = await ctx.db.insert("main", "orders", { item: args.item, by: "v1" });
@@ -32,6 +32,62 @@ const second = `export async function order(ctx, args) {
   return { count: found.length, by: "v2", item: args.item };
 }
 `;
+
+const mark = `export async function mark(ctx, args) {
+  await ctx.db.insert("main", "marks", { marker: args.marker });
+  await new Promise((resolve) => setTimeout(resolve, args.ms));
+  return { marker: args.marker };
+}
+`;
+
+async function sameKeyOnTwoServers(): Promise<void> {
+  const pair = await startFunctionsPair("functions-same-key", { TS_FUNCTIONS_TEST_ENGINE: "0" });
+  try {
+    const [a, b] = pair.nodes;
+    const fn = "marks";
+    const owner = await signInByMail(a.http, a.mailDir, a.ownerEmail);
+    const tenant = await createTenant(a.http, "fnpair", "main");
+    await allowFunctions(a.http, owner.token, str(expectJson(await a.http.get("/auth/me", { token: tenant.userToken }), 200, "me")["id"], "user id"));
+    const p = `/projects/${tenant.projectId}`;
+    const token = tenant.userToken;
+    expectJson(await a.http.post(`${p}/databases/main/collections`, { name: "marks", mode: "Schemaless" }, { token }), 201, "create marks");
+    expectJson(await a.http.post(`${p}/functions`, { name: fn, language: "javascript" }, { token }), 201, "create the function");
+    const version = str(expectJson(await uploadModule(a.http, token, tenant.projectId, fn, manifest(["mark"]), mark), 201, "upload")["id"], "version id");
+    await until("the version to be ready", 60_000, async () => (expectJson(await a.http.get(`${p}/functions/${fn}/versions/${version}`, { token }), 200, "version")["state"] === "ready" ? true : undefined));
+    expectJson(await a.http.send("PATCH", `${p}/functions/${fn}`, { token, json: { grants: [{ kind: "database", name: "main", access: "write" }] } }), 200, "grant write");
+    await activate(a.http, token, tenant.projectId, fn, version);
+    const run = (node: typeof a, marker: string, ms: number, key: string): Promise<HttpResponse> => callOnce(node.http, token, tenant.projectId, fn, "mark", { marker, ms }, { "Idempotency-Key": key });
+    for (const node of pair.nodes) await until("both servers to run the function", 60_000, async () => ((await callWhenAdmitted(node.http, token, tenant.projectId, fn, "mark", { marker: "warm", ms: 0 })).status === 200 ? true : undefined));
+    const writes = async (node: typeof a, marker: string): Promise<number> =>
+      arr(expectJson(await node.http.get(`${p}/databases/main/collections/marks/documents?limit=500`, { token }), 200, "list marks")["items"], "items").filter((item) => JSON.stringify(item).includes(marker)).length;
+
+    for (let round = 0; round < 6; round++) {
+      const marker = randomUUID();
+      const answers = await Promise.all([run(a, marker, 300, `same-${marker}`), run(b, marker, 300, `same-${marker}`)]);
+      equal(answers.map((answer) => answer.status), [200, 200], `both servers answer: ${answers.map((answer) => answer.text).join(" ")}`);
+      equal(answers.filter((answer) => answer.headers.get("idempotent-replayed") === "true").length, 1, "one of the two answers is the repeat");
+      equal(answers[0].headers.get("x-terrascale-invocation"), answers[1].headers.get("x-terrascale-invocation"), "both answers name the same invocation");
+      const flush = randomUUID();
+      equal((await run(a, flush, 0, `flush-a-${flush}`)).status, 200, "a later write on the first server");
+      equal((await run(b, flush, 0, `flush-b-${flush}`)).status, 200, "a later write on the second server");
+      await until("both later writes on both servers", 30_000, async () => ((await writes(a, flush)) === 2 && (await writes(b, flush)) === 2 ? true : undefined));
+      equal([await writes(a, marker), await writes(b, marker)], [1, 1], "the function ran once");
+    }
+
+    const marker = randomUUID();
+    const lost = run(b, marker, 6_000, `lost-${marker}`).catch(() => undefined);
+    await until("the write to land", 15_000, async () => ((await writes(b, marker)) === 1 ? true : undefined));
+    await b.node.kill();
+    equal(await lost, undefined, "the caller loses the connection");
+    const repeat = await run(a, marker, 6_000, `lost-${marker}`);
+    equal([repeat.status, obj(repeat.body, "repeat")["code"]], [502, "function_outcome_unknown"], `the other server does not run it again: ${repeat.text}`);
+    const alone = randomUUID();
+    equal((await run(a, alone, 0, `alone-${alone}`)).status, 200, "the server that is left still runs calls with a key");
+    equal((await run(a, alone, 0, `alone-${alone}`)).headers.get("idempotent-replayed"), "true", "and answers their repeats");
+  } finally {
+    await pair.stop();
+  }
+}
 
 export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promise<void> {
   const fnNode = await startFunctionsNode("functions-javascript", { TS_FUNCTIONS_TEST_ENGINE: "0" });
@@ -160,6 +216,8 @@ export async function functionsJavaScriptPhase(_ctx: Context, step: Step): Promi
       equal(obj(back.body, "order")["by"], "v1", `version 1 answers again: ${back.text}`);
       equal(await stored(), 2, "the second order is stored");
     });
+
+    await step("functions javascript: the same Idempotency-Key on two servers at once runs once, also when one of them is then killed", sameKeyOnTwoServers);
   } finally {
     await fnNode.stop();
   }
