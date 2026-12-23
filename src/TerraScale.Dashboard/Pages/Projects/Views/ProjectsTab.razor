@@ -232,6 +232,15 @@
                                                 <span>Rename</span>
                                             </button>
                                             <button type="button"
+                                                    class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                                    data-slideover-open="@ProjectTransferForm.DialogIdFor(project.Id)"
+                                                    aria-haspopup="dialog"
+                                                    aria-controls="@ProjectTransferForm.DialogIdFor(project.Id)"
+                                                    aria-label="@($"Transfer project {project.Name}")">
+                                                @UiIcons.Svg("Send", 14)
+                                                <span>Transfer</span>
+                                            </button>
+                                            <button type="button"
                                                     class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm"
                                                     aria-haspopup="dialog"
                                                     aria-controls="@ProjectDeleteDialog.DialogIdFor(project.Id)"
@@ -350,6 +359,7 @@
                            spellcheck="false" />
                 </FormField>
             </SlideOverForm>
+            <ProjectTransferDialog Project="@owned" ActionUrl="@Model.ActionUrl(ProjectTransferForm.Action)" BusySignal="@Model.TransferBusy" />
             <ProjectDeleteDialog Project="@owned" ActionUrl="@Model.ActionUrl("delete")" />
         }
     }
@@ -416,10 +426,11 @@
         {
             [Model.CreateBusy] = false,
             [Model.RenameBusy] = false,
+            [Model.TransferBusy] = false,
         });
 
     private string TrackDrawerBusy =>
-        $"if (evt.detail.type === 'started' || evt.detail.type === 'finished') {{ if (evt.detail.el?.closest('dialog#projects-create')) {{ ${Model.CreateBusy} = evt.detail.type === 'started'; }} else if (evt.detail.el?.closest('dialog[id^=project-rename-]')) {{ ${Model.RenameBusy} = evt.detail.type === 'started'; }} }}";
+        $"if (evt.detail.type === 'started' || evt.detail.type === 'finished') {{ if (evt.detail.el?.closest('dialog#projects-create')) {{ ${Model.CreateBusy} = evt.detail.type === 'started'; }} else if (evt.detail.el?.closest('dialog[id^=project-rename-]')) {{ ${Model.RenameBusy} = evt.detail.type === 'started'; }} else if (evt.detail.el?.closest('dialog[id^=project-transfer-]')) {{ ${Model.TransferBusy} = evt.detail.type === 'started'; }} }}";
 
     private static readonly string ProjectsFilterShow = DashboardFilter.Show(ProjectsFilter);
 

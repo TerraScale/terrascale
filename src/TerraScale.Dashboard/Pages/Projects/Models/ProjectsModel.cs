@@ -47,6 +47,8 @@ public sealed record ProjectsModel(
 
     public string RenameBusy => DashboardBusy.Signal(ActionUrl("rename"));
 
+    public string TransferBusy => DashboardBusy.Signal(ActionUrl("transfer"));
+
     public int OwnedCount => Projects.Count(IsOwner);
 
     public int SharedCount => Projects.Count - OwnedCount;
