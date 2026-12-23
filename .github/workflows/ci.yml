@@ -560,7 +560,7 @@ jobs:
       needs.e2e.result == 'success' && needs.sdks.result == 'success' && needs.image.result == 'success' &&
       needs.image.outputs.arm64 != '' && needs.image.outputs.amd64 != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 20
     concurrency:
       group: terrascale-cd-server
       cancel-in-progress: false

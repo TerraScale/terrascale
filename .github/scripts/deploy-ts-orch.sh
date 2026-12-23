@@ -49,8 +49,21 @@ jwt_fetched_at=$SECONDS
 
 payload=$(jq -cn --arg service "$service" --arg image "$image" '{service: $service, image: $image}')
 deploy_body="$work/deploy.json"
-deploy_status=$(printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$jwt" |
-  curl -sS --max-time 30 -o "$deploy_body" -w '%{http_code}' -X POST -H @- -d "$payload" "${orch_url}/api/deploy")
+deploy_status=000
+for attempt in {1..15}; do
+  code=0
+  deploy_status=$(printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$jwt" |
+    curl -sS --connect-timeout 5 --max-time 30 -o "$deploy_body" -w '%{http_code}' -X POST -H @- -d "$payload" "${orch_url}/api/deploy") || code=$?
+  if (( code != 6 && code != 7 )); then
+    break
+  fi
+  echo "${orch_url} did not accept a connection (curl exit ${code}), so no rollout was started; attempt ${attempt} of 15"
+  sleep 4
+done
+if (( code != 0 )); then
+  echo "::error::POST ${orch_url}/api/deploy failed with curl exit ${code}; check ts-orch status before running it again" >&2
+  exit 1
+fi
 
 if [[ "$deploy_status" != '200' && "$deploy_status" != '202' ]]; then
   echo "::error::POST ${orch_url}/api/deploy failed with HTTP ${deploy_status}: $(cat "$deploy_body")" >&2
@@ -103,7 +116,7 @@ while true; do
     exit 1
   fi
 
-  sleep 2
+  sleep 1
 
   if (( SECONDS - jwt_fetched_at >= 180 )); then
     mint_oidc_jwt
