@@ -173,7 +173,7 @@ final class _LiveWatch<T> {
   Future<void> _run() async {
     var failures = 0;
     while (_active) {
-      final Duration delay;
+      Duration delay;
       TerraScaleError? lastError;
       try {
         final outcome = await _connect();

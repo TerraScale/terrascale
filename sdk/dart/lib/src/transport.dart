@@ -9,6 +9,7 @@ import 'errors.dart';
 import 'models.dart';
 import 'path.dart';
 import 'read_token.dart';
+import 'redirect.dart';
 import 'token.dart';
 
 const Duration defaultRequestTimeout = Duration(seconds: 30);
@@ -248,7 +249,7 @@ final class TerraScaleTransport {
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return response;
       }
-      final String text;
+      String text;
       try {
         final bytes = timeout == null || timeout <= Duration.zero
             ? await response.stream.toBytes()
@@ -408,11 +409,22 @@ final class TerraScaleTransport {
         final response = await _sendOnce(
           method: method,
           uri: uri,
+          followRedirects: !isWrite(method, path),
           headers: headers,
           encodedBody: encodedBody,
           remaining: remaining,
           configuredTimeout: timeout,
         );
+        final redirected = redirectError(
+          method: method,
+          path: path,
+          uri: uri,
+          status: response.statusCode,
+          headers: response.headers,
+        );
+        if (redirected != null) {
+          throw redirected;
+        }
         final observedBookmark = findHeaderValue(response.headers, bookmarkHeader)?.trim();
         if (_sessionRevision == startRevision) {
           if (observedBookmark != null && observedBookmark.isNotEmpty) {
@@ -531,12 +543,13 @@ final class TerraScaleTransport {
   Future<http.Response> _sendOnce({
     required String method,
     required Uri uri,
+    required bool followRedirects,
     required Map<String, String> headers,
     required String? encodedBody,
     required Duration? remaining,
     required Duration? configuredTimeout,
   }) async {
-    final request = http.Request(method, uri);
+    final request = http.Request(method, uri)..followRedirects = followRedirects;
     request.headers.addAll(headers);
     if (encodedBody != null) {
       request.bodyBytes = utf8.encode(encodedBody);
