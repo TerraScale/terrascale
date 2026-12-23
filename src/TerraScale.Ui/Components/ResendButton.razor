@@ -1,0 +1,25 @@
+<button type="submit" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" id="@Id" disabled="@(WaitSeconds > 0)" data-resend-wait="@WaitSeconds" data-resend-key="@Key" data-resend-label="@Label">@(WaitSeconds > 0 ? $"{Label} in {WaitSeconds} seconds" : Label)</button>
+<noscript><p class="ts-hint">Load this page again after a minute to use the button.</p></noscript>
+
+@code {
+    public const int Cooldown = 60;
+
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Key { get; set; }
+
+    [Parameter]
+    public int WaitSeconds { get; set; }
+
+    public static int Wait(DashboardError? error, int age) => Math.Max(0, error switch
+    {
+        null => Cooldown,
+        { StatusCode: StatusCodes.Status429TooManyRequests } limited => limited.RetryAfterSeconds ?? Cooldown,
+        _ => 0,
+    } - age);
+}

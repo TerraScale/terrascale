@@ -1,40 +1,26 @@
 @inject DashboardAssets StaticAssets
 @inject PlatformLoginPage PlatformPage
-
-@if (ShowPasskey && Methods.Passkey)
+<SignInMethods Next="@Next"
+               Email="@Email"
+               EmailCode="@(Methods.EmailCode && Current != DashboardUrls.LoginCode ? DashboardUrls.LoginCode : null)"
+               MagicLink="@(Methods.MagicLink && Current != DashboardUrls.LoginMagic ? DashboardUrls.LoginMagic : null)"
+               Passkey="@Methods.Passkey" />
+@if (Methods.Passkey)
 {
-    <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block" data-passkey-login data-next="@Next" hidden>
-        @UiIcons.Svg("KeyRound", 16)
-        <span>Use a passkey</span>
-    </button>
-    <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
     <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
 }
-<form class="auth-footer" method="post" action="@DashboardUrls.Login">
-    <input type="hidden" name="step" value="prepare" />
-    <input type="hidden" name="next" value="@Next" />
-    <input type="hidden" name="email" value="@Email" />
-    <button type="submit" class="@ButtonClass" data-on:click="@CarryEmail">Back to sign in</button>
-    @if (Methods.EmailCode && (!CodePage || ChangeEmail))
-    {
-        <button type="submit" class="@ButtonClass" data-on:click="@CarryEmail" formaction="@DashboardUrls.LoginCode">@(ChangeEmail ? "Change email" : "Use a 6-digit code")</button>
-    }
-    @if (CodePage && Methods.MagicLink)
-    {
-        <button type="submit" class="@ButtonClass" data-on:click="@CarryEmail" formaction="@DashboardUrls.LoginMagic">Use a sign-in link</button>
-    }
-</form>
 
 @code {
-    private const string ButtonClass = "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm";
-    private const string CarryEmail = "const input = document.getElementById('login-email'); if (input) el.form.elements.email.value = input.value.trim()";
     private AuthMethods Methods { get; set; } = AuthMethods.Platform;
 
-    [Parameter, EditorRequired] public string Next { get; set; } = default!;
-    [Parameter] public string? Email { get; set; }
-    [Parameter] public bool CodePage { get; set; }
-    [Parameter] public bool ChangeEmail { get; set; }
-    [Parameter] public bool ShowPasskey { get; set; }
+    [Parameter, EditorRequired]
+    public string Current { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Next { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Email { get; set; }
 
     protected override async Task OnInitializedAsync() => Methods = (await PlatformPage.GetAsync(CancellationToken.None)).Methods;
 }

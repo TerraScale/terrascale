@@ -15,6 +15,8 @@
            autofocus="@Autofocus"
            aria-invalid="@(Invalid ? "true" : null)"
            aria-describedby="@DescribedBy"
+           data-error-required="@RequiredMessage"
+           data-error-message="@(IncompleteMessage ?? RequiredMessage)"
            data-otp-input />
 </div>
 
@@ -42,6 +44,12 @@
 
     [Parameter]
     public string? DescribedBy { get; set; }
+
+    [Parameter]
+    public string? RequiredMessage { get; set; }
+
+    [Parameter]
+    public string? IncompleteMessage { get; set; }
 
     private string ResolvedPattern =>
         AllowRecoveryCode

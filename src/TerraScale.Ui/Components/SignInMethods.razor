@@ -1,0 +1,74 @@
+@if (EmailCode is not null || MagicLink is not null || Passkey)
+{
+    <DividerLabel Text="@(Portuguese ? "ou use outro método" : "or use another method")" />
+    <div class="auth-methods">
+        @if (EmailCode is not null || MagicLink is not null)
+        {
+            <form class="auth-methods-row" method="@(Preview ? null : "post")" action="@(Preview ? "#" : EmailCode ?? MagicLink)">
+                <input type="hidden" name="step" value="prepare" />
+                @if (Next is { Length: > 0 })
+                {
+                    <input type="hidden" name="next" value="@Next" />
+                }
+                <input type="hidden" name="email" value="@Email" />
+                @if (EmailCode is { } codeUrl)
+                {
+                    <button type="@ButtonType" id="auth-with-code" class="@ButtonClass" formaction="@(Preview ? null : codeUrl)" data-on:click="@CarryEmail">
+                        @UiIcons.Svg("Mail", 16)
+                        <span>@(Portuguese ? "Código por e-mail" : "Email code")</span>
+                    </button>
+                }
+                @if (MagicLink is { } linkUrl)
+                {
+                    <button type="@ButtonType" id="auth-with-magic" class="@ButtonClass" formaction="@(Preview ? null : linkUrl)" data-on:click="@CarryEmail">
+                        @UiIcons.Svg("Link", 16)
+                        <span>@(Portuguese ? "Link de acesso" : "Sign-in link")</span>
+                    </button>
+                }
+            </form>
+        }
+        @if (Passkey)
+        {
+            <div class="auth-passkey" data-passkey-group hidden>
+                <button type="button" id="auth-with-passkey" class="@ButtonClass" aria-describedby="passkey-hint" data-passkey-login data-next="@Next">
+                    @UiIcons.Svg("KeyRound", 16)
+                    <span>Passkey</span>
+                </button>
+                <p id="passkey-hint" class="ts-hint">Use the fingerprint, face or security key you saved for TerraScale.</p>
+                <p id="passkey-login-status" class="ts-field-error" role="alert" hidden></p>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private const string ButtonClass = "ts-btn ts-btn-secondary btn btn-secondary btn-block";
+
+    [Parameter]
+    public string? Next { get; set; }
+
+    [Parameter]
+    public string? Email { get; set; }
+
+    [Parameter]
+    public string? EmailCode { get; set; }
+
+    [Parameter]
+    public string? MagicLink { get; set; }
+
+    [Parameter]
+    public bool Passkey { get; set; }
+
+    [Parameter]
+    public bool Interactive { get; set; } = true;
+
+    [Parameter]
+    public bool Preview { get; set; }
+
+    [Parameter]
+    public bool Portuguese { get; set; }
+
+    private string ButtonType => Preview ? "button" : "submit";
+
+    private string? CarryEmail => Interactive ? EmailField.Carry : null;
+}

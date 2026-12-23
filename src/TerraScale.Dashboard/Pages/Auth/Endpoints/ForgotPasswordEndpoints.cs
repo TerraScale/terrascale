@@ -19,7 +19,7 @@ public sealed class ForgotPasswordPageEndpoint : EndpointWithoutRequest<IResult>
     {
         var result = AuthPageState.Read(HttpContext, DashboardUrls.ForgotPassword);
         return ValueTask.FromResult(AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(
-            AuthRequest.NextFrom(HttpContext), result?.Email, result?.Sent)));
+            AuthRequest.NextFrom(HttpContext), result?.Email, result?.Sent ?? false, result?.Error, AgeSeconds: result?.AgeSeconds ?? 0)));
     }
 }
 
@@ -45,14 +45,16 @@ public sealed class ForgotPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endp
         var flow = next == DashboardUrls.AppHome ? Guid.Empty : Guid.NewGuid();
         var client = flow == Guid.Empty ? sdk.Anonymous(HttpContext) : sdk.ForEmailFlow(HttpContext, flow);
         var outcome = await AuthViewModel.ForgotPasswordAsync(client, email, cancellationToken);
-        if (outcome is ForgotPasswordSent && flow != Guid.Empty)
+        if (outcome is AuthEmailRequested && flow != Guid.Empty)
         {
             DashboardCookies.SetEmailNext(HttpContext, flow, next, reset: true);
         }
 
         return outcome switch
         {
-            ForgotPasswordSent sent => new AuthPageState(email, sent.Message).Redirect(HttpContext, DashboardUrls.ForgotPassword, next),
+            AuthEmailRequested => new AuthPageState(email, Sent: true).Redirect(HttpContext, DashboardUrls.ForgotPassword, next),
+            AuthFieldsWrong wrong => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email, Fields: wrong.Fields)),
+            AuthFailed failed when form["step"] == "resend" => new AuthPageState(email, Sent: true, failed.Error).Redirect(HttpContext, DashboardUrls.ForgotPassword, next),
             AuthFailed failed => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email, Error: failed.Error)),
         };
     }

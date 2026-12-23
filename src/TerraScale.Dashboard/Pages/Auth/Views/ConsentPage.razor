@@ -1,19 +1,26 @@
-<AuthLayout PageTitle="Authorize application · TerraScale" Heading="Allow access to your account?" Subtitle="Check the application name and return address before you decide." ShowAside="false">
+<AuthLayout PageTitle="Allow access · TerraScale" Heading="Allow access to your account?" Subtitle="Check the name of the app and where it takes you.">
+    <HeaderAction>
+        <form class="auth-switch" method="post" action="@DashboardUrls.Logout">
+            <input type="hidden" name="next" value="@Model.View.AuthorizationUrl" />
+            Not your account? <button type="submit" class="auth-link">Switch account</button>
+        </form>
+    </HeaderAction>
+    <ChildContent>
     @if (Model.RedirectHost is null)
     {
-        <ErrorBanner Tone="@DashboardTones.Danger" FocusOnError="true" Title="Invalid redirect address" Message="This application did not provide a valid redirect URI. Authorization has been disabled." />
+        <ErrorBanner Tone="@DashboardTones.Danger" FocusOnError="true" Title="This app cannot get access" Message="It did not say where to send you afterwards. Ask the people who made it." />
     }
-    <div class="ts-stack stack" style="overflow-wrap: anywhere">
+    <div class="ts-stack stack">
         <div class="ts-kv-item">
             <span class="ts-hint">Signed in as</span>
             <span><strong><bdi>@Model.User.DisplayName</bdi></strong> · <span class="muted"><bdi>@Model.User.Email</bdi></span></span>
         </div>
         <div class="ts-kv-item">
-            <span class="ts-hint">Application</span>
+            <span class="ts-hint">App</span>
             <span><strong><bdi>@Model.View.ClientName</bdi></strong><br /><code class="mono">@Model.View.ClientId</code></span>
         </div>
         <div class="ts-kv-item">
-            <span class="ts-hint">Return address</span>
+            <span class="ts-hint">Takes you to</span>
             @if (Model.RedirectHost is { } host)
             {
                 <strong class="mono"><bdi dir="ltr">@host</bdi></strong>
@@ -24,13 +31,13 @@
             }
             else
             {
-                <span class="text-danger">Invalid redirect URI</span>
+                <span class="text-danger">No valid address</span>
             }
         </div>
     </div>
     <hr class="ts-divider" />
-    <ScopePermissionList Heading="This application wants to" Items="@Permissions" ShowScopeCode="true" />
-    <p class="ts-hint">If you didn’t start this request or don’t recognize the application, choose Deny access.</p>
+    <ScopePermissionList Heading="This app wants to" Items="@Permissions" ShowScopeCode="true" />
+    <p class="ts-hint">Choose Deny access if you don’t know this app.</p>
     <div class="ts-stack-sm stack-sm" data-signals="{_busyApprove: false, _busyDeny: false}" data-on:pageshow__window="evt.persisted && ($_busyApprove = false, $_busyDeny = false)">
         @if (Model.RedirectHost is not null)
         {
@@ -38,7 +45,7 @@
                 <input type="hidden" name="consent" value="@Model.View.RequestToken" />
                 <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
                 <input type="hidden" name="decision" value="approve" />
-                <SubmitButton Busy="_busyApprove" DisabledWhen="$_busyDeny" BusyLabel="Authorizing…" Variant="primary" Size="lg" Block="true" Icon="Check">Authorize application</SubmitButton>
+                <SubmitButton Busy="_busyApprove" DisabledWhen="$_busyDeny" BusyLabel="Allowing…" Variant="primary" Size="lg" Block="true" >Allow access</SubmitButton>
             </form>
             <form method="post" action="/oauth/authorize" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyDeny = true; el.submit()">
                 <input type="hidden" name="consent" value="@Model.View.RequestToken" />
@@ -49,15 +56,10 @@
         }
         else
         {
-            <a href="@DashboardUrls.AppHome">Back to console</a>
+            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.AppHome">Go to the console</a>
         }
     </div>
-    <form class="auth-footer" method="post" action="@DashboardUrls.Logout">
-        <input type="hidden" name="next" value="@Model.View.AuthorizationUrl" />
-        <span>Wrong account?</span>
-        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Switch account</button>
-    </form>
-    <p class="auth-footer"><a href="@DashboardUrls.Privacy">Privacy</a> · <a href="@DashboardUrls.Terms">Terms</a></p>
+    </ChildContent>
 </AuthLayout>
 
 @code {

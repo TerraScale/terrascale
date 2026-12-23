@@ -7,12 +7,14 @@
                 Hosted="false"
                 Routes="@Routes"
                 Email="@(Model.Email ?? string.Empty)"
-                HasAlert="@(Model.Error is not null || Model.SessionEnded)">
+                Subtitle="@AuthNotes.Invitation(Model.Next, "Sign in")"
+                Errors="@(Model.Fields ?? AuthFieldErrors.None)"
+                AlertId="@(Model.Error is null ? null : "login-error")">
     <Alerts>
-        <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+        <ErrorBanner Id="login-error" Error="@Model.Error" />
         @if (Model.SessionEnded && Model.Error is null)
         {
-            <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." FocusOnError="true" />
+            <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="You were signed out" Message="Sign in again to continue where you left off." />
         }
     </Alerts>
 </HostedAuthPage>

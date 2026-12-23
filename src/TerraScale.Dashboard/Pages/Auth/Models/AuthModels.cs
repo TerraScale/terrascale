@@ -7,50 +7,71 @@ public sealed record LoginPageModel(
     string Next,
     string? Email = null,
     DashboardError? Error = null,
-    bool SessionEnded = false);
+    bool SessionEnded = false,
+    AuthFieldErrors? Fields = null);
 
 public sealed record RegisterPageModel(
     DashboardOptions Options,
     string Next,
     string? Name = null,
     string? Email = null,
-    DashboardError? Error = null);
+    DashboardError? Error = null,
+    AuthFieldErrors? Fields = null);
 
 public sealed record ForgotPasswordPageModel(
     string Next,
     string? Email = null,
-    string? Sent = null,
-    DashboardError? Error = null);
+    bool Sent = false,
+    DashboardError? Error = null,
+    AuthFieldErrors? Fields = null,
+    int AgeSeconds = 0);
 
 public sealed record ResetPasswordPageModel(
     string? Token,
     string Next,
     bool Done = false,
-    DashboardError? Error = null);
+    DashboardError? Error = null,
+    AuthFieldErrors? Fields = null);
+
+public enum VerifyEmailStep
+{
+    Confirm,
+    LinkUnusable,
+    AlreadyVerified,
+    Sent,
+    Done,
+}
 
 public sealed record VerifyEmailPageModel(
-    string? Token,
-    bool Done = false,
-    DashboardError? Error = null);
+    VerifyEmailStep Step,
+    string? Token = null,
+    string? Email = null,
+    EarlyCredentials Early = EarlyCredentials.Unknown,
+    DashboardError? Error = null,
+    int AgeSeconds = 0);
 
 public sealed record MfaChallengePageModel(
     string Next,
-    DashboardError? Error = null);
+    bool Expired = false,
+    DashboardError? Error = null,
+    AuthFieldErrors? Fields = null);
 
 public sealed record LoginCodePageModel(
     string Next,
     string? Email = null,
-    string? Sent = null,
-    bool ShowCodeForm = false,
+    bool Sent = false,
     DashboardError? Error = null,
+    AuthFieldErrors? Fields = null,
     int AgeSeconds = 0);
 
 public sealed record MagicLinkPageModel(
     string Next,
     string? Email = null,
     string? Token = null,
-    string? Sent = null,
-    DashboardError? Error = null);
+    bool Sent = false,
+    DashboardError? Error = null,
+    AuthFieldErrors? Fields = null,
+    int AgeSeconds = 0);
 
 public sealed record ConsentPageModel(DashboardUser User, OAuthConsentView View)
 {
@@ -78,27 +99,25 @@ public readonly record struct AuthMfaRequired(string ChallengeToken, string Next
 
 public readonly record struct AuthFailed(DashboardError Error);
 
-public readonly union LoginSubmitOutcome(AuthSignedIn, AuthMfaRequired, AuthFailed);
+public readonly record struct AuthFieldsWrong(AuthFieldErrors Fields);
 
-public readonly union RegisterSubmitOutcome(AuthSignedIn, AuthFailed);
+public readonly union LoginSubmitOutcome(AuthSignedIn, AuthMfaRequired, AuthFieldsWrong, AuthFailed);
 
-public readonly record struct MfaChallengeExpired(DashboardError Error);
+public readonly union RegisterSubmitOutcome(AuthSignedIn, AuthFieldsWrong, AuthFailed);
 
-public readonly union MfaSubmitOutcome(AuthSignedIn, MfaChallengeExpired, AuthFailed);
+public readonly record struct MfaChallengeExpired;
 
-public readonly record struct ForgotPasswordSent(string Message);
+public readonly union MfaSubmitOutcome(AuthSignedIn, MfaChallengeExpired, AuthFieldsWrong, AuthFailed);
 
-public readonly union ForgotPasswordFlowOutcome(ForgotPasswordSent, AuthFailed);
+public readonly record struct AuthEmailRequested;
 
-public readonly record struct PasswordlessRequestSent(string Message);
-
-public readonly union PasswordlessRequestOutcome(PasswordlessRequestSent, AuthFailed);
+public readonly union AuthEmailOutcome(AuthEmailRequested, AuthFieldsWrong, AuthFailed);
 
 public readonly record struct PasswordResetDone;
 
 public readonly record struct PasswordResetMissingToken;
 
-public readonly union ResetPasswordFlowOutcome(PasswordResetDone, PasswordResetMissingToken, AuthFailed);
+public readonly union ResetPasswordFlowOutcome(PasswordResetDone, PasswordResetMissingToken, AuthFieldsWrong, AuthFailed);
 
 public readonly record struct EmailVerifiedDone;
 

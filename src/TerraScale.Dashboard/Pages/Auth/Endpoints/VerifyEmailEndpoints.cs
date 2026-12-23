@@ -5,7 +5,7 @@ using TerraScale.Endpoints;
 
 namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
-public sealed class VerifyEmailPageEndpoint : EndpointWithoutRequest<IResult>
+public sealed class VerifyEmailPageEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -15,11 +15,23 @@ public sealed class VerifyEmailPageEndpoint : EndpointWithoutRequest<IResult>
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(AuthRenderer.VerifyEmail(new VerifyEmailPageModel(DashboardUrls.Query(HttpContext, "token").Trim(), Done: AuthPageState.Read(HttpContext, DashboardUrls.VerifyEmail) is not null)));
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var user = await VerifyEmailRequest.UserAsync(session, HttpContext, cancellationToken);
+        if (AuthPageState.Read(HttpContext, DashboardUrls.VerifyEmail) is { } result)
+        {
+            return AuthRenderer.VerifyEmail(new VerifyEmailPageModel(
+                result.Sent ? VerifyEmailStep.Sent : VerifyEmailStep.Done, Email: user?.Email, Early: result.Early, Error: result.Error, AgeSeconds: result.AgeSeconds));
+        }
+
+        var token = DashboardUrls.Query(HttpContext, "token").Trim();
+        return AuthRenderer.VerifyEmail(token.Length == 0
+            ? VerifyEmailRequest.Unusable(user, null)
+            : new VerifyEmailPageModel(VerifyEmailStep.Confirm, token, Early: await VerifyEmailRequest.EarlyAsync(sdk, HttpContext, user, cancellationToken)));
+    }
 }
 
-public sealed class VerifyEmailSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
+public sealed class VerifyEmailSubmitEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -32,13 +44,55 @@ public sealed class VerifyEmailSubmitEndpoint(DashboardSdkFactory sdk) : Endpoin
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
-        var token = form["token"].Trim();
-        var outcome = await AuthViewModel.VerifyEmailAsync(sdk.ForSession(HttpContext), token, cancellationToken);
-        return outcome switch
+        var user = await VerifyEmailRequest.UserAsync(session, HttpContext, cancellationToken);
+        var client = sdk.ForSession(HttpContext);
+        if (form["step"] == "resend")
         {
-            EmailVerifiedDone => new AuthPageState().Redirect(HttpContext, DashboardUrls.VerifyEmail, DashboardUrls.AppHome),
-            EmailVerifyMissingToken => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(token)),
-            AuthFailed failed => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(failed.Error.StatusCode is 429 or >= 500 ? token : null, Error: failed.Error)),
+            return user is null
+                ? AuthRenderer.SeeOther(DashboardUrls.LoginFor(DashboardUrls.AppHome))
+                : await ResendAsync(client, user, cancellationToken);
+        }
+
+        var token = form["token"].Trim();
+        var early = await VerifyEmailRequest.EarlyAsync(sdk, HttpContext, user, cancellationToken);
+        return await AuthViewModel.VerifyEmailAsync(client, token, cancellationToken) switch
+        {
+            EmailVerifiedDone => new AuthPageState(Early: early).Redirect(HttpContext, DashboardUrls.VerifyEmail, DashboardUrls.AppHome),
+            EmailVerifyMissingToken => AuthRenderer.VerifyEmail(VerifyEmailRequest.Unusable(user, null)),
+            AuthFailed { Error.StatusCode: 429 or >= 500 } failed => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(VerifyEmailStep.Confirm, token, Early: early, Error: failed.Error)),
+            AuthFailed failed => AuthRenderer.VerifyEmail(VerifyEmailRequest.Unusable(user, failed.Error)),
         };
     }
+
+    private async ValueTask<IResult> ResendAsync(TerraScaleClient client, DashboardUser user, CancellationToken cancellationToken) =>
+        await client.Auth.ResendVerificationAsync(cancellationToken) switch
+        {
+            ResendVerificationResponse { AlreadyVerified: true } => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(VerifyEmailStep.AlreadyVerified, Email: user.Email)),
+            ResendVerificationResponse => new AuthPageState(Sent: true).Redirect(HttpContext, DashboardUrls.VerifyEmail, DashboardUrls.AppHome),
+            ApiFailure failure => new AuthPageState(Sent: true, Error: DashboardErrorMapper.Map(failure)).Redirect(HttpContext, DashboardUrls.VerifyEmail, DashboardUrls.AppHome),
+        };
+}
+
+internal static class VerifyEmailRequest
+{
+    public static async ValueTask<DashboardUser?> UserAsync(DashboardSession session, HttpContext context, CancellationToken cancellationToken) =>
+        await session.ResolveAsync(context, cancellationToken) switch
+        {
+            DashboardUser user => user,
+            DashboardAnonymous => null,
+            DashboardUnavailable => null,
+        };
+
+    public static VerifyEmailPageModel Unusable(DashboardUser? user, DashboardError? error) =>
+        user is { Info.EmailVerified: true }
+            ? new VerifyEmailPageModel(VerifyEmailStep.AlreadyVerified, Email: user.Email)
+            : new VerifyEmailPageModel(VerifyEmailStep.LinkUnusable, Email: user?.Email, Error: error);
+
+    public static async ValueTask<EarlyCredentials> EarlyAsync(DashboardSdkFactory sdk, HttpContext context, DashboardUser? user, CancellationToken cancellationToken) =>
+        user switch
+        {
+            null => EarlyCredentials.Unknown,
+            { Info.EmailVerified: true } => EarlyCredentials.None,
+            _ => await EarlyCredentialLookup.FindAsync(sdk.ForToken(context, user.Token), cancellationToken),
+        };
 }

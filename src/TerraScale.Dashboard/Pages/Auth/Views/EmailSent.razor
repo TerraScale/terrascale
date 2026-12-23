@@ -1,0 +1,39 @@
+<div class="ts-stack stack" id="@Id">
+    <ErrorBanner Error="@Error" FocusOnError="true" />
+    <p class="auth-note">If <strong><bdi>@Email</bdi></strong> has an account, we sent it @What</p>
+    @ChildContent
+    <form class="ts-stack stack" method="post" action="@Action">
+        <input type="hidden" name="step" value="resend" />
+        <input type="hidden" name="next" value="@Next" />
+        <input type="hidden" name="email" value="@Email" />
+        <ResendButton Id="@($"{Id}-again")" Label="Send it again" Key="@($"{Action}:{Email}")" WaitSeconds="@Wait" />
+    </form>
+    <PrepareButton Label="Use a different address" Action="@Action" Next="@Next" Email="@Email" Block="true" />
+    <p class="ts-hint auth-center">Nothing after a few minutes? Look in your spam folder and check the address above.</p>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Action { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string What { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Next { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Email { get; set; }
+
+    [Parameter]
+    public DashboardError? Error { get; set; }
+
+    [Parameter]
+    public int Wait { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

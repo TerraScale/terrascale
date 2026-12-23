@@ -39,7 +39,7 @@ internal static class AcceptInviteRenderer
 
     private static DashboardError PreviewError(ApiFailure failure) =>
         failure.Code == ApiErrorCodes.InviteNotFound
-            ? new DashboardError("Invite unavailable", "This invite is invalid, expired, or already used. Ask a project admin for a new invite.", StatusCodes.Status404NotFound, DashboardTones.Warn, failure.Code)
+            ? new DashboardError("This invitation no longer works", "It was already used, withdrawn or has ended. Ask the person who invited you to send a new one.", StatusCodes.Status404NotFound, DashboardTones.Warn, failure.Code)
             : DashboardErrorMapper.Map(failure);
 }
 

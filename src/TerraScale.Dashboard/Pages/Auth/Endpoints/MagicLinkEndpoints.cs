@@ -33,7 +33,7 @@ public sealed class MagicLinkPageEndpoint(DashboardSession session, PlatformLogi
 
         if (token.Length == 0 && AuthPageState.Read(HttpContext, DashboardUrls.LoginMagic) is { } outcome)
         {
-            return AuthRenderer.MagicLink(new MagicLinkPageModel(next, outcome.Email, Sent: outcome.Sent));
+            return AuthRenderer.MagicLink(new MagicLinkPageModel(next, outcome.Email, Sent: outcome.Sent, Error: outcome.Error, AgeSeconds: outcome.AgeSeconds));
         }
 
         var email = DashboardUrls.Query(HttpContext, "email").Trim();
@@ -71,6 +71,7 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
             {
                 AuthSignedIn signedIn => Complete(signedIn),
                 AuthMfaRequired challenge => RequireMfa(challenge),
+                AuthFieldsWrong wrong => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Fields: wrong.Fields)),
                 AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, Token: failed.Error.StatusCode is 429 or >= 500 ? token : null, Error: failed.Error)),
             };
         }
@@ -79,14 +80,16 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
         var flow = next == DashboardUrls.AppHome ? Guid.Empty : Guid.NewGuid();
         var client = flow == Guid.Empty ? sdk.Anonymous(HttpContext) : sdk.ForEmailFlow(HttpContext, flow);
         var requested = await AuthViewModel.RequestMagicLinkAsync(client, email, cancellationToken);
-        if (requested is PasswordlessRequestSent && flow != Guid.Empty)
+        if (requested is AuthEmailRequested && flow != Guid.Empty)
         {
             DashboardCookies.SetEmailNext(HttpContext, flow, next, reset: false);
         }
 
         return requested switch
         {
-            PasswordlessRequestSent sent => new AuthPageState(email, sent.Message).Redirect(HttpContext, DashboardUrls.LoginMagic, next),
+            AuthEmailRequested => new AuthPageState(email, Sent: true).Redirect(HttpContext, DashboardUrls.LoginMagic, next),
+            AuthFieldsWrong wrong => AuthRenderer.MagicLink(new MagicLinkPageModel(next, email, Fields: wrong.Fields)),
+            AuthFailed failed when form["step"] == "resend" => new AuthPageState(email, Sent: true, failed.Error).Redirect(HttpContext, DashboardUrls.LoginMagic, next),
             AuthFailed failed => AuthRenderer.MagicLink(new MagicLinkPageModel(next, email, Error: failed.Error)),
         };
     }

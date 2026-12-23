@@ -51,6 +51,7 @@ public sealed class RegisterSubmitEndpoint(DashboardSdkFactory sdk, DashboardOpt
         return outcome switch
         {
             AuthSignedIn registered => Complete(registered),
+            AuthFieldsWrong wrong => AuthRenderer.Register(new RegisterPageModel(options, next, name, email, Fields: wrong.Fields)),
             AuthFailed failed => AuthRenderer.Register(new RegisterPageModel(options, next, name, email, failed.Error)),
         };
     }

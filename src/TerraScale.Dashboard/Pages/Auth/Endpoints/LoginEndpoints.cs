@@ -65,6 +65,7 @@ public sealed class LoginSubmitEndpoint(DashboardSdkFactory sdk, DashboardOption
         {
             AuthSignedIn signedIn => Complete(signedIn),
             AuthMfaRequired challenge => RequireMfa(challenge),
+            AuthFieldsWrong wrong => AuthRenderer.Login(new LoginPageModel(options, next, email, Fields: wrong.Fields)),
             AuthFailed failed => AuthRenderer.Login(new LoginPageModel(options, next, email, failed.Error)),
         };
     }

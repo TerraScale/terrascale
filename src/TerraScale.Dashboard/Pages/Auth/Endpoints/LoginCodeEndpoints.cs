@@ -30,7 +30,7 @@ public sealed class LoginCodePageEndpoint(DashboardSession session, PlatformLogi
 
         if (AuthPageState.Read(HttpContext, DashboardUrls.LoginCode) is { } outcome)
         {
-            return AuthRenderer.LoginCode(new LoginCodePageModel(next, outcome.Email, outcome.Sent, outcome.ShowCode, outcome.Error, outcome.AgeSeconds));
+            return AuthRenderer.LoginCode(new LoginCodePageModel(next, outcome.Email, outcome.Sent, outcome.Error, outcome.Fields, outcome.AgeSeconds));
         }
 
         var email = DashboardUrls.Query(HttpContext, "email").Trim();
@@ -72,7 +72,8 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk, DashboardSe
             {
                 AuthSignedIn signedIn => Complete(signedIn),
                 AuthMfaRequired challenge => RequireMfa(challenge),
-                AuthFailed failed => Outcome(new LoginCodePageModel(next, email, ShowCodeForm: true, Error: failed.Error)),
+                AuthFieldsWrong wrong => Outcome(new LoginCodePageModel(next, email, Sent: wrong.Fields.Email is null, Fields: wrong.Fields)),
+                AuthFailed failed => Outcome(new LoginCodePageModel(next, email, Sent: true, Error: failed.Error)),
             };
         }
 
@@ -86,14 +87,15 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk, DashboardSe
         var requested = await AuthViewModel.RequestLoginCodeAsync(sdk.Anonymous(HttpContext), email, cancellationToken);
         return requested switch
         {
-            PasswordlessRequestSent sent => Outcome(new LoginCodePageModel(next, email, sent.Message, ShowCodeForm: true)),
-            AuthFailed failed => Outcome(new LoginCodePageModel(next, email, ShowCodeForm: resend, Error: failed.Error)),
+            AuthEmailRequested => Outcome(new LoginCodePageModel(next, email, Sent: true)),
+            AuthFieldsWrong wrong => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, Fields: wrong.Fields)),
+            AuthFailed failed => Outcome(new LoginCodePageModel(next, email, Sent: resend, Error: failed.Error)),
         };
     }
 
     private IResult Outcome(LoginCodePageModel model)
     {
-        return new AuthPageState(model.Email, model.Sent, model.Error, model.ShowCodeForm)
+        return new AuthPageState(model.Email, model.Sent, model.Error, model.Fields)
             .Redirect(HttpContext, DashboardUrls.LoginCode, model.Next);
     }
 

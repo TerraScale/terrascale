@@ -5,8 +5,15 @@ namespace TerraScale.Dashboard.Pages.Auth.ViewModels;
 
 public static class AuthViewModel
 {
-    public static DashboardError Missing(string message) =>
-        new("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError);
+    private const string NameMissing = "Enter your name.";
+    private const string EmailMissing = "Enter your email address.";
+    private const string EmailIncomplete = "Enter a complete email address, like you@example.com.";
+    private const string PasswordMissing = "Enter your password.";
+    private const string PasswordEasy = "This password is too easy to guess. Avoid common passwords and sequences like 12345678.";
+    private const string CodeMissing = "Enter the 6-digit code from the email.";
+    private const string CodeWrong = "This code is wrong, already used or expired. Use the newest code, or get a new one below.";
+    private const string MfaCodeMissing = "Enter the 6 digits from your app, or a recovery code.";
+    private const string MfaCodeWrong = "This code is not right. Wait for the next code in your app, or use a recovery code.";
 
     public static async ValueTask<LoginSubmitOutcome> LoginAsync(
         TerraScaleClient client,
@@ -21,7 +28,7 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(next);
         if (email.Length == 0 || password.Length == 0)
         {
-            return new AuthFailed(Missing("Enter your email and password."));
+            return new AuthFieldsWrong(new(Email: email.Length == 0 ? EmailMissing : null, Password: password.Length == 0 ? PasswordMissing : null));
         }
 
         return await client.Auth.LoginAsync(email, password, cancellationToken) switch
@@ -45,9 +52,13 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(email);
         ArgumentNullException.ThrowIfNull(password);
         ArgumentNullException.ThrowIfNull(next);
-        if (name.Length == 0 || email.Length == 0 || password.Length == 0)
+        var wrong = new AuthFieldErrors(
+            Name: name.Trim().Length == 0 ? NameMissing : null,
+            Email: email.Length == 0 ? EmailMissing : null,
+            Password: NewPasswordError(password));
+        if (wrong.Any)
         {
-            return new AuthFailed(Missing("Enter your name, email and a password."));
+            return new AuthFieldsWrong(wrong);
         }
 
         return await client.Auth.RegisterAsync(email, password, name, cancellationToken) switch
@@ -58,6 +69,7 @@ public static class AuthViewModel
                 Title = "Email already registered",
                 Message = "Sign in with this address or use a different email to create an account.",
             }),
+            ApiFailure failure when failure is ValidationFailed invalid && RejectedField(invalid.Message) is { Any: true } fields => new AuthFieldsWrong(fields),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -72,7 +84,7 @@ public static class AuthViewModel
         };
     }
 
-    public static async ValueTask<ForgotPasswordFlowOutcome> ForgotPasswordAsync(
+    public static async ValueTask<AuthEmailOutcome> ForgotPasswordAsync(
         TerraScaleClient client,
         string email,
         CancellationToken cancellationToken)
@@ -81,17 +93,17 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(email);
         if (email.Length == 0)
         {
-            return new AuthFailed(Missing("Enter the email address of your account."));
+            return new AuthFieldsWrong(new(Email: EmailMissing));
         }
 
         return await client.Auth.ForgotPasswordAsync(email, cancellationToken) switch
         {
-            ForgotPasswordResponse => new ForgotPasswordSent("If an account exists for that email, check your inbox and spam folder shortly for a password reset link."),
+            ForgotPasswordResponse => new AuthEmailRequested(),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
 
-    public static async ValueTask<PasswordlessRequestOutcome> RequestLoginCodeAsync(
+    public static async ValueTask<AuthEmailOutcome> RequestLoginCodeAsync(
         TerraScaleClient client,
         string email,
         CancellationToken cancellationToken)
@@ -100,12 +112,12 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(email);
         if (email.Length == 0)
         {
-            return new AuthFailed(Missing("Enter the email address of your account."));
+            return new AuthFieldsWrong(new(Email: EmailMissing));
         }
 
         return await client.Auth.RequestLoginCodeAsync(email, cancellationToken) switch
         {
-            LoginCodeRequestedResponse => new PasswordlessRequestSent("If that email is registered, check your inbox for a sign-in code."),
+            LoginCodeRequestedResponse => new AuthEmailRequested(),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -123,23 +135,24 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(next);
         if (email.Length == 0)
         {
-            return new AuthFailed(Missing("Enter your email address."));
+            return new AuthFieldsWrong(new(Email: EmailMissing));
         }
 
         if (code.Length == 0)
         {
-            return new AuthFailed(Missing("Enter the 6-digit code from your email."));
+            return new AuthFieldsWrong(new(Code: CodeMissing));
         }
 
         return await client.Auth.VerifyLoginCodeAsync(email, code, cancellationToken) switch
         {
             AuthResponse signedIn => new AuthSignedIn(signedIn.Token, next),
             MfaChallengeRequired challenge => new AuthMfaRequired(challenge.ChallengeToken, next),
+            ApiFailure failure when failure is ValidationFailed => new AuthFieldsWrong(new(Code: CodeWrong)),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
 
-    public static async ValueTask<PasswordlessRequestOutcome> RequestMagicLinkAsync(
+    public static async ValueTask<AuthEmailOutcome> RequestMagicLinkAsync(
         TerraScaleClient client,
         string email,
         CancellationToken cancellationToken)
@@ -148,12 +161,12 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(email);
         if (email.Length == 0)
         {
-            return new AuthFailed(Missing("Enter the email address of your account."));
+            return new AuthFieldsWrong(new(Email: EmailMissing));
         }
 
         return await client.Auth.RequestMagicLinkAsync(email, cancellationToken) switch
         {
-            MagicLinkRequestedResponse => new PasswordlessRequestSent("If that email is registered, check your inbox for a sign-in link."),
+            MagicLinkRequestedResponse => new AuthEmailRequested(),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -167,11 +180,6 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(next);
-        if (token.Length == 0)
-        {
-            return new AuthFailed(Missing("Open the sign-in link from your email, or request a new one."));
-        }
-
         return await client.Auth.VerifyMagicLinkAsync(token, cancellationToken) switch
         {
             AuthResponse signedIn => new AuthSignedIn(signedIn.Token, next),
@@ -196,19 +204,19 @@ public static class AuthViewModel
             return new PasswordResetMissingToken();
         }
 
-        if (password.Length is < PasswordPolicy.MinLength or > PasswordPolicy.MaxLength)
+        var tooShort = NewPasswordError(password);
+        var wrong = new AuthFieldErrors(
+            Password: tooShort,
+            Confirm: tooShort is null && !string.Equals(password, confirm, StringComparison.Ordinal) ? "The two passwords are not the same." : null);
+        if (wrong.Any)
         {
-            return new AuthFailed(Missing($"New passwords use {PasswordPolicy.MinLength} to {PasswordPolicy.MaxLength} characters."));
-        }
-
-        if (!string.Equals(password, confirm, StringComparison.Ordinal))
-        {
-            return new AuthFailed(Missing("The new password and its confirmation do not match."));
+            return new AuthFieldsWrong(wrong);
         }
 
         return await client.Auth.ResetPasswordAsync(token, password, cancellationToken) switch
         {
             PasswordResetResponse => new PasswordResetDone(),
+            ApiFailure failure when failure is ValidationFailed { Code: ApiErrorCodes.ValidationError } => new AuthFieldsWrong(new(Password: PasswordEasy)),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -245,17 +253,31 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(next);
         if (code.Length == 0)
         {
-            return new AuthFailed(Missing("Enter your authenticator code or a recovery code."));
+            return new AuthFieldsWrong(new(Code: MfaCodeMissing));
         }
 
         return await client.Auth.CompleteMfaChallengeAsync(challengeToken, code, cancellationToken) switch
         {
             AuthResponse signedIn => new AuthSignedIn(signedIn.Token, next),
-            ApiFailure failure => failure is Unauthorized { Code: ApiErrorCodes.InvalidMfaChallenge }
-                ? new MfaChallengeExpired(DashboardErrorMapper.Map(failure) with { Title = "Sign in again" })
-                : new AuthFailed(DashboardErrorMapper.Map(failure)),
+            ApiFailure failure when failure is Unauthorized { Code: ApiErrorCodes.InvalidMfaChallenge } => new MfaChallengeExpired(),
+            ApiFailure { Code: ApiErrorCodes.InvalidMfaCode } => new AuthFieldsWrong(new(Code: MfaCodeWrong)),
+            ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
+
+    private static string? NewPasswordError(string password) => password.Length switch
+    {
+        0 => "Choose a password.",
+        < PasswordPolicy.MinLength => $"Use at least {PasswordPolicy.MinLength} characters.",
+        > PasswordPolicy.MaxLength => $"Use at most {PasswordPolicy.MaxLength} characters.",
+        _ => null,
+    };
+
+    private static AuthFieldErrors RejectedField(string message) =>
+        message.StartsWith("Password", StringComparison.Ordinal) ? new(Password: PasswordEasy)
+        : message.Contains("email address", StringComparison.OrdinalIgnoreCase) ? new(Email: EmailIncomplete)
+        : message.StartsWith("Name", StringComparison.Ordinal) ? new(Name: message)
+        : AuthFieldErrors.None;
 
     public static async ValueTask<ConsentLookupOutcome> LookupConsentAsync(
         IOAuthConsentBridge bridge,
@@ -269,14 +291,14 @@ public static class AuthViewModel
         if (requestToken.Length == 0)
         {
             return new ConsentFailed(
-                "The authorization request is missing. Return to the application and start sign-in again.",
+                "Part of the link is missing. Open the app and sign in there again.",
                 StatusCodes.Status400BadRequest);
         }
 
         return await bridge.LookupAsync(user.Id, user.Token, requestToken, cancellationToken) switch
         {
             OAuthConsentView view => new ConsentPrompt(new ConsentPageModel(user, view)),
-            OAuthConsentRejected => new ConsentFailed("This authorization request is invalid or expired. Start again from the requesting app.", StatusCodes.Status400BadRequest),
+            OAuthConsentRejected => new ConsentFailed("This request has ended or was already answered. Open the app and sign in there again.", StatusCodes.Status400BadRequest),
         };
     }
 }

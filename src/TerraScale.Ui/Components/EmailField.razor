@@ -1,0 +1,69 @@
+@using System.Text.RegularExpressions
+<FormField Label="@(Portuguese ? "Endereço de e-mail" : "Email address")" For="@Id" Required="true" Error="@Error">
+    <input id="@Id"
+           class="ts-input input"
+           type="email"
+           name="email"
+           pattern="@Pattern"
+           maxlength="254"
+           value="@Value"
+           autocomplete="@(OfferPasskeys ? "username webauthn" : "username")"
+           autocapitalize="none"
+           spellcheck="false"
+           placeholder="@Example"
+           required
+           autofocus="@Autofocus"
+           aria-invalid="@(HasError ? "true" : null)"
+           aria-describedby="@(HasError ? $"{Id}-error" : null)"
+           data-error-required="@Missing(Portuguese)"
+           data-error-message="@Incomplete(Portuguese)" />
+    @if (!Interactive && !HasError)
+    {
+        <p class="ts-field-error ts-field-error-native">@Incomplete(Portuguese)</p>
+    }
+</FormField>
+
+@code {
+    public const string Id = "auth-email";
+
+    public const string Pattern = @"(?!\.)(?![^@]*\.\.)(?![^@]*\.@)[^@]{1,64}@.+\..+";
+
+    public const string Carry = "const input = document.getElementById('auth-email'); if (input && el.form && el.form.elements.email) el.form.elements.email.value = input.validity.valid ? input.value.trim() : ''";
+
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public string? Error { get; set; }
+
+    [Parameter]
+    public bool Autofocus { get; set; }
+
+    [Parameter]
+    public bool OfferPasskeys { get; set; }
+
+    [Parameter]
+    public bool Interactive { get; set; } = true;
+
+    [Parameter]
+    public bool Portuguese { get; set; }
+
+    private bool HasError => Error is { Length: > 0 };
+
+    private string Example => ExampleIn(Portuguese);
+
+    public static string? Problem(string value, bool portuguese) =>
+        value.Trim() is not { Length: > 0 } given ? Missing(portuguese)
+        : given.Length > 254 || !Shape().IsMatch(given) ? Incomplete(portuguese)
+        : null;
+
+    private static string ExampleIn(bool portuguese) => portuguese ? "voce@exemplo.com" : "you@example.com";
+
+    private static string Missing(bool portuguese) => portuguese ? "Digite seu endereço de e-mail." : "Enter your email address.";
+
+    private static string Incomplete(bool portuguese) => portuguese
+        ? $"Digite um e-mail completo, como {ExampleIn(true)}."
+        : $"Enter a complete email address, like {ExampleIn(false)}.";
+
+    private static Regex Shape() => new($"^(?:{Pattern})$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+}

@@ -1,72 +1,62 @@
-@if (Model.User is { } user)
+@if (Model.User is { } user && Model.Preview is { } preview)
 {
-    <AuthLayout PageTitle="Accept project invite · TerraScale" Heading="Project invitation" Subtitle="Review the project, role and account before accepting.">
+    <AuthLayout PageTitle="Project invitation · TerraScale" Heading="@($"Join {preview.ProjectName}")" Subtitle="@TeamRoutes.RoleDescription(preview.Role)">
+        <HeaderAction>
+            <form class="auth-switch" method="post" action="@DashboardUrls.Logout">
+                <input type="hidden" name="next" value="@TeamRoutes.AcceptInviteReturnPath(Model.Token)" />
+                Not your account? <button type="submit" class="auth-link">Switch account</button>
+            </form>
+        </HeaderAction>
         <ChildContent>
-            @if (Model.Error is not null)
-            {
-                <ErrorBanner Error="@Model.Error" />
-            }
-            <div class="ts-stack" style="padding: 16px 0; border-top: 1px solid var(--ts-line); border-bottom: 1px solid var(--ts-line);">
-                <div class="ts-row-between">
-                    <div class="ts-media">
-                        <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(user.Id)" aria-hidden="true">@user.Initials</span>
-                        <div class="ts-stack-xs">
-                            <strong class="ts-break">@user.DisplayName</strong>
-                            <span class="muted mono ts-break">@user.Email</span>
-                        </div>
-                    </div>
-                    <form method="post" action="@DashboardUrls.Logout">
-                        <input type="hidden" name="next" value="@TeamRoutes.AcceptInviteReturnPath(Model.Token)" />
-                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Switch account</button>
-                    </form>
+            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+            <dl class="auth-facts">
+                <div class="ts-kv-item">
+                    <dt class="ts-hint">Your role</dt>
+                    <dd>@CultureInfo.InvariantCulture.TextInfo.ToTitleCase(preview.Role)</dd>
                 </div>
-                @if (Model.Preview is { } preview)
+                <div class="ts-kv-item">
+                    <dt class="ts-hint">Signed in as</dt>
+                    <dd class="ts-break"><bdi>@user.Email</bdi></dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="ts-hint">Invitation ends</dt>
+                    <dd><time datetime="@preview.ExpiresAt.ToString("O", CultureInfo.InvariantCulture)">@preview.ExpiresAt.UtcDateTime.ToString("MMM d, yyyy HH:mm 'UTC'", CultureInfo.InvariantCulture)</time></dd>
+                </div>
+            </dl>
+            <div class="ts-stack">
+                @if (Model.Error is not { StatusCode: StatusCodes.Status409Conflict or StatusCodes.Status402PaymentRequired })
                 {
-                    <KeyValueMetaRow AriaLabel="Invitation summary">
-                        <div class="ts-kv-item">
-                            <dt class="ts-label">Project</dt>
-                            <dd class="ts-break"><strong>@preview.ProjectName</strong></dd>
-                        </div>
-                        <div class="ts-kv-item">
-                            <dt class="ts-label">Assigned role</dt>
-                            <dd>@CultureInfo.InvariantCulture.TextInfo.ToTitleCase(preview.Role)</dd>
-                        </div>
-                        <div class="ts-kv-item">
-                            <dt class="ts-label">Expires</dt>
-                            <dd><time datetime="@preview.ExpiresAt.ToString("O", CultureInfo.InvariantCulture)">@preview.ExpiresAt.UtcDateTime.ToString("MMM d, yyyy HH:mm 'UTC'", CultureInfo.InvariantCulture)</time></dd>
-                        </div>
-                    </KeyValueMetaRow>
-                    <p class="ts-hint">@TeamRoutes.RoleDescription(preview.Role)</p>
-                }
-            </div>
-            <div class="ts-stack-sm">
-                @if (Model.Preview is not null && Model.Error is not { StatusCode: StatusCodes.Status409Conflict or StatusCodes.Status402PaymentRequired })
-                {
-                    <form class="ts-stack-sm" method="post" action="@TeamRoutes.AcceptInviteRoute" onsubmit="this.querySelector('button').disabled = true;">
+                    <AuthForm Action="@TeamRoutes.AcceptInviteRoute">
                         <input type="hidden" name="@TeamRoutes.TokenField" value="@Model.Token" />
-                        <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" style="min-height: 48px;">Accept invite</button>
-                    </form>
+                        <SubmitButton Busy="_busy" BusyLabel="Joining…" Variant="primary" Size="lg" Block="true">Accept invitation</SubmitButton>
+                    </AuthForm>
                 }
-                <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Not now</a>
+                <a class="ts-btn ts-btn-ghost ts-btn-block btn btn-ghost btn-block" href="@DashboardUrls.AppHome">Not now</a>
             </div>
-            <p class="ts-hint">The signed-in email must match the invited address.</p>
         </ChildContent>
     </AuthLayout>
 }
 else
 {
-    <DocumentShell Title="Accept project invite · TerraScale" BodyClass="auth-page">
+    <AuthLayout PageTitle="Project invitation · TerraScale" Heading="@Unusable.Title" Subtitle="@Unusable.Message">
+        <HeaderAction>
+            @if (Model.User is { } signedIn)
+            {
+                <form class="auth-switch" method="post" action="@DashboardUrls.Logout">
+                    <input type="hidden" name="next" value="@TeamRoutes.AcceptInviteReturnPath(Model.Token)" />
+                    Signed in as <bdi>@signedIn.Email</bdi>. <button type="submit" class="auth-link">Switch account</button>
+                </form>
+            }
+        </HeaderAction>
         <ChildContent>
-            <StatusPage Title="@(Model.Error?.Title ?? "Invite unavailable")"
-                        Description="@(Model.Error?.Message ?? "This invite link is incomplete or expired. Open the full link from your invitation email.")"
-                        Tone="@(Model.Error?.Tone ?? DashboardTones.Warn)"
-                        PrimaryHref="@DashboardUrls.AppHome"
-                        PrimaryLabel="Back to projects" />
+            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.AppHome">Go to the console</a>
         </ChildContent>
-    </DocumentShell>
+    </AuthLayout>
 }
 
 @code {
     [Parameter, EditorRequired]
     public AcceptInviteModel Model { get; set; } = default!;
+
+    private DashboardError Unusable => Model.Error ?? TeamRoutes.MissingTokenError();
 }

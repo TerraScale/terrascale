@@ -131,7 +131,7 @@ public static class TeamRoutes
     public static string TokenOf(string raw) => raw.Length is > 0 and <= MaxTokenLength ? raw : string.Empty;
 
     public static DashboardError MissingTokenError() =>
-        new("Invite link incomplete", "This invite link is missing its token. Open the full link from your invite.", StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError);
+        new("Part of the link is missing", "Open the whole link from your invitation email.", StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError);
 
     public static SecretReveal InviteReveal(CreatedProjectInviteResponse created)
     {

@@ -10,7 +10,9 @@
         ? signingOut ? "Sair" : registering ? "Crie sua conta" : $"Entrar em {name}"
         : signingOut ? "Sign out" : registering ? "Create your account" : $"Sign in to {name}";
     var heading = signingIn ? Brand.HeadingOr(defaultHeading) : defaultHeading;
-    var subtitle = signingOut
+    var subtitle = Subtitle is { Length: > 0 } given
+        ? given
+        : signingOut
         ? null
         : signingIn && Brand.Subtitle.Length > 0
             ? Brand.Subtitle
@@ -20,13 +22,14 @@
     var google = !signingOut && Methods.Google && Routes.Google is { Length: > 0 };
     var github = !signingOut && Methods.GitHub && Routes.GitHub is { Length: > 0 };
     var providers = (google ? 1 : 0) + (github ? 1 : 0);
-    var emailCode = signingIn && Methods.EmailCode && Routes.EmailCode is { Length: > 0 };
-    var magicLink = signingIn && Methods.MagicLink && Routes.MagicLink is { Length: > 0 };
     var passkey = signingIn && Methods.Passkey && Interactive;
-    var passwordless = emailCode || magicLink || passkey;
     var forgot = signingIn && Routes.ForgotPassword is { Length: > 0 };
-    var focusEmail = Interactive && Error is null && !HasAlert && Email.Length == 0 && providers == 0;
-    var placeholder = Pt ? "voce@exemplo.com" : "you@example.com";
+    var focus = Preview || signingOut || Error is not null || HasAlert ? null
+        : Errors.Any ? Errors.First
+        : Hosted || providers > 0 ? null
+        : registering && AskName ? "name"
+        : Email.Length > 0 ? "password"
+        : "email";
 }
 <AuthLayout PageTitle="@($"{action} · {name}")"
             Heading="@heading"
@@ -72,21 +75,11 @@
             </SocialAuthGroup>
             <DividerLabel Text="@(Pt ? "ou" : "or")" />
         }
-        <form class="ts-stack stack"
-              method="@(Preview ? null : "post")"
-              action="@(Preview ? "#" : string.IsNullOrWhiteSpace(Routes.Submit) ? "#" : Routes.Submit)"
-              aria-labelledby="auth-title"
-              data-signals="@(Interactive ? "{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" : null)"
-              data-on:submit="@(Interactive ? "evt.preventDefault(); if ($_busy) { return; } $_busy = true; el.submit()" : null)"
-              data-on:pageshow__window="@(Interactive ? "evt.persisted && ($_busy = false)" : null)">
+        <AuthForm Action="@(Routes.Submit is { Length: > 0 } submit ? submit : "#")" Next="@Routes.Next" Interactive="@Interactive" Preview="@Preview">
             @Alerts
             @if (Error is { Length: > 0 })
             {
                 <div class="ts-callout ts-callout-danger alert alert-danger" role="alert">@Error</div>
-            }
-            @if (Routes.Next is { } next)
-            {
-                <input type="hidden" name="next" value="@next" />
             }
             @if (signingOut)
             {
@@ -96,113 +89,58 @@
             {
                 @if (registering && AskName)
                 {
-                    <FormField Label="@(Pt ? "Nome" : "Name")" For="auth-name">
-                        <input id="auth-name" class="ts-input input" type="text" name="name" maxlength="120" pattern=".*\S.*" value="@Name" autocomplete="name" required autofocus="@(Interactive && Error is null && !HasAlert && providers == 0)" />
+                    <FormField Label="@(Pt ? "Nome" : "Name")" For="auth-name" Required="true" Error="@Errors.Name">
+                        <input id="auth-name" class="ts-input input" type="text" name="name" maxlength="120" pattern=".*\S.*" value="@Name" autocomplete="name" required autofocus="@(focus == "name")"
+                               aria-invalid="@(Errors.Name is null ? null : "true")" aria-describedby="@(Errors.Name is null ? null : "auth-name-error")"
+                               data-error-required="@NameMissing" data-error-message="@NameMissing" />
                     </FormField>
                 }
-                <FormField Label="@(Pt ? "Endereço de e-mail" : "Email address")" For="auth-email">
-                    <input id="auth-email" class="ts-input input" type="email" name="email" pattern="@EmailPattern" maxlength="254" value="@Email"
-                           autocomplete="@(registering ? "email" : Interactive ? "username webauthn" : "username")" autocapitalize="none" spellcheck="false" placeholder="@placeholder" title="@(Pt ? $"Digite um endereço como {placeholder}" : $"Enter an address like {placeholder}")" required
-                           autofocus="@(focusEmail && !(registering && AskName))"
-                           data-on:blur="@(Interactive ? "$_emailError = el.value.length > 0 && !el.validity.valid" : null)"
-                           data-on:invalid="@(Interactive ? "$_emailError = true" : null)"
-                           data-on:input="@(Interactive ? "$_emailError = false" : null)"
-                           data-attr:aria-invalid="@(Interactive ? "$_emailError ? 'true' : false" : null)"
-                           data-attr:aria-describedby="@(Interactive ? "$_emailError ? 'auth-email-error' : false" : null)" />
-                    @if (Interactive)
-                    {
-                        <p class="ts-field-error" id="auth-email-error" role="alert" data-show="$_emailError" style="display: none">@(Pt ? $"Digite um e-mail completo, como {placeholder}." : $"Enter a complete email address, like {placeholder}.")</p>
-                    }
-                </FormField>
-                <FormField Label="@(Pt ? "Senha" : "Password")" For="auth-password" Hint="@(registering ? ResolvedPasswordHint : null)">
-                    <LabelAction>
-                        @if (forgot)
-                        {
-                            @if (Interactive)
-                            {
-                                <button type="submit" form="auth-forgot" id="auth-forgot-password" class="ts-btn ts-btn-ghost field-link" data-on:click="@CarryEmail">@(Pt ? "Esqueceu a senha?" : "Forgot password?")</button>
-                            }
-                            else
-                            {
-                                <a href="@(Preview ? "#" : Routes.ForgotPassword)" id="auth-forgot-password" class="field-link">@(Pt ? "Esqueceu a senha?" : "Forgot password?")</a>
-                            }
-                        }
-                    </LabelAction>
-                    <ChildContent>
-                        <div class="password-control">
-                            <input id="auth-password" class="ts-input input" type="password" name="password"
-                                   minlength="@(registering ? PasswordMinLength.ToString(CultureInfo.InvariantCulture) : null)" maxlength="256"
-                                   autocomplete="@(registering ? "new-password" : "current-password")" required
-                                   autofocus="@(Interactive && Error is null && !HasAlert && !registering && Email.Length > 0)"
-                                   aria-describedby="@(registering ? (Interactive ? "auth-password-hint auth-password-remaining" : "auth-password-hint") : null)"
-                                   data-attr:type="@(Interactive ? "$_showPw ? 'text' : 'password'" : null)"
-                                   data-on:input="@(Interactive && registering ? "$_remaining = el.value.length ? Math.max(0, el.minLength - el.value.length) : 0" : null)" />
-                            @if (Interactive)
-                            {
-                                <button type="button" class="password-toggle" aria-controls="auth-password" aria-label="@(Pt ? "Mostrar senha" : "Show password")" data-attr:aria-label="@(Pt ? "$_showPw ? 'Ocultar senha' : 'Mostrar senha'" : "$_showPw ? 'Hide password' : 'Show password'")" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
-                                    <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
-                                    <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
-                                </button>
-                            }
-                        </div>
-                        @if (Interactive && registering)
-                        {
-                            <p class="ts-hint" id="auth-password-remaining" role="status" data-show="$_remaining > 0" style="display: none" data-text="@(Pt ? "$_remaining === 1 ? 'Falta mais um caractere' : 'Faltam ' + $_remaining + ' caracteres'" : "$_remaining === 1 ? 'One more character needed' : $_remaining + ' more characters needed'")"></p>
-                        }
-                    </ChildContent>
-                </FormField>
+                <EmailField Value="@Email" Error="@Errors.Email" Autofocus="@(focus == "email")" OfferPasskeys="@passkey" Interactive="@Interactive" Portuguese="@Pt" />
+                <PasswordField Label="@(Pt ? "Senha" : "Password")"
+                               Error="@Errors.Password"
+                               Hint="@(registering ? ResolvedPasswordHint : null)"
+                               IsNew="@registering"
+                               DescribedBy="@AlertId"
+                               MinLength="@(registering ? PasswordMinLength : null)"
+                               Autofocus="@(focus == "password")"
+                               Interactive="@Interactive"
+                               Portuguese="@Pt" />
+                @if (forgot && Interactive)
+                {
+                    <button type="submit" form="auth-forgot" id="auth-forgot-password" class="auth-link" data-on:click="@EmailField.Carry">Forgot password?</button>
+                }
+                else if (forgot)
+                {
+                    <a href="@(Preview ? "#" : Routes.ForgotPassword)" id="auth-forgot-password" class="auth-link">@(Pt ? "Esqueceu a senha?" : "Forgot password?")</a>
+                }
             }
             @if (Interactive)
             {
-                <SubmitButton Busy="_busy" BusyLabel="@(signingOut ? "Signing out…" : registering ? "Creating account…" : "Signing in…")" Variant="@(signingOut ? "secondary" : "primary")" Size="lg" Block="true">@(signingOut ? action : "Continue")</SubmitButton>
+                <SubmitButton Busy="_busy" BusyLabel="@(signingOut ? "Signing out…" : registering ? "Creating account…" : "Signing in…")" Variant="primary" Size="lg" Block="true">@action</SubmitButton>
             }
             else
             {
-                <button class="ts-btn ts-btn-primary ts-btn-lg btn btn-primary btn-lg btn-block" type="@(Preview ? "button" : "submit")">@(signingOut ? action : Pt ? "Continuar" : "Continue")</button>
+                <button class="ts-btn ts-btn-primary ts-btn-lg btn btn-primary btn-lg btn-block" type="@(Preview ? "button" : "submit")">@action</button>
             }
             @if (registering && Legal is { } legal)
             {
                 <p class="auth-legal">@(Pt ? "Ao criar uma conta, você concorda com os" : "By creating an account you agree to the") <a href="@legal.Terms">@(Pt ? "Termos de Serviço" : "Terms of Service")</a> @(Pt ? "e a" : "and") <a href="@legal.Privacy">@(Pt ? "Política de Privacidade" : "Privacy Policy")</a>.</p>
             }
-        </form>
-        @if (passwordless)
+        </AuthForm>
+        @if (signingIn)
         {
-            <DividerLabel Text="@(Pt ? "ou use outro método" : "or use another method")" />
-            <form class="auth-alt-actions" method="@(Preview ? null : "post")" action="@(Preview ? "#" : Routes.EmailCode ?? Routes.MagicLink ?? "#")">
-                <input type="hidden" name="step" value="prepare" />
-                @if (Routes.Next is { } altNext)
-                {
-                    <input type="hidden" name="next" value="@altNext" />
-                }
-                <input type="hidden" name="email" value="@Email" />
-                @if (emailCode)
-                {
-                    <button type="@(Preview ? "button" : "submit")" data-on:click="@(Interactive ? CarryEmail : null)" id="auth-with-code" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" formaction="@(Preview ? null : Routes.EmailCode)">
-                        @UiIcons.Svg("Mail", 16)
-                        <span>@(Pt ? "Código por e-mail" : "Email code")</span>
-                    </button>
-                }
-                @if (magicLink)
-                {
-                    <button type="@(Preview ? "button" : "submit")" data-on:click="@(Interactive ? CarryEmail : null)" id="auth-with-magic" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" formaction="@(Preview ? null : Routes.MagicLink)">
-                        @UiIcons.Svg("Link", 16)
-                        <span>@(Pt ? "Link de acesso" : "Sign-in link")</span>
-                    </button>
-                }
-                @if (passkey)
-                {
-                    <button type="button" id="auth-with-passkey" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" aria-describedby="passkey-hint" data-passkey-login data-next="@Routes.Next" hidden>
-                        @UiIcons.Svg("KeyRound", 16)
-                        <span>Passkey</span>
-                    </button>
-                    <p id="passkey-hint" hidden class="ts-hint field-hint">Choose the device or security key where you saved your passkey.</p>
-                    <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
-                }
-            </form>
+            <SignInMethods Next="@Routes.Next"
+                           Email="@Email"
+                           EmailCode="@(Methods.EmailCode ? Routes.EmailCode : null)"
+                           MagicLink="@(Methods.MagicLink ? Routes.MagicLink : null)"
+                           Passkey="@passkey"
+                           Interactive="@Interactive"
+                           Preview="@Preview"
+                           Portuguese="@Pt" />
         }
         @if (Interactive && forgot)
         {
-            <form id="auth-forgot" method="post" action="@Routes.ForgotPassword">
+            <form id="auth-forgot" hidden method="post" action="@Routes.ForgotPassword">
                 <input type="hidden" name="step" value="prepare" />
                 <input type="hidden" name="email" value="@Email" />
                 @if (Routes.Next is { } forgotNext)
@@ -222,8 +160,6 @@
     public const string LoginMode = "login";
     public const string RegisterMode = "register";
     public const string LogoutMode = "logout";
-    public const string EmailPattern = @"(?!\.)(?![^@]*\.\.)(?![^@]*\.@)[^@]{1,64}@.+\..+";
-    public const string CarryEmail = "const input = document.getElementById('auth-email'); if (input && el.form && el.form.elements.email) el.form.elements.email.value = input.validity.valid ? input.value.trim() : ''";
 
     [Parameter]
     public string Mode { get; set; } = LoginMode;
@@ -271,7 +207,16 @@
     public string? Error { get; set; }
 
     [Parameter]
+    public AuthFieldErrors Errors { get; set; } = AuthFieldErrors.None;
+
+    [Parameter]
     public bool HasAlert { get; set; }
+
+    [Parameter]
+    public string? AlertId { get; set; }
+
+    [Parameter]
+    public string? Subtitle { get; set; }
 
     [Parameter]
     public RenderFragment? Alerts { get; set; }
@@ -281,6 +226,8 @@
     private bool Pt => Language == "pt-BR";
 
     private bool Interactive => !Hosted && !Preview;
+
+    private string NameMissing => Pt ? "Digite seu nome." : "Enter your name.";
 
     private string ResolvedPasswordHint => PasswordHint ?? (Pt
         ? $"Use de {PasswordMinLength} a 256 caracteres."

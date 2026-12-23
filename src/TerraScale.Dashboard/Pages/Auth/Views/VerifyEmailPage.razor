@@ -1,49 +1,67 @@
-@if (Model.Done)
-{
-    <DocumentShell Title="Email verified · TerraScale" BodyClass="auth-page">
-        <a class="skip-link" href="#auth-main">Skip to content</a>
-        <main id="auth-main">
-            <StatusPage Title="Email verified" Description="You can now create API keys, register OAuth apps and configure webhooks. Replace any credentials you created before verification." Tone="@DashboardTones.Ok" PrimaryHref="@DashboardUrls.AppHome" PrimaryLabel="Continue to TerraScale" SecondaryHref="@AccountSettingsUrl" SecondaryLabel="Account settings">
-                <div id="verify-email-done"></div>
-            </StatusPage>
-        </main>
-        <AuthFooter />
-    </DocumentShell>
-}
-else if (Model.Token is not { Length: > 0 })
-{
-    var error = Model.Error ?? MissingLink;
-    <DocumentShell Title="Verification link invalid · TerraScale" BodyClass="auth-page">
-        <a class="skip-link" href="#auth-main">Skip to content</a>
-        <main id="auth-main">
-            <StatusPage Title="@error.Title" Description="@error.Message" Tone="@error.Tone" PrimaryHref="@AccountSettingsUrl" PrimaryLabel="Get a new link in settings" SecondaryHref="@DashboardUrls.AppHome" SecondaryLabel="Go to console" />
-        </main>
-        <AuthFooter />
-    </DocumentShell>
-}
-else
-{
-    <AuthLayout PageTitle="Verify email · TerraScale" Heading="Verify your email address" Subtitle="Confirm this address only if you requested the verification email." ShowAside="false">
-        <form class="ts-stack stack" method="post" action="@DashboardUrls.VerifyEmail" data-signals="{_busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+<AuthLayout PageTitle="@($"{Heading} · TerraScale")" Heading="@Heading">
+    @switch (Model.Step)
+    {
+        case VerifyEmailStep.Confirm:
+            <AuthForm Action="@DashboardUrls.VerifyEmail">
+                <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+                <input type="hidden" name="token" value="@Model.Token" />
+                <p class="auth-note">Do this only if you made a TerraScale account. Other devices are signed out.</p>
+                @if (Model.Early != EarlyCredentials.None)
+                {
+                    <p class="auth-note">@(Model.Early == EarlyCredentials.Some ? "The API keys, OAuth apps and webhooks you already made stop working." : "API keys, OAuth apps and webhooks made before this step stop working.") You can make new ones right after.</p>
+                }
+                <SubmitButton Id="verify-email-confirm" Busy="_busy" BusyLabel="Verifying…" Variant="primary" Size="lg" Block="true">Verify email address</SubmitButton>
+            </AuthForm>
+            break;
+        case VerifyEmailStep.Done:
+            <p class="auth-note" id="verify-email-done">Thank you. Your email address is verified.</p>
+            @if (Model.Early == EarlyCredentials.Some)
+            {
+                <p class="auth-note">The API keys, OAuth apps and webhooks you made before no longer work. Make new ones in the console.</p>
+            }
+            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.AppHome">Continue to the console</a>
+            break;
+        case VerifyEmailStep.AlreadyVerified:
+            <p class="auth-note"><strong><bdi>@Model.Email</bdi></strong> is verified. There is nothing left to do.</p>
+            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.AppHome">Continue to the console</a>
+            break;
+        case VerifyEmailStep.Sent:
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <p class="ts-hint">First verification signs out other sessions, revokes API keys, removes OAuth apps and disables webhooks created before verification.</p>
-            <input type="hidden" name="token" value="@Model.Token" />
-            <SubmitButton Id="verify-email-confirm" Busy="_busy" BusyLabel="Verifying…" Variant="primary" Size="lg" Block="true">Confirm email address</SubmitButton>
-        </form>
-        <p class="auth-footer">Link expired? Request a new one from <a href="@AccountSettingsUrl">Account settings</a>.</p>
-    </AuthLayout>
-}
+            <p class="auth-note">We sent a new link to <strong><bdi>@Model.Email</bdi></strong>. It works once, for 24 hours.</p>
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.VerifyEmail">
+                <input type="hidden" name="step" value="resend" />
+                <ResendButton Id="verify-email-again" Label="Send it again" Key="@DashboardUrls.VerifyEmail" WaitSeconds="@ResendButton.Wait(Model.Error, Model.AgeSeconds)" />
+            </form>
+            <p class="ts-hint auth-center">Nothing after a few minutes? Look in your spam folder.</p>
+            break;
+        case VerifyEmailStep.LinkUnusable:
+            <p class="auth-note">@(Model.Error is null ? "Open the link from the email we sent you, or get a new one." : Model.Email is null ? "A verification link works once, for 24 hours. If you already used it, your email address is verified." : $"A verification link works once, for 24 hours. We can send a new one to {Model.Email}.")</p>
+            @if (Model.Email is null)
+            {
+                <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.LoginFor(DashboardUrls.AppHome)">Sign in</a>
+                <p class="ts-hint auth-center">You can get a new link after you sign in.</p>
+            }
+            else
+            {
+                <form class="ts-stack stack" method="post" action="@DashboardUrls.VerifyEmail">
+                    <input type="hidden" name="step" value="resend" />
+                    <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block">Send a new link</button>
+                </form>
+            }
+            break;
+    }
+</AuthLayout>
 
 @code {
-    private static readonly string AccountSettingsUrl = DashboardTabs.PageUrl("account", null);
-
-    private static readonly DashboardError MissingLink = new(
-        "Verification link missing",
-        "Open the link from your verification email, or request a new one from Account settings.",
-        StatusCodes.Status400BadRequest,
-        DashboardTones.Warn,
-        ApiErrorCodes.InvalidToken);
-
     [Parameter, EditorRequired]
     public VerifyEmailPageModel Model { get; set; } = default!;
+
+    private string Heading => Model.Step switch
+    {
+        VerifyEmailStep.Confirm => "Verify your email address",
+        VerifyEmailStep.Done => "Email address verified",
+        VerifyEmailStep.AlreadyVerified => "Already verified",
+        VerifyEmailStep.Sent => "Check your email",
+        _ => Model.Error is null ? "Verify your email address" : "This link no longer works",
+    };
 }

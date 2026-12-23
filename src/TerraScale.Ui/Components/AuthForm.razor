@@ -1,0 +1,43 @@
+<form id="@Id"
+      class="ts-stack stack"
+      method="@(Preview ? null : "post")"
+      action="@(Preview ? "#" : Action)"
+      aria-labelledby="auth-title"
+      novalidate
+      data-field-errors
+      data-signals="@(Interactive ? "{_busy: false}" : null)"
+      data-on:submit="@(Interactive ? "evt.preventDefault(); if ($_busy) { return; } $_busy = true; el.submit()" : null)"
+      data-on:pageshow__window="@(Interactive ? "evt.persisted && ($_busy = false)" : null)">
+    @if (Step is { Length: > 0 })
+    {
+        <input type="hidden" name="step" value="@Step" />
+    }
+    @if (Next is { Length: > 0 })
+    {
+        <input type="hidden" name="next" value="@Next" />
+    }
+    @ChildContent
+</form>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Action { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Step { get; set; }
+
+    [Parameter]
+    public string? Next { get; set; }
+
+    [Parameter]
+    public bool Interactive { get; set; } = true;
+
+    [Parameter]
+    public bool Preview { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

@@ -1,0 +1,23 @@
+<form method="post" action="@Action" class="@(Block ? "ts-stack" : "auth-switch")">
+    <input type="hidden" name="step" value="prepare" />
+    <input type="hidden" name="next" value="@Next" />
+    <input type="hidden" name="email" value="@Email" />
+    <button type="submit" class="@(Block ? "ts-btn ts-btn-ghost ts-btn-block btn btn-ghost btn-block" : "auth-link")" data-on:click="@EmailField.Carry">@Label</button>
+</form>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Action { get; set; } = DashboardUrls.Login;
+
+    [Parameter, EditorRequired]
+    public string Next { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Email { get; set; }
+
+    [Parameter]
+    public bool Block { get; set; }
+}

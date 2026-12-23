@@ -1,10 +1,19 @@
 @using System.Globalization
 @inject IServiceProvider Services
-<DocumentShell Title="@PageTitle" Description="@Description" BodyClass="auth-page" HeadContent="@HeadContent" Lang="@Lang" Theme="@Brand.Theme" Accent="@Brand.Accent" IconUrl="@(Hosted && Brand.HasLogo ? Brand.LogoUrl : null)" Scripts="@(!Hosted && !Preview)">
+@inject DashboardAssets StaticAssets
+<DocumentShell Title="@PageTitle" Description="@Description" BodyClass="auth-page" Lang="@Lang" Theme="@Brand.Theme" Accent="@Brand.Accent" IconUrl="@(Hosted && Brand.HasLogo ? Brand.LogoUrl : null)" Scripts="@(!Hosted && !Preview)">
+    <HeadContent>
+        @if (!Hosted && !Preview)
+        {
+            <script src="@StaticAssets["assets/form-errors.js"]" defer></script>
+            <script src="@StaticAssets["assets/resend.js"]" defer></script>
+        }
+        @HeadContent
+    </HeadContent>
     <ChildContent>
         <a class="skip-link" href="#auth-main">@(Pt ? "Pular para o formulário" : "Skip to form")</a>
         <div class="@ShellClass">
-            @if (ShowAside && Brand.Split)
+            @if (Brand.Split)
             {
                 <aside class="ts-auth-aside" aria-label="@(Pt ? $"Sobre {BrandName}" : $"{BrandName} overview")">
                     <div class="ts-auth-aside-inner">
@@ -102,9 +111,6 @@
     public string? Subtitle { get; set; }
 
     [Parameter]
-    public bool ShowAside { get; set; } = true;
-
-    [Parameter]
     public AuthBranding? Branding { get; set; }
 
     [Parameter]
@@ -138,7 +144,7 @@
     private string Description => Hosted ? $"Sign in to {BrandName}." : DefaultDescription;
 
     private string ShellClass =>
-        ShowAside && Brand.Split ? "ts-auth-shell ts-auth-split" : "ts-auth-shell ts-auth-focused";
+        Brand.Split ? "ts-auth-shell ts-auth-split" : "ts-auth-shell ts-auth-focused";
 
     private bool Pt => Lang == "pt-BR";
 

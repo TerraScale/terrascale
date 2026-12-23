@@ -1,35 +1,36 @@
-@inject DashboardAssets StaticAssets
-<AuthLayout PageTitle="Two-factor sign-in · TerraScale" Heading="Two-factor authentication" Subtitle="@(Expired ? null : "Use your authenticator app or a saved recovery code.")" ShowAside="false">
-    <HeadContent>
-        <script src="@StaticAssets["assets/console-ux.js"]" defer></script>
-    </HeadContent>
-    <ChildContent>
-        @if (Expired)
-        {
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Sign in again</a>
-        }
-        else
-        {
-            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMfa" data-signals="{_busy: false, _recovery: false}" data-effect="el.elements.code.inputMode = $_recovery ? 'text' : 'numeric'" data-on:submit="if ($_busy) { evt.preventDefault(); return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/\s+/g, ''); } if (!el.reportValidity()) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-                <ErrorBanner Error="@Model.Error" FocusOnError="true" Id="mfa-error" />
-                <input type="hidden" name="next" value="@Model.Next" />
-                <FormField For="mfa-code">
-                    <label class="ts-label field-label" for="mfa-code" data-text="$_recovery ? 'Recovery code' : 'Authentication code'">Authentication code</label>
-                    <OtpCodeInput Id="mfa-code" Name="code" Placeholder="000 000" Autofocus="@(Model.Error is null)" Required="true" AllowRecoveryCode="true" Invalid="@(Model.Error is not null)" DescribedBy="@(Model.Error is not null ? "mfa-error mfa-code-hint" : "mfa-code-hint")" />
-                    <p id="mfa-code-hint" class="ts-hint field-hint" data-text="$_recovery ? 'Enter an unused code like ABCD-EFGH. Each code works once.' : 'Enter the current 6 digits for TerraScale. Spaces are ignored.'">Enter the current 6 digits for TerraScale. Spaces are ignored.</p>
-                </FormField>
-                <SubmitButton Busy="_busy" BusyLabel="Verifying…" Variant="primary" Size="lg" Block="true">Verify and sign in</SubmitButton>
-                <button type="button" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" aria-controls="mfa-code" data-attr:aria-pressed="$_recovery ? 'true' : 'false'" data-on:click="$_recovery = !$_recovery; queueMicrotask(() => { const code = el.form.elements.code; code.placeholder = $_recovery ? 'ABCD-EFGH' : '000 000'; code.focus(); code.select(); })" data-text="$_recovery ? 'Use an authenticator code' : 'Use a recovery code'">Use a recovery code</button>
-            </form>
-            <p class="auth-footer">Lost your device and recovery codes? <a href="@DashboardUrls.Support">Contact support</a> or <a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">sign in with another account</a>.</p>
-        }
-    </ChildContent>
-</AuthLayout>
+@if (Model.Expired)
+{
+    <AuthLayout PageTitle="Sign in again · TerraScale" Heading="Sign in again" Subtitle="The two-step code was not entered in time. Nothing changed in your account.">
+        <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@SignInUrl">Sign in</a>
+    </AuthLayout>
+}
+else
+{
+    <AuthLayout PageTitle="Two-step sign-in · TerraScale" Heading="Enter your two-step code">
+        <HeaderAction><p class="auth-switch"><a href="@SignInUrl">Sign in with another account</a></p></HeaderAction>
+        <ChildContent>
+            <AuthForm Action="@DashboardUrls.LoginMfa" Next="@Model.Next">
+                <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+                <div class="ts-stack stack" data-signals="{_recovery: false}">
+                    <FormField For="mfa-code" Error="@CodeError">
+                        <label class="ts-label" for="mfa-code"><span data-text="$_recovery ? 'Recovery code' : 'Code from your authenticator app'">Code from your authenticator app</span> <span class="ts-field-required" aria-hidden="true">*</span></label>
+                        <OtpCodeInput Id="mfa-code" Name="code" Autofocus="@(Model.Error is null)" AllowRecoveryCode="true" Invalid="@(CodeError is not null)" DescribedBy="@(CodeError is null ? "mfa-code-hint" : "mfa-code-error mfa-code-hint")" RequiredMessage="Enter the 6 digits from your app, or a recovery code." IncompleteMessage="Enter 6 digits, or a recovery code like ABCD-EFGH." />
+                        <p id="mfa-code-hint" class="ts-hint" data-text="$_recovery ? 'Use one of the codes you saved, like ABCD-EFGH. Each works once.' : 'The app shows a new code every 30 seconds.'">The app shows a new code every 30 seconds.</p>
+                    </FormField>
+                    <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Sign in</SubmitButton>
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" aria-controls="mfa-code" data-on:click="$_recovery = !$_recovery; const code = el.form.elements.code; code.inputMode = $_recovery ? 'text' : 'numeric'; code.placeholder = $_recovery ? 'ABCD-EFGH' : '000 000'; code.value = ''; code.focus()" data-text="$_recovery ? 'Use the authenticator app' : 'Use a recovery code'">Use a recovery code</button>
+                </div>
+            </AuthForm>
+            <p class="ts-hint auth-center">Lost your phone and your recovery codes? <a href="@DashboardUrls.Support">Contact support</a>.</p>
+        </ChildContent>
+    </AuthLayout>
+}
 
 @code {
-    private bool Expired => Model.Error?.Code == ApiErrorCodes.InvalidMfaChallenge;
-
     [Parameter, EditorRequired]
     public MfaChallengePageModel Model { get; set; } = default!;
+
+    private string? CodeError => Model.Fields?.Code;
+
+    private string SignInUrl => DashboardUrls.WithNext(DashboardUrls.Login, Model.Next);
 }

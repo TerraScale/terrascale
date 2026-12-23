@@ -11,6 +11,8 @@
                 LegalLinks="@((DashboardUrls.Terms, DashboardUrls.Privacy))"
                 Email="@(Model.Email ?? string.Empty)"
                 Name="@(Model.Name ?? string.Empty)"
+                Subtitle="@AuthNotes.Invitation(Model.Next, "Create your account")"
+                Errors="@(Model.Fields ?? AuthFieldErrors.None)"
                 HasAlert="@(Model.Error is not null)">
     <Alerts>
         <ErrorBanner Error="@Model.Error" FocusOnError="true" RetryUrl="@SignInUrl" RetryLabel="Sign in" />

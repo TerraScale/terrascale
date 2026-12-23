@@ -1,14 +1,7 @@
-@inject DashboardAssets StaticAssets
-<DocumentShell Title="@($"{Model.Heading} · TerraScale Console")" BodyClass="auth-page">
-    <main class="auth-shell">
-        <div class="auth-card">
-            <a class="auth-brand" href="/"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" class="auth-logo-img" width="32" height="32" /><span>TerraScale</span></a>
-            <h1 class="auth-title">@Model.Heading</h1>
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <a class="ts-btn ts-btn-primary ts-btn-block btn btn-primary btn-block" href="@Model.PrimaryUrl">@Model.PrimaryLabel</a>
-        </div>
-    </main>
-</DocumentShell>
+<AuthLayout PageTitle="@($"{Model.Heading} · TerraScale")" Heading="@Model.Heading">
+    <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+    <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@Model.PrimaryUrl">@Model.PrimaryLabel</a>
+</AuthLayout>
 
 @code {
     [Parameter, EditorRequired]

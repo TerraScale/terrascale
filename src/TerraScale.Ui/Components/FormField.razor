@@ -1,4 +1,4 @@
-<div class="ts-field">
+<div class="@(HasError ? "ts-field is-invalid" : "ts-field")">
     @if (Label is { Length: > 0 } || LabelAction is not null)
     {
         <div class="ts-field-head">
@@ -23,7 +23,11 @@
     </div>
     @if (ErrorSlot && For is { Length: > 0 })
     {
-        <FieldErrorSlot For="@For" />
+        <FieldErrorSlot For="@For" Message="@Error" />
+    }
+    else if (HasError)
+    {
+        <p class="ts-field-error" id="@($"{For}-error")">@Error</p>
     }
     @if (Hint is { Length: > 0 })
     {
@@ -42,6 +46,9 @@
     public string? Hint { get; set; }
 
     [Parameter]
+    public string? Error { get; set; }
+
+    [Parameter]
     public bool Required { get; set; }
 
     [Parameter]
@@ -52,6 +59,8 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private bool HasError => Error is { Length: > 0 };
 
     private string? HintId => For is { Length: > 0 } ? $"{For}-hint" : null;
 }

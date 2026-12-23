@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
-internal sealed record AuthPageState(string? Email = null, string? Sent = null, DashboardError? Error = null, bool ShowCode = false, int AgeSeconds = 0)
+internal sealed record AuthPageState(string? Email = null, bool Sent = false, DashboardError? Error = null, AuthFieldErrors? Fields = null, EarlyCredentials Early = EarlyCredentials.Unknown, int AgeSeconds = 0)
 {
     private const string Cookie = "ts_auth_result";
 

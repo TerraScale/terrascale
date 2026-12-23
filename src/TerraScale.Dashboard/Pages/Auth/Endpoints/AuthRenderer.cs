@@ -11,22 +11,22 @@ internal static class AuthRenderer
     public static IResult Login(LoginPageModel model) =>
         NoStore(RazorResults.Page<LoginPage>(
             DashboardResponses.Parameters((nameof(LoginPage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static IResult Register(RegisterPageModel model) =>
         NoStore(RazorResults.Page<RegisterPage>(
             DashboardResponses.Parameters((nameof(RegisterPage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static IResult ForgotPassword(ForgotPasswordPageModel model) =>
         NoStore(RazorResults.Page<ForgotPasswordPage>(
             DashboardResponses.Parameters((nameof(ForgotPasswordPage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static IResult ResetPassword(ResetPasswordPageModel model) =>
         NoStore(RazorResults.Page<ResetPasswordPage>(
             DashboardResponses.Parameters((nameof(ResetPasswordPage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static IResult VerifyEmail(VerifyEmailPageModel model) =>
         NoStore(RazorResults.Page<VerifyEmailPage>(
@@ -36,17 +36,17 @@ internal static class AuthRenderer
     public static IResult MfaChallenge(MfaChallengePageModel model) =>
         NoStore(RazorResults.Page<MfaChallengePage>(
             DashboardResponses.Parameters((nameof(MfaChallengePage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static IResult LoginCode(LoginCodePageModel model) =>
         NoStore(RazorResults.Page<LoginCodePage>(
             DashboardResponses.Parameters((nameof(LoginCodePage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static IResult MagicLink(MagicLinkPageModel model) =>
         NoStore(RazorResults.Page<MagicLinkPage>(
             DashboardResponses.Parameters((nameof(MagicLinkPage.Model), model)),
-            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+            StatusOf(model.Error, model.Fields)));
 
     public static RazorComponentResult<ConsentPage> Consent(ConsentPageModel model) =>
         RazorResults.Page<ConsentPage>(DashboardResponses.Parameters((nameof(ConsentPage.Model), model)));
@@ -55,6 +55,9 @@ internal static class AuthRenderer
         RazorResults.Page<ConsentErrorPage>(DashboardResponses.Parameters((nameof(ConsentErrorPage.Message), message), (nameof(ConsentErrorPage.Unavailable), statusCode >= 500)), statusCode);
 
     public static IResult SeeOther(string location) => new SeeOtherResult(location);
+
+    private static int StatusOf(DashboardError? error, AuthFieldErrors? fields) =>
+        error?.StatusCode ?? (fields is { Any: true } ? StatusCodes.Status400BadRequest : StatusCodes.Status200OK);
 
     private static NoStoreResult NoStore(IResult inner) => new(inner);
 

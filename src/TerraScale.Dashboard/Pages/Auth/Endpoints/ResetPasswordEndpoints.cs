@@ -57,6 +57,7 @@ public sealed class ResetPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endpo
         {
             PasswordResetDone => Completed(next),
             PasswordResetMissingToken => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token, next)),
+            AuthFieldsWrong wrong => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token, next, Fields: wrong.Fields)),
             AuthFailed failed => AuthRenderer.ResetPassword(new ResetPasswordPageModel(
                 failed.Error.Code == ApiErrorCodes.InvalidToken ? null : token, next,
                 Error: failed.Error)),

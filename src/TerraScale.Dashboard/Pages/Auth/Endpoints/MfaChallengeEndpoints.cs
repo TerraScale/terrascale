@@ -20,8 +20,11 @@ public sealed class MfaChallengePageEndpoint : EndpointWithoutRequest<IResult>
         var next = AuthRequest.NextFrom(HttpContext);
         return ValueTask.FromResult(AuthRequest.ReadMfa(HttpContext, next) is not { } challenge
             ? AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next))
-            : AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next, AuthPageState.Read(HttpContext, DashboardUrls.LoginMfa)?.Error)));
+            : Render(challenge, AuthPageState.Read(HttpContext, DashboardUrls.LoginMfa)));
     }
+
+    private static IResult Render(AuthMfaRequired challenge, AuthPageState? result) =>
+        AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next, Error: result?.Error, Fields: result?.Fields));
 }
 
 public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
@@ -52,7 +55,8 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
         return outcome switch
         {
             AuthSignedIn signedIn => Complete(signedIn),
-            MfaChallengeExpired expired => Expired(expired, challenge.Next),
+            MfaChallengeExpired => Expired(challenge.Next),
+            AuthFieldsWrong wrong => new AuthPageState(Fields: wrong.Fields).Redirect(HttpContext, DashboardUrls.LoginMfa, DashboardUrls.AppHome),
             AuthFailed failed => new AuthPageState(Error: failed.Error).Redirect(HttpContext, DashboardUrls.LoginMfa, DashboardUrls.AppHome),
         };
     }
@@ -64,10 +68,10 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
         return AuthRenderer.SeeOther(signedIn.Next);
     }
 
-    private IResult Expired(MfaChallengeExpired expired, string next)
+    private IResult Expired(string next)
     {
         AuthRequest.ClearMfa(HttpContext);
-        return AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, expired.Error));
+        return AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, Expired: true));
     }
 
     private static string NormalizeCode(string raw)

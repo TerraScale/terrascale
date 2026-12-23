@@ -168,7 +168,7 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     ok(location.startsWith("/forgot-password?result="), "forgot-password redirects without email");
     const cookie = formPost.headers.get("set-cookie")?.split(";")[0] ?? "";
     const sentPage = await http.get(location, { headers: { cookie } });
-    ok(sentPage.text.includes("If an account exists for that email, check your inbox and spam folder shortly for a password reset link."), "forgot-password page confirms the request");
+    ok(sentPage.text.includes('id="forgot-password-sent"'), "forgot-password page confirms the request");
     const paths = obj(expectJson(await http.get("/openapi/terrascale.json"), 200, "GET openapi")["paths"], "openapi paths");
     const options = obj(field(paths, "/auth/passkeys/register/options.post.requestBody.content", "passkey options"), "passkey request formats");
     equal(Object.keys(options), ["application/json"], "passkey step-up advertises JSON only");

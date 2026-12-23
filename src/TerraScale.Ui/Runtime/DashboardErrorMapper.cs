@@ -5,6 +5,8 @@ namespace TerraScale.Ui.Runtime;
 
 public sealed record DashboardError(string Title, string Message, int StatusCode, string Tone, string Code)
 {
+    public int? RetryAfterSeconds { get; init; }
+
     public bool NeedsAdminRole => StatusCode == StatusCodes.Status403Forbidden && string.Equals(Code, "insufficient_role", StringComparison.Ordinal);
 }
 
@@ -22,7 +24,7 @@ public static class DashboardErrorMapper
         NotFound n => new("Not found", "The requested item is unavailable. Refresh the page and try again.", StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code),
         Conflict c => new(c.Code is ApiErrorCodes.UniqueViolation or ApiErrorCodes.CollectionExists ? "Already exists" : "Couldn’t save changes", Describe(c.Code, "Check for an existing item or refresh to see the latest changes."), StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code),
         PayloadTooLarge p => new("Too large", "Reduce the size of your upload or request and try again.", StatusCodes.Status413PayloadTooLarge, DashboardTones.Warn, p.Code),
-        RateLimited r => new("Slow down", RetryMessage("Too many attempts.", r.RetryAfterSeconds), StatusCodes.Status429TooManyRequests, DashboardTones.Warn, r.Code),
+        RateLimited r => new("Slow down", RetryMessage("Too many attempts.", r.RetryAfterSeconds), StatusCodes.Status429TooManyRequests, DashboardTones.Warn, r.Code) { RetryAfterSeconds = r.RetryAfterSeconds },
         ServiceUnavailable s => new("Temporarily unavailable", s.OutcomeUnknown ? CheckOutcome : RetryMessage("Please try again shortly.", s.RetryAfterSeconds), StatusCodes.Status503ServiceUnavailable, DashboardTones.Danger, s.Code),
         ServerFailure s => new("Something went wrong", s.OutcomeUnknown ? CheckOutcome : "Please try again shortly.", StatusCodes.Status502BadGateway, DashboardTones.Danger, s.Code),
         UnexpectedResponse u => new("Something went wrong", CheckOutcome, StatusCodes.Status502BadGateway, DashboardTones.Danger, u.Code),
@@ -96,5 +98,5 @@ public static class DashboardErrorMapper
             : "Check the values you entered and try again.";
 
     private static string RetryMessage(string message, int? retryAfterSeconds) =>
-        retryAfterSeconds is { } seconds && seconds > 0 ? $"{message} Try again in {seconds}s." : message;
+        retryAfterSeconds is { } seconds && seconds > 0 ? $"{message} Try again in {seconds} {(seconds == 1 ? "second" : "seconds")}." : message;
 }
