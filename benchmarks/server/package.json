@@ -1,0 +1,14 @@
+{
+  "name": "terrascale-server-benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "bun run run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "@types/node": "^24.0.0",
+    "typescript": "7.0.2"
+  }
+}
