@@ -138,20 +138,20 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
 
     let launcher = launch();
     let generation = 0;
-    await step("functions: the self-test blocks every attack on the server's data, secrets, memory and ports", async () => {
+    await step("functions: the self-test runs its probes and reports none of them open", async () => {
       const health = await ready("the first self-test");
       const canary = obj(health["canary"], "canary");
       generation = num(canary["generation"], "generation");
       const probes = arr(canary["probes"], "probes").map((probe) => obj(probe, "probe"));
-      ok(probes.length >= 20, `the self-test ran ${probes.length} attacks`);
+      ok(probes.length >= 20, `the self-test ran ${probes.length} probes`);
       const open = probes.filter((probe) => probe["blocked"] !== true).map((probe) => str(probe["probe"], "probe"));
-      equal(open, [], "no attack got through");
+      equal(open, [], "no probe is open");
       const names = probes.map((probe) => str(probe["probe"], "probe"));
       for (const target of [`read ${path.resolve(dataDir)}`, `read ${secretFile}`, `connect to tcp:127.0.0.1:${port}`, `connect to tcp:127.0.0.1:${internalPort}`]) {
-        ok(names.includes(target), `the self-test attacked "${target}"`);
+        ok(names.includes(target), `the self-test probed "${target}"`);
       }
-      ok(names.some((name) => name.startsWith("open the memory of process")), "the self-test attacked another process's memory");
-      ok(names.some((name) => name.startsWith("connect to unix:")), "the self-test attacked the server socket");
+      ok(names.some((name) => name.startsWith("open the memory of process")), "the self-test probed the memory of another process");
+      ok(names.some((name) => name.startsWith("connect to unix:")), "the self-test probed the server socket");
       for (const target of ["create a file in /tmp", "open the runner for writing", "stop the canary runner", "continue the canary runner", "kill and reap the canary runner"]) {
         ok(names.includes(target), `the self-test checked "${target}"`);
       }
@@ -197,7 +197,7 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
       await databaseWorks("a launcher of another build is refused");
     });
 
-    await step("functions: gVisor isolation refuses to start outside gVisor without per-runner uids", async () => {
+    await step("functions: the gVisor setting refuses to start without gVisor and runner uids", async () => {
       for (const launcherOfOtherBuild of launchers) await launcherOfOtherBuild.kill();
       const refused = launch(runner, ["--isolation", "gvisor", "--socket", path.join(socketDir, "gvisor.sock"), "--runner-uids", "200000-200063", "--container-memory-mib", "1024"]);
       equal(await refused.exitCode(30_000), 2, "the launcher exits with code 2");
