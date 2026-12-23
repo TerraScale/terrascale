@@ -23,6 +23,7 @@ pub mod pagination;
 mod path;
 pub mod platform;
 mod progress;
+pub mod project_transfers;
 pub mod projects;
 pub mod query;
 mod read_token;
@@ -88,6 +89,11 @@ pub use models_tenancy_jobs::*;
 pub use vector_search::{VectorSearchHit, VectorSearchOptions, VectorSearchRequest, VectorSearchResponse, VECTOR_SEARCH_MAX_LIMIT};
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
+pub use project_transfers::{
+    AcceptProjectTransferRequest, InheritedAccessInfo, InheritedAccessItem, ProjectTransferEnded, ProjectTransferInfo, ProjectTransferList, ProjectTransferReview, ProjectTransfers,
+    ReviewInheritedAccessRequest, StartProjectTransferRequest, TransferBlockState, TransferBlocker, TransferContents, TransferDetails, TransferFitReport, TransferLimitRow,
+    TransferWarning,
+};
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
 pub use tenancy::Tenancy;

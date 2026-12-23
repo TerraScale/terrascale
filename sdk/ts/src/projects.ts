@@ -23,6 +23,7 @@ import {
   type RemovedMemberResponse,
   type RemoveMemberOptions,
 } from './projects-team.js';
+import { ProjectTransfersClient } from './project-transfers.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { TenancyClient } from './tenancy.js';
 import { WebhooksClient } from './webhooks.js';
@@ -54,9 +55,11 @@ export type ProjectSubscribeOptions = Omit<SubscribeOptions, 'afterSeq' | 'lastE
 
 export class ProjectsClient {
   readonly #transport: Transport;
+  readonly transfers: ProjectTransfersClient;
 
   constructor(transport: Transport) {
     this.#transport = transport;
+    this.transfers = new ProjectTransfersClient(transport);
   }
 
   list(options?: PageOptions): Promise<SdkResult<ProjectInfo[]>> {

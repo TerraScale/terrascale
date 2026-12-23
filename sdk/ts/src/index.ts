@@ -279,5 +279,7 @@ export type * from './types-keys.js';
 export type * from './types-account.js';
 export type * from './types-analytics.js';
 export type * from './projects-team.js';
+export { ProjectTransfersClient } from './project-transfers.js';
+export type * from './project-transfers.js';
 export type * from './types-data.js';
 export type * from './types-tenancy.js';

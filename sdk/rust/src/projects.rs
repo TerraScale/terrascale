@@ -12,6 +12,7 @@ use crate::models_account::{
 use crate::models_keys::{ApiKeyTenants, CurrentKeyInfo, IssueTenantTokenRequest, KeyTenantReachResponse, TenantTokenResponse, UpdateApiKeyRequest};
 use crate::pagination::PageOptions;
 use crate::path::path_of;
+use crate::project_transfers::ProjectTransfers;
 use crate::realtime::{ChangeSubscription, SubscribeOptions};
 use crate::tenancy::Tenancy;
 use crate::transport::{Call, RequestOptions, Transport};
@@ -53,6 +54,10 @@ pub struct Projects {
 impl Projects {
     pub(crate) fn new(transport: Transport) -> Self {
         Self { transport }
+    }
+
+    pub fn transfers(&self) -> ProjectTransfers {
+        ProjectTransfers::new(self.transport.clone())
     }
 
     pub fn tenancy(&self, project_id: &str) -> Tenancy {
