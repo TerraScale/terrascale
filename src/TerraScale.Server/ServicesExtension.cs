@@ -684,7 +684,6 @@ public static class ServicesExtension
     private static IServiceCollection AddAnalyticsServices(IServiceCollection services)
     {
         services.TryAddSingleton<MetricsAggregator>();
-        services.TryAddSingleton<EndpointNames>();
         services.TryAddSingleton<ProjectDatabaseCounters>();
         services.TryAddSingleton<StorageMeter>();
         services.TryAddSingleton<AnalyticsStore>();

@@ -64,6 +64,7 @@ builder.Services
     .AddTerraScaleSecurity()
     .AddTerraScaleReplication(config)
     .AddTerraScaleAnalytics()
+    .AddEndpointNames()
     .AddTerraScaleRealtime()
     .AddTerraScaleLive()
     .AddTerraScaleContainerUsage()
