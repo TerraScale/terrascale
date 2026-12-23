@@ -724,6 +724,7 @@
   button.ts-switch {
     position: relative;
     display: inline-flex;
+    flex: none;
     align-items: center;
     width: 42px;
     height: 24px;
@@ -735,11 +736,16 @@
     transition: background-color var(--ts-m-in) var(--ts-ease), border-color var(--ts-m-in) var(--ts-ease);
   }
 
+  .ts-switch.is-disabled { cursor: not-allowed; }
+
+  .ts-switch.is-disabled .ts-switch-track { opacity: 0.55; cursor: not-allowed; }
+
   .ts-switch-thumb,
 
   button.ts-switch::before {
     content: "";
     display: block;
+    flex: none;
     width: 18px;
     height: 18px;
     border-radius: var(--ts-r-pill);

@@ -8,7 +8,6 @@
     .ts-theme-option,
     .ts-brand-mark,
     .ts-project-empty,
-    .ts-switch,
     .ts-bu-chip,
     .ts-table thead .ts-btn {
       min-width: 44px;
@@ -33,8 +32,17 @@
     .ts-db-filter-select,
     .ts-db-collection-link,
     .ts-bu-est-range,
-    .skip-link {
+    .ts-switch,
+    .skip-link,
+    .ts-breadcrumb a,
+    .docs-breadcrumb a {
       min-height: 44px;
+    }
+
+    .ts-breadcrumb a,
+    .docs-breadcrumb a {
+      display: inline-flex;
+      align-items: center;
     }
 
     .password-control .ts-input {
