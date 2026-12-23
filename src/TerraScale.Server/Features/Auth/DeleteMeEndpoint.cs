@@ -1,7 +1,9 @@
+using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Billing.Providers;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -17,6 +19,7 @@ public sealed partial class DeleteMeEndpoint(
     DeletedAccounts deletedAccounts,
     ProjectTeamStore team,
     MemberCredentialOffboarding offboarding,
+    ProjectRouter projects,
     ILogger<DeleteMeEndpoint> logger)
     : Endpoint<AccountStepUpRequest, IResult>
 {
@@ -40,6 +43,7 @@ public sealed partial class DeleteMeEndpoint(
     private const string DatabaseBusy = "the database was busy";
     private const string OffboardingFailed = "the account's memberships in other teams' projects could not be offboarded";
     private const string DeleteFailed = "the account could not be deleted from storage";
+    private const string TransfersOpen = "the account's open project transfers could not be closed";
 
     public override void Configure()
     {
@@ -66,10 +70,27 @@ public sealed partial class DeleteMeEndpoint(
         await using var checkoutGate = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
         return await systemStore.CheckAccountDeletionAsync(user.UserId, cancellationToken) switch
         {
-            SystemStore.AccountDeletionAllowed => await ReadBillingAsync(user, cancellationToken),
+            SystemStore.AccountDeletionAllowed => await CloseTransfersAsync(user, commit: false, cancellationToken) switch
+            {
+                { } refused => Refuse(user.UserId, TransfersOpen, ProjectRouter.ToResult(HttpContext, refused)),
+                null => await ReadBillingAsync(user, cancellationToken),
+            },
             SystemConflict conflict => ProtectedOwner(user.UserId, conflict),
             SystemStorageError failure => Refuse(user.UserId, DeleteFailed, AccountAccess.StorageFailure(failure)),
         };
+    }
+
+    private async ValueTask<ProjectAuthorityReply?> CloseTransfersAsync(AuthenticatedUser user, bool commit, CancellationToken cancellationToken)
+    {
+        var reply = await projects.RunAsync(
+            new ProjectAuthorityCommand(
+                ProjectAuthorityKinds.CloseAccount,
+                string.Empty,
+                user.UserId,
+                user.Email,
+                Payload: JsonSerializer.SerializeToElement(new AccountClosePayload(commit), ServerJson.Options)),
+            cancellationToken);
+        return reply.Status == StatusCodes.Status200OK ? null : reply;
     }
 
     private async ValueTask<IResult> ReadBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
@@ -299,6 +320,16 @@ public sealed partial class DeleteMeEndpoint(
             LogOffboardingFailed(logger, user.UserId, failure.Message);
         }
 
+        if (await CloseTransfersAsync(user, commit: true, cancellationToken) is { } open)
+        {
+            if (!cancelledAny)
+            {
+                return Refuse(user.UserId, TransfersOpen, ProjectRouter.ToResult(HttpContext, open));
+            }
+
+            LogTransfersLeft(logger, user.UserId, open.Code ?? "error");
+        }
+
         if (account is { Subscription.SupportsMeteredUsage: true })
         {
             await billingStore.ReviewAccountDeletionUsageAsync(account, cancellationToken);
@@ -436,6 +467,9 @@ public sealed partial class DeleteMeEndpoint(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Account {UserId} deletion could not record its ledger tombstone: {Detail}")]
     private static partial void LogTombstoneFailed(ILogger logger, string userId, string detail);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Account {UserId} deletion could not close its open project transfers after Stripe cancellation ({Code}); the switch cancels them once the account is gone")]
+    private static partial void LogTransfersLeft(ILogger logger, string userId, string code);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Account {UserId} deletion could not offboard team credentials after Stripe cancellation: {Detail}")]
     private static partial void LogOffboardingFailed(ILogger logger, string userId, string detail);

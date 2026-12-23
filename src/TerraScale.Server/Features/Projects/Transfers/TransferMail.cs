@@ -209,7 +209,11 @@ public sealed partial class TransferMail(
             ? ($"The offer for '{transfer.ProjectName}' was declined", $"{transfer.ToEmail} declined the project '{transfer.ProjectName}'. It stays in the sender's account.")
             : transfer.State == TransferStates.Expired
                 ? ($"The offer for '{transfer.ProjectName}' ended", $"Nobody accepted the project '{transfer.ProjectName}' in time. It stays in the sender's account.")
-                : ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The transfer of '{transfer.ProjectName}' was cancelled. It stays in the sender's account.");
+                : transfer.RescheduleReason == TransferService.SenderDeletedReason
+                    ? ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The sender deleted their account, so the transfer of '{transfer.ProjectName}' was cancelled and the project was deleted with that account.")
+                    : transfer.RescheduleReason == TransferService.ReceiverDeletedReason
+                        ? ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The account the project '{transfer.ProjectName}' was offered to was deleted, so the transfer was cancelled. It stays in the sender's account.")
+                        : ($"The transfer of '{transfer.ProjectName}' was cancelled", $"The transfer of '{transfer.ProjectName}' was cancelled. It stays in the sender's account.");
         var recipientKnown = transfer.ToUserId is { Length: > 0 } && !string.Equals(transfer.State, TransferStates.Declined, StringComparison.Ordinal);
         foreach (var (email, userId) in await PartiesAsync(transfer, cancellationToken))
         {
@@ -222,7 +226,7 @@ public sealed partial class TransferMail(
                 email,
                 heading,
                 heading,
-                "Nothing changed.",
+                transfer.RescheduleReason == TransferService.SenderDeletedReason ? "The project was deleted." : "Nothing changed.",
                 "Transfer ended",
                 MailBannerTone.Neutral,
                 await NameAsync(userId, email, cancellationToken),

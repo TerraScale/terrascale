@@ -18,6 +18,7 @@ public static class ProjectAuthorityKinds
     public const string CancelByToken = "transfer_cancel_token";
     public const string BlockByToken = "transfer_block_token";
     public const string UnblockEmail = "transfer_unblock";
+    public const string CloseAccount = "account_close";
 }
 
 public sealed record ProjectAuthorityCommand(

@@ -324,7 +324,26 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     equal(str(obj(ownerCancel.body, "error body")["code"], "code"), "admin_transfer", "owner cancel code");
     const audit = expectJson(await h1.get(`/projects/${projectId}/audit?action=transfer.offered`, { token: owner.token }), 200, "project audit");
     ok(!JSON.stringify(audit).includes("case-4711"), "the project audit log does not show the proof");
+    const kept = await h2.send("DELETE", "/auth/me", { token: owner.token, json: { password } });
+    expectStatus(kept, 409, "the owner cannot delete the account to escape a support transfer");
+    equal(str(obj(kept.body, "error body")["code"], "code"), "support_transfer_open", "account deletion refusal code");
+    expectStatus(await h1.get(`/projects/${projectId}`, { token: owner.token }), 200, "the refused deletion keeps the account and project");
     const ended = expectJson(await h2.post(`/admin/ownership-transfers/${transferId}/cancel`, {}, { token: admin }), 200, "platform owner cancels");
     equal(ended["state"], "cancelled", "support transfer cancelled");
+  });
+
+  await step("deleting the receiving account cancels the open transfer and tells the sender", async () => {
+    const owner = receiver ?? fail("receiver");
+    const target = stranger ?? fail("stranger");
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: target.email, confirmName: "store", password }, { token: owner.token }), 201, "offer to an account");
+    await waitForMail(mailDir, owner.email, "You offered", seen, 10_000);
+    expectJson(await h2.send("DELETE", "/auth/me", { token: target.token, json: { password } }), 200, "the receiver deletes the account");
+    equal(expectJson(await h1.get(`/ownership-transfers/${str(offer["id"], "id")}`, { token: owner.token }), 200, "transfer after deletion")["state"], "cancelled", "the open transfer is cancelled");
+    let notice = await waitForMail(mailDir, owner.email, "was cancelled", seen, 10_000);
+    while (!notice.text.includes("was offered to was deleted")) {
+      notice = await waitForMail(mailDir, owner.email, "was cancelled", seen, 10_000);
+    }
+    ok(notice.subject.includes("store"), "the sender learns why the transfer ended");
+    expectStatus(await h1.get(`/projects/${projectId}`, { token: owner.token }), 200, "the project stays with the sender");
   });
 }

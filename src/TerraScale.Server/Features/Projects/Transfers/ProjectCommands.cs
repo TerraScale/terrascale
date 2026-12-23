@@ -64,6 +64,9 @@ public sealed class ProjectCommands(
                 ? await transfers.BlockByTokenAsync(command, blockToken, cancellationToken)
                 : Invalid(command),
             ProjectAuthorityKinds.UnblockEmail => await transfers.UnblockAsync(command, cancellationToken),
+            ProjectAuthorityKinds.CloseAccount => Parse<AccountClosePayload>(command) is { } close
+                ? await transfers.CloseAccountAsync(command, close, cancellationToken)
+                : Invalid(command),
             { } unknown => ProjectRouter.Error(StatusCodes.Status400BadRequest, "unknown_command", $"Unknown project command '{unknown}'."),
         };
     }
