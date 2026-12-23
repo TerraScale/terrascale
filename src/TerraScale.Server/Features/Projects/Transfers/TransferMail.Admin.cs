@@ -20,7 +20,7 @@ public sealed partial class TransferMail
             [
                 $"TerraScale support started moving the project '{transfer.ProjectName}' to this address, as you requested.",
                 known
-                    ? "Open it to see what it contains and how it fits your plan, then accept. After you accept, it moves 72 hours later."
+                    ? "Open it to see what it contains and how it fits your plan, then accept. After you accept, it moves 72 hours later; you can decline until then."
                     : "Create a TerraScale account with this address to accept it. After you accept, it moves 72 hours later.",
             ],
             [new("Project", transfer.ProjectName), new("Offer ends", Day(transfer.ExpiresAt))],
@@ -43,7 +43,7 @@ public sealed partial class TransferMail
             [
                 $"TerraScale support started moving your project '{transfer.ProjectName}' to {transfer.ToEmail}, based on a verified request.",
                 $"Reason given: {transfer.AdminReason}",
-                "If they accept, the project moves 72 hours later. Until then you can use it as before, except renaming or deleting it.",
+                "From now on you can read the project, but changes to it are paused until it moves or support cancels the transfer. If they accept, the project moves 72 hours later. Only support can cancel it.",
             ],
             [new("Project", transfer.ProjectName), new("To", transfer.ToEmail), new("Offer ends", Day(transfer.ExpiresAt))],
             null,
@@ -89,7 +89,7 @@ public sealed partial class TransferMail
             "Transfer accepted",
             MailBannerTone.Brand,
             await NameAsync(transfer.ToUserId, transfer.ToEmail, cancellationToken),
-            [$"You accepted the project '{transfer.ProjectName}'. It moves to your account on {Moment(switchAt)}."],
+            [$"You accepted the project '{transfer.ProjectName}'. It moves to your account on {Moment(switchAt)}. You can still decline on the transfer page until then. After the move the project is yours and only you can give it back."],
             [new("Project", transfer.ProjectName), new("Switch", Moment(switchAt))],
             null,
             "View transfer",

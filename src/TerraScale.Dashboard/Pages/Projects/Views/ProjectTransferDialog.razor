@@ -11,7 +11,7 @@
     <FormField Label="Receiver's email" For="@($"project-transfer-email-{Project.Id}")" Required="true" Hint="The account that will own the project. If the address has no account yet, it gets a short notice to sign up.">
         <input class="ts-input input" id="@($"project-transfer-email-{Project.Id}")" name="toEmail" type="email" required maxlength="254" autocomplete="off" spellcheck="false" />
     </FormField>
-    <FormField Label="After the move, you" For="@($"project-transfer-role-{Project.Id}")" Hint="The receiver can change this when accepting.">
+    <FormField Label="After the move, you" For="@($"project-transfer-role-{Project.Id}")" Hint="The receiver can change this when accepting. With Leave the project you lose all access to it at the move.">
         <select class="ts-select select" id="@($"project-transfer-role-{Project.Id}")" name="previousOwnerRole">
             <option value="@PreviousOwnerRoles.Leave" selected>Leave the project</option>
             <option value="@PreviousOwnerRoles.Viewer">Stay as viewer</option>
@@ -36,6 +36,7 @@
         <li>The receiver sees counts of what the project holds and how it fits their plan before accepting.</li>
         <li>Until the move you can use the project as before, except renaming or deleting it, and cancel at any time.</li>
         <li>Usage until the move is billed to you, after it to the receiver.</li>
+        <li>After the move you cannot undo it: only the new owner can give the project back.</li>
     </ul>
 </SlideOverForm>
 

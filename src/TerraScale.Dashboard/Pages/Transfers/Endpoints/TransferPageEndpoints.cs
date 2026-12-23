@@ -13,7 +13,7 @@ internal static class TransferPages
     {
         DashboardResponses.ApplyFrameProtection(context);
         context.Response.Headers.CacheControl = "no-store";
-        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        context.Response.Headers["Referrer-Policy"] = "same-origin";
     }
 
     public static RazorComponentResult<TransferReviewPage> Review(TransferPageModel model, int statusCode = StatusCodes.Status200OK) =>
@@ -56,10 +56,18 @@ internal static class TransferPages
         return Review(new TransferPageModel(user, transferId, review?.Transfer ?? info, review, mfa, error, notice), error?.StatusCode ?? StatusCodes.Status200OK);
     }
 
+    public static DashboardError Reason(ApiFailure failure)
+    {
+        var mapped = DashboardErrorMapper.Map(failure);
+        return failure.Message is { Length: > 0 } message && mapped.StatusCode is >= 400 and < 500 or StatusCodes.Status503ServiceUnavailable
+            ? mapped with { Message = message }
+            : mapped;
+    }
+
     public static DashboardError NotFoundOr(ApiFailure failure) =>
         failure.Code == "transfer_not_found"
             ? new DashboardError("Transfer unavailable", "This transfer does not exist, or it was offered to a different account. Sign in with the address the offer was sent to.", StatusCodes.Status404NotFound, DashboardTones.Warn, failure.Code)
-            : DashboardErrorMapper.Map(failure);
+            : TransferPages.Reason(failure);
 }
 
 public sealed class TransferReviewPageEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
@@ -127,7 +135,7 @@ public sealed class TransferReviewSubmitEndpoint(DashboardSession session, Dashb
                 return await client.Projects.AcceptTransferAsync(transferId, request, cancellationToken) switch
                 {
                     ProjectTransferInfo accepted => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, notice: Accepted(accepted)),
-                    ApiFailure failure => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, DashboardErrorMapper.Map(failure)),
+                    ApiFailure failure => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, TransferPages.Reason(failure)),
                 };
             case "decline":
                 return await Ended(client, user, transferId, await client.Projects.DeclineTransferAsync(transferId, cancellationToken), "You declined the project. It stays with the sender.", cancellationToken);
@@ -143,7 +151,7 @@ public sealed class TransferReviewSubmitEndpoint(DashboardSession session, Dashb
         {
             ProjectTransferEnded { State: CancelSavedState } => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, notice: CancelSavedNotice),
             ProjectTransferEnded => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, notice: notice),
-            ApiFailure failure => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, TransferPages.Reason(failure)),
         };
 
     public const string CancelSavedState = "cancel_saved";
@@ -223,7 +231,7 @@ public sealed class TransferAccessSubmitEndpoint(DashboardSession session, Dashb
         return await client.Projects.ReviewInheritedAccessAsync(transferId, request, cancellationToken) switch
         {
             InheritedAccessInfo => await TransferAccessPageEndpoint.LoadAsync(client, user, transferId, cancellationToken, notice: Saved(decision, revokeAt)),
-            ApiFailure failure => await TransferAccessPageEndpoint.LoadAsync(client, user, transferId, cancellationToken, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => await TransferAccessPageEndpoint.LoadAsync(client, user, transferId, cancellationToken, TransferPages.Reason(failure)),
         };
     }
 
@@ -297,22 +305,26 @@ public abstract class TransferLinkSubmitEndpoint(DashboardSdkFactory sdk) : Endp
         return kind == "block"
             ? await projects.BlockTransfersByLinkAsync(token, cancellationToken) switch
             {
-                TransferBlockState => TransferPages.Link(new TransferLinkModel(kind, token, true, "Done. TerraScale will not send this address project offers any more. If you create an account later, you can allow them again in your account settings.", null)),
+                TransferBlockState => TransferPages.Link(new TransferLinkModel(kind, token, true, "Done. TerraScale will not send this address project offers any more. If you want offers again later, write to support@terrascale.tech.", null)),
                 ApiFailure failure => TransferPages.Link(new TransferLinkModel(kind, token, false, null, Expired(failure)), StatusCodes.Status404NotFound),
             }
             : await projects.CancelTransferByLinkAsync(token, cancellationToken) switch
             {
                 ProjectTransferEnded { State: TransferReviewSubmitEndpoint.CancelSavedState } => TransferPages.Link(new TransferLinkModel(kind, token, true, TransferReviewSubmitEndpoint.CancelSavedNotice, null)),
                 ProjectTransferEnded { Cancelled: true } => TransferPages.Link(new TransferLinkModel(kind, token, true, "The transfer is cancelled. The project stays in your account. If you did not start it, change your password now.", null)),
-                ProjectTransferEnded ended => TransferPages.Link(new TransferLinkModel(kind, token, true, $"This transfer had already ended ({ended.State}). Nothing changed.", null)),
+                ProjectTransferEnded { State: "completed" } => TransferPages.Link(new TransferLinkModel(kind, token, false, null, Moved()), StatusCodes.Status409Conflict),
+                ProjectTransferEnded => TransferPages.Link(new TransferLinkModel(kind, token, true, "This transfer had already ended, so there was nothing to cancel. The project stays in your account.", null)),
                 ApiFailure failure => TransferPages.Link(new TransferLinkModel(kind, token, false, null, Expired(failure)), StatusCodes.Status404NotFound),
             };
     }
 
+    private static DashboardError Moved() =>
+        new("Project already moved", "The project has already moved to the new owner, so this link can no longer cancel the transfer. Only the new owner can give it back. If you did not agree to this move, write to support@terrascale.tech now.", StatusCodes.Status409Conflict, DashboardTones.Warn, "transfer_completed");
+
     private static DashboardError Expired(ApiFailure failure) =>
         failure.Code == "transfer_not_found"
             ? new DashboardError("Link not valid", "This link is not valid any more. Sign in to see your transfers.", StatusCodes.Status404NotFound, DashboardTones.Warn, failure.Code)
-            : DashboardErrorMapper.Map(failure);
+            : TransferPages.Reason(failure);
 }
 
 public sealed class TransferCancelLinkSubmitEndpoint(DashboardSdkFactory sdk) : TransferLinkSubmitEndpoint(sdk)

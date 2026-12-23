@@ -405,6 +405,26 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     equal(ended["state"], "cancelled", "support transfer cancelled");
   });
 
+  await step("the transfer page forms post like a browser, with the session cookie and the page's own origin", async () => {
+    const owner = receiver ?? fail("receiver");
+    const target = stranger ?? fail("stranger");
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: target.email, confirmName: "store", password }, { token: owner.token }), 201, "offer for the page");
+    const offerId = str(offer["id"], "id");
+    await waitForMail(mailDir, owner.email, "You offered", seen, 10_000);
+    const session = { cookie: `ts_session=${target.token}` };
+    const page = await eventually("offer page on fra-1", 10_000, async () => {
+      const response = await h2.get(`/transfers/${offerId}`, { headers: session });
+      expectStatus(response, 200, "the receiver opens the offer page");
+      return response;
+    });
+    equal(page.headers.get("referrer-policy"), "same-origin", "the page lets the browser send its origin with the form");
+    ok(page.text.includes("transfer-decline-form"), "the page shows the decline form");
+    const declined = await h2.form(`/transfers/${offerId}`, { intent: "decline" }, { headers: { ...session, origin: h2.baseUrl } });
+    expectStatus(declined, 200, "the decline form posted like a browser is accepted");
+    ok(!declined.text.includes("csrf_blocked"), "the form is not refused as cross-site");
+    equal(expectJson(await h1.get(`/ownership-transfers/${offerId}`, { token: owner.token }), 200, "declined transfer")["state"], "declined", "the form declined the offer");
+  });
+
   await step("deleting the receiving account cancels the open transfer and tells the sender", async () => {
     const owner = receiver ?? fail("receiver");
     const target = stranger ?? fail("stranger");
@@ -504,6 +524,12 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     }
     const removed = await h1.delete(`/projects/${projectId}/buckets/crate20`, { token: from.token });
     ok(removed.status < 300, `the sender can remove what does not fit (${removed.status})`);
-    await eventually("switch after room", 90_000, async () => equal(expectJson(await h1.get(`/ownership-transfers/${id}`, { token: to.token }), 200, "transfer")["state"], "completed", "completed once it fits"));
+    let fenced = false;
+    await eventually("switch after room", 90_000, async () => {
+      const probe = await h1.get(`/projects/${projectId}`, { token: from.token });
+      fenced ||= probe.status === 409 && str(obj(probe.body, "fence body")["code"], "code") === "ownership_switching";
+      equal(expectJson(await h1.get(`/ownership-transfers/${id}`, { token: to.token }), 200, "transfer")["state"], "completed", "completed once it fits");
+    });
+    ok(fenced, "once room is found the sender is locked out for the usual lead before the switch");
   });
 }

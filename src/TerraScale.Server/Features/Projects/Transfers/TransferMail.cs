@@ -385,26 +385,37 @@ public sealed partial class TransferMail(
     public async ValueTask AskAgainAsync(ProjectTransfer transfer, TransferWarning cost, CancellationToken cancellationToken)
     {
         var by = Moment(transfer.ExpiresAt);
-        string[] paragraphs =
+        string[] toSender =
         [
-            $"The project '{transfer.ProjectName}' grew during the hold, and taking it now costs more than when {transfer.ToEmail} accepted: {cost.Message}",
-            $"Nothing moved: the project stays with {transfer.FromName} and keeps working. {transfer.ToEmail} can review the new numbers and accept again until {by}; the hold starts again from that moment.",
-            "If nobody accepts by then, the offer ends and the project stays with the sender.",
+            $"The project '{transfer.ProjectName}' grew during the hold, and taking it now costs {transfer.ToEmail} more than when they accepted. They have been told what changed.",
+            $"Nothing moved: the project stays with you and keeps working. {transfer.ToEmail} can review the new numbers and accept again until {by}; the hold starts again from that moment. You can still cancel the transfer.",
+            "If nobody accepts by then, the offer ends and the project stays with you.",
         ];
-        foreach (var (email, userId) in await PartiesAsync(transfer, cancellationToken))
+        string[] toReceiver =
+        [
+            $"The project '{transfer.ProjectName}' grew during the hold, and taking it now costs you more than when you accepted: {cost.Message}",
+            $"Nothing moved: the project stays with {transfer.FromName} and keeps working. Review the new numbers and accept again until {by} if you still want it; the hold starts again from that moment.",
+            "If you do not accept by then, the offer ends and the project stays with the sender.",
+        ];
+        var parties = await PartiesAsync(transfer, cancellationToken);
+        for (var index = 0; index < parties.Count; index++)
         {
+            var (email, userId) = parties[index];
+            var receiver = index > 0;
             await SendAsync(new TransferNoticeMail(
                 email,
-                $"'{transfer.ProjectName}' grew: accept again to take it",
-                $"'{transfer.ProjectName}' grew: accept again to take it",
+                receiver ? $"'{transfer.ProjectName}' grew: accept again to take it" : $"'{transfer.ProjectName}' grew: {transfer.ToEmail} is asked again",
+                receiver ? $"'{transfer.ProjectName}' grew: accept again to take it" : $"'{transfer.ProjectName}' grew: {transfer.ToEmail} is asked again",
                 "The receiver is asked again before the switch.",
                 "Accept again",
                 MailBannerTone.Warning,
                 await NameAsync(userId, email, cancellationToken),
-                paragraphs,
-                [new("Project", transfer.ProjectName), new("What changed", cost.Message), new("Accept by", by)],
+                receiver ? toReceiver : toSender,
+                receiver
+                    ? [new("Project", transfer.ProjectName), new("What changed", cost.Message), new("Accept by", by)]
+                    : [new("Project", transfer.ProjectName), new("To", transfer.ToEmail), new("Accept by", by)],
                 null,
-                "Review the offer",
+                receiver ? "Review the offer" : "View transfer",
                 Url(ReviewPath + transfer.Id),
                 [],
                 Footnote,
@@ -416,24 +427,35 @@ public sealed partial class TransferMail(
     public async ValueTask NoRoomAsync(ProjectTransfer transfer, TransferBlocker blocker, DateTimeOffset deadline, CancellationToken cancellationToken)
     {
         var by = Moment(deadline);
-        string[] paragraphs =
+        string[] toSender =
         [
-            $"The project '{transfer.ProjectName}' no longer fits the plan of {transfer.ToEmail}, for example because it grew during the hold. What is missing: {blocker.Message}",
-            $"Nothing moved: the project stays with {transfer.FromName} and keeps working, and {transfer.FromName} can use and change it as before. TerraScale tries the switch again every few minutes until {by}. A larger plan for {transfer.ToEmail}, or removing what does not fit, lets it go ahead.",
-            "If it still does not fit by then, the transfer is cancelled and the project stays with the sender.",
+            $"The project '{transfer.ProjectName}' no longer fits the plan of {transfer.ToEmail}, for example because it grew during the hold. They have been told what is missing.",
+            $"Nothing moved: the project stays with you and keeps working, and you can use and change it as before. TerraScale tries the switch again every few minutes until {by}. A larger plan for {transfer.ToEmail}, or removing what does not fit, lets it go ahead. The transfer page shows the numbers.",
+            "If it still does not fit by then, the transfer is cancelled and the project stays with you. Either of you can cancel it before that.",
         ];
-        foreach (var (email, userId) in await PartiesAsync(transfer, cancellationToken))
+        string[] toReceiver =
+        [
+            $"The project '{transfer.ProjectName}' no longer fits your plan, for example because it grew during the hold. What is missing: {blocker.Message}",
+            $"Nothing moved: the project stays with {transfer.FromName} and keeps working. TerraScale tries the switch again every few minutes until {by}. A larger plan, or the sender removing what does not fit, lets it go ahead.",
+            "If it still does not fit by then, the transfer is cancelled and the project stays with the sender. Either of you can cancel it before that.",
+        ];
+        var parties = await PartiesAsync(transfer, cancellationToken);
+        for (var index = 0; index < parties.Count; index++)
         {
+            var (email, userId) = parties[index];
+            var receiver = index > 0;
             await SendAsync(new TransferNoticeMail(
                 email,
                 $"The switch of '{transfer.ProjectName}' is waiting for room",
                 $"The switch of '{transfer.ProjectName}' is waiting for room",
-                $"It no longer fits the plan of {transfer.ToEmail}.",
+                receiver ? "It no longer fits your plan." : $"It no longer fits the plan of {transfer.ToEmail}.",
                 "Switch waiting",
                 MailBannerTone.Warning,
                 await NameAsync(userId, email, cancellationToken),
-                paragraphs,
-                [new("Project", transfer.ProjectName), new("Missing", blocker.Message), new("Deadline", by)],
+                receiver ? toReceiver : toSender,
+                receiver
+                    ? [new("Project", transfer.ProjectName), new("Missing", blocker.Message), new("Deadline", by)]
+                    : [new("Project", transfer.ProjectName), new("To", transfer.ToEmail), new("Deadline", by)],
                 null,
                 "View transfer",
                 Url(ReviewPath + transfer.Id),

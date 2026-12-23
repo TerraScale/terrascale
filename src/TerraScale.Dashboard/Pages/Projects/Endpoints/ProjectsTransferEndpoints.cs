@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Transfers.Endpoints;
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Pages.Projects.ViewModels;
 using TerraScale.Dashboard.Runtime;
@@ -36,7 +37,7 @@ public sealed class ProjectsTransferEndpoint(DashboardTabScopes scopes, Projects
         return await scope.Client.Projects.StartTransferAsync(request, cancellationToken) switch
         {
             ProjectTransferInfo started => new ProjectRedirected($"/transfers/{Uri.EscapeDataString(started.Id)}", null, false),
-            ApiFailure failure => new ProjectFailed(target, DashboardErrorMapper.Map(failure)),
+            ApiFailure failure => new ProjectFailed(target, TransferPages.Reason(failure)),
         };
     }
 }

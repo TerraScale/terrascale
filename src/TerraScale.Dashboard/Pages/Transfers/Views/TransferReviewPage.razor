@@ -43,6 +43,10 @@
                 {
                     <p class="ts-hint">Note from @transfer.FromName: “@note”</p>
                 }
+                @if (Support(transfer))
+                {
+                    <p class="ts-hint" id="transfer-support">@SupportText(transfer)</p>
+                }
                 <p class="ts-hint">@(Incoming(transfer) ? $"{transfer.FromName} {TransferRoutes.RoleLabel(transfer.PreviousOwnerRole).ToLowerInvariant()} after the move." : (transfer.PreviousOwnerRole == PreviousOwnerRoles.Leave ? "You leave the project after the move." : $"You stay in the project as {transfer.PreviousOwnerRole} after the move."))</p>
             </div>
 
@@ -72,17 +76,17 @@
                                 @foreach (var row in review.Fit.Limits)
                                 {
                                     <tr>
-                                        <td>@row.Label</td>
-                                        <td class="tabular-nums">@row.Now.ToString("N0", CultureInfo.InvariantCulture)</td>
-                                        <td class="tabular-nums">@row.After.ToString("N0", CultureInfo.InvariantCulture)</td>
-                                        <td class="tabular-nums">@TransferRoutes.Limit(row.Limit)</td>
+                                        <td style="overflow-wrap: normal; word-break: normal; hyphens: none;">@row.Label</td>
+                                        <td class="tabular-nums" style="white-space: nowrap;">@Amount(row, row.Now)</td>
+                                        <td class="tabular-nums" style="white-space: nowrap;">@Amount(row, row.After)</td>
+                                        <td class="tabular-nums" style="white-space: nowrap;">@LimitText(row)</td>
                                     </tr>
                                 }
                             </tbody>
                         </table>
                     </div>
                     <p class="ts-hint tabular-nums">The project used @review.Fit.ProjectOperationsLast30Days.ToString("N0", CultureInfo.InvariantCulture) operations in the last 30 days. About @review.Fit.ExpectedOperationsRestOfMonth.ToString("N0", CultureInfo.InvariantCulture) more are expected this month, billed to you after the move.</p>
-                    <p class="ts-hint">The plan check runs again at the moment of the switch. If the project no longer fits then, for example because it grew during the hold, nothing moves: both of you get an email saying what is missing, TerraScale tries again every few minutes for about a day after the hold, and then the transfer is cancelled and the project stays with the sender.</p>
+                    <p class="ts-hint">The plan check runs again at the moment of the switch. If the project no longer fits then, for example because it grew during the hold, nothing moves: both of you get an email saying what is missing, TerraScale tries again every few minutes until the offer ends or a day after the hold, whichever is later, and then the transfer is cancelled and the project stays with the sender.</p>
                     <p class="ts-hint">If one of our servers cannot be reached at the moment of the switch, the project's existing API keys can still read and write data on that server until it is back, also keys you revoke. Nothing else works there: the previous owner is refused in the console, and nobody can change keys, members, databases, buckets or settings there. The transfer page and an email tell you when that happens and when it is over.</p>
                     @foreach (var blocker in review.Fit.Blockers)
                     {
@@ -151,21 +155,30 @@
                                 <input class="ts-input input mono" id="transfer-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required />
                             </FormField>
                         }
-                        <p class="ts-hint">@HoldText(review)</p>
+                        <p class="ts-hint">@HoldText(transfer, review)</p>
+                        <p class="ts-hint" id="transfer-accept-final">After the move the project is yours and you pay for it. Only you can give it back, by offering it to someone again.</p>
                         <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" style="min-height: 48px;" disabled="@(!review.Fit.Fits)">Accept project</button>
                     </form>
-                    <form method="post" action="@TransferRoutes.ReviewUrl(transfer.Id)" id="transfer-decline-form">
-                        <input type="hidden" name="@TransferRoutes.IntentField" value="decline" />
-                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block">Decline</button>
-                    </form>
                 }
+            }
+
+            @if (Incoming(transfer) && transfer.State is "pending" or "accepting" or "scheduled")
+            {
+                @if (transfer.State != "pending")
+                {
+                    <p class="ts-hint">You can still decline until the project moves. Nothing moves then and the project stays with @transfer.FromName.</p>
+                }
+                <form method="post" action="@TransferRoutes.ReviewUrl(transfer.Id)" id="transfer-decline-form" onsubmit="this.querySelector('button').disabled = true;">
+                    <input type="hidden" name="@TransferRoutes.IntentField" value="decline" />
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block">Decline</button>
+                </form>
             }
 
             @if (transfer.State == "scheduled" && transfer.RescheduleReason?.StartsWith("no_room:", StringComparison.Ordinal) == true)
             {
                 <div class="ts-callout ts-callout-warn" role="status" id="transfer-no-room">
                     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
-                    <div class="ts-callout-body"><p class="ts-callout-text">The switch is waiting: the project no longer fits the receiver's plan. Nothing moved and the project keeps working. The email about it says what is missing. TerraScale tries again every few minutes; if there is still no room about a day after the hold, the transfer is cancelled and the project stays with the sender.</p></div>
+                    <div class="ts-callout-body"><p class="ts-callout-text">The switch is waiting: the project no longer fits the receiver's plan. Nothing moved and the project keeps working. The email about it says what is missing. TerraScale tries again every few minutes; if there is still no room when the offer ends or a day after the hold, whichever is later, the transfer is cancelled and the project stays with the sender.</p></div>
                 </div>
             }
 
@@ -189,7 +202,7 @@
                 <p class="ts-hint" id="transfer-caught-up">Every server has had the new owner since @caughtUp.UtcDateTime.ToString("d MMMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture).</p>
             }
 
-            @if (!Incoming(transfer) && transfer.State is "pending" or "accepting" or "scheduled")
+            @if (!Incoming(transfer) && !Support(transfer) && transfer.State is "pending" or "accepting" or "scheduled")
             {
                 <p class="ts-hint">During the hold you can use the project as before, except renaming or deleting it. Cancelling keeps everything as it is.</p>
                 <form method="post" action="@TransferRoutes.ReviewUrl(transfer.Id)" id="transfer-cancel-form" onsubmit="this.querySelector('button').disabled = true;">
@@ -228,13 +241,35 @@ else
     private static bool Incoming(ProjectTransferInfo transfer) => transfer.Direction == "incoming";
 
     private static string Heading(ProjectTransferInfo transfer) =>
-        Incoming(transfer) ? $"{transfer.FromName} offers you a project" : $"You offered {transfer.ProjectName}";
+        (Incoming(transfer), Support(transfer), transfer.State) switch
+        {
+            (true, _, "completed") => $"{transfer.ProjectName} is yours",
+            (true, true, _) => "TerraScale support is moving a project to you",
+            (true, false, _) => $"{transfer.FromName} offers you a project",
+            (false, _, "completed") => $"{transfer.ProjectName} has moved",
+            (false, true, _) => $"TerraScale support is moving {transfer.ProjectName}",
+            (false, false, _) => $"You offered {transfer.ProjectName}",
+        };
+
+    private static bool Support(ProjectTransferInfo transfer) => transfer.Kind == "admin";
+
+    private static string SupportText(ProjectTransferInfo transfer) =>
+        Incoming(transfer)
+            ? $"TerraScale support started this transfer for {transfer.FromName}. Since then {transfer.FromName} can read the project but not change it. Only support can cancel it; you can decline until the project moves."
+            : "TerraScale support started this transfer. Since then you can read the project, but changes to it are paused until it moves or support cancels the transfer. Only support can cancel it; contact support@terrascale.tech.";
+
+    private static string Amount(TransferLimitRow row, long value) =>
+        row.Resource == "storage_bytes" ? TransferRoutes.FormatBytes(value) : value.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static string LimitText(TransferLimitRow row) =>
+        row.Resource == "storage_bytes" && row.Limit is { } limit ? TransferRoutes.FormatBytes(limit) : TransferRoutes.Limit(row.Limit);
 
     private static string Subtitle(ProjectTransferInfo transfer) => transfer.State switch
     {
         "pending" when Incoming(transfer) => "Review what comes with it and how it fits your plan before accepting.",
         "pending" => "Nothing changes until they accept.",
-        "accepting" or "scheduled" => "The project moves at the time shown. The sender can cancel until then.",
+        "accepting" or "scheduled" when Support(transfer) => "The project moves at the time shown. Only support can cancel; the receiver can decline until then.",
+        "accepting" or "scheduled" => "The project moves at the time shown. The sender can cancel and the receiver can decline until then.",
         "completed" => "The project has moved.",
         string => "Nothing changed.",
     };
@@ -255,10 +290,13 @@ else
         string => transfer.EndedAt,
     };
 
-    private static string HoldText(ProjectTransferReview review) =>
-        review.HoldHours == 0
-            ? "After you accept, the project moves in about a minute."
-            : $"After you accept, the project moves in {review.HoldHours} hours. The sender can cancel until then.";
+    private static string HoldText(ProjectTransferInfo transfer, ProjectTransferReview review) =>
+        (review.HoldHours == 0, Support(transfer)) switch
+        {
+            (true, _) => "After you accept, the project moves in about a minute.",
+            (false, true) => $"After you accept, the project moves in {review.HoldHours} hours. Support can cancel and you can decline until then.",
+            (false, false) => $"After you accept, the project moves in {review.HoldHours} hours. The sender can cancel and you can decline until then.",
+        };
 
     private static string Count(int value, string noun) =>
         value == 1 ? $"1 {noun}" : $"{value.ToString("N0", CultureInfo.InvariantCulture)} {noun}s";
