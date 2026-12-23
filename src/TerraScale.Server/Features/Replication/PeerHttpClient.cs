@@ -78,292 +78,143 @@ public sealed partial class PeerHttpClient : IDisposable
     public ValueTask<PushOpsOutcome> PushOpsAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken) =>
         PushOpsEncodedAsync(peer, ReplicationCompression.EncodeJson(request), cancellationToken);
 
-    public async ValueTask<PushOpsOutcome> PushOpsEncodedAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken)
+    public ValueTask<PushOpsOutcome> PushOpsEncodedAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken) =>
+        ExchangeAsync<ReplicationPushResponse, PushOpsOutcome>(
+            peer,
+            token => PostEncodedAsync(peer, "internal/replication/push", encoded, ReplicationWireKind.Push, token),
+            static found => found,
+            static unreachable => unreachable,
+            static rejected => rejected,
+            missing: null,
+            cancellationToken);
+
+    public ValueTask<PullOpsOutcome> PullOpsAsync(PeerDescriptor peer, string databaseKey, long since, int limit, CancellationToken cancellationToken)
     {
-        var outcome = await SendPushEncodedAsync(peer, encoded, cancellationToken);
-        NoteAnswer(peer, outcome switch
-        {
-            ReplicationPushResponse => true,
-            PeerUnreachable => false,
-            PeerRejected rejected => Answered(rejected),
-        });
-        return outcome;
+        var path = string.Create(
+            CultureInfo.InvariantCulture,
+            $"internal/replication/pull?db={Uri.EscapeDataString(databaseKey)}&since={since}&limit={limit}");
+        return GetJsonAsync<ReplicationPullResponse, PullOpsOutcome>(
+            peer,
+            path,
+            static found => found,
+            static unreachable => unreachable,
+            static rejected => rejected,
+            cancellationToken);
     }
 
-    private async ValueTask<PushOpsOutcome> SendPushEncodedAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken)
-    {
-        var started = _timeProvider.GetTimestamp();
-        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var token = linked.Token;
-        try
-        {
-            var useZstd = encoded.Compressed && AllowsZstdRequest(peer.Node);
-            var response = await SendEncodedPostAsync(peer, "internal/replication/push", encoded, useZstd, ReplicationWireKind.Push, token);
-            if (useZstd && ShouldFallbackFromZstd(peer.Node, response))
-            {
-                response.Dispose();
-                MarkZstdRequestUnsupported(peer.Node);
-                response = await SendEncodedPostAsync(peer, "internal/replication/push", encoded, useZstd: false, ReplicationWireKind.Push, token);
-            }
-            else if (useZstd && response.IsSuccessStatusCode)
-            {
-                MarkZstdRequestSupported(peer.Node);
-            }
-
-            using (response)
-            {
-                NoteResponseEncodings(peer.Node, response);
-                if (!response.IsSuccessStatusCode)
-                {
-                    return Rejected(peer, response, started);
-                }
-
-                return await ReadJsonResponseAsync<ReplicationPushResponse, PushOpsOutcome>(
-                    peer,
-                    response,
-                    started,
-                    static parsed => parsed,
-                    static rejected => rejected,
-                    token);
-            }
-        }
-        catch (HttpRequestException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new PeerUnreachable(peer.Node, TimeoutReason, started);
-        }
-        catch (JsonException ex)
-        {
-            return new PeerRejected(peer.Node, 0, ex.Message, started);
-        }
-        catch (IOException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-    }
-
-    public async ValueTask<PullOpsOutcome> PullOpsAsync(PeerDescriptor peer, string databaseKey, long since, int limit, CancellationToken cancellationToken)
-    {
-        var outcome = await SendPullAsync(peer, databaseKey, since, limit, cancellationToken);
-        NoteAnswer(peer, outcome switch
-        {
-            ReplicationPullResponse => true,
-            PeerUnreachable => false,
-            PeerRejected rejected => Answered(rejected),
-        });
-        return outcome;
-    }
-
-    private async ValueTask<PullOpsOutcome> SendPullAsync(PeerDescriptor peer, string databaseKey, long since, int limit, CancellationToken cancellationToken)
-    {
-        var started = _timeProvider.GetTimestamp();
-        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var token = linked.Token;
-        try
-        {
-            var path = string.Create(
-                CultureInfo.InvariantCulture,
-                $"internal/replication/pull?db={Uri.EscapeDataString(databaseKey)}&since={since}&limit={limit}");
-            using var message = CreateRequest(HttpMethod.Get, peer, path);
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
-            if (!response.IsSuccessStatusCode)
-            {
-                return Rejected(peer, response, started);
-            }
-
-            return await ReadJsonResponseAsync<ReplicationPullResponse, PullOpsOutcome>(
-                peer,
-                response,
-                started,
-                static parsed => parsed,
-                static rejected => rejected,
-                token);
-        }
-        catch (HttpRequestException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new PeerUnreachable(peer.Node, TimeoutReason, started);
-        }
-        catch (JsonException ex)
-        {
-            return new PeerRejected(peer.Node, 0, ex.Message, started);
-        }
-        catch (IOException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-    }
-
-    public async ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(
+    public ValueTask<FileOpLogPullOutcome> PullFileOpLogAsync(
         PeerDescriptor peer,
         long afterSeq,
         int limit,
         CancellationToken cancellationToken)
     {
-        var outcome = await SendFileOpLogPullAsync(peer, afterSeq, limit, cancellationToken);
-        NoteAnswer(peer, outcome switch
-        {
-            FileOpLogPageResponse => true,
-            PeerRouteMissing => true,
-            PeerUnreachable => false,
-            PeerRejected rejected => Answered(rejected),
-        });
-        return outcome;
+        var path = string.Create(
+            CultureInfo.InvariantCulture,
+            $"internal/replication/files/oplog?afterSeq={afterSeq}&limit={limit}&node={Uri.EscapeDataString(_config.NodeId)}");
+        return GetJsonAsync<FileOpLogPageResponse, FileOpLogPullOutcome>(
+            peer,
+            path,
+            static found => found,
+            static unreachable => unreachable,
+            static rejected => rejected,
+            cancellationToken,
+            static missing => missing);
     }
 
-    private async ValueTask<FileOpLogPullOutcome> SendFileOpLogPullAsync(PeerDescriptor peer, long afterSeq, int limit, CancellationToken cancellationToken)
-    {
-        var started = _timeProvider.GetTimestamp();
-        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var token = linked.Token;
-        try
-        {
-            var path = string.Create(
-                CultureInfo.InvariantCulture,
-                $"internal/replication/files/oplog?afterSeq={afterSeq}&limit={limit}&node={Uri.EscapeDataString(_config.NodeId)}");
-            using var message = CreateRequest(HttpMethod.Get, peer, path);
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
-            if (!response.IsSuccessStatusCode)
-            {
-                return IsTerraScaleRouteMissing(response) ? new PeerRouteMissing(peer.Node) : Rejected(peer, response, started);
-            }
-
-            return await ReadJsonResponseAsync<FileOpLogPageResponse, FileOpLogPullOutcome>(
-                peer,
-                response,
-                started,
-                static parsed => parsed,
-                static rejected => rejected,
-                token);
-        }
-        catch (HttpRequestException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new PeerUnreachable(peer.Node, TimeoutReason, started);
-        }
-        catch (JsonException ex)
-        {
-            return new PeerRejected(peer.Node, 0, ex.Message, started);
-        }
-        catch (IOException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-    }
-
-    public async ValueTask<FileSnapshotPullOutcome> PullFileSnapshotAsync(
-        PeerDescriptor peer,
-        FileSnapshotCursor cursor,
-        int limit,
-        CancellationToken cancellationToken)
-    {
-        var outcome = await SendFileSnapshotPullAsync(peer, cursor, limit, cancellationToken);
-        NoteAnswer(peer, outcome switch
-        {
-            FileSnapshotPageResponse => true,
-            PeerRouteMissing => true,
-            PeerUnreachable => false,
-            PeerRejected rejected => Answered(rejected),
-        });
-        return outcome;
-    }
-
-    private async ValueTask<FileSnapshotPullOutcome> SendFileSnapshotPullAsync(
+    public ValueTask<FileSnapshotPullOutcome> PullFileSnapshotAsync(
         PeerDescriptor peer,
         FileSnapshotCursor cursor,
         int limit,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(cursor);
-        var started = _timeProvider.GetTimestamp();
-        using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-        var token = linked.Token;
-        try
-        {
-            var path = string.Create(
-                CultureInfo.InvariantCulture,
-                $"internal/replication/files/snapshot?phase={(int)cursor.Phase}&afterBucketId={Uri.EscapeDataString(cursor.AfterBucketId)}&afterKey={Uri.EscapeDataString(cursor.AfterKey)}&limit={limit}");
-            using var message = CreateRequest(HttpMethod.Get, peer, path);
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
-            if (!response.IsSuccessStatusCode)
-            {
-                return IsTerraScaleRouteMissing(response) ? new PeerRouteMissing(peer.Node) : Rejected(peer, response, started);
-            }
-
-            return await ReadJsonResponseAsync<FileSnapshotPageResponse, FileSnapshotPullOutcome>(
-                peer,
-                response,
-                started,
-                static parsed => parsed,
-                static rejected => rejected,
-                token);
-        }
-        catch (HttpRequestException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new PeerUnreachable(peer.Node, TimeoutReason, started);
-        }
-        catch (JsonException ex)
-        {
-            return new PeerRejected(peer.Node, 0, ex.Message, started);
-        }
-        catch (IOException ex)
-        {
-            return new PeerUnreachable(peer.Node, ex.Message, started);
-        }
+        var path = string.Create(
+            CultureInfo.InvariantCulture,
+            $"internal/replication/files/snapshot?phase={(int)cursor.Phase}&afterBucketId={Uri.EscapeDataString(cursor.AfterBucketId)}&afterKey={Uri.EscapeDataString(cursor.AfterKey)}&limit={limit}");
+        return GetJsonAsync<FileSnapshotPageResponse, FileSnapshotPullOutcome>(
+            peer,
+            path,
+            static found => found,
+            static unreachable => unreachable,
+            static rejected => rejected,
+            cancellationToken,
+            static missing => missing);
     }
 
     public async ValueTask<PeerStatusOutcome> GetStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
-        var outcome = await GetJsonAsync<ReplicationStatusResponse, PeerStatusOutcome>(peer, "internal/replication/status", static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+        var outcome = await GetJsonAsync<ReplicationStatusResponse, PeerStatusOutcome>(
+            peer,
+            "internal/replication/status",
+            static found => found,
+            static unreachable => unreachable,
+            static rejected => rejected,
+            cancellationToken);
         if (outcome is ReplicationStatusResponse status)
         {
             NotePeerCapabilities(peer.Node, status.Capabilities);
         }
 
-        NoteAnswer(peer, outcome switch
-        {
-            ReplicationStatusResponse => true,
-            PeerUnreachable => false,
-            PeerRejected rejected => Answered(rejected),
-        });
         return outcome;
     }
 
-    public async ValueTask<PeerChangeIndexOutcome> GetChangeIndexAsync(PeerDescriptor peer, ChangeIndexQuery query, CancellationToken cancellationToken)
-    {
-        var outcome = await GetJsonAsync<ChangeIndexPage, PeerChangeIndexOutcome>(peer, query.ToRelativePath(), static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
-        NoteAnswer(peer, outcome switch
-        {
-            ChangeIndexPage => true,
-            PeerUnreachable => false,
-            PeerRejected rejected => Answered(rejected),
-        });
-        return outcome;
-    }
+    public ValueTask<PeerChangeIndexOutcome> GetChangeIndexAsync(PeerDescriptor peer, ChangeIndexQuery query, CancellationToken cancellationToken) =>
+        GetJsonAsync<ChangeIndexPage, PeerChangeIndexOutcome>(
+            peer,
+            query.ToRelativePath(),
+            static found => found,
+            static unreachable => unreachable,
+            static rejected => rejected,
+            cancellationToken);
 
-    private async ValueTask<TOutcome> GetJsonAsync<T, TOutcome>(
+    private ValueTask<TOutcome> GetJsonAsync<T, TOutcome>(
         PeerDescriptor peer,
         string relativePath,
         Func<T, TOutcome> found,
         Func<PeerUnreachable, TOutcome> unreachable,
         Func<PeerRejected, TOutcome> rejected,
+        CancellationToken cancellationToken,
+        Func<PeerRouteMissing, TOutcome>? missing = null)
+        where T : class =>
+        ExchangeAsync(peer, token => GetAsync(peer, relativePath, token), found, unreachable, rejected, missing, cancellationToken);
+
+    private async ValueTask<HttpResponseMessage> GetAsync(PeerDescriptor peer, string relativePath, CancellationToken cancellationToken)
+    {
+        using var message = CreateRequest(HttpMethod.Get, peer, relativePath);
+        return await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+    }
+
+    private async ValueTask<HttpResponseMessage> PostEncodedAsync(
+        PeerDescriptor peer,
+        string relativePath,
+        EncodedReplicationPayload encoded,
+        ReplicationWireKind wireKind,
+        CancellationToken cancellationToken)
+    {
+        var useZstd = encoded.Compressed && AllowsZstdRequest(peer.Node);
+        var response = await SendEncodedPostAsync(peer, relativePath, encoded, useZstd, wireKind, cancellationToken);
+        if (useZstd && ShouldFallbackFromZstd(peer.Node, response))
+        {
+            response.Dispose();
+            MarkZstdRequestUnsupported(peer.Node);
+            return await SendEncodedPostAsync(peer, relativePath, encoded, useZstd: false, wireKind, cancellationToken);
+        }
+
+        if (useZstd && response.IsSuccessStatusCode)
+        {
+            MarkZstdRequestSupported(peer.Node);
+        }
+
+        return response;
+    }
+
+    private async ValueTask<TOutcome> ExchangeAsync<T, TOutcome>(
+        PeerDescriptor peer,
+        Func<CancellationToken, ValueTask<HttpResponseMessage>> send,
+        Func<T, TOutcome> found,
+        Func<PeerUnreachable, TOutcome> unreachable,
+        Func<PeerRejected, TOutcome> rejected,
+        Func<PeerRouteMissing, TOutcome>? missing,
         CancellationToken cancellationToken)
         where T : class
     {
@@ -373,17 +224,22 @@ public sealed partial class PeerHttpClient : IDisposable
         var token = linked.Token;
         try
         {
-            using var message = CreateRequest(HttpMethod.Get, peer, relativePath);
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            using var response = await send(token);
             NoteResponseEncodings(peer.Node, response);
-            if (!response.IsSuccessStatusCode)
+            if (response.IsSuccessStatusCode)
             {
-                return rejected(Rejected(peer, response, started));
+                return await ReadJsonResponseAsync<T, TOutcome>(peer, response, started, Accept, Refuse, token);
             }
 
-            return await ReadJsonResponseAsync<T, TOutcome>(peer, response, started, found, rejected, token);
+            if (missing is null || !IsTerraScaleRouteMissing(response))
+            {
+                return Refuse(Rejected(peer, response, started));
+            }
+
+            NoteAnswer(peer, answered: true);
+            return missing(new PeerRouteMissing(peer.Node));
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             return unreachable(new PeerUnreachable(peer.Node, ex.Message, started));
         }
@@ -395,9 +251,17 @@ public sealed partial class PeerHttpClient : IDisposable
         {
             return rejected(new PeerRejected(peer.Node, 0, ex.Message, started));
         }
-        catch (IOException ex)
+
+        TOutcome Accept(T body)
         {
-            return unreachable(new PeerUnreachable(peer.Node, ex.Message, started));
+            NoteAnswer(peer, answered: true);
+            return found(body);
+        }
+
+        TOutcome Refuse(PeerRejected refusal)
+        {
+            NoteAnswer(peer, Answered(refusal));
+            return rejected(refusal);
         }
     }
 
