@@ -21,8 +21,6 @@ public sealed partial class ContainerUsageStore(ContainerUsageConfig config, ILo
     private readonly SemaphoreSlim gate = new(1, 1);
     private (string Fingerprint, ContainerUsageIndex Index)? cached;
 
-    public ContainerUsageRates? Rates => config.Rates;
-
     public async ValueTask<ContainerUsageOutcome> QueryAsync(string projectId, long from, long to, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projectId);

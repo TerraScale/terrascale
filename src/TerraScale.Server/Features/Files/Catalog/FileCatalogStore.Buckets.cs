@@ -83,29 +83,6 @@ public sealed partial class FileCatalogStore
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
 
-    public ValueTask<CatalogBucketLookupOutcome> GetBucketByIdAsync(
-        string bucketId,
-        CancellationToken cancellationToken) =>
-        _db.ReadAsync<CatalogBucketLookupOutcome>(
-            async (conn, ct) =>
-            {
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText =
-                    $"""
-                    SELECT id, project_id, name, object_count, total_bytes, created_at_ms
-                    FROM buckets b
-                    WHERE NOT {BucketCoveredSql} AND id = @id
-                    LIMIT 1;
-                    """;
-                cmd.Parameters.AddWithValue("@id", bucketId);
-                await using var reader = await cmd.ExecuteReaderAsync(ct);
-                return await reader.ReadAsync(ct)
-                    ? ReadBucket(reader)
-                    : new FileCatalogNotFound($"Bucket '{bucketId}' not found.");
-            },
-            msg => new FileCatalogStorageError(msg),
-            cancellationToken);
-
     public ValueTask<CatalogBucketPageOutcome> ListBucketsAsync(
         string projectId,
         int limit,

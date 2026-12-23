@@ -9,8 +9,6 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
 
     public const string BlockedPrefix = "Blocked by webhook SSRF guard";
 
-    public bool AllowLoopback => config.AllowLoopback;
-
     public async ValueTask<SsrfCheckOutcome> ValidateUrlAsync(string? url, CancellationToken cancellationToken)
     {
         var parsed = ParseUrl(url);
@@ -110,8 +108,6 @@ public sealed class WebhookSsrfGuard(WebhookConfig config)
         ConnectTimeout = config.Timeout,
         ConnectCallback = ConnectAsync,
     };
-
-    public bool IsAllowedAddress(IPAddress address) => IsPublicAddress(address, config.AllowLoopback);
 
     public static bool IsPublicAddress(IPAddress address, bool allowLoopback)
     {

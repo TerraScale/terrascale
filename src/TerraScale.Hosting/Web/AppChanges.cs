@@ -69,12 +69,6 @@ public sealed class AppChanges : IDisposable
         }
     }
 
-    public void Publish(AppKey key)
-    {
-        ArgumentNullException.ThrowIfNull(key);
-        Publish(key.Id);
-    }
-
     public void Dispose()
     {
         lock (_gate)

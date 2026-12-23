@@ -271,16 +271,6 @@ internal static partial class DocumentCodec
             _ => 3 + schema.Fields.Count,
         };
 
-    public static StoredDocument ApplySelect(StoredDocument doc, IReadOnlyList<string>? select)
-    {
-        if (select is null || select.Count == 0)
-        {
-            return doc;
-        }
-        var allowed = new HashSet<string>(select, StringComparer.Ordinal);
-        return ApplySelect(doc, allowed);
-    }
-
     public static StoredDocument ApplySelect(StoredDocument doc, HashSet<string> allowed)
     {
         if (doc.Data is IncludedDataDictionary included)

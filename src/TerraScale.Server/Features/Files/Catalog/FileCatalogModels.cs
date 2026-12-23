@@ -82,9 +82,6 @@ public sealed record FileObjectListPage(
     IReadOnlyList<string> CommonPrefixes,
     string? NextCursor)
 {
-    public ObjectPage ToObjectPage() =>
-        new(Items.Select(static item => item.ToObjectInfo()).ToArray(), NextCursor);
-
     public ObjectListResponse ToObjectListResponse(bool includePrefixes) =>
         new(Items.Select(static item => item.ToObjectInfo()).ToArray(), NextCursor, includePrefixes ? CommonPrefixes : null);
 }
@@ -93,9 +90,6 @@ public sealed record FileBucketListPage(
     IReadOnlyList<FileBucketRecord> Items,
     string? NextCursor)
 {
-    public BucketPage ToBucketPage() =>
-        new(Items.Select(static item => item.ToBucketInfo()).ToArray(), NextCursor);
-
     public BucketListResponse ToBucketListResponse() =>
         new(Items.Select(static item => item.ToBucketInfo()).ToArray(), NextCursor);
 }

@@ -76,18 +76,6 @@ internal sealed class EventInvalidatedCache<TKey, TValue>(int maxEntries, IEqual
         Remove(key);
     }
 
-    public void InvalidateWhere(Func<TValue, bool> predicate)
-    {
-        Interlocked.Increment(ref _epoch);
-        foreach (var pair in _entries)
-        {
-            if (predicate(pair.Value))
-            {
-                Remove(pair.Key);
-            }
-        }
-    }
-
     public void Clear()
     {
         Interlocked.Increment(ref _epoch);

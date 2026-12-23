@@ -22,8 +22,6 @@ public sealed partial class TieredStorageService
     private IDisposable? _subscription;
     private IDisposable? _engineSubscription;
 
-    public Task WhenCleanupIdleAsync() => Task.CompletedTask;
-
     public async ValueTask WaitForWorkAsync(TimeSpan interval, CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -54,82 +52,6 @@ public sealed partial class TieredStorageService
                 return;
             }
         }
-    }
-
-    public async ValueTask<TierPurgeOutcome> PurgeDatabaseAsync(string databaseKey, CancellationToken cancellationToken)
-    {
-        if (ValidateDatabaseKey(databaseKey) is { } invalid)
-        {
-            return new TierStorageFailure(invalid.Message);
-        }
-
-        using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
-        _metadata.RemoveDatabase(databaseKey);
-        var deleted = 0;
-        if (_s3.IsEnabled)
-        {
-            var purged = await DeletePrefixAsync(NodePrefix(NodeId, databaseKey), cancellationToken);
-            switch (purged)
-            {
-                case TierPurged done:
-                    deleted += done.ObjectsDeleted;
-                    break;
-                case TierStorageFailure failure:
-                    return failure;
-            }
-
-            foreach (var key in new[] { LegacyManifestKey(databaseKey), LegacySnapshotKey(databaseKey) })
-            {
-                var removed = await _s3.DeleteAsync(key, cancellationToken);
-                var removeFailure = removed switch
-                {
-                    ObjectDeleted => (TierStorageFailure?)null,
-                    StorageError error => new TierStorageFailure($"Deleting {key} failed: {error.Code} {error.Detail}"),
-                };
-                if (removeFailure is { } failedRemove)
-                {
-                    return failedRemove;
-                }
-            }
-        }
-
-        var cleared = await _store.DeleteAsync(databaseKey, cancellationToken);
-        return cleared switch
-        {
-            TierStateSaved => new TierPurged(databaseKey, deleted),
-            TierStorageFailure failure => failure,
-        };
-    }
-
-    public async ValueTask<TierPurgeOutcome> PurgeProjectAsync(string projectId, CancellationToken cancellationToken)
-    {
-        if (!Identifiers.IsValidDocumentId(projectId))
-        {
-            return new TierStorageFailure($"Project id '{projectId}' is not valid.");
-        }
-
-        _metadata.RemoveProject(projectId);
-        var keyPrefix = SystemStore.ProjectDbKey(projectId, string.Empty);
-        var deleted = 0;
-        if (_s3.IsEnabled)
-        {
-            foreach (var prefix in new[] { $"dbs/{NodeId}/{keyPrefix}", $"dbs/{keyPrefix}" })
-            {
-                var purged = await DeletePrefixAsync(prefix, cancellationToken);
-                switch (purged)
-                {
-                    case TierPurged done:
-                        deleted += done.ObjectsDeleted;
-                        break;
-                    case TierStorageFailure failure:
-                        return failure;
-                }
-            }
-        }
-
-        _store.ForgetAll();
-        var statesFailure = await PurgeProjectStatesAsync(projectId, cancellationToken);
-        return statesFailure is { } failedStates ? failedStates : new TierPurged(keyPrefix, deleted);
     }
 
     private const long UnknownPendingPurgeCount = -1;
@@ -287,38 +209,6 @@ public sealed partial class TieredStorageService
         _store.ForgetAll();
         await EnqueuePurgeAsync($"dbs/{NodeId}/{keyPrefix}", $"project:{projectId}", cancellationToken);
         await EnqueuePurgeAsync($"dbs/{keyPrefix}", $"project:{projectId}", cancellationToken);
-    }
-
-    private async ValueTask<TierStorageFailure?> PurgeProjectStatesAsync(string projectId, CancellationToken cancellationToken)
-    {
-        for (var round = 0; round < MaxPurgePages; round++)
-        {
-            var page = await _store.ListPageByProjectAsync(projectId, PurgeListBatch, cancellationToken);
-            if (page is TierStorageFailure failedPage)
-            {
-                return failedPage;
-            }
-
-            var states = page switch
-            {
-                IReadOnlyList<DatabaseStorageState> found => found,
-                TierStorageFailure => [],
-            };
-            if (states.Count == 0)
-            {
-                return null;
-            }
-
-            foreach (var state in states)
-            {
-                if (await _store.DeleteRowAsync(state, cancellationToken) is TierStorageFailure failedRemove)
-                {
-                    return failedRemove;
-                }
-            }
-        }
-
-        return null;
     }
 
     private readonly union DatabasePurgeCheck(long, TierPurged, TierStorageFailure);

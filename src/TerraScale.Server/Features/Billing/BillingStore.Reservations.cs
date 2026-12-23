@@ -105,8 +105,6 @@ public sealed partial class BillingStore : IDisposable
         }
     }
 
-    public long ReservedProjectBytes(string projectId) => ReservedBytes(ProjectReservationKey(projectId));
-
     public async ValueTask<StorageReservationOutcome> ReserveStorageAsync(
         string ownerId,
         string projectId,

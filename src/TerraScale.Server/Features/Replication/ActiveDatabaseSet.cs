@@ -97,16 +97,6 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
         }
     }
 
-    public bool Contains(string databaseKey)
-    {
-        lock (_lock)
-        {
-            return _touched.ContainsKey(databaseKey);
-        }
-    }
-
-    public IReadOnlyList<string> Snapshot() => Snapshot(null);
-
     public IReadOnlyList<string> Snapshot(List<string>? expiredSink)
     {
         var now = timeProvider.GetTimestamp();

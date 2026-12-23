@@ -126,16 +126,8 @@ internal static partial class SqliteAdapter
     public static RawHandleState? GetPooledHandleState(sqlite3 handle) =>
         ConfiguredHandles.TryGetValue(handle, out var state) && state.IsPooled ? state : null;
 
-    internal static bool IsHandleCurrent(SqliteConnection connection) =>
-        connection.Handle is { } handle
-        && ConfiguredHandles.TryGetValue(handle, out var state)
-        && state.CacheSizeKb == Volatile.Read(ref _cacheSizeKb);
-
     public static ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken) =>
         OpenWith(BuildPooledConnectionString(path), path, cancellationToken);
-
-    public static ValueTask<SqliteOpenOutcome> OpenPooledAsync(string connectionString, CancellationToken cancellationToken) =>
-        OpenWith(connectionString, poolPath: null, cancellationToken);
 
     public static ValueTask<SqliteOpenOutcome> OpenPooledAsync(string connectionString, string poolPath, CancellationToken cancellationToken) =>
         OpenWith(connectionString, poolPath, cancellationToken);
@@ -640,45 +632,6 @@ internal static partial class SqliteAdapter
         }
 
         return ValueTask.CompletedTask;
-    }
-
-    public static async ValueTask<SqliteBackupOutcome> BackupToFileAsync(
-        SqliteConnection source,
-        string destinationPath,
-        CancellationToken cancellationToken)
-    {
-        var fullPath = Path.GetFullPath(destinationPath);
-        var tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            if (Path.GetDirectoryName(fullPath) is { Length: > 0 } directory)
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            await using (var destination = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate)))
-            {
-                await destination.OpenAsync(cancellationToken).ConfigureAwait(false);
-                source.BackupDatabase(destination);
-                using var pragma = destination.CreateCommand();
-                pragma.CommandText = "PRAGMA journal_mode = DELETE;";
-                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            FlushToDisk(tempPath);
-            File.Move(tempPath, fullPath, overwrite: true);
-            return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);
-        }
-        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
-        {
-            DeleteQuietly(tempPath);
-            return new SqliteBusy(ex.Message);
-        }
-        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
-        {
-            DeleteQuietly(tempPath);
-            return new SqliteStorageFailure(ex.Message);
-        }
     }
 
     private static string BuildDirectConnectionString(string path, SqliteOpenMode mode) =>

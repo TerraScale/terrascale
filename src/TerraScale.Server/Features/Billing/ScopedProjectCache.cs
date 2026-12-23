@@ -116,19 +116,6 @@ internal sealed class ScopedProjectCache<TValue>(int maxProjects)
         }
     }
 
-    public void InvalidateProject(string projectId)
-    {
-        lock (_gate)
-        {
-            RemoveProjectLocked(projectId);
-            if (_loading.TryGetValue(projectId, out var state))
-            {
-                state.LastInvalidatedSeq = ++_invalidationSeq;
-                _loading[projectId] = state;
-            }
-        }
-    }
-
     public void InvalidateProjects(IReadOnlyCollection<string> projectIds)
     {
         if (projectIds.Count == 0)

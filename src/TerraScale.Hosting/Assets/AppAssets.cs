@@ -33,7 +33,6 @@ public sealed class AppAssetSet
 
 public static class AppAssets
 {
-    public const string SectionName = "terrascale:browser-assets";
     public const string Prefix = "/_assets";
     public const string Entry = "netwasm.browser.mjs";
     public const int MaxAssets = 512;

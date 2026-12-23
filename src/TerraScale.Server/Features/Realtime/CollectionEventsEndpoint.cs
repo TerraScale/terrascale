@@ -39,8 +39,6 @@ public sealed class CollectionEventsEndpoint(
     LiveDatabasePin? pins = null,
     LiveUsageMeter? meter = null) : Endpoint<ChangeStreamRequest, CollectionEventsResult>
 {
-    public const string LastEventIdHeader = RealtimeEndpointSupport.LastEventIdHeader;
-
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/collections/{collection}/events");

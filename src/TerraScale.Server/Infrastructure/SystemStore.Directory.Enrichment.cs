@@ -48,12 +48,6 @@ public sealed partial class SystemStore
 
     private readonly record struct UnresolvedStorageItem(int Index, LocalDiskMeasureOutcome Disk);
 
-    public ValueTask<DatabaseStorageSummaryBatchOutcome> BatchDatabaseStorageSummariesAsync(
-        string projectId,
-        IReadOnlyList<DatabaseInfo> databases,
-        CancellationToken cancellationToken) =>
-        BatchDatabaseStorageSummariesAsync(projectId, databases, knownRegions: null, replication: null, cancellationToken);
-
     public async ValueTask<DatabaseStorageSummaryBatchOutcome> BatchDatabaseStorageSummariesAsync(
         string projectId,
         IReadOnlyList<DatabaseInfo> databases,

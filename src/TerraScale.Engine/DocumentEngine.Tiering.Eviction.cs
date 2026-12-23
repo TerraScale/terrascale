@@ -52,19 +52,6 @@ public sealed partial class DocumentEngine
         }
     }
 
-    public ValueTask<EvictDatabaseOutcome> EvictDatabaseAsync(
-        string databaseKey,
-        Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,
-        CancellationToken cancellationToken = default) =>
-        EvictDatabaseAsync(databaseKey, upload, computeHash: true, tryReuseCold: null, cancellationToken);
-
-    public ValueTask<EvictDatabaseOutcome> EvictDatabaseAsync(
-        string databaseKey,
-        Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,
-        bool computeHash,
-        CancellationToken cancellationToken = default) =>
-        EvictDatabaseAsync(databaseKey, upload, computeHash, tryReuseCold: null, cancellationToken);
-
     public async ValueTask<EvictDatabaseOutcome> EvictDatabaseAsync(
         string databaseKey,
         Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,

@@ -85,7 +85,6 @@ public sealed partial class AuthLedger(
     private const string DeletedKind = "deleted";
     private const string WebhookKind = "webhook";
     private const string RedemptionKindPrefix = "redeem_";
-    private const string EngineTimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffffffZ";
     private const int DenyRowLimit = 64;
 
     private static readonly TimeSpan CredentialLifetime = TimeSpan.FromDays(30);
@@ -306,9 +305,6 @@ public sealed partial class AuthLedger(
         var now = Now();
         return instant > now ? instant : now;
     }
-
-    private static string EngineTimestamp(DateTimeOffset instant) =>
-        instant.UtcDateTime.ToString(EngineTimestampFormat, CultureInfo.InvariantCulture);
 
     private static FilterNode Eq(string field, string value) => new(FilterOperator.Eq, field, SystemDocuments.ToElement(value));
 

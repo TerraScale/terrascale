@@ -65,10 +65,6 @@ internal readonly struct HotConnLease(DbLeaseSlot slot, LiveConnectionEntry entr
 
     public SqliteConnection Connection => _entry.Connection;
 
-    public sqlite3 Handle => _entry.Handle;
-
-    public RawHandleState State => _entry.State;
-
     public void Dispose() => Slot.ReturnLive(_entry);
 }
 
@@ -82,8 +78,6 @@ internal readonly struct FastRawLease(DbLeaseSlot slot, RawHotEntry entry) : IDi
 
     public RawHandleState State => _entry.State;
 
-    public nint DbPtr => _entry.DbPtr;
-
     public void Dispose() => Slot.ReturnRawLive(_entry);
 }
 
@@ -96,8 +90,6 @@ internal readonly struct DedicatedRawWriterLease(DbLeaseSlot slot, RawHotEntry e
     public sqlite3 Handle => _entry.Handle;
 
     public RawHandleState State => _entry.State;
-
-    public nint DbPtr => _entry.DbPtr;
 
     public void Dispose() => Slot.ReturnDedicatedWriter(_entry);
 }
@@ -651,14 +643,6 @@ public sealed partial class DocumentEngine
             }
         }
     }
-
-    private ValueTask<T> RunSingleReadAsync<T>(
-        SqliteConnection conn,
-        Func<ReadScope, ValueTask<T>> body,
-        Func<StorageFailure, T> fail,
-        bool useDeadline,
-        CancellationToken cancellationToken) =>
-        RunSingleReadAsync(new HotConnectionScope(conn), body, fail, useDeadline, cancellationToken);
 
     private ValueTask<T> RunReadAsync<T>(
         SqliteConnection conn,

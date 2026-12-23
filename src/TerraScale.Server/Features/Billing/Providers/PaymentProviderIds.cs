@@ -9,7 +9,6 @@ public static class PaymentProviderIds
     public const string InfinitePay = "infinitepay";
     public const string MercadoPago = "mercadopago";
     public const string Platform = "platform";
-    public const string Local = "local";
 
     public const string PolarPrefix = "polar:";
     public const string InfinitePayPrefix = "ip:";
@@ -75,17 +74,6 @@ public static class PaymentProviderIds
             InfinitePay or "infinite_pay" or "infinite-pay" => InfinitePay,
             MercadoPago or "mercado_pago" or "mercado-pago" => MercadoPago,
             _ => null,
-        };
-
-    public static string DisplayName(string? provider) =>
-        provider switch
-        {
-            Polar => "Polar",
-            InfinitePay => "InfinitePay (Pix)",
-            MercadoPago => "Mercado Pago",
-            Platform => "Platform owner",
-            Local => "Local test",
-            _ => "Stripe",
         };
 
     public static string ProviderOfSubscription(string? subscriptionId) =>

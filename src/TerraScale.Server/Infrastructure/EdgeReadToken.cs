@@ -35,7 +35,6 @@ public sealed class EdgeReadToken
 {
     public const string Version = "v0";
     public const string ReadScope = "read";
-    public const string EdgeAuthDomainPrefix = "edge-auth:v0";
     public const int DefaultEdgeAuthMaxSkewSeconds = 60;
 
     private const int MaxTokenLength = 4096;
@@ -259,29 +258,6 @@ public sealed class EdgeReadToken
         }
 
         return new EdgeAuthVerified(projectId, path, timestamp);
-    }
-
-    public static string SignEdgeAuth(string signingKey, string projectId, string path, long unixSeconds)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(signingKey);
-        ArgumentException.ThrowIfNullOrEmpty(projectId);
-        ArgumentException.ThrowIfNullOrEmpty(path);
-        ArgumentOutOfRangeException.ThrowIfNegative(unixSeconds);
-
-        if (projectId.AsSpan().IndexOfAny(LineBreakChars) >= 0)
-        {
-            throw new ArgumentException("Project ID must not contain line breaks.", nameof(projectId));
-        }
-
-        if (path.AsSpan().IndexOfAny(LineBreakChars) >= 0)
-        {
-            throw new ArgumentException("Path must not contain line breaks.", nameof(path));
-        }
-
-        var timestampText = unixSeconds.ToString(CultureInfo.InvariantCulture);
-        Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];
-        ComputeEdgeAuthMac(Encoding.UTF8.GetBytes(signingKey), projectId, path, timestampText, mac);
-        return $"{Version}.{timestampText}.{Base64Url.EncodeToString(mac)}";
     }
 
     private static bool TrySplitThreeSegments(

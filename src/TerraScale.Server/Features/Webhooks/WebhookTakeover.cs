@@ -65,8 +65,6 @@ public sealed partial class WebhookTakeover : IDisposable
 
     public string NodeId => _engine.NodeId;
 
-    public DateTimeOffset StartedAt => _startedAt;
-
     public DateTimeOffset LastHeard(string origin) =>
         _heard.TryGetValue(origin, out var heard) && heard > _startedAt ? heard : _startedAt;
 

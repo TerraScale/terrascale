@@ -39,8 +39,6 @@ internal sealed partial class CloudflareCustomHostnames(
 
     public bool IsEnabled => settings is not null;
 
-    public string? RoutingTarget => settings?.Target;
-
     public static CustomHostnameSettings? LoadSettings(ServerConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);

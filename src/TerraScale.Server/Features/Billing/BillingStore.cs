@@ -30,8 +30,6 @@ public readonly record struct WebhookApplied(string EventId, string EventType, B
 
 public readonly record struct WebhookAlreadyProcessed(string EventId, string EventType, IReadOnlyList<SubscriptionNotice> Notices);
 
-public readonly union PlanListOutcome(IReadOnlyList<PlanInfo>, BillingStorageError);
-
 public readonly union PublicPlansOutcome(CachedAnalyticsJson, BillingStorageError);
 
 public readonly union PlanLookupOutcome(PlanInfo, BillingNotFound, BillingStorageError);
@@ -79,7 +77,6 @@ public sealed partial class BillingStore(
     private const string SubscriptionCreatedEvent = "customer.subscription.created";
     private const string SubscriptionUpdatedEvent = "customer.subscription.updated";
     private const string SubscriptionDeletedEvent = "customer.subscription.deleted";
-    private const string PaymentFailedEvent = "invoice.payment_failed";
     private const string InvoicePaidEvent = "invoice.paid";
     private const string InvoicePaymentSucceededEvent = "invoice.payment_succeeded";
 
@@ -102,16 +99,6 @@ public sealed partial class BillingStore(
 
     private readonly BillingStorageCache _cache = new(engine, timeProvider, analytics, discovery, peers);
 
-    public ValueTask<PlanListOutcome> ListPlansAsync(CancellationToken cancellationToken)
-    {
-        if (_cache.FindCachedPlans(out var epoch) is { } cached)
-        {
-            return ValueTask.FromResult<PlanListOutcome>(cached.Plans);
-        }
-
-        return ListPlansSlowAsync(epoch, cancellationToken);
-    }
-
     internal ValueTask<PublicPlansOutcome> GetPublicPlansJsonAsync(CancellationToken cancellationToken)
     {
         if (_cache.FindCachedPlans(out var epoch) is { } cached)
@@ -131,13 +118,6 @@ public sealed partial class BillingStore(
 
         return LoadCachedPlansSlowAsync(epoch, cancellationToken);
     }
-
-    private async ValueTask<PlanListOutcome> ListPlansSlowAsync(long epoch, CancellationToken cancellationToken) =>
-        await LoadCachedPlansSlowAsync(epoch, cancellationToken) switch
-        {
-            CachedPlans loaded => (PlanListOutcome)loaded.Plans,
-            BillingStorageError s => s,
-        };
 
     private async ValueTask<PublicPlansOutcome> GetPublicPlansJsonSlowAsync(long epoch, CancellationToken cancellationToken) =>
         await LoadCachedPlansSlowAsync(epoch, cancellationToken) switch

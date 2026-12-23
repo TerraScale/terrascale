@@ -209,8 +209,6 @@ public sealed partial class BillingStore
 
     private readonly union OwnerStorageOutcome(CachedOwnerStorage, BillingStorageError);
 
-    public void InvalidateOwnerStorageQuota(string ownerId) => _cache.InvalidateStorageQuota(ownerId);
-
     public void InvalidateProjectStorageQuota(string ownerId, string projectId)
     {
         _cache.InvalidateStorageQuota(ownerId);

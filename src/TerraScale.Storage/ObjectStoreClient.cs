@@ -116,12 +116,6 @@ public sealed class ObjectStoreClient : IDisposable
     public ValueTask<ObjectBytesOutcome> GetBytesAsync(
         string key,
         long maxBytes,
-        CancellationToken cancellationToken = default) =>
-        GetBytesAsync(key, maxBytes, skipSidecar: false, cancellationToken);
-
-    public ValueTask<ObjectBytesOutcome> GetBytesAsync(
-        string key,
-        long maxBytes,
         bool skipSidecar,
         CancellationToken cancellationToken = default)
     {

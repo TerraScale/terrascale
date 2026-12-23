@@ -397,9 +397,6 @@ public sealed partial class SystemStore
         };
     }
 
-    public ValueTask<DatabaseCreateOutcome> CreateDatabaseAsync(string projectId, string name, CancellationToken cancellationToken) =>
-        CreateDatabaseAsync(projectId, name, regions: null, createLocalFile: true, cancellationToken);
-
     public async ValueTask<DatabaseCreateOutcome> CreateDatabaseAsync(
         string projectId,
         string name,

@@ -40,10 +40,6 @@ public sealed class TieredStorageStore : IDisposable
         _restoredSub = engine.AddDatabaseRestoredListener(OnDatabaseRestored);
     }
 
-    public string NodeId => _engine.NodeId;
-
-    public int CachedCount => _cache.Count;
-
     public static string StateKey(string nodeId, string databaseKey) => $"{nodeId}:{databaseKey}";
 
     public static string DocumentId(string nodeId, string databaseKey) =>
@@ -240,25 +236,6 @@ public sealed class TieredStorageStore : IDisposable
 
     public void ForgetAll() => ClearCache();
 
-    public int ForgetPrefix(string databaseKeyPrefix)
-    {
-        ClearCache();
-        return 0;
-    }
-
-    public ValueTask<TierStateListOutcome> ListPageByProjectAsync(string projectId, int limit, CancellationToken cancellationToken) =>
-        QueryAsync(
-            new FilterNode(
-                FilterOperator.And,
-                null,
-                null,
-                [
-                    new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
-                    new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(_engine.NodeId)),
-                ]),
-            limit,
-            cancellationToken);
-
     public ValueTask<TierStateListOutcome> ListLocalColdPageAsync(string? afterDatabaseKey, int limit, CancellationToken cancellationToken)
     {
         List<FilterNode> clauses =
@@ -276,9 +253,6 @@ public sealed class TieredStorageStore : IDisposable
 
     public ValueTask<TierStateListOutcome> ListPageByNodeAsync(string nodeId, int limit, CancellationToken cancellationToken) =>
         QueryAsync(new FilterNode(FilterOperator.Eq, "node_id", SystemDocuments.ToElement(nodeId)), limit, cancellationToken);
-
-    public ValueTask<TierStateListOutcome> ListAllNodesPageByProjectAsync(string projectId, int limit, CancellationToken cancellationToken) =>
-        QueryAsync(new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)), limit, cancellationToken);
 
     public async ValueTask<TierStateWriteOutcome> DeleteRowAsync(DatabaseStorageState state, CancellationToken cancellationToken)
     {

@@ -32,13 +32,6 @@ public sealed partial class BackupService
         ".tiering-tmp",
     ];
 
-    public ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<string, bool>? isCaughtUp, CancellationToken cancellationToken) =>
-        RunScheduledBackupsAsync(
-            isCaughtUp is null
-                ? null
-                : target => isCaughtUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName)),
-            cancellationToken);
-
     public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<ScheduledBackupTarget, bool>? shouldRunTarget, CancellationToken cancellationToken)
     {
         var created = 0;

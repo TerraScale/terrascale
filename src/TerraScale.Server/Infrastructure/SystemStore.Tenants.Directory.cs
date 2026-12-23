@@ -129,15 +129,6 @@ public sealed partial class SystemStore
         string? type,
         int limit,
         string? cursor,
-        CancellationToken cancellationToken) =>
-        ListTenantsAsync(projectId, search, type, limit, cursor, platformOwnerUserId: null, cancellationToken);
-
-    internal ValueTask<TenantPageOutcome> ListTenantsAsync(
-        string projectId,
-        string? search,
-        string? type,
-        int limit,
-        string? cursor,
         string? platformOwnerUserId,
         CancellationToken cancellationToken)
     {

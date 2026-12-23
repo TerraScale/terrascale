@@ -97,8 +97,6 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         _nodeId = serverConfig.Node;
     }
 
-    public string DatabasePath => _db.DatabasePath;
-
     public bool LocalWritesSealed => _engine.LocalWritesSealed;
 
     private FileCatalogStorageError? LocalWriteRefusal =>

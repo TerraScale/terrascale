@@ -11,8 +11,6 @@ public sealed partial class ApiErrorResult(int statusCode, string code, string m
 
     public string Code => code;
 
-    public string Message => message;
-
     public Task ExecuteAsync(HttpContext httpContext)
     {
         ArgumentNullException.ThrowIfNull(httpContext);

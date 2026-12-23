@@ -12,8 +12,6 @@ public sealed record AllowedContainer(string ProjectId, string Service, string R
 
 internal sealed record AllowedContainers(FrozenDictionary<string, IReadOnlyList<AllowedContainer>> ByProject)
 {
-    internal static readonly AllowedContainers Empty = new(FrozenDictionary<string, IReadOnlyList<AllowedContainer>>.Empty);
-
     internal IReadOnlyList<AllowedContainer> For(string projectId) =>
         ByProject.TryGetValue(projectId, out var services) ? services : [];
 

@@ -147,17 +147,6 @@ public static class ApiKeyScopePolicy
 
     public static string Describe(ApiKeyScopes scope) => string.Join(" + ", ToNames(scope));
 
-    public static string[] ResourceSegments(string? path)
-    {
-        var segments = (path ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length > 0 && Is(segments[0], "projects"))
-        {
-            return segments.Length > 2 ? segments[2..] : [];
-        }
-
-        return segments.Length > 0 && IsProjectInferredRoot(segments[0]) ? segments : [];
-    }
-
     public static bool IsProjectInferredRoot(ReadOnlySpan<char> segment)
     {
         foreach (var root in ProjectInferredRoots)
@@ -170,8 +159,6 @@ public static class ApiKeyScopePolicy
 
         return false;
     }
-
-    private static bool Is(string segment, string expected) => string.Equals(segment, expected, StringComparison.OrdinalIgnoreCase);
 
     private static ApiKeyScopes FromName(string? name) => name?.Trim().ToLowerInvariant() switch
     {

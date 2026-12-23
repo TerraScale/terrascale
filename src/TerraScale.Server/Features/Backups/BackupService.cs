@@ -76,8 +76,6 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
 
     public BackupConfig Config => _config;
 
-    public string StorageBackend => _storage.Backend;
-
     public void UseRestoreApplier(Func<string, string, long, CancellationToken, ValueTask<BackupApplyOutcome>> applier)
     {
         ArgumentNullException.ThrowIfNull(applier);
@@ -108,17 +106,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         return initialized;
     }
 
-    public Task WhenCleanupIdleAsync() => _cleanup.WhenIdleAsync();
-
     public ValueTask<BackupListOutcome> ListBackupsAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
         _store.ListAsync(projectId, databaseName, cancellationToken);
-
-    public ValueTask<BackupLookupOutcome> GetBackupAsync(
-        string projectId,
-        string databaseName,
-        string backupId,
-        CancellationToken cancellationToken) =>
-        _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
 
     public ValueTask<BackupCreateOutcome> CreateBackupAsync(
         string projectId,

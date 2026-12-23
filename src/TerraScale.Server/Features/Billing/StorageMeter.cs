@@ -142,9 +142,6 @@ public sealed partial class StorageMeter : IDisposable
         };
     }
 
-    public ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken) =>
-        MeasureDatabasesAsync(projectIds, null, cancellationToken);
-
     internal async ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(
         IReadOnlyList<string> projectIds,
         (string Region, bool Primary)? region,

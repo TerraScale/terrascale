@@ -161,8 +161,6 @@ public sealed partial class DocumentEngine
 
         public ApplyRemoteOpOutcome? LastOutcome { get; private set; }
 
-        public void Fail(StorageFailure failure) => Failure ??= failure;
-
         public void NoteRetryFailure(StorageFailure failure) => RetryFailure ??= failure;
 
         public ApplyRemoteBatchResult ToResult() => new(

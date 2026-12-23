@@ -124,8 +124,6 @@ public sealed class ReadCacheEntry(
 
     public byte[] Payload { get; } = payload;
 
-    public ReadOnlyMemory<byte> PayloadMemory => Payload;
-
     public int ItemCount { get; } = itemCount;
 
     public long WriteEpoch { get; } = writeEpoch;
@@ -133,8 +131,6 @@ public sealed class ReadCacheEntry(
     public string ContentType { get; } = contentType;
 
     public string? Bookmark { get; } = bookmark;
-
-    public string? ETag => Volatile.Read(ref _etag);
 
     public string[]? CacheTags => Volatile.Read(ref _cacheTags);
 
@@ -197,13 +193,6 @@ public sealed class ReadResponseCache
 
     private const int EntryOverheadBytes = 192;
     private const int PipeChunkSize = 65536;
-    private const int MaxPooledKeyBufferCapacity = 16384;
-
-    [ThreadStatic]
-    private static ArrayBufferWriter<byte>? s_keyBuffer;
-
-    [ThreadStatic]
-    private static Utf8JsonWriter? s_keyWriter;
 
     private readonly struct ClockItem
     {
@@ -246,10 +235,6 @@ public sealed class ReadResponseCache
     }
 
     public bool IsEnabled => _maxBytes > 0;
-
-    public long MaxBytes => _maxBytes;
-
-    public long CurrentBytes => Volatile.Read(ref _currentBytes);
 
     public int Count => _entries.Count + _rawEntries.Count;
 
@@ -496,30 +481,6 @@ public sealed class ReadResponseCache
         return true;
     }
 
-    public static bool TryBuildJsonRequestKey<T>(T request, out string? key)
-    {
-        var buffer = RentKeyBuffer();
-        var writer = RentKeyWriter(buffer);
-        try
-        {
-            JsonSerializer.Serialize(writer, request, ServerJson.Options);
-            writer.Flush();
-            if (buffer.WrittenCount > MaxQueryKeyLength)
-            {
-                key = null;
-                return false;
-            }
-
-            key = Encoding.UTF8.GetString(buffer.WrittenSpan);
-            return true;
-        }
-        finally
-        {
-            ReturnKeyWriter(writer);
-            ReturnKeyBuffer(buffer);
-        }
-    }
-
     public static IResult RawResult(ReadCacheEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -631,47 +592,6 @@ public sealed class ReadResponseCache
                 _clock.Enqueue(candidateItem);
             }
         }
-    }
-
-    private static ArrayBufferWriter<byte> RentKeyBuffer()
-    {
-        var buffer = s_keyBuffer;
-        if (buffer is not null)
-        {
-            s_keyBuffer = null;
-            buffer.ResetWrittenCount();
-            return buffer;
-        }
-
-        return new ArrayBufferWriter<byte>(512);
-    }
-
-    private static void ReturnKeyBuffer(ArrayBufferWriter<byte> buffer)
-    {
-        buffer.ResetWrittenCount();
-        if (buffer.Capacity <= MaxPooledKeyBufferCapacity)
-        {
-            s_keyBuffer = buffer;
-        }
-    }
-
-    private static Utf8JsonWriter RentKeyWriter(ArrayBufferWriter<byte> buffer)
-    {
-        var writer = s_keyWriter;
-        if (writer is not null)
-        {
-            s_keyWriter = null;
-            writer.Reset(buffer);
-            return writer;
-        }
-
-        return new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = true });
-    }
-
-    private static void ReturnKeyWriter(Utf8JsonWriter writer)
-    {
-        writer.Reset();
-        s_keyWriter = writer;
     }
 
     internal static Task WritePayloadAsync(HttpContext httpContext, ReadCacheEntry entry)

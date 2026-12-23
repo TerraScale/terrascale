@@ -26,9 +26,6 @@ public sealed partial class ReplicationCoordinator
 
     private const long FutureBookmarkGraceMs = 60_000;
 
-    public static CausalBookmark EffectiveBookmark(CausalBookmark bookmark, Task<TargetedPullResult>? targetedPull) =>
-        EffectiveBookmark(bookmark, targetedPull, TimeProvider.System);
-
     public static CausalBookmark EffectiveBookmark(CausalBookmark bookmark, Task<TargetedPullResult>? targetedPull, TimeProvider timeProvider)
     {
         if (targetedPull is not { IsCompletedSuccessfully: true } done)

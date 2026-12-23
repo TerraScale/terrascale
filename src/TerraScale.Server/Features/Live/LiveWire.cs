@@ -41,10 +41,7 @@ public readonly record struct LiveCut(string Alias, LiveWatermark Through);
 
 public readonly record struct LiveFrameEntry(string Alias, ReadOnlyMemory<byte> Value);
 
-public sealed record LiveFrameBuild(ArrayBufferWriter<byte> Buffer, LiveFrameEntry[] Entries)
-{
-    public string Text => Encoding.UTF8.GetString(Buffer.WrittenSpan);
-}
+public sealed record LiveFrameBuild(ArrayBufferWriter<byte> Buffer, LiveFrameEntry[] Entries);
 
 public static class LiveEvents
 {
@@ -129,23 +126,6 @@ public static class LiveWire
         return true;
     }
 
-    public static string LiveFrame(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId, IReadOnlyList<LiveFrameQuery> queries)
-    {
-        ArgumentNullException.ThrowIfNull(watermark);
-        ArgumentNullException.ThrowIfNull(cuts);
-        ArgumentNullException.ThrowIfNull(queries);
-        var buffer = AcquireBuffer(256);
-        try
-        {
-            WriteFrame(buffer, watermark, cuts, streamId, queries, null);
-            return Encoding.UTF8.GetString(buffer.WrittenSpan);
-        }
-        finally
-        {
-            ReleaseBuffer(buffer);
-        }
-    }
-
     public static async ValueTask SendLiveFrameAsync(
         SseClient sse,
         LiveWatermark watermark,
@@ -186,23 +166,6 @@ public static class LiveWire
         }
 
         return new LiveFrameBuild(buffer, entries);
-    }
-
-    public static string AssembleFrame(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId, IReadOnlyList<LiveFrameEntry> entries)
-    {
-        ArgumentNullException.ThrowIfNull(watermark);
-        ArgumentNullException.ThrowIfNull(cuts);
-        ArgumentNullException.ThrowIfNull(entries);
-        var buffer = AcquireBuffer(256);
-        try
-        {
-            WriteAssembledFrame(buffer, watermark, cuts, streamId, entries);
-            return Encoding.UTF8.GetString(buffer.WrittenSpan);
-        }
-        finally
-        {
-            ReleaseBuffer(buffer);
-        }
     }
 
     public static async ValueTask SendAssembledFrameAsync(
@@ -305,22 +268,6 @@ public static class LiveWire
         return vector is null ? lowest : lowest with { VersionVector = vector };
     }
 
-    public static string Error(string alias, LiveQueryError error)
-    {
-        ArgumentNullException.ThrowIfNull(alias);
-        ArgumentNullException.ThrowIfNull(error);
-        var buffer = AcquireBuffer(128);
-        try
-        {
-            WriteError(buffer, alias, error);
-            return Encoding.UTF8.GetString(buffer.WrittenSpan);
-        }
-        finally
-        {
-            ReleaseBuffer(buffer);
-        }
-    }
-
     public static async ValueTask SendErrorAsync(
         SseClient sse,
         string alias,
@@ -345,21 +292,6 @@ public static class LiveWire
         LiveStreamCodes.EventTooLarge,
         $"This live query's result does not fit in one event of {limit} bytes, the maxEventBytes this stream announced; it is retried when the result changes. Narrow the query or raise maxEventBytes.",
         Retryable: true);
-
-    public static string Termination(string reason)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(reason);
-        var buffer = AcquireBuffer(64);
-        try
-        {
-            WriteTermination(buffer, reason);
-            return Encoding.UTF8.GetString(buffer.WrittenSpan);
-        }
-        finally
-        {
-            ReleaseBuffer(buffer);
-        }
-    }
 
     public static async ValueTask SendTerminationAsync(
         SseClient sse,
@@ -471,19 +403,6 @@ public static class LiveWire
         writer.WriteStartObject();
         writer.WriteString("id", row.Id);
         writer.WriteString("h", row.Hash);
-        writer.WriteString("createdAt", row.CreatedAt);
-        writer.WriteString("updatedAt", row.UpdatedAt);
-        writer.WritePropertyName("data");
-        WriteFields(writer, row.Data);
-        writer.WriteEndObject();
-    }
-
-    public static void WriteDocument(Utf8JsonWriter writer, LiveRowSnapshot row)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        ArgumentNullException.ThrowIfNull(row);
-        writer.WriteStartObject();
-        writer.WriteString("id", row.Id);
         writer.WriteString("createdAt", row.CreatedAt);
         writer.WriteString("updatedAt", row.UpdatedAt);
         writer.WritePropertyName("data");

@@ -18,8 +18,6 @@ public sealed partial class ReplicationCoordinator
     private readonly Dictionary<string, PeerPushWorker> _peerWorkers = new(StringComparer.Ordinal);
     private long _peerWorkersVersion = -1;
 
-    public bool HasPeersConfigured => _discovery.IsConfigured;
-
     private readonly record struct OutboundBatchItem(CommittedOpBatch Batch, long EstimatedBytes) : IReplicationQueueItem;
 
     public async Task PushLoopAsync(CancellationToken cancellationToken)

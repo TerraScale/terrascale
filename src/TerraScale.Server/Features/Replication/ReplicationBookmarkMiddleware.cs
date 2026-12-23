@@ -627,26 +627,6 @@ public sealed class ReplicationBookmarkMiddleware(
             ? SystemStore.SystemDb
             : string.Concat("p_", projectId, "_", databaseName);
 
-    public static string? ResolveShortRouteDatabase(PathString path)
-    {
-        var value = path.Value;
-        if (value is null)
-        {
-            return null;
-        }
-
-        var remaining = value.AsSpan();
-        var seg0 = NextSegment(ref remaining);
-        if (!seg0.Equals("databases", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        var seg1 = NextSegment(ref remaining);
-        var seg2 = NextSegment(ref remaining);
-        return !seg2.IsEmpty && IsKeySegment(seg1) ? seg1.ToString() : null;
-    }
-
     public static string ResolveTargetDatabase(PathString path)
     {
         var value = path.Value;

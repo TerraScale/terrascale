@@ -46,7 +46,6 @@ internal sealed class WatermarkAccumulator
     private long _firstMaxHlc;
     private Dictionary<string, (long MaxSeq, long MaxHlc)>? _others;
 
-    public bool IsEmpty => _firstOrigin is null;
     public string? FirstOrigin => _firstOrigin;
     public long FirstMaxSeq => _firstMaxSeq;
     public long FirstMaxHlc => _firstMaxHlc;

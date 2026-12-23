@@ -12,16 +12,6 @@ public sealed partial class StripeAdapter
 
     private static readonly long MaxUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
 
-    public VerifyWebhookOutcome VerifyWebhook(string rawBody, string? signatureHeader)
-    {
-        if (rawBody is null)
-        {
-            return new StripeInvalidSignature("Webhook payload is required.");
-        }
-
-        return VerifyWebhook(Encoding.UTF8.GetBytes(rawBody), signatureHeader);
-    }
-
     public VerifyWebhookOutcome VerifyWebhook(ReadOnlyMemory<byte> rawBodyUtf8, string? signatureHeader)
     {
         if (_webhookSecret is not { Length: > 0 } secret)

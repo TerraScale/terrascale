@@ -17,10 +17,6 @@ public sealed partial class ReplicationCoordinator
 
     public int ActiveDatabaseCount => _active.Count;
 
-    public int PullGateCount => _pullGates.Count;
-
-    public int BootstrapGateCount => _bootstrapGates.Count;
-
     public async ValueTask<LocalColdOutcome> CheckLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
         !PlatformReplication.IsStore(databaseKey) && Volatile.Read(ref _coldChecker) is { } checker
             ? await checker(databaseKey, cancellationToken)

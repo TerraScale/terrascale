@@ -78,8 +78,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public string NodeId => _engine.NodeId;
 
-    public string WorkDirectory => Path.Combine(_serverConfig.DataDirectory, "tiering", ".work");
-
     public static string LegacySnapshotKey(string databaseKey) => $"dbs/{databaseKey}/latest.sqlite.zst";
 
     public static string LegacyManifestKey(string databaseKey) => $"dbs/{databaseKey}/manifest.json";

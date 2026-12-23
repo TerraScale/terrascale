@@ -47,12 +47,6 @@ public static class PeerListParser
         return true;
     }
 
-    public static IReadOnlyList<PeerDescriptor> ParseNodeUrlPairs(string raw) =>
-        ParseNodeUrlPairs(raw, AllowInsecurePeers, []);
-
-    public static bool TryNormalizeUrl(string? raw, out string url) =>
-        TryNormalizeUrl(raw, allowInsecure: true, out url);
-
     public static bool TryNormalizeUrl(string? raw, bool allowInsecure, out string url)
     {
         url = string.Empty;

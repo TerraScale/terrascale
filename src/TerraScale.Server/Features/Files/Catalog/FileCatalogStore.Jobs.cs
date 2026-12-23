@@ -89,37 +89,6 @@ public sealed partial class FileCatalogStore
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
 
-    public ValueTask<CatalogUnitOutcome> CompleteJobsBatchAsync(
-        IReadOnlyList<string> jobIds,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(jobIds);
-        if (jobIds.Count == 0)
-        {
-            return ValueTask.FromResult<CatalogUnitOutcome>(true);
-        }
-
-        return _db.WriteAsync<CatalogUnitOutcome>(
-            async (conn, tx, ct) =>
-            {
-                await using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = "DELETE FROM storage_jobs WHERE job_id = @jobId;";
-                var idParam = cmd.Parameters.Add(new SqliteParameter("@jobId", string.Empty));
-                for (var i = 0; i < jobIds.Count; i++)
-                {
-                    idParam.Value = jobIds[i];
-                    await cmd.ExecuteNonQueryAsync(ct);
-                }
-
-                await tx.CommitAsync(ct);
-                return true;
-            },
-            ex => new FileCatalogStorageError($"Failed to complete storage job batch: {ex.Message}"),
-            msg => new FileCatalogStorageError(msg),
-            cancellationToken);
-    }
-
     public ValueTask<CatalogUnitOutcome> RescheduleJobAsync(
         StorageJobRecord job,
         string error,
@@ -154,58 +123,6 @@ public sealed partial class FileCatalogStore
                 return true;
             },
             ex => new FileCatalogStorageError($"Failed to reschedule storage job '{job.JobId}': {ex.Message}"),
-            msg => new FileCatalogStorageError(msg),
-            cancellationToken);
-    }
-
-    public ValueTask<long> CountPendingJobsAsync(CancellationToken cancellationToken) =>
-        _db.ReadAsync(
-            async (conn, ct) =>
-            {
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT COUNT(*) FROM storage_jobs;";
-                var scalar = await cmd.ExecuteScalarAsync(ct);
-                return scalar is null or DBNull ? 0L : Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
-            },
-            msg =>
-            {
-                LogCatalogReadWarning(_logger, nameof(CountPendingJobsAsync), msg);
-                return 0L;
-            },
-            cancellationToken);
-
-    public ValueTask<CatalogUnitOutcome> CleanupOrphanBlobsAsync(
-        IReadOnlyList<string> deletedBlobStorageKeys,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(deletedBlobStorageKeys);
-        if (deletedBlobStorageKeys.Count == 0)
-        {
-            return ValueTask.FromResult<CatalogUnitOutcome>(true);
-        }
-
-        return _db.WriteAsync<CatalogUnitOutcome>(
-            async (conn, tx, ct) =>
-            {
-                await using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText =
-                    """
-                    DELETE FROM blobs
-                    WHERE storage_key = @storageKey AND state = @pending AND ref_count <= 0;
-                    """;
-                cmd.Parameters.AddWithValue("@pending", BlobStatePendingDelete);
-                var keyParam = cmd.Parameters.Add(new SqliteParameter("@storageKey", string.Empty));
-                for (var i = 0; i < deletedBlobStorageKeys.Count; i++)
-                {
-                    keyParam.Value = deletedBlobStorageKeys[i];
-                    await cmd.ExecuteNonQueryAsync(ct);
-                }
-
-                await tx.CommitAsync(ct);
-                return true;
-            },
-            ex => new FileCatalogStorageError($"Failed to clean up orphan blobs: {ex.Message}"),
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
     }

@@ -45,10 +45,6 @@ public sealed class RevokedCredentials : IServerInitializer, IDisposable
 
     int IServerInitializer.Order => 6;
 
-    public int RevokedWebhooks => _webhooks.Count;
-
-    public int RevokedClients => _clients.Count;
-
     public IAsyncEnumerable<RevokedSweep> ReadSweepsAsync(CancellationToken cancellationToken) =>
         _sweeps.Reader.ReadAllAsync(cancellationToken);
 

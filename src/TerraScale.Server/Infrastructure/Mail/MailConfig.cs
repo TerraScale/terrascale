@@ -71,8 +71,6 @@ public sealed record MailConfig(
 
     public bool CaptureEnabled => !HasLiveProvider && CaptureDirectory is { Length: > 0 };
 
-    public bool IsConfigured => HasLiveProvider || CaptureEnabled;
-
     public static MailConfig FromEnvironment()
     {
         var from = ReadFirst("TS_MAIL_FROM", "TS_SMTP_FROM") ?? new Setting("TS_MAIL_FROM", DefaultFrom);

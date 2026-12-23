@@ -38,18 +38,6 @@ public sealed partial class BillingStore
     private readonly KeyedGatePool _requestQuotaMissGates = new();
     private readonly KeyedGatePool _storageQuotaMissGates = new();
 
-    public bool TryGetCachedProjectOwner(string projectId, [NotNullWhen(true)] out string? ownerId)
-    {
-        if (systemStore.TryGetCachedProject(projectId, out var project))
-        {
-            ownerId = project.OwnerId;
-            return true;
-        }
-
-        ownerId = null;
-        return false;
-    }
-
     public bool TryGetCachedMonthlyRequestQuota(string ownerId, string projectId, out QuotaCheckOutcome outcome)
     {
         if (PlatformIdentity.IsPlatformProject(projectId))

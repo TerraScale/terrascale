@@ -172,14 +172,6 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
         return $"{new IPAddress(bytes)}/64";
     }
 
-    public static bool IsLimitedRoute(HttpRequest request) => PolicyFor(request) switch
-    {
-        NotRateLimited => false,
-        AuthRateLimit => true,
-        BillingRateLimit => true,
-        StripeWebhookRateLimit => true,
-    };
-
     public static RateLimitPolicy PolicyFor(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);

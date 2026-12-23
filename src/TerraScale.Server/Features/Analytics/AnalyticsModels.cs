@@ -88,10 +88,6 @@ public readonly record struct AnalyticsFlushed(int Buckets, long Requests, IRead
 public readonly record struct OriginUsage(long Requests, long RowsRead, long RowsWritten, long Frames, long BytesIn, long BytesOut)
 {
     internal string? OwnerId { get; init; }
-
-    public OriginUsage Add(OriginUsage other) => new(
-        Requests + other.Requests, RowsRead + other.RowsRead, RowsWritten + other.RowsWritten,
-        Frames + other.Frames, BytesIn + other.BytesIn, BytesOut + other.BytesOut) { OwnerId = OwnerId ?? other.OwnerId };
 }
 
 public readonly record struct PendingBillingDelta(string ProjectId, string Period, OriginUsage Usage, int Attempts, string Batch)

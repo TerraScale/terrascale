@@ -56,19 +56,6 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
         return tripped;
     }
 
-    public void SetDeadline(long timestamp)
-    {
-        if (timestamp == 0) { _activeToken = default; }
-        _deadlineTripped = false; Volatile.Write(ref _deadlineTimestamp, timestamp);
-    }
-
-    public bool IsDeadlineExpired()
-    {
-        if (_deadlineTripped) { return true; }
-        var deadline = Volatile.Read(ref _deadlineTimestamp);
-        return deadline > 0 && Stopwatch.GetTimestamp() >= deadline;
-    }
-
     internal bool CheckWatchdog(long nowTimestamp)
     {
         if (_disposed || _registeredDb is not { IsClosed: false, IsInvalid: false } db) { Volatile.Write(ref _registeredDb, null); return false; }
@@ -306,8 +293,6 @@ internal static class NativeDeadlineWatchdog
     private static Timer? _timer;
     private static int _sweeping;
 
-    internal static void Register(RawHandleState state) { lock (Gate) { RegisterLocked(state); } }
-
     internal static void RegisterLocked(RawHandleState state)
     {
         if (state.WatchdogIndex >= 0) { return; }
@@ -448,9 +433,6 @@ internal static class SqliteRaw
         return ptr;
     }
 
-    public static SqliteWriteOutcome? RentOpLogStatement(sqlite3 db, OpLogStmtSlot slot, string sql, out CachedStatementLease lease) =>
-        RentOpLogStatement(db, SqliteAdapter.GetPooledHandleState(db), slot, sql, out lease, skipClearBindings: false);
-
     public static SqliteWriteOutcome? RentOpLogStatement(sqlite3 db, RawHandleState? state, OpLogStmtSlot slot, string sql, out CachedStatementLease lease, bool skipClearBindings = false)
     {
         if (state is not null)
@@ -577,9 +559,6 @@ internal static class SqliteRaw
         catch (InvalidOperationException) { }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void BindValue(nint pStmt, int index, object? value) => NativeSqlite.BindValue(pStmt, index, value);
-
     public static void BindValue(sqlite3_stmt stmt, int index, object? value)
     {
         if (NativeSqlite.IsAvailable)
@@ -603,9 +582,6 @@ internal static class SqliteRaw
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void BindUtf8(nint pStmt, int index, ReadOnlySpan<byte> utf8) => _ = NativeSqlite.BindUtf8(pStmt, index, utf8);
-
     public static void BindUtf8(sqlite3_stmt stmt, int index, ReadOnlySpan<byte> utf8)
     {
         if (NativeSqlite.IsAvailable)
@@ -618,9 +594,6 @@ internal static class SqliteRaw
         if (utf8.IsEmpty) { raw.sqlite3_bind_text(stmt, index, string.Empty); return; }
         raw.sqlite3_bind_text(stmt, index, utf8);
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static SqliteWriteOutcome? StepDone(sqlite3 db, nint pStmt) { var rc = NativeSqlite.Step(pStmt); return rc == raw.SQLITE_DONE ? null : MapError(db, rc); }
 
     public static SqliteWriteOutcome? StepDone(sqlite3 db, sqlite3_stmt stmt) { var rc = StepRaw(stmt); return rc == raw.SQLITE_DONE ? null : MapError(db, rc); }
 
@@ -720,23 +693,6 @@ internal static class SqliteRaw
             var idx = raw.sqlite3_bind_parameter_index(stmt, name);
             if (idx > 0) { BindValue(stmt, idx, value); }
         }
-    }
-
-    public static void BindPositionalParameters(sqlite3_stmt stmt, IReadOnlyList<(string Name, object? Value)> parameters)
-    {
-        if (parameters.Count == 0) { return; }
-        if (NativeSqlite.IsAvailable)
-        {
-            var added = false;
-            try
-            {
-                stmt.DangerousAddRef(ref added); var pStmt = stmt.DangerousGetHandle();
-                for (var i = 0; i < parameters.Count; i++) { NativeSqlite.BindValue(pStmt, i + 1, parameters[i].Value); }
-            }
-            finally { if (added) { stmt.DangerousRelease(); } }
-            return;
-        }
-        for (var i = 0; i < parameters.Count; i++) { BindValue(stmt, i + 1, parameters[i].Value); }
     }
 
     private static StorageFailure MapToStorageFailure(SqliteWriteOutcome outcome) => outcome switch

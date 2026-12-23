@@ -5,9 +5,6 @@ namespace TerraScale.Hosting;
 
 public sealed partial class AppWeb
 {
-    public ValueTask<string?> BrowserEntryAsync(AppKey key, string version, CancellationToken ct) =>
-        apps.BrowserEntryAsync(key, version, ct);
-
     private async ValueTask<bool> AssetAsync(HttpContext context, AppKey key, CancellationToken ct)
     {
         var request = context.Request;

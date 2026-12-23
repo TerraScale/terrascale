@@ -94,16 +94,6 @@ public sealed partial class DocumentEngine
 
     private static WriteDocumentOutcome ExecuteInsertPreparedRaw(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument prepared,
-        DateTimeOffset utcNow, string now, CancellationToken cancellationToken)
-    {
-        _ = now;
-        Span<byte> nowBuf = stackalloc byte[28];
-        var nowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf);
-        return ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowBuf[..nowLen], out _, out _, cancellationToken);
-    }
-
-    private static WriteDocumentOutcome ExecuteInsertPreparedRaw(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument prepared,
         DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8, out byte[]? snapshotUtf8, out int dataBytes, CancellationToken cancellationToken)
     {
         snapshotUtf8 = null;

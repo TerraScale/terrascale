@@ -6,10 +6,7 @@ using Microsoft.Data.Sqlite;
 
 namespace TerraScale.Server.Features.Files.Catalog;
 
-public readonly record struct CatalogUploadTarget(FileBucketRecord Bucket, ObjectInfo? ExistingObject)
-{
-    public long? ExistingObjectSizeBytes => ExistingObject?.SizeBytes;
-}
+public readonly record struct CatalogUploadTarget(FileBucketRecord Bucket, ObjectInfo? ExistingObject);
 
 public readonly union CatalogUploadTargetOutcome(
     CatalogUploadTarget,
@@ -27,11 +24,6 @@ public sealed partial class FileCatalogStore
         SELECT o.id, o.bucket_id, b.project_id, b.name, o.object_key, o.version_id, o.blob_id, bl.storage_key,
                o.content_type, o.size_bytes, o.sha256, o.etag, o.custom_meta, o.created_at_ms, o.updated_at_ms
         """;
-
-    public ValueTask<CatalogObjectCommitOutcome> CommitObjectAsync(
-        CommitObjectInput input,
-        CancellationToken cancellationToken) =>
-        CommitObjectAsync(input, isFreshBlob: false, cancellationToken);
 
     internal ValueTask<CatalogObjectCommitOutcome> CommitObjectAsync(
         CommitObjectInput input,
@@ -300,53 +292,6 @@ public sealed partial class FileCatalogStore
             ex => FileCatalogDb.IsForeignKeyViolation(ex)
                 ? new FileCatalogNotFound($"Bucket '{input.BucketId}' not found.")
                 : new FileCatalogStorageError($"Failed to commit object '{input.Key}': {ex.Message}"),
-            msg => new FileCatalogStorageError(msg),
-            cancellationToken);
-    }
-
-    public ValueTask<CatalogObjectLookupOutcome> GetObjectAsync(
-        string bucketId,
-        string key,
-        CancellationToken cancellationToken)
-    {
-        if (_objectsByBucketId.TryGetValue((bucketId, key), out var cached))
-        {
-            return ValueTask.FromResult<CatalogObjectLookupOutcome>(cached);
-        }
-
-        if (_bucketKeyById.TryGetValue(bucketId, out var bucketKey)
-            && _bucketsByName.TryGetValue(bucketKey, out var bucketState)
-            && bucketState.ObjectsComplete)
-        {
-            return ValueTask.FromResult<CatalogObjectLookupOutcome>(new FileCatalogNotFound($"Object '{key}' not found."));
-        }
-
-        var epoch = Interlocked.Read(ref _catalogCacheEpoch);
-        return _db.ReadAsync<CatalogObjectLookupOutcome>(
-            async (conn, ct) =>
-            {
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText =
-                    $"""
-                    {SelectObjectColumns}
-                    FROM objects o
-                    JOIN buckets b ON b.id = o.bucket_id
-                    JOIN blobs bl ON bl.blob_id = o.blob_id
-                    WHERE o.bucket_id = @bucketId AND o.object_key = @key AND NOT {ObjectCoveredSql}
-                    LIMIT 1;
-                    """;
-                cmd.Parameters.AddWithValue("@bucketId", bucketId);
-                cmd.Parameters.AddWithValue("@key", key);
-                await using var reader = await cmd.ExecuteReaderAsync(ct);
-                if (!await reader.ReadAsync(ct))
-                {
-                    return new FileCatalogNotFound($"Object '{key}' not found.");
-                }
-
-                var obj = ReadObject(reader);
-                CacheObjectOnRead(obj, epoch);
-                return obj;
-            },
             msg => new FileCatalogStorageError(msg),
             cancellationToken);
     }

@@ -121,24 +121,6 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static async ValueTask<ReadOpLogOutcome> RunReadOpLogQueryAsync(
-        SqliteConnection conn,
-        string sql,
-        IReadOnlyList<(string Name, object? Value)> parameters,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            var rows = await SqliteAdapter.QueryAsync(conn, transaction: null, sql, parameters, ReadOpLogEntry, cancellationToken).ConfigureAwait(false);
-            return rows switch
-            {
-                IReadOnlyList<OpLogEntry> entries => (ReadOpLogOutcome)entries,
-                SqliteBusy b => StorageFailure.Busy(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-        }
-    }
-
     private static OpLogEntry ReadOpLogEntry(SqliteDataReader reader) => new(
         reader.GetInt64(0),
         reader.GetString(1),

@@ -35,8 +35,6 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
     private readonly BoundedLruCache<long> _cachedEpochs = new(EpochCacheCapacity);
     private readonly BackupInfoCache _backupCache = new(engine);
 
-    public int CachedEpochCount => _cachedEpochs.Count;
-
     public async ValueTask<RestoreEpochValueOutcome> GetAuthoritativeEpochAsync(string databaseKey, CancellationToken cancellationToken)
     {
         if (_cachedEpochs.TryGet(databaseKey, out var cached))

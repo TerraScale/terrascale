@@ -54,10 +54,7 @@ internal sealed record AppDomainRecord(
     string App,
     string Token,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt)
-{
-    internal AppKey Key => new(ProjectId, App);
-}
+    DateTimeOffset UpdatedAt);
 
 internal sealed record AppDomainClaim(
     string Id,

@@ -108,15 +108,6 @@ internal static class OpLogWriter
         return entries;
     }
 
-    public static SqliteWriteOutcome AppendLocalBatch(
-        SqliteConnection conn, SqliteTransaction tx, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
-        IReadOnlyList<CollectionEpoch> epochs, string now, TimeProvider timeProvider, List<OpLogEntry> entries, CancellationToken cancellationToken)
-    {
-        _ = tx;
-        var db = SqliteRaw.GetHandle(conn);
-        return AppendLocalBatchRaw(db, SqliteAdapter.GetPooledHandleState(db), nodeId, clock, ops, CollectionEpoch.None, epochs, now, timeProvider, entries, out _, out _, cancellationToken);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static byte[] GetNodeIdUtf8(string nodeId)
     {
@@ -220,16 +211,6 @@ internal static class OpLogWriter
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long LastInsertRowid(sqlite3 db, nint pDb) => pDb != 0 ? NativeSqlite.LastInsertRowid(pDb) : raw.sqlite3_last_insert_rowid(db);
-
-    public static SqliteWriteOutcome AppendLocalSingleRaw(
-        sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
-        string now, TimeProvider timeProvider, List<OpLogEntry>? entries, out long seq, out long hlc, CancellationToken cancellationToken)
-    {
-        var nowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        Span<byte> nowBuf = stackalloc byte[64];
-        ReadOnlySpan<byte> nowUtf8 = Encoding.UTF8.TryGetBytes(now, nowBuf, out var nowLen) ? (ReadOnlySpan<byte>)nowBuf[..nowLen] : Encoding.UTF8.GetBytes(now);
-        return AppendLocalSingleCore(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, ReadOnlySpan<byte>.Empty, now, entries, out seq, out hlc, cancellationToken);
-    }
 
     public static SqliteWriteOutcome AppendLocalSingleRaw(
         sqlite3 db, RawHandleState? state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
@@ -698,10 +679,6 @@ internal static class OpLogWriter
             UpsertWatermarkSql + " INSERT OR IGNORE INTO _ts_superseded_bookmarks (origin_node, hlc) VALUES (@origin, @hlc);",
             [("@origin", originNode), ("@seq", 0L), ("@hlc", hlc), ("@now", now)],
             cancellationToken);
-
-    public static ValueTask<SqliteWriteOutcome> UpsertPeerCursorAsync(
-        SqliteConnection conn, string peerNode, long lastSeq, string now, CancellationToken cancellationToken) =>
-        UpsertPeerCursorAsync(conn, transaction: null, peerNode, lastSeq, now, cancellationToken);
 
     public static ValueTask<SqliteWriteOutcome> UpsertPeerCursorAsync(
         SqliteConnection conn, SqliteTransaction? transaction, string peerNode, long lastSeq, string now, CancellationToken cancellationToken) =>

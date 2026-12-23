@@ -39,24 +39,6 @@ public sealed partial class AuthStore
         return DescribeAlter(collection, added);
     }
 
-    private async ValueTask<string?> EnsureIndexAsync(string collection, CreateIndexRequest index, CancellationToken cancellationToken)
-    {
-        var existing = await engine.GetCollectionAsync(AuthDb, collection, cancellationToken);
-        var present = existing switch
-        {
-            CollectionDefinition definition => definition.Indexes.Any(candidate => candidate.Name == index.Name),
-            CollectionNotFound => false,
-            StorageFailure => false,
-        };
-        if (present)
-        {
-            return null;
-        }
-
-        var created = await engine.CreateIndexAsync(AuthDb, collection, index, cancellationToken);
-        return DescribeAlter(collection, created);
-    }
-
     private static string? DescribeAlter(string collection, AlterCollectionOutcome outcome) => outcome switch
     {
         CollectionDefinition => null,

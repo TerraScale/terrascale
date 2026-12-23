@@ -579,19 +579,6 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
         finally { EngineJson.ReleaseBuffer(buffer); }
     }
 
-    internal static string EncodeCursorStringFromStmt(
-        IReadOnlyList<SortKey> keys, nint pStmt, int keyOrdinal, int[]? keyColumnOrdinals = null, byte[]? cursorPrefixUtf8 = null)
-    {
-        Span<byte> stackBuf = stackalloc byte[256];
-        if (TryWriteCursorJsonFromStmtToStack(keys, pStmt, keyOrdinal, keyColumnOrdinals, cursorPrefixUtf8, stackBuf, out var len))
-        {
-            return Base64Url.EncodeToString(stackBuf.Slice(0, len));
-        }
-        var buffer = EngineJson.AcquireBuffer();
-        try { WriteCursorJsonFromStmtToBuffer(buffer, keys, pStmt, keyOrdinal, keyColumnOrdinals); return Base64Url.EncodeToString(buffer.WrittenSpan); }
-        finally { EngineJson.ReleaseBuffer(buffer); }
-    }
-
     private static void WriteEncodedCursorField(IBufferWriter<byte> destination, ReadOnlySpan<byte> rawCursor)
     {
         var encodedLen = Base64Url.GetEncodedLength(rawCursor.Length);
