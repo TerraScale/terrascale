@@ -356,4 +356,36 @@ internal static class QueryingSnippets
           ]
         }
         """;
+
+    public const string S35 = """
+        {
+          "where": {
+            "op": "And",
+            "children": [
+              { "op": "In", "fields": ["location", "variant"], "value": [["north", "red"], ["south", "blue"]] },
+              { "op": "Gte", "field": "period", "value": "2026-01" }
+            ]
+          },
+          "groupBy": ["location", "variant"],
+          "metrics": [{ "as": "quantity", "function": "Sum", "field": "quantity" }],
+          "explain": true
+        }
+        """;
+
+    public const string S36 = """
+        {
+          "rows": [
+            { "location": "north", "variant": "red", "quantity": 1240 },
+            { "location": "south", "variant": "blue", "quantity": 385 }
+          ],
+          "explain": {
+            "access": "indexSearch",
+            "index": "by_group_period_quantity",
+            "covering": true,
+            "sortsGroups": false,
+            "warning": null,
+            "warningMessage": null
+          }
+        }
+        """;
 }

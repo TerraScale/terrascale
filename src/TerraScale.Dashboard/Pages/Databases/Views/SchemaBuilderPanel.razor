@@ -314,7 +314,7 @@
                         <FormField Label="Index name" For="schema-index-name" Required="true">
                             <input class="ts-input input mono" id="schema-index-name" name="name" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" placeholder="by_status" autocomplete="off" spellcheck="false" />
                         </FormField>
-                        <FormField Label="Fields" For="schema-index-fields" Required="true" Hint="Select fields in index order or enter comma-separated paths.">
+                        <FormField Label="Fields" For="schema-index-fields" Required="true" Hint="Select fields in index order or enter comma-separated paths. For fast aggregates, list equality filter fields, then group fields, then the range field, then the summed fields.">
                             <input class="ts-input input mono" id="schema-index-fields" name="fields" required placeholder="status, createdAt" autocomplete="off" spellcheck="false" />
                         </FormField>
                         <div class="ts-row" role="group" aria-label="Quick field chips">
