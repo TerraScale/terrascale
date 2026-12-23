@@ -53,22 +53,6 @@ public static partial class PlatformStorage
         return Commit(resolved);
     }
 
-    public static async ValueTask<PlatformLayoutRecordOutcome> RecordMigratedLayoutAsync(
-        DocumentEngine engine,
-        TimeProvider timeProvider,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(engine);
-        ArgumentNullException.ThrowIfNull(timeProvider);
-        var auth = await LocalDatabaseStateAsync(engine, AuthDbKey, cancellationToken);
-        return auth switch
-        {
-            DatabasePresent => await RecordMarkersAsync(engine, MigrationSource, timeProvider, cancellationToken),
-            DatabaseAbsentLocally => new PlatformLayoutRefused("The auth database must be populated before the split layout can be recorded."),
-            SystemStorageError s => s,
-        };
-    }
-
     public static async ValueTask<CrossStoreRefOutcome> FindCrossStoreRefsAsync(DocumentEngine engine, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(engine);
@@ -150,7 +134,8 @@ public static partial class PlatformStorage
             cancellationToken);
 
     private static string PopulatedReason(string collection) =>
-        $"{ServerConfig.PlatformSplitVariable}=true needs a fresh installation or a completed migration; this system database already holds {collection}.";
+        $"{ServerConfig.PlatformSplitVariable}=true needs a fresh installation or a completed migration; this system database already holds {collection}. "
+        + $"Migrate it with {PlatformMigrationLayout.LastMigrationRevision} first, or set {ServerConfig.PlatformSplitVariable}=false to keep the older layout.";
 
     private static async ValueTask<PlatformLayoutOutcome> ProvisionUnclaimedAuthAsync(DocumentEngine engine, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
@@ -204,7 +189,7 @@ public static partial class PlatformStorage
         {
             IReadOnlyList<string> { Count: 0 } => split,
             IReadOnlyList<string> refs => new PlatformLayoutRefused(
-                $"System collections still reference auth collections and need migration: {string.Join(", ", refs)}."),
+                $"System collections still reference auth collections and need {PlatformMigrationLayout.LastMigrationRevision}: {string.Join(", ", refs)}."),
             SystemStorageError s => s,
         };
     }

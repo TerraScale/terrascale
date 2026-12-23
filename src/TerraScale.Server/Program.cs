@@ -9,13 +9,7 @@ using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Components;
 
-if (args is ["platform-maintenance"])
-{
-    await PlatformOperator.ServeMaintenanceAsync();
-    return;
-}
-
-if (args is ["platform-migration", .. var command])
+if (args is ["platform-migration" or "platform-maintenance", .. var command])
 {
     Environment.ExitCode = await PlatformOperator.ExecuteAsync(command);
     return;
