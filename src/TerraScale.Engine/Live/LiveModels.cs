@@ -51,7 +51,10 @@ public sealed record LiveBatchResult(
     LiveWatermark Watermark,
     IReadOnlyDictionary<string, LiveQueryItemOutcome> Results,
     IReadOnlyDictionary<string, TimeSpan> Costs,
-    IReadOnlySet<string>? Unchanged = null);
+    IReadOnlySet<string>? Unchanged = null)
+{
+    public LiveSchemaState? Schema { get; init; }
+}
 
 public readonly union LiveBatchOutcome(LiveBatchResult, DatabaseAbsent, StorageFailure);
 

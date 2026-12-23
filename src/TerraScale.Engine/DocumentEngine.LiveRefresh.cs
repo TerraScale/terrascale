@@ -112,7 +112,7 @@ public sealed partial class DocumentEngine
             costs[key] = timeProvider.GetElapsedTime(begun);
         }
 
-        return new LiveBatchResult(watermark, results, costs, unchanged);
+        return new LiveBatchResult(watermark, results, costs, unchanged) { Schema = refresher.Schema };
     }
 
     private static LiveBatchResult EmptyLiveBatch(LiveWatermark watermark) => new(

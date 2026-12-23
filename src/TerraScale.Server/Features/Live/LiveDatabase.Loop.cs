@@ -471,7 +471,7 @@ public sealed partial class LiveDatabase
                     notify = SubscribersOf(query, notify);
                 }
 
-                query.Basis = query.Latest is { Outcome: LiveQuerySnapshot held } ? new LiveBasis(result.Watermark, held) : null;
+                query.Basis = query.Latest is { Outcome: LiveQuerySnapshot held } ? new LiveBasis(result.Watermark, held, result.Schema) : null;
                 notify = Unhold(query, notify);
                 Settle(query, now, watermark.Seq + 1);
                 query.Failing = false;

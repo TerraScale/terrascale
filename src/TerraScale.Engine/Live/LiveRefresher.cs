@@ -1,3 +1,4 @@
+using System.Text;
 using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
@@ -6,7 +7,23 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Live;
 
-public sealed record LiveBasis(LiveWatermark Through, LiveQuerySnapshot Snapshot);
+public sealed record LiveBasis(LiveWatermark Through, LiveQuerySnapshot Snapshot, LiveSchemaState? Schema);
+
+public sealed class LiveSchemaState
+{
+    internal LiveSchemaState(CompiledSchemaCatalog catalog, string token)
+    {
+        Catalog = catalog;
+        Token = token;
+    }
+
+    internal CompiledSchemaCatalog Catalog { get; }
+
+    internal string Token { get; }
+
+    internal bool Matches(LiveSchemaState? other) =>
+        other is not null && ReferenceEquals(Catalog, other.Catalog) && string.Equals(Token, other.Token, StringComparison.Ordinal);
+}
 
 internal sealed record LiveRefreshSource(sqlite3 Db, RawHandleState? State, byte[] NodeId, bool UniquesSettled);
 
@@ -22,6 +39,7 @@ internal sealed class LiveRefresher
 
     private readonly LiveRefreshSource _source;
     private readonly LiveWatermark _watermark;
+    private readonly LiveSchemaState? _schema;
     private readonly CompiledSchemaCatalog _catalog;
     private readonly LiveLimits _limits;
     private readonly long _compactedThrough;
@@ -41,6 +59,7 @@ internal sealed class LiveRefresher
         _source = source;
         _watermark = watermark;
         _catalog = catalog;
+        _schema = ReadSchemaState(source, catalog);
         _limits = limits;
         _compactedThrough = bases.Count == 0 ? long.MaxValue : Scalar(CompactedThroughSql, null);
         foreach (var (key, basis) in bases)
@@ -53,9 +72,12 @@ internal sealed class LiveRefresher
         }
     }
 
+    public LiveSchemaState? Schema => _schema;
+
     public bool StillCurrent(LiveQuerySpec spec, LiveBasis basis)
     {
         if (!Comparable(basis)
+            || spec.Query is { Offset: not 0 } or { Cursor: not null }
             || spec.Aggregate is not null
             || spec.Search is not null
             || !_catalog.TryGetCollection(spec.Collection, out var compiled)
@@ -90,7 +112,8 @@ internal sealed class LiveRefresher
     }
 
     private bool Comparable(LiveBasis basis) =>
-        basis.Through.RestoreEpoch == _watermark.RestoreEpoch
+        _schema?.Matches(basis.Schema) == true
+        && basis.Through.RestoreEpoch == _watermark.RestoreEpoch
         && basis.Through.Seq <= _watermark.Seq
         && basis.Through.Seq >= _compactedThrough
         && string.Equals(basis.Through.NodeId, _watermark.NodeId, StringComparison.Ordinal);
@@ -195,6 +218,19 @@ internal sealed class LiveRefresher
         }
 
         return head;
+    }
+
+    private static LiveSchemaState? ReadSchemaState(LiveRefreshSource source, CompiledSchemaCatalog catalog)
+    {
+        if (RawStatement.Open(source.Db, source.State, SchemaCatalogCache.TokenSql) is not RawStatement statement)
+        {
+            return null;
+        }
+
+        using (statement)
+        {
+            return statement.Step() == raw.SQLITE_ROW ? new LiveSchemaState(catalog, Encoding.UTF8.GetString(statement.Bytes(0))) : null;
+        }
     }
 
     private long Scalar(string sql, string? argument)
