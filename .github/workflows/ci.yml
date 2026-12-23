@@ -238,14 +238,19 @@ jobs:
         run: |
           set -euo pipefail
           options=(-m:1)
-          [[ $RESTORED != true ]] || options+=(--no-restore)
           (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
           sdk_pid=$!
           (cd e2e && bun install --frozen-lockfile) &
           e2e_pid=$!
+          runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
           projects=(src/TerraScale.Server/TerraScale.Server.csproj)
           [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
-          [[ $PART != main ]] || projects+=(src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj)
+          [[ $PART != main ]] || projects+=("$runner")
+          for project in "${projects[@]}"; do
+            [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
+          done
+          [[ $RESTORED != true ]] || options+=(--no-restore)
+          [[ $PART != apps || $RESTORED == true ]] || dotnet restore "$runner"
           jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
           dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
