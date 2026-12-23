@@ -678,14 +678,14 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
     {
         null => ("exited", null),
         KillReason.Stopped => ("killed", null),
-        KillReason.Memory => ("killed", "memory"),
-        KillReason.WallClock => ("killed", "wall_clock"),
-        KillReason.Cpu => ("killed", "cpu"),
+        KillReason.Memory => ("killed", RunnerKills.Name(RunnerKill.Memory)),
+        KillReason.WallClock => ("killed", RunnerKills.Name(RunnerKill.WallClock)),
+        KillReason.Cpu => ("killed", RunnerKills.Name(RunnerKill.Cpu)),
         KillReason.Idle => ("idle", null),
         KillReason.Recycled => ("recycled", null),
         KillReason.Pressure => ("pressure", null),
-        KillReason.IdleCpu => ("killed", "idle_cpu"),
-        KillReason.Deferred => ("deferred", "deferred"),
+        KillReason.IdleCpu => ("killed", RunnerKills.Name(RunnerKill.IdleCpu)),
+        KillReason.Deferred => ("deferred", RunnerKills.Name(RunnerKill.Deferred)),
         KillReason.Retired => ("retired", null),
         _ => throw new ArgumentOutOfRangeException(nameof(reason)),
     };
@@ -728,7 +728,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             var (reason, killedFor) = Describe(runner.KilledFor);
             if (runner.KilledFor is null && exitCode == 134 && (await runner.ErrorTailAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false)).Contains("Stack overflow", StringComparison.Ordinal))
             {
-                killedFor = "stack";
+                killedFor = RunnerKills.Name(RunnerKill.Stack);
             }
 
             await SendAsync(Frame.Create(FrameKind.Exited, runner.Id, runner.Active?.Id ?? 0, new ExitedMessage(reason, killedFor, exitCode, runner.Active?.LastCpu ?? 0, runner.Active?.PeakResident ?? runner.PeakResident)), token).ConfigureAwait(false);
