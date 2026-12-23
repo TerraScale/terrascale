@@ -316,7 +316,9 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
   });
 
   await step("app auth directory acts as an OpenID Connect issuer: per-app discovery and ES256 keys, PKCE S256 code flow, single-use codes, userinfo, introspection, revocation, step-up with prompt=login and max_age, rotating refresh tokens with reuse detection and offline_access, sid claims with durable back-channel logout tokens (including sessions pruned by newer sign-ins) and per-session status lookup, cross-app and console isolation, user disable and session revocation, narrow auth:users and auth:clients API key scopes, refresh idle and absolute expiry, client secret rotation, and signing-key rotation with overlap or emergency retirement", () => appAuthStep(ctx, starter));
+}
 
+export async function appPaymentsPhase(_ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
   await step("hosted app payments: multi-provider /_pay picker, currency filtering, provider switching, InfinitePay Pix /payment_check and Mercado Pago HMAC webhook", async () => {
     const result = await starter;
     if (result.status === "rejected") {

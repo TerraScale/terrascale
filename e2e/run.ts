@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { apiSurfacePhase } from "./src/phases/api-surface.ts";
-import { appsPhase, prepareStarter } from "./src/phases/apps.ts";
+import { appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { containersPhase } from "./src/phases/containers.ts";
@@ -18,6 +18,7 @@ import { retirementPhase } from "./src/phases/retirement.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
+import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess } from "./src/server.ts";
 
@@ -39,6 +40,8 @@ const phases = {
   containers: containersPhase,
   replication: replicationPhase,
   retirement: retirementPhase,
+  upload_budget: uploadBudgetPhase,
+  app_payments: appPaymentsPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -47,9 +50,9 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const clusterPhases = ["replication", "retirement"] as const satisfies readonly PhaseName[];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "app_payments"]];
 
-const isClusterPhase = (name: PhaseName): boolean => (clusterPhases as readonly PhaseName[]).includes(name);
+const isIsolated = (name: PhaseName): boolean => isolatedLanes.some((lane) => lane.includes(name));
 
 function selectPhases(): PhaseName[] {
   const { values } = parseArgs({ options: { filter: { type: "string" } }, strict: true });
@@ -68,13 +71,13 @@ async function main(): Promise<number> {
   const selected = selectPhases();
   const binary = resolveServerBinary();
   const server = await ServerProcess.create(binary);
-  const starter = selected.includes("apps") ? prepareStarter() : undefined;
-  let clusterChecks: Promise<unknown> | undefined;
+  const starter = selected.includes("apps") || selected.includes("app_payments") ? prepareStarter() : undefined;
+  let isolatedChecks: Promise<unknown> | undefined;
   const shutdown = (signal: NodeJS.Signals): void => {
     console.log(`\nreceived ${signal}, stopping server`);
     void server.stop().finally(async () => {
       try {
-        await Promise.all([clusterChecks, starter]);
+        await Promise.all([isolatedChecks, starter]);
       } finally {
         process.exit(130);
       }
@@ -88,7 +91,13 @@ async function main(): Promise<number> {
     server.start();
     const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir, server.paymentProviders);
     const runner = new Runner(server);
-    clusterChecks = Promise.all(clusterPhases.filter((name) => selected.includes(name)).map((name) => runner.phase(name, (step) => phases[name](ctx, step))));
+    isolatedChecks = Promise.all(isolatedLanes.map(async (lane) => {
+      for (const name of lane) {
+        if (selected.includes(name)) {
+          await runner.phase(name, (step) => phases[name](ctx, step, starter));
+        }
+      }
+    }));
     try {
       await server.waitUntilReady(20_000);
     } catch (error) {
@@ -96,11 +105,11 @@ async function main(): Promise<number> {
       return 1;
     }
     for (const name of selected) {
-      if (!isClusterPhase(name)) {
+      if (!isIsolated(name)) {
         await runner.phase(name, (step) => phases[name](ctx, step, starter));
       }
     }
-    await clusterChecks;
+    await isolatedChecks;
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (runner.failures.length > 0) {
       console.log(`\n${runner.passed} steps passed, ${runner.failures.length} failed in ${seconds}s`);
@@ -112,7 +121,7 @@ async function main(): Promise<number> {
     console.log(`\nall ${runner.passed} steps passed across ${selected.length} phases in ${seconds}s`);
     return 0;
   } finally {
-    await Promise.all([server.stop(), clusterChecks, starter]);
+    await Promise.all([server.stop(), isolatedChecks, starter]);
     console.log(`server stopped, removed ${server.dataDir}, ${server.s3Dir} and ${server.mailDir}`);
   }
 }

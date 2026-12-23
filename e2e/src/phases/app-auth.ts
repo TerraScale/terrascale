@@ -296,9 +296,9 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     const refreshed = async (value: string, label: string, headers: Record<string, string> = basic()): Promise<JsonObject> => json(await refresh(value, headers), 200, label);
     const failsRefresh = async (value: string, label: string, headers: Record<string, string> = basic()): Promise<void> =>
       equal(json(await refresh(value, headers), 400, label)["error"], "invalid_grant", label);
-    const grantOf = async (extra: Record<string, string> = {}, id = clientId, value = secret): Promise<{ access: string; refresh: string; expiresIn: number }> => {
+    const grantOf = async (extra: Record<string, string> = {}, id = clientId, value = secret, cookie = session): Promise<{ access: string; refresh: string; expiresIn: number }> => {
       const f = flow(id, extra);
-      const issued = json(await exchange(f, await code(f), basic(id, value)), 200, "grant with refresh token");
+      const issued = json(await exchange(f, await code(f, cookie), basic(id, value)), 200, "grant with refresh token");
       return { access: str(issued["access_token"], "access"), refresh: str(issued["refresh_token"], "refresh"), expiresIn: num(issued["refresh_token_expires_in"], "refresh expiry") };
     };
 
@@ -372,30 +372,35 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     expectStatus(await http.delete(`${app}/auth/clients/${offlineId}`, { token }), 200, "delete offline client");
     equal(json(await refresh(beforeDelete.refresh, offlineAuth), 401, "refresh after client deletion")["error"], "invalid_client", "deleting the client ends its refresh tokens");
 
-    const expiring = expectJson(await http.post(`${app}/auth/clients`, { name: "Expiring", redirectUris: [callback], refreshTokenLifetimeSeconds: 8, refreshTokenIdleSeconds: 4 }, { token }), 201, "short-lived client");
-    const expiringId = str(obj(expiring["client"], "expiring client")["id"], "expiring client id");
-    const expiringSecret = str(expiring["clientSecret"], "expiring secret");
-    const expiringAuth = basic(expiringId, expiringSecret);
-    const idleGrant = await grantOf({}, expiringId, expiringSecret);
-    let capped = (await grantOf({}, expiringId, expiringSecret)).refresh;
-    const started = Date.now();
-    const at = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, started + ms - Date.now())));
-    const keepAlive = async (label: string): Promise<JsonObject> => {
-      const turned = await refreshed(capped, label, expiringAuth);
-      capped = str(turned["refresh_token"], "capped refresh");
-      return turned;
+    const refreshExpiry = async (): Promise<void> => {
+      const { cookie } = await idp.account("register", `expiring-${randomBytes(4).toString("hex")}@example.com`);
+      const expiring = expectJson(await http.post(`${app}/auth/clients`, { name: "Expiring", redirectUris: [callback], refreshTokenLifetimeSeconds: 8, refreshTokenIdleSeconds: 4 }, { token }), 201, "short-lived client");
+      const expiringId = str(obj(expiring["client"], "expiring client")["id"], "expiring client id");
+      const expiringSecret = str(expiring["clientSecret"], "expiring secret");
+      const expiringAuth = basic(expiringId, expiringSecret);
+      const idleGrant = await grantOf({}, expiringId, expiringSecret, cookie);
+      let capped = (await grantOf({}, expiringId, expiringSecret, cookie)).refresh;
+      const started = Date.now();
+      const at = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, started + ms - Date.now())));
+      const keepAlive = async (label: string): Promise<JsonObject> => {
+        const turned = await refreshed(capped, label, expiringAuth);
+        capped = str(turned["refresh_token"], "capped refresh");
+        return turned;
+      };
+      await at(2000);
+      await keepAlive("refresh inside the idle window");
+      await at(4000);
+      await keepAlive("refresh again inside the idle window");
+      await at(5200);
+      await failsRefresh(idleGrant.refresh, "refresh tokens end after the idle window", expiringAuth);
+      await at(6000);
+      ok(num((await keepAlive("refresh near the absolute cap"))["refresh_token_expires_in"], "capped expiry") <= 2, "refresh expiry shrinks to the absolute cap");
+      await at(8600);
+      await failsRefresh(capped, "refresh tokens end at the absolute cap even when used", expiringAuth);
+      expectStatus(await http.delete(`${app}/auth/clients/${expiringId}`, { token }), 200, "delete short-lived client");
     };
-    await at(2000);
-    await keepAlive("refresh inside the idle window");
-    await at(4000);
-    await keepAlive("refresh again inside the idle window");
-    await at(5200);
-    await failsRefresh(idleGrant.refresh, "refresh tokens end after the idle window", expiringAuth);
-    await at(6000);
-    ok(num((await keepAlive("refresh near the absolute cap"))["refresh_token_expires_in"], "capped expiry") <= 2, "refresh expiry shrinks to the absolute cap");
-    await at(8600);
-    await failsRefresh(capped, "refresh tokens end at the absolute cap even when used", expiringAuth);
-    expectStatus(await http.delete(`${app}/auth/clients/${expiringId}`, { token }), 200, "delete short-lived client");
+    const expiry = refreshExpiry();
+    expiry.catch(() => undefined);
 
     const keyOf = async (scopes: string[]): Promise<string> =>
       str(expectJson(await http.post(`/projects/${a.id}/keys`, { name: `idp-${scopes.join("-").replaceAll(":", "_")}`, scopes }, { token }), 201, `create ${scopes.join(" ")} key`)["secret"], "key secret");
@@ -483,6 +488,8 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
     } finally {
       await receiver.close();
     }
+
+    await expiry;
 
     const keyIds = (keys: JsonObject[]): string[] => keys.map((item) => str(item["kid"], "kid"));
     const signing = obj(expectJson(await http.get(`${app}/auth/keys`, { token: clientManager }), 200, "list signing keys"), "signing keys");

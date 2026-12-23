@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
+import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { ObjectStoreCapture } from "../object-store.ts";
 import type { Step } from "../runner.ts";
@@ -28,7 +29,7 @@ function editLedger(file: string, edit: (hours: LedgerHour[]) => void): void {
   fs.writeFileSync(file, slot + slot, "latin1");
 }
 
-export async function uploadBudgetStep(step: Step): Promise<void> {
+export async function uploadBudgetPhase(_ctx: Context, step: Step): Promise<void> {
   await step("upload budget: background uploads stop at the limit, customer writes continue, and a crash does not reset it", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-uploads-e2e-"));
     const store = await ObjectStoreCapture.start();
