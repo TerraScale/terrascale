@@ -24,7 +24,9 @@
     var providers = (google ? 1 : 0) + (github ? 1 : 0);
     var passkey = signingIn && Methods.Passkey && Interactive;
     var forgot = signingIn && Routes.ForgotPassword is { Length: > 0 };
-    var focus = Preview || signingOut || Error is not null || HasAlert ? null
+    var failed = Error is { Length: > 0 };
+    var focus = Preview || signingOut || HasAlert ? null
+        : failed ? "password"
         : Errors.Any ? Errors.First
         : Hosted || providers > 0 ? null
         : registering && AskName ? "name"
@@ -77,9 +79,9 @@
         }
         <AuthForm Action="@(Routes.Submit is { Length: > 0 } submit ? submit : "#")" Next="@Routes.Next" Interactive="@Interactive" Preview="@Preview">
             @Alerts
-            @if (Error is { Length: > 0 })
+            @if (failed)
             {
-                <div class="ts-callout ts-callout-danger alert alert-danger" role="alert">@Error</div>
+                <div class="ts-callout ts-callout-danger alert alert-danger" id="auth-error" role="alert">@Error</div>
             }
             @if (signingOut)
             {
@@ -100,7 +102,7 @@
                                Error="@Errors.Password"
                                Hint="@(registering ? ResolvedPasswordHint : null)"
                                IsNew="@registering"
-                               DescribedBy="@AlertId"
+                               DescribedBy="@(failed ? "auth-error" : AlertId)"
                                MinLength="@(registering ? PasswordMinLength : null)"
                                Autofocus="@(focus == "password")"
                                Interactive="@Interactive"
