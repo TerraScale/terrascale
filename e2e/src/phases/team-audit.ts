@@ -83,6 +83,25 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     equal(shared?.["role"], "viewer", "shared project role");
   });
 
+  await step("console: a viewer and a member open a database; only the member is offered New collection", async () => {
+    if (owner === undefined || viewer === undefined) {
+      throw new Error("team setup missing");
+    }
+    const page = `/app/databases?projectId=${owner.projectId}&db=teamdb`;
+    const open = async (label: string): Promise<string> => {
+      const res = await http.get(page, { headers: { cookie: `ts_session=${viewer?.token ?? ""}` } });
+      expectStatus(res, 200, `${label} opens ${page}`);
+      ok(res.text.includes('id="database-frame-header" data-database="teamdb"'), `${label} sees the teamdb database, not the list`);
+      return res.text;
+    };
+    ok(!(await open("viewer")).includes('data-slideover-open="databases-create-collection-slideover"'), "viewer is not offered New collection");
+    const asMember = await http.send("PATCH", `${base}/members/${viewer.userId}`, { token: owner.userToken, json: { role: "member" } });
+    equal(expectJson(asMember, 200, "owner makes the viewer a member")["role"], "member", "member role");
+    ok((await open("member")).includes('data-slideover-open="databases-create-collection-slideover"'), "member is offered New collection");
+    const back = await http.send("PATCH", `${base}/members/${viewer.userId}`, { token: owner.userToken, json: { role: "viewer" } });
+    equal(expectJson(back, 200, "owner makes the member a viewer again")["role"], "viewer", "viewer role again");
+  });
+
   await step("viewer reads but cannot write or delete; owner promotes to admin", async () => {
     if (owner === undefined || viewer === undefined) {
       throw new Error("team setup missing");

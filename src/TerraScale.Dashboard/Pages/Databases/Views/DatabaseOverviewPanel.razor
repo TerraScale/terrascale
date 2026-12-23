@@ -167,7 +167,7 @@
                 else if (Detail.Collections.Count == 0)
                 {
                     <EmptyState Title="No collections yet" Message="Schemaless collections accept any JSON document." Icon="Layers" Flush="true" Compact="true">
-                        @if (Detail.Browsable)
+                        @if (Detail.Browsable && Model.CanEditSchema)
                         {
                             <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId">
                                 @UiIcons.Svg("Plus", 14)

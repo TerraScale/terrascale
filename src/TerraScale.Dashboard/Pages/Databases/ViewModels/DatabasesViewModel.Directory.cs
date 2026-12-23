@@ -287,6 +287,19 @@ public sealed partial class DatabasesViewModel
                 ? new DatabaseLookupFound(info)
                 : new DatabaseLookupMissing(),
             ApiFailure { StatusCode: StatusCodes.Status404NotFound } => new DatabaseLookupMissing(),
+            ApiFailure { Code: ApiErrorCodes.InsufficientRole } => await ReadAsync(sdk, projectId, database, cancellationToken),
+            ApiFailure failure => failure,
+        };
+
+    private static async Task<DatabaseLookup> ReadAsync(TerraScaleClient sdk, string projectId, string database, CancellationToken cancellationToken) =>
+        await sdk.Database(projectId, database).GetDetailsAsync(cancellationToken) switch
+        {
+            DatabaseDetails details => new DatabaseLookupFound(new DatabaseInfo(details.Id, details.ProjectId, details.Name, details.CreatedAt)
+            {
+                Tenant = details.Tenant,
+                Regions = details.Regions,
+            }),
+            ApiFailure { StatusCode: StatusCodes.Status404NotFound } => new DatabaseLookupMissing(),
             ApiFailure failure => failure,
         };
 

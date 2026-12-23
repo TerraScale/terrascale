@@ -42,7 +42,7 @@
         {
             <StatusPill Label="Hydrate to browse" Tone="@DashboardTones.Warn" ShowDot="false" />
         }
-        @if (Detail.Browsable)
+        @if (Detail.Browsable && Model.CanEditSchema)
         {
             <button type="button" class="@(Detail.Collections.Count == 0 ? "ts-btn ts-btn-primary ts-btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm")" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" data-shortcut="N" aria-keyshortcuts="n" aria-haspopup="dialog">
                 @UiIcons.Svg("Plus", 14)
@@ -61,7 +61,7 @@
         }
     </Actions>
     <ChildContent>
-    @if (Detail.Browsable)
+    @if (Detail.Browsable && Model.CanEditSchema)
     {
         <CreateCollectionSlideOver ProjectId="@Model.ProjectId" Database="@Detail.Name" Action="@Model.ActionUrl("collections/create")" />
     }

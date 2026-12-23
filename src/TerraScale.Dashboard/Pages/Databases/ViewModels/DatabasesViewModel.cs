@@ -38,6 +38,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             : DiscoveryAsync(sdk, cancellationToken).AsTask();
         var tenancyTask = TenancyAsync(sdk, projectId, cancellationToken);
         var capacityTask = CapacityAsync(sdk, projectId, cancellationToken);
+        var roleTask = RoleAsync(sdk, projectId, cancellationToken);
         DirectoryPreferences preferences;
         DirectoryResolution resolution;
         if (query.IsBare)
@@ -80,12 +81,20 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
         {
             Tenancy = await tenancyTask,
             Capacity = await capacityTask,
+            Role = await roleTask,
             Preferences = resolution.Preferences is { } updated ? preferences with { State = updated } : preferences,
             Notice = resolution.Notice,
             IsPlatform = string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal),
             Canonical = Same(query, final) ? null : final,
         };
     }
+
+    private static async Task<string?> RoleAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken) =>
+        await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo project => project.Role,
+            ApiFailure => null,
+        };
 
     private static bool Same(DatabasesQuery requested, DatabasesQuery final) =>
         string.Equals(requested.View, final.View, StringComparison.Ordinal)

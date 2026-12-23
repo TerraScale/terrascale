@@ -50,6 +50,12 @@ public sealed partial record DatabasesModel(
 
     public DashboardError? Notice { get; init; }
 
+    public string? Role { get; init; }
+
+    public bool CanEditSchema => CanEdit(Role);
+
+    public static bool CanEdit(string? role) => role is not ProjectRoles.Viewer;
+
     public DatabasesQuery? Canonical { get; init; }
 
     public DatabaseDetail? Detail => Content switch

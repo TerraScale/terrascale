@@ -15,7 +15,7 @@
                         Message="Create a collection first, then declare fields, relations, and indexes here."
                         Icon="Layers"
                         Flush="true">
-                @if (Detail.Browsable)
+                @if (Detail.Browsable && Model.CanEditSchema)
                 {
                     <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-collection-slideover">
                         @UiIcons.Svg("Plus", 14)
@@ -45,7 +45,7 @@
                     <StatusPill Label="@StorageText.ModeLabel(selected.Mode)" Tone="@StorageText.ModeTone(selected.Mode)" ShowDot="false" />
                 </LeftContent>
                 <RightContent>
-                    @if (Detail.Browsable)
+                    @if (Detail.Browsable && Model.CanEditSchema)
                     {
                         <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-collection-slideover">
                             @UiIcons.Svg("Plus", 14)
