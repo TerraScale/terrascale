@@ -106,7 +106,7 @@
 
     private static bool IsOwned(ProjectInfo project) => project.Role is null or ProjectRoles.Owner;
 
-    private static string RoleLabel(ProjectInfo project) => project.Role switch
+    internal static string RoleLabel(ProjectInfo project) => project.Role switch
     {
         null or ProjectRoles.Owner => "Owner",
         ProjectRoles.Admin => "Admin",
