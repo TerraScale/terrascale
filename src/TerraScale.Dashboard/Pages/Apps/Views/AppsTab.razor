@@ -45,14 +45,18 @@
                         <SlideOverForm Id="@AppsTabModel.CreateDrawerId"
                                        Encoding="multipart/form-data"
                                        FormId="@AppsTabModel.UploadId(null)"
-                                       Title="Create app"
-                                       Description="Upload a .wasm app bundle built with ts build to launch a hosted HTTPS endpoint."
-                                       TriggerLabel="Create app"
+                                       Title="Deploy a new app"
+                                       Description="Upload the .wasm bundle from ts build. The app gets its own HTTPS address as soon as it is deployed."
+                                       Icon="Rocket"
+                                       TriggerLabel="Deploy app"
                                        TriggerIcon="Plus"
                                        TriggerShortcut="N"
                                        TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                        Action="@Model.DeployUrl"
+                                       Size="DialogSize.Panel"
                                        SubmitLabel="Deploy app"
+                                       SubmitIcon="Rocket"
+                                       BusyLabel="Deploying app…"
                                        BusySignal="@createBusy"
                                        SubmitExpression="@ConsoleActions.Submit(Model.DeployUrl)">
                             <AppUpload Model="@Model" EmbeddedInSlideOver="true" BusySignalOverride="@createBusy" />
@@ -86,7 +90,7 @@
                     @if (Model.CanManage)
                     {
                         <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@AppsTabModel.CreateDrawerId" aria-haspopup="dialog" aria-controls="@AppsTabModel.CreateDrawerId">
-                            @UiIcons.Svg("Plus", 15) Create app
+                            @UiIcons.Svg("Plus", 15) Deploy app
                         </button>
                     }
                 </EmptyState>
@@ -138,10 +142,23 @@
                                             aria-haspopup="dialog"
                                             aria-controls="@deleteDialogId"
                                             aria-label="@($"Delete {app.Name}")"
-                                            data-on:click="@($"document.getElementById('{deleteDialogId}')?.showModal()")">
+                                            data-dialog-open="@deleteDialogId">
                                         @UiIcons.Svg("Trash", 14)
                                         <span>Delete</span>
                                     </button>
+                                    <ConfirmModal Id="@deleteDialogId"
+                                                  Title="Delete this app?"
+                                                  Target="@app.Name"
+                                                  TargetKind="App"
+                                                  Message="@DeleteMessage(app)"
+                                                  ConfirmLabel="Delete app"
+                                                  BusyLabel="Deleting app…"
+                                                  Danger="true"
+                                                  ConfirmText="@app.Name"
+                                                  Action="@Model.DeleteUrl"
+                                                  SubmitExpression="@Model.DeleteSubmitExpression">
+                                        <input type="hidden" name="app" value="@app.Name" />
+                                    </ConfirmModal>
                                 </div>
                             }
                         </header>
@@ -275,27 +292,6 @@
                 </header>
                 <CodeSnippet Title="CLI commands" Language="bash" Code="@Model.CliQuickstart" />
             </section>
-
-            @if (Model.CanManage)
-            {
-                @foreach (var app in Model.Apps)
-                {
-                    var deleteDialogId = AppsTabModel.DeleteDialogId(app.Name);
-                    <div data-on:click="@ModalCloseExpr">
-                        <ConfirmModal Id="@deleteDialogId"
-                                      Title="@($"Delete {app.Name}?")"
-                                      Message="@($"Permanently deletes {app.Name}, all {DashboardFormat.Count(app.Releases.Count)} {(app.Releases.Count == 1 ? "release" : "releases")}, and its stored state. This cannot be undone.")"
-                                      ConfirmLabel="Delete app"
-                                      Danger="true"
-                                      ConfirmText="@app.Name"
-                                      ConfirmPlaceholder="@app.Name"
-                                      Action="@Model.DeleteUrl"
-                                      SubmitExpression="@Model.DeleteSubmitExpression">
-                            <input type="hidden" name="app" value="@app.Name" />
-                        </ConfirmModal>
-                    </div>
-                }
-            }
         }
     }
 </ConsolePage>
@@ -327,8 +323,16 @@
                                                     Meta="@AppsQuotaMeta"
                                                     Flush="false" />;
 
-    private const string ModalCloseExpr =
-        "if (evt.target.closest('[data-modal-close]') || evt.target.tagName === 'DIALOG') { const d = evt.target.closest('dialog'); d?.querySelector('form')?.reset(); d?.close(); }";
+    private static string DeleteMessage(HostedAppInfo app)
+    {
+        var releases = app.Releases.Count switch
+        {
+            0 => "the app",
+            1 => "its only release",
+            var count => $"all {DashboardFormat.Count(count)} releases",
+        };
+        return $"This permanently deletes {releases} and the app’s stored data. {AppsTabModel.DisplayHost(app.Url)} stops answering right away. This cannot be undone.";
+    }
 
     [Parameter, EditorRequired]
     public AppsTabModel Model { get; set; } = default!;

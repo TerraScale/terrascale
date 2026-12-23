@@ -148,8 +148,12 @@ public sealed record AppsTabModel(
         ArgumentNullException.ThrowIfNull(release);
         return ConsoleActions.ConfirmSubmit(
             RollbackUrl,
-            $"Version {ShortVersion(release.Version)} will replace {ShortVersion(app.Version)} immediately. The app will keep its current data.",
-            $"Roll back {app.Name}?",
-            "Roll back");
+            $"Version {ShortVersion(release.Version)} replaces version {ShortVersion(app.Version)} right away. The app keeps its data, and you can switch back from the release list.",
+            "Roll back this app?",
+            "Roll back",
+            danger: false,
+            target: app.Name,
+            targetKind: "App",
+            busyLabel: "Rolling back…");
     }
 }

@@ -24,7 +24,8 @@
     var resetFromFormExpr =
         $"if (evt.target && evt.target.contains(el)) {{ {resetSignals}; "
         + "const fi = el.querySelector('input[type=\"file\"]'); if (fi) fi.setCustomValidity(''); "
-        + "const m = el.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = 'Accepts .wasm app bundles up to 4 MiB'; } }";
+        + "const m = el.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = 'Accepts .wasm app bundles up to 4 MiB'; } "
+        + "const d = el.querySelector('[data-db-summary]'); if (d) d.textContent = 'No database'; }";
     var fileChangeExpr =
         $"${seqSig} = ${seqSig} + 1; const seq = ${seqSig}; const f = el.files && el.files[0]; "
         + $"if (!f) {{ {resetSignals}; el.setCustomValidity(''); return; }} "
@@ -58,10 +59,51 @@
         ? ConsoleActions.Submit(Model.DeployUrl)
         : ConsoleActions.ConfirmSubmit(
             Model.DeployUrl,
-            $"The new app bundle will replace {AppsTabModel.ShortVersion(Current.Version)} immediately and keep your app data.",
-            $"Deploy release to {Current.Name}?",
+            $"The new bundle replaces version {AppsTabModel.ShortVersion(Current.Version)} right away. The app keeps its data, and you can roll back from the release list.",
+            "Deploy this release?",
             "Deploy release",
-            danger: false);
+            danger: false,
+            target: Current.Name,
+            targetKind: "App",
+            busyLabel: "Deploying release…");
+
+    RenderFragment databaseFields = @<div class="ts-stack-sm">
+        <div class="form-grid-2">
+            <FormField Label="Project database" For="@dbInputId">
+                @if (dbOptions.Count > 0 && !Model.MoreDatabases)
+                {
+                    <select class="ts-select select mono" id="@dbInputId" name="database" data-on:change="@DatabaseSyncExpr">
+                        <option value="" selected="@(access is null)">No database</option>
+                        @foreach (var dbName in dbOptions)
+                        {
+                            <option value="@dbName" selected="@(string.Equals(access?.Name, dbName, StringComparison.Ordinal))">@dbName</option>
+                        }
+                    </select>
+                }
+                else
+                {
+                    <input class="ts-input input mono" id="@dbInputId" name="database" value="@access?.Name" list="@(dbOptions.Count > 0 ? $"{dbInputId}-options" : null)" maxlength="63" placeholder="@(Model.MoreDatabases ? "Type a project database name" : "Optional database name")" autocomplete="off" spellcheck="false" data-on:input="@DatabaseSyncExpr" />
+                    @if (dbOptions.Count > 0)
+                    {
+                        <datalist id="@($"{dbInputId}-options")">
+                            @foreach (var dbName in dbOptions)
+                            {
+                                <option value="@dbName"></option>
+                            }
+                        </datalist>
+                    }
+                }
+            </FormField>
+            <FormField Label="Database access" For="@accessInputId">
+                <select class="ts-select select" id="@accessInputId" name="access" data-on:change="@AccessSyncExpr">
+                    <option value="none" selected="@(access is null)">No access</option>
+                    <option value="read" selected="@(access?.ReadOnly == true)">Read only</option>
+                    <option value="write" selected="@(access?.ReadOnly == false)">Read and write</option>
+                </select>
+            </FormField>
+        </div>
+        <p class="ts-hint">Access covers every collection in the chosen database. Only deploy code you trust.</p>
+    </div>;
 
     RenderFragment fields = @<div class="ts-stack" data-signals="@initSignals" data-on:reset__window="@resetFromFormExpr">
         @if (Current is null)
@@ -115,50 +157,26 @@
 
         <div class="ts-stack-xs" style="display: none" role="status" aria-live="polite" data-show="@($"${busy}")">
             <div class="ts-row-between">
-                <span class="stat-label">Uploading and verifying bundle</span>
-                <span class="muted">Please wait...</span>
+                <span class="stat-label">Uploading and checking the bundle</span>
             </div>
             <div class="ts-breakdown-bar">
                 <span style="width: 100%; background: var(--ts-accent)"></span>
             </div>
         </div>
 
-        <div class="form-grid-2">
-            <FormField Label="Project database" For="@dbInputId">
-                @if (dbOptions.Count > 0 && !Model.MoreDatabases)
-                {
-                    <select class="ts-select select mono" id="@dbInputId" name="database" data-on:change="@DatabaseSyncExpr">
-                        <option value="" selected="@(access is null)">No database</option>
-                        @foreach (var dbName in dbOptions)
-                        {
-                            <option value="@dbName" selected="@(string.Equals(access?.Name, dbName, StringComparison.Ordinal))">@dbName</option>
-                        }
-                    </select>
-                }
-                else
-                {
-                    <input class="ts-input input mono" id="@dbInputId" name="database" value="@access?.Name" list="@(dbOptions.Count > 0 ? $"{dbInputId}-options" : null)" maxlength="63" placeholder="@(Model.MoreDatabases ? "Type a project database name" : "Optional database name")" autocomplete="off" spellcheck="false" data-on:input="@DatabaseSyncExpr" />
-                    @if (dbOptions.Count > 0)
-                    {
-                        <datalist id="@($"{dbInputId}-options")">
-                            @foreach (var dbName in dbOptions)
-                            {
-                                <option value="@dbName"></option>
-                            }
-                        </datalist>
-                    }
-                }
-            </FormField>
-            <FormField Label="Database access" For="@accessInputId">
-                <select class="ts-select select" id="@accessInputId" name="access" data-on:change="@AccessSyncExpr">
-                    <option value="none" selected="@(access is null)">No access</option>
-                    <option value="read" selected="@(access?.ReadOnly == true)">Read only</option>
-                    <option value="write" selected="@(access?.ReadOnly == false)">Read and write</option>
-                </select>
-            </FormField>
-        </div>
-
-        <p class="ts-hint">Database access covers every collection in the selected database. Only deploy code you trust.</p>
+        @if (Current is null)
+        {
+            <details class="ts-dialog-more" id="@($"{formId}-database-options")">
+                <summary>Database access<span class="ts-dialog-more-value" data-db-summary>No database</span></summary>
+                <div class="ts-dialog-more-body">
+                    @databaseFields
+                </div>
+            </details>
+        }
+        else
+        {
+            @databaseFields
+        }
     </div>;
 }
 
@@ -187,11 +205,14 @@ else
 }
 
 @code {
+    private const string SummaryExpr =
+        " const f = el.form, out = f?.querySelector('[data-db-summary]'); if (out) { const db = f.elements.namedItem('database')?.value.trim(), mode = f.elements.namedItem('access')?.value; out.textContent = db && mode !== 'none' ? db + (mode === 'write' ? ' · read and write' : ' · read only') : 'No database'; }";
+
     private const string DatabaseSyncExpr =
-        "const s = el.form?.elements.namedItem('access'); if (!s) return; if (!el.value.trim()) s.value = 'none'; else if (s.value === 'none') s.value = 'read';";
+        "const s = el.form?.elements.namedItem('access'); if (!s) return; if (!el.value.trim()) s.value = 'none'; else if (s.value === 'none') s.value = 'read';" + SummaryExpr;
 
     private const string AccessSyncExpr =
-        "const d = el.form?.elements.namedItem('database'); if (!d) return; if (el.value === 'none') d.value = ''; else if (d.tagName === 'SELECT' && !d.value && d.options.length > 1) d.selectedIndex = 1;";
+        "const d = el.form?.elements.namedItem('database'); if (!d) return; if (el.value === 'none') d.value = ''; else if (d.tagName === 'SELECT' && !d.value && d.options.length > 1) d.selectedIndex = 1;" + SummaryExpr;
 
     [Parameter, EditorRequired]
     public AppsTabModel Model { get; set; } = default!;
