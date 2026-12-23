@@ -41,7 +41,7 @@ public sealed class CreateCheckoutEndpoint(
             AuthenticatedUser user => await PlatformFeatures.RunAsync(
                 features, PlatformFeatures.Checkout, user.UserId, () => RequireVerifiedEmailAsync(user, request, cancellationToken), cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required."),
-            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
         };
     }
 

@@ -42,6 +42,8 @@ public sealed record RealtimeSubscriberIdentity(string? ProjectId, string? Calle
 
     public string? UserId { get; init; }
 
+    public DateTimeOffset? ExpiresAt { get; init; }
+
     public bool UserSession => UserId is not null;
 }
 

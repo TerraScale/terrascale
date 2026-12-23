@@ -206,7 +206,11 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/keys</code></td><td><code>{ "name": "backend", "scopes"?: [...], "expiresAt"?: "..." }</code></td><td><code>201</code> <code>CreatedApiKeyResponse</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/keys?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": ApiKeyInfo[], "nextCursor": "..." }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/keys/{keyId}/rotate</code></td><td></td><td><code>CreatedApiKeyResponse</code> with a new <code>secret</code></td></tr>
+    <tr><td><Badge Tone="sky" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/keys/{keyId}</code></td><td><code>{ "scopes"?: [...], "tenants"?: { ... }, "projectDatabases"?: bool }</code></td><td><code>ApiKeyInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/keys/{keyId}/tenants</code></td><td></td><td><code>{ "keyId", "items": [{ "tenantId", "tenantType", "via", "firstAt", "lastAt" }], "retentionDays": 90 }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/keys/{keyId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/tenant-tokens</code></td><td><code>{ "tenantId", "scopes"?: [...], "ttlSeconds"?: 900 }</code></td><td><code>{ "token", "tenantId", "scopes", "expiresAt" }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/auth/key</code></td><td></td><td><code>{ "keyId", "projectId", "scopes", "tenantTokens" }</code> for the calling key</td></tr>
 </ApiParameterTable>
 <CodeSnippet Title="Request: create scoped API key" Language="JSON" Code="@AuthAndBillingSnippets.S06" Id="auth-and-billing-code-06" />
 <CodeSnippet Title="Response: 201 CreatedApiKeyResponse" Language="JSON" Code="@AuthAndBillingSnippets.S07" Id="auth-and-billing-code-07" />
@@ -224,13 +228,52 @@
 
 <DocsHeadingAnchor Level="3" Id="scopes" Text="Scopes" />
 <p>Omit <code>scopes</code> for a full-access key. Otherwise list one or more of <code>read</code>, <code>write</code> and <code>admin</code>; they combine, and using a key outside its scopes returns <code>403 insufficient_scope</code>. An API key belongs to exactly one project; calling another project's routes returns <code>403 forbidden</code>.</p>
-<p>Tenant provisioning and tenant database access require an admin key or an owner or admin session. The backend must verify personal ownership or organization membership before selecting a database. See <DocsLink Href="/docs/data-model#tenant-databases">tenant databases</DocsLink> for the signup and rollout flow.</p>
+<p>Tenant database access needs data scopes and <a href="#tenant-access">tenant access</a> that covers the tenant. Creating tenants and their databases needs <code>tenancy:manage</code>. The backend must still verify personal ownership or organization membership before selecting a database. See <DocsLink Href="/docs/data-model#tenant-databases">tenant databases</DocsLink> for the signup and rollout flow.</p>
 <ApiParameterTable Caption="API key scopes" Headers="@ScopeAllowsHeaders">
     <tr><td><code>read</code></td><td>Every <code>GET</code> and <code>HEAD</code> in the project that accepts API keys (except admin areas below), plus <code>query</code>, <code>search</code>, <code>aggregate</code>, <code>vector-search</code> and realtime <code>events</code>. Session-only routes still refuse API keys</td></tr>
     <tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, and object upload and delete</td></tr>
     <tr><td><code>auth:users:read</code>, <code>auth:users:write</code>, <code>auth:clients:manage</code></td><td>Narrow scopes for <a href="#app-sign-in">app sign-in</a>: reading app users and their sessions, also disabling, enabling and signing them out, or managing sign-in clients and signing keys. They grant nothing else, so a key holding only these cannot deploy, read data or manage other clients. <code>admin</code> includes all three</td></tr>
     <tr><td><code>admin</code></td><td>Everything else that accepts API keys: databases, collections, fields, indexes, relations, buckets, hydrate and evict, apps, tenancy, tenants, schema templates and rollouts, and every backup, webhook and audit log route, including reads of those areas. Session-only routes (keys, OAuth clients, members, feature gates, sign-in page, dashboard) still refuse API keys, and ordinary data reads still need <code>read</code></td></tr>
 </ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="tenant-access" Text="Tenant access" />
+<p>Every key also says which <DocsLink Href="/docs/data-model#tenant-databases">tenant databases</DocsLink> it can reach. Scopes say what a key may do; tenant access says where. Set <code>tenants</code> when creating or updating a key:</p>
+<ApiParameterTable Caption="Tenant access modes" Headers="@ScopeAllowsHeaders">
+    <tr><td><code>{ "mode": "none" }</code></td><td>No tenant databases. Tenant routes return <code>404 database_not_found</code> or <code>404 tenant_not_found</code>, as if the tenant did not exist</td></tr>
+    <tr><td><code>{ "mode": "all" }</code></td><td>Every tenant in the project, including tenants created later</td></tr>
+    <tr><td><code>{ "mode": "selected", "ids"?: [...], "types"?: [...], "externalIdPrefixes"?: [...] }</code></td><td>Tenants that match any listed tenant id (up to 100), tenant type (up to 16) or external id prefix (up to 20). Tenants created later that match are included. Creating a tenant outside the match returns <code>403 tenant_access_limited</code></td></tr>
+</ApiParameterTable>
+<ul>
+    <li><code>projectDatabases</code> (default <code>true</code>) controls databases that belong to no tenant. A key with <code>false</code> cannot list, create or reach them (<code>403 project_databases_denied</code>), and cannot read project-wide events or create project-wide webhooks.</li>
+    <li>Project-wide tenancy routes (settings, templates, rollouts, issues and resolving users) need <code>tenancy:manage</code> and <code>all</code> tenants. A key with chosen tenants can list, read, create and provision only the tenants it matches. Deleting a tenant database needs <code>tenancy:manage</code>.</li>
+    <li>Keys created before tenant access existed show <code>"derived": true</code> and keep exactly their old reach: <code>all</code> with <code>tenancy:manage</code>, otherwise <code>none</code>. Narrow one with <code>PATCH</code>; the change applies to the next request.</li>
+    <li>A key can never grant more than it has: tenant tokens carry at most the key's own scopes and tenants, and only owners and admins with a session can create or change keys.</li>
+    <li>Webhooks bound to a tenant database are visible and editable only by keys that reach that tenant.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="narrow-an-existing-key" Text="Limit an existing key" />
+<ol>
+    <li>See what the key reaches today. In the console, open <strong>Keys</strong> and then <strong>Tenants</strong> on the key: <strong>Follows scopes</strong> means it still has the reach it had before tenant access existed, and <a href="#tenant-reach-audit">Tenants reached</a> lists the tenants it opened recently.</li>
+    <li>Choose a match that covers every tenant the key must keep: a tenant type such as <code>organization</code> or an external id prefix also covers tenants created later. Turn off <strong>Project databases</strong> only if the key never reads databases outside tenants.</li>
+    <li>Pick how to switch. Saving the new access on the key itself applies to its next request on every server, so a missed tenant fails at once with <code>404</code>. To switch without that risk, create a second key with the narrower access, deploy it, wait until the old key's <strong>Last used</strong> stops moving, then revoke the old key.</li>
+    <li>To mint <a href="#tenant-tokens">tenant tokens</a> from a key created before tenant access existed, rotate it once and deploy the new secret.</li>
+</ol>
+<p>Limits are offered only when every TerraScale server enforces them. During a release that adds them, the console shows a note instead of the choices and the API answers <code>409 key_limits_unavailable</code>; keys keep working as before, and the choices appear once the release reaches every server.</p>
+
+<DocsHeadingAnchor Level="3" Id="tenant-tokens" Text="Tenant tokens" />
+<p>A server that serves many customers can keep one key and hand each request a token for a single tenant. Tenant tokens start with <code>ts_tt_</code>, reach exactly one tenant database, carry a subset of <code>db:read</code>, <code>db:write</code>, <code>db:admin</code> and <code>live:subscribe</code>, and last 30 seconds to 1 hour (15 minutes by default).</p>
+<ul>
+    <li>Mint them in your server with the SDK's tenant token minter, with no network call, or ask the API with <code>POST /projects/{projectId}/tenant-tokens</code>. The signing key is derived from the API key secret, so only the key holder can mint.</li>
+    <li>Every use is checked against the parent key: revoking or rotating the key, narrowing its scopes or tenants, or its expiry ends every token it issued on the next request.</li>
+    <li>Tokens work only on that tenant's database routes and its realtime streams. Any other database, a backup, or a management route returns <code>403 tenant_token_scope</code> or <code>404 not_found</code>. Open streams close when the token expires.</li>
+    <li>Keys created before tenant tokens existed must be rotated once before they can mint (<code>409 key_cannot_issue_tokens</code>). <code>GET /auth/key</code> reports <code>tenantTokens</code>.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="tenant-reach-audit" Text="Which key reached which tenant" />
+<p><code>GET /projects/{projectId}/keys/{keyId}/tenants</code> lists every tenant the key, or a token it issued, opened in the last 90 days, with the first and last time. Times are recorded at most once every 5 minutes per tenant. The console shows the same list under <strong>Tenants</strong> on each key. The list holds the 500 most recent tenants per key.</p>
+
+<DocsHeadingAnchor Level="3" Id="revocation-timing" Text="Revocation timing" />
+<p>Revoking, rotating or narrowing a key applies to the next request on the node that handled the change, and on other nodes and regions as soon as the change replicates to them, usually within a second. Every node also drops cached credentials after 5 minutes at most. Open realtime streams close on revoke. A revoked key, and every tenant token it issued, answers <code>401 key_revoked</code>; an unknown or rotated-out secret answers <code>401 unauthorized</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="team-members" Text="Team members" />
 <p>Personal Projects are owner-only. Paid team projects each have one owner and no collaborator limit. Each member has one role, and higher roles include the permissions below them. A session below a route's minimum role returns <code>403 insufficient_role</code>. API keys keep their own <a href="#scopes">scopes</a>.</p>

@@ -20,7 +20,9 @@ public readonly union ProjectLookupOutcome(ProjectInfo, SystemNotFound, SystemSt
 
 public readonly union ProjectCountOutcome(int, SystemStorageError);
 
-public readonly union ApiKeyCreateOutcome(CreatedApiKeyResponse, SystemValidation, SystemStorageError);
+public readonly record struct KeyLimitsUnavailable(string Message);
+
+public readonly union ApiKeyCreateOutcome(CreatedApiKeyResponse, SystemValidation, KeyLimitsUnavailable, SystemStorageError);
 
 public readonly union ApiKeyListOutcome(IReadOnlyList<ApiKeyInfo>, SystemStorageError);
 
@@ -37,3 +39,5 @@ public readonly union ApiKeyRevokeOutcome(ApiKeyRevoked, SystemNotFound, SystemS
 public readonly union DeleteRecordOutcome(bool, SystemNotFound, SystemStorageError);
 
 public readonly union ProjectDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError);
+
+public readonly union ApiKeyUpdateOutcome(ApiKeyInfo, SystemNotFound, SystemValidation, KeyLimitsUnavailable, SystemStorageError);

@@ -125,6 +125,44 @@ public sealed record CreateApiKeyRequest(string Name)
     public IReadOnlyList<string>? Scopes { get; init; }
 
     public DateTimeOffset? ExpiresAt { get; init; }
+
+    public ApiKeyTenants? Tenants { get; init; }
+
+    public bool? ProjectDatabases { get; init; }
+}
+
+public sealed record UpdateApiKeyRequest
+{
+    public IReadOnlyList<string>? Scopes { get; init; }
+
+    public ApiKeyTenants? Tenants { get; init; }
+
+    public bool? ProjectDatabases { get; init; }
+}
+
+public sealed record ApiKeyTenants(string Mode)
+{
+    public const string All = "all";
+    public const string None = "none";
+    public const string Selected = "selected";
+
+    public IReadOnlyList<string>? Ids { get; init; }
+
+    public IReadOnlyList<string>? Types { get; init; }
+
+    public IReadOnlyList<string>? ExternalIdPrefixes { get; init; }
+
+    public bool Derived { get; init; }
+
+    public static ApiKeyTenants AllTenants { get; } = new(All);
+
+    public static ApiKeyTenants NoTenants { get; } = new(None);
+
+    public static ApiKeyTenants Choose(
+        IReadOnlyList<string>? ids = null,
+        IReadOnlyList<string>? types = null,
+        IReadOnlyList<string>? externalIdPrefixes = null) =>
+        new(Selected) { Ids = ids, Types = types, ExternalIdPrefixes = externalIdPrefixes };
 }
 
 public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string Prefix, DateTimeOffset CreatedAt)
@@ -134,7 +172,44 @@ public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string
     public DateTimeOffset? ExpiresAt { get; init; }
 
     public DateTimeOffset? LastUsedAt { get; init; }
+
+    public ApiKeyTenants? Tenants { get; init; }
+
+    public bool ProjectDatabases { get; init; } = true;
+
+    public bool TenantTokens { get; init; }
 }
+
+public sealed record KeyTenantReach(string TenantId, string TenantType, string Via, DateTimeOffset FirstAt, DateTimeOffset LastAt);
+
+public sealed record KeyTenantReachResponse(string KeyId, IReadOnlyList<KeyTenantReach> Items, int RetentionDays)
+{
+    public bool Incomplete { get; init; }
+}
+
+public sealed record IssueTenantTokenRequest(string TenantId)
+{
+    public IReadOnlyList<string>? Scopes { get; init; }
+
+    public int? TtlSeconds { get; init; }
+}
+
+public sealed record TenantTokenResponse(string Token, string TenantId, IReadOnlyList<string> Scopes, DateTimeOffset ExpiresAt)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(Token), SdkRedaction.Secret(Token)), (nameof(TenantId), TenantId), (nameof(ExpiresAt), ExpiresAt));
+}
+
+public sealed record CurrentKeyInfo(
+    string KeyId,
+    string ProjectId,
+    string Name,
+    IReadOnlyList<string> Scopes,
+    ApiKeyTenants Tenants,
+    bool ProjectDatabases,
+    bool TenantTokens,
+    string? TenantId = null,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret)
 {

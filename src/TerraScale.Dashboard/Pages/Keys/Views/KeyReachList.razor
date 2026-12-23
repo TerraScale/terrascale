@@ -1,0 +1,55 @@
+@using System.Globalization
+<div id="@ElementId" class="ts-stack-sm" data-ignore-morph data-reach-pending="@(Reach is null && Problem is null ? string.Empty : null)">
+    @if (Problem is { Length: > 0 } problem)
+    {
+        <div class="ts-callout ts-callout-warn" role="alert">@problem</div>
+    }
+    else if (Reach is null)
+    {
+        <p class="muted" role="status">Loading the tenants this key reached…</p>
+    }
+    else if (Reach.Items.Count > 0)
+    {
+        @if (Reach.Incomplete)
+        {
+            <div class="ts-callout ts-callout-warn" role="status">@KeysRoutes.ReachIncompleteMessage</div>
+        }
+        <table class="ts-table table compact">
+            <thead>
+                <tr><th scope="col">Tenant</th><th scope="col">Type</th><th scope="col">Via</th><th scope="col">Last</th><th scope="col">First</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Reach.Items)
+                {
+                    <tr>
+                        <td><code>@row.TenantId</code></td>
+                        <td>@row.TenantType</td>
+                        <td>@(row.Via == "token" ? "Tenant token" : "Key")</td>
+                        <td class="ts-nowrap tabular-nums"><time datetime="@row.LastAt.ToString("O")">@row.LastAt.ToString("MMM d, HH:mm", CultureInfo.InvariantCulture)</time></td>
+                        <td class="ts-nowrap tabular-nums muted"><time datetime="@row.FirstAt.ToString("O")">@row.FirstAt.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <p class="ts-hint">@(Reach.Items.Count >= KeysRoutes.ReachListLimit ? $"Showing the latest {KeysRoutes.ReachListLimit} tenants. " : string.Empty)Recorded at most every 5 minutes per tenant and kept for @Reach.RetentionDays days.</p>
+    }
+    else if (Reach.Incomplete)
+    {
+        <div class="ts-callout ts-callout-warn" role="status">@KeysRoutes.ReachIncompleteMessage</div>
+    }
+    else
+    {
+        <p class="muted">No tenant databases reached in the last @Reach.RetentionDays days.</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ElementId { get; set; } = string.Empty;
+
+    [Parameter]
+    public KeyTenantReachResponse? Reach { get; set; }
+
+    [Parameter]
+    public string? Problem { get; set; }
+}

@@ -10,7 +10,12 @@ public sealed record DiscoveryCapabilities(
     OAuthCapability OAuth,
     DiscoveryLimits Limits,
     LiveCapability? Live = null,
-    bool Email = false);
+    bool Email = false)
+{
+    public KeyAccessCapability? Keys { get; init; }
+}
+
+public sealed record KeyAccessCapability(bool TenantLimits);
 
 public sealed record TieringCapability(bool Enabled, string ColdStore);
 

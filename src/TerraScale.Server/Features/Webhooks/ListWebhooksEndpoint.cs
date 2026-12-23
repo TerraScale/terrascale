@@ -42,17 +42,45 @@ public sealed class ListWebhooksEndpoint(RequestAuth auth, WebhookService? webho
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
             },
-            AuthorizedProjectAccess project => await ListAsync(webhooks, project.Project.Id, cancellationToken),
+            AuthorizedProjectAccess project => await ListAsync(webhooks, project.Project, cancellationToken),
         };
     }
 
-    private static async ValueTask<ListWebhooksResult> ListAsync(WebhookService webhooks, string projectId, CancellationToken cancellationToken)
+    private async ValueTask<ListWebhooksResult> ListAsync(WebhookService webhooks, ProjectInfo project, CancellationToken cancellationToken)
     {
-        var listed = await webhooks.ListAsync(projectId, cancellationToken);
+        var listed = await webhooks.ListAsync(project.Id, cancellationToken);
         return listed switch
         {
-            WebhookListResponse response => response,
+            WebhookListResponse response => await VisibleAsync(response, project, cancellationToken),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };
+    }
+
+    private async ValueTask<WebhookListResponse> VisibleAsync(WebhookListResponse response, ProjectInfo project, CancellationToken cancellationToken)
+    {
+        if (await auth.ResolveCallerAsync(HttpContext, cancellationToken) is not AuthenticatedApiKey key
+            || (key.TenantAccess.IsAll && key.ReachesProjectDatabases))
+        {
+            return response;
+        }
+
+        var visible = new List<WebhookInfo>(response.Webhooks.Count);
+        foreach (var webhook in response.Webhooks)
+        {
+            var reachable = webhook.Database is not { Length: > 0 } database
+                ? key.ReachesProjectDatabases
+                : await auth.AuthorizeDatabaseScopeAsync(HttpContext, project, database, cancellationToken) switch
+                {
+                    OrdinaryDatabaseScope => true,
+                    TenantAccessGranted => true,
+                    AccessDenied => false,
+                };
+            if (reachable)
+            {
+                visible.Add(webhook);
+            }
+        }
+
+        return new WebhookListResponse(visible);
     }
 }

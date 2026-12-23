@@ -29,6 +29,6 @@ public sealed class SetRequestBudgetEndpoint(RequestAuth auth, BillingStore bill
                 BillingStorageError error => PlanQuotaHttp.StorageFailure(error),
             },
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required."),
-            UnauthorizedCaller denied => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", denied.Reason),
+            UnauthorizedCaller denied => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, denied.Code, denied.Reason),
         };
 }

@@ -44,6 +44,7 @@ public static class AuditActions
     public const string ApiKeyCreated = "api_key.created";
     public const string ApiKeyRotated = "api_key.rotated";
     public const string ApiKeyRevoked = "api_key.revoked";
+    public const string ApiKeyUpdated = "api_key.updated";
     public const string MemberInvited = "member.invited";
     public const string MemberJoined = "member.joined";
     public const string MemberRoleUpdated = "member.role_updated";

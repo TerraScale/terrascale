@@ -17,6 +17,7 @@ public sealed partial class AuthCleanupWorker(
     BillingStore billingStore,
     ProjectTeamStore teamStore,
     AuditStore auditStore,
+    SystemStore systemStore,
     TimeProvider timeProvider,
     ILogger<AuthCleanupWorker> logger) : BackgroundService
 {
@@ -109,6 +110,8 @@ public sealed partial class AuthCleanupWorker(
 
             var prunedInvites = await teamStore.PruneExpiredInvitesAsync(now - InviteRetention, cancellationToken);
             var prunedAudit = await auditStore.PruneOldEntriesAsync(now - AuditLogRetention, cancellationToken);
+            prunedAudit += await systemStore.PruneTenantReachAsync(now - TimeSpan.FromDays(SystemStore.TenantReachRetentionDays), cancellationToken);
+            prunedAudit += await systemStore.PruneTenantCutoffsAsync(now - SystemStore.TenantCutoffRetention, cancellationToken);
             if (prunedInvites > 0 || prunedAudit > 0)
             {
                 LogProjectRetentionPruned(logger, prunedInvites, prunedAudit);

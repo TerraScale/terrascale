@@ -139,6 +139,53 @@ public sealed partial class ProjectsClient
         CancellationToken cancellationToken = default) =>
         CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name) { Scopes = scopes, ExpiresAt = expiresAt }, cancellationToken);
 
+    public Task<UpdateApiKeyOutcome> UpdateApiKeyAsync(
+        string projectId,
+        string keyId,
+        UpdateApiKeyRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<UpdateApiKeyRequest, ApiKeyInfo, UpdateApiKeyOutcome>(
+            HttpMethod.Patch,
+            $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}",
+            request,
+            SdkWireJsonContext.Default.UpdateApiKeyRequest,
+            SdkWireJsonContext.Default.ApiKeyInfo,
+            static body => body,
+            cancellationToken);
+    }
+
+    public Task<ListKeyTenantsOutcome> ListKeyTenantsAsync(string projectId, string keyId, CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<KeyTenantReachResponse, ListKeyTenantsOutcome>(
+            $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}/tenants",
+            SdkWireJsonContext.Default.KeyTenantReachResponse,
+            static body => body,
+            cancellationToken);
+
+    public Task<IssueTenantTokenOutcome> IssueTenantTokenAsync(
+        string projectId,
+        IssueTenantTokenRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<IssueTenantTokenRequest, TenantTokenResponse, IssueTenantTokenOutcome>(
+            HttpMethod.Post,
+            $"{ProjectPath(projectId)}/tenant-tokens",
+            request,
+            SdkWireJsonContext.Default.IssueTenantTokenRequest,
+            SdkWireJsonContext.Default.TenantTokenResponse,
+            static body => body,
+            cancellationToken);
+    }
+
+    public Task<CurrentKeyOutcome> GetCurrentKeyAsync(CancellationToken cancellationToken = default) =>
+        _transport.GetAsync<CurrentKeyInfo, CurrentKeyOutcome>(
+            "auth/key",
+            SdkWireJsonContext.Default.CurrentKeyInfo,
+            static body => body,
+            cancellationToken);
+
     public Task<RotateApiKeyOutcome> RotateApiKeyAsync(string projectId, string keyId, CancellationToken cancellationToken = default) =>
         _transport.PostEmptyAsync<CreatedApiKeyResponse, RotateApiKeyOutcome>(
             $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}/rotate",

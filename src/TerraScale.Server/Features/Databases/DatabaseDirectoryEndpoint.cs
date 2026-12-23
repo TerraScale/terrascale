@@ -2,6 +2,7 @@ using TerraScale.Endpoints;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tenancy;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -51,7 +52,7 @@ public sealed class DatabaseDirectoryEndpoint(
         var isAdmin = caller switch
         {
             AuthenticatedUser => ProjectRoles.Parse(project.Role) >= ProjectRole.Admin,
-            AuthenticatedApiKey key => key.Scopes.HasFlag(ApiKeyScopes.TenancyManage),
+            AuthenticatedApiKey key => key.IsTenantAdmin,
             UnauthorizedCaller => false,
         };
         var includeSystem = !PlatformIdentity.IsPlatformProject(project.Id)
@@ -72,10 +73,15 @@ public sealed class DatabaseDirectoryEndpoint(
                     "Only the signed-in platform owner can inspect platform databases.");
             }
 
-            if (!isAdmin)
+            if (!isAdmin && await LimitedKeySelectionAsync(caller, project, request, cancellationToken) is { } refused)
             {
-                return DenyTenantSelection(caller, project);
+                return refused;
             }
+        }
+        else if (caller is AuthenticatedApiKey { ReachesProjectDatabases: false })
+        {
+            var denied = RequestAuth.ProjectDatabasesDenied();
+            return RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message);
         }
 
         var parsed = DatabaseDirectoryQueryParser.Parse(request, isAdmin);
@@ -110,6 +116,31 @@ public sealed class DatabaseDirectoryEndpoint(
         };
     }
 
+    private async ValueTask<IResult?> LimitedKeySelectionAsync(
+        CallerIdentity caller,
+        ProjectInfo project,
+        DatabaseDirectoryQuery request,
+        CancellationToken cancellationToken)
+    {
+        if (caller is not AuthenticatedApiKey key || key.TenantAccess.IsNone)
+        {
+            return DenyTenantSelection(caller, project);
+        }
+
+        if (request.AcrossTenants || DatabaseDirectoryQueryParser.Clean(request.TenantId) is not { } tenantId)
+        {
+            var limited = RequestAuth.TenantListLimited();
+            return RequestAuth.ErrorResult(limited.StatusCode, limited.Error.Code, limited.Error.Message);
+        }
+
+        return await systemStore.GetTenantAsync(project.Id, tenantId, includeDatabaseCount: false, cancellationToken) switch
+        {
+            TenantInfo tenant when key.Reaches(tenant) => null,
+            TenantInfo or SystemNotFound => TenancyHttp.HiddenTenant(tenantId),
+            SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
+        };
+    }
+
     private static IResult DenyTenantSelection(CallerIdentity caller, ProjectInfo project) => caller switch
     {
         AuthenticatedUser => RequestAuth.ErrorResult(
@@ -120,6 +151,6 @@ public sealed class DatabaseDirectoryEndpoint(
             StatusCodes.Status403Forbidden,
             "insufficient_scope",
             $"This API key lacks the '{ApiKeyScopePolicy.Describe(ApiKeyScopes.TenancyManage)}' scope required for this operation."),
-        UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+        UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
     };
 }

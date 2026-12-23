@@ -148,6 +148,7 @@
                                 </details>
                                 <p class="ts-field-error" id="keys-api-scopes-error" data-scope-error role="alert" hidden></p>
                             </div>
+                            <KeyTenantFields IdPrefix="keys-api" AllowAuto="true" LimitsAvailable="@Model.TenantLimits" />
                         </div>
                     </ChildContent>
                     <ContextPanel>
@@ -285,6 +286,7 @@
                             <th scope="col">Name</th>
                             <th scope="col">Key</th>
                             <th scope="col">Permissions</th>
+                            <th scope="col">Tenants</th>
                             <th scope="col">Status</th>
                             <th scope="col">Expires</th>
                             <th scope="col" class="keys-col-optional">Last used</th>
@@ -310,6 +312,16 @@
                                         <span class="ts-keys-scope-dot" aria-hidden="true"></span>
                                         <span>@access.Label</span>
                                     </span>
+                                </td>
+                                <td>
+                                    <span class="@($"ts-keys-scope-badge is-{KeysRoutes.TenantsTone(key)}")" title="@(key.Tenants is { Derived: true } ? "Follows scopes. Open Tenants to choose explicitly." : KeysRoutes.DescribeTenants(key))">
+                                        <span class="ts-keys-scope-dot" aria-hidden="true"></span>
+                                        <span>@KeysRoutes.DescribeTenants(key)</span>
+                                    </span>
+                                    @if (!key.ProjectDatabases)
+                                    {
+                                        <span class="muted"> · no project databases</span>
+                                    }
                                 </td>
                                 <td>
                                     @if (isExpired)
@@ -358,6 +370,10 @@
                                                 <input type="hidden" name="keyId" value="@key.Id" />
                                                 <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {keyLabel}")">Rotate</SubmitButton>
                                             </form>
+                                        }
+                                        @if (!isExpired)
+                                        {
+                                            <KeyTenantsDrawer Model="@Model" Key="@key" />
                                         }
                                         <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using the key starting {key.Prefix} stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key", target: key.Name, targetKind: "API key", busyLabel: "Revoking key…")">
                                             <input type="hidden" name="keyId" value="@key.Id" />

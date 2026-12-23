@@ -36,7 +36,7 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
                 PageRequest => Results.Json(new ProjectListResponse([]), ServerJson.Options),
                 PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
             },
-            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
         };
     }
 

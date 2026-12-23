@@ -16,9 +16,11 @@ func (c *Client) Projects() *ProjectsClient {
 }
 
 type CreateApiKeyOptions struct {
-	Scopes        []ApiKeyScope
-	ExpiresAt     time.Time
-	ExpiresAtText string
+	Scopes           []ApiKeyScope
+	ExpiresAt        time.Time
+	ExpiresAtText    string
+	Tenants          *ApiKeyTenants
+	ProjectDatabases *bool
 }
 
 func acctFieldsBody(pairs ...string) json.RawMessage {
@@ -122,6 +124,20 @@ func createKeyBody(name string, opts *CreateApiKeyOptions) json.RawMessage {
 		} else if opts.ExpiresAtText != "" {
 			b = append(b, `,"expiresAt":`...)
 			b = appendJSONString(b, opts.ExpiresAtText)
+		}
+		if opts.Tenants != nil {
+			if raw, err := json.Marshal(opts.Tenants); err == nil {
+				b = append(b, `,"tenants":`...)
+				b = append(b, raw...)
+			}
+		}
+		if opts.ProjectDatabases != nil {
+			b = append(b, `,"projectDatabases":`...)
+			if *opts.ProjectDatabases {
+				b = append(b, "true"...)
+			} else {
+				b = append(b, "false"...)
+			}
 		}
 	}
 	return append(b, '}')

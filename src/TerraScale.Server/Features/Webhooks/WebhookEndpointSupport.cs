@@ -38,6 +38,42 @@ public static class WebhookEndpointSupport
         return new ApiInternalError(denied.Error.Message, denied.Error.Code);
     }
 
+    public static async ValueTask<ProjectAccessOutcome> AuthorizeWebhookAsync(
+        RequestAuth auth,
+        HttpContext context,
+        string projectId,
+        WebhookService webhooks,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(auth);
+        ArgumentNullException.ThrowIfNull(webhooks);
+        var access = await auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
+        if (access is not AuthorizedProjectAccess granted
+            || await auth.ResolveCallerAsync(context, cancellationToken) is not AuthenticatedApiKey key
+            || (key.TenantAccess.IsAll && key.ReachesProjectDatabases))
+        {
+            return access;
+        }
+
+        var found = await webhooks.GetAsync(granted.Project.Id, RouteValue(context, "webhookId"), cancellationToken);
+        if (found is not WebhookInfo webhook)
+        {
+            return access;
+        }
+
+        if (webhook.Database is not { Length: > 0 } database)
+        {
+            return key.ReachesProjectDatabases ? access : RequestAuth.ProjectDatabasesDenied(context.TraceIdentifier);
+        }
+
+        return await auth.AuthorizeDatabaseScopeAsync(context, granted.Project, database, cancellationToken) switch
+        {
+            OrdinaryDatabaseScope => access,
+            TenantAccessGranted => access,
+            AccessDenied denied => denied,
+        };
+    }
+
     public static ApiNotFound NotFound(WebhookNotFound missing) => new(missing.Message, "webhook_not_found");
 
     public static ApiInternalError StorageError(WebhookStorageFailure failure) => new(failure.Message, "storage_error");

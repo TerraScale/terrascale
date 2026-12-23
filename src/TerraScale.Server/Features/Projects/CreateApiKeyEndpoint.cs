@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, CredentialAuthors authors) : Endpoint<CreateApiKeyRequest, IResult>
+public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemStore, AuditStore audit, CredentialAuthors authors, FleetKeyAccess fleet) : Endpoint<CreateApiKeyRequest, IResult>
 {
     public override void Configure()
     {
@@ -46,7 +47,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
 
     private async ValueTask<IResult> CreateKeyAsync(string projectId, CreateApiKeyRequest request, CredentialAuthor? createdBy, CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateApiKeyAsync(projectId, request, createdBy, cancellationToken);
+        var res = await systemStore.CreateApiKeyAsync(projectId, request, createdBy, fleet.TenantLimits, cancellationToken);
         return res switch
         {
             CreatedApiKeyResponse created => await audit.RecordedAsync(
@@ -58,6 +59,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
                 created.Key.Id,
                 AuditStore.Details(("name", created.Key.Name), ("prefix", created.Key.Prefix), ("scopes", string.Join(',', created.Key.Scopes ?? [])))),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
+            KeyLimitsUnavailable unavailable => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, FleetKeyAccess.UnavailableCode, unavailable.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };
     }

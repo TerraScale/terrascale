@@ -28,6 +28,15 @@ export {
   type SocialIdentityList,
   type SocialIdentityUnlinked,
 } from './auth-mfa.js';
+export {
+  TENANT_TOKEN_DEFAULT_SECONDS,
+  TENANT_TOKEN_MAX_SECONDS,
+  TENANT_TOKEN_PREFIX,
+  TenantTokenMinter,
+  type MintTenantTokenOptions,
+  type TenantTokenMinterOptions,
+  type TenantTokenScope,
+} from './tenant-tokens.js';
 export { ProjectsClient, type CreateApiKeyOptions, type CreateDatabaseOptions, type ProjectSubscribeOptions } from './projects.js';
 export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
@@ -266,6 +275,7 @@ export {
   type ReadCacheStorageKind,
 } from './read-cache.js';
 export type * from './types.js';
+export type * from './types-keys.js';
 export type * from './types-account.js';
 export type * from './types-analytics.js';
 export type * from './projects-team.js';

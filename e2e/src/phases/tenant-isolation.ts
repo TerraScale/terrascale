@@ -6,6 +6,7 @@ import type { Step } from "../runner.ts";
 import { SseStream, type SseEvent } from "../sse.ts";
 import { assertDialogContract, dialogMarkup } from "../dialog-contract.ts";
 import { createTenant } from "../tenant.ts";
+import { tenantKeys } from "./tenant-keys.ts";
 import { tenantLifecycle } from "./tenant-lifecycle.ts";
 
 type Probe = {
@@ -78,6 +79,8 @@ const without = (value: unknown, volatile: readonly string[]): unknown => {
 
 export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<void> {
   const { http } = ctx;
+
+  await step("API keys and tenant tokens reach only the tenants they are given, never more than their key, and stop at once when revoked or rotated", () => tenantKeys(ctx));
 
   await step("tenants reserve pinned databases once beside ordinary ones, activate on first write and keep data through a blocked rollout", () => tenantLifecycle(ctx));
 

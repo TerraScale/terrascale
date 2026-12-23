@@ -33,7 +33,7 @@ public sealed class AcceptProjectInviteEndpoint(RequestAuth auth, ProjectTeamSto
                 StatusCodes.Status403Forbidden,
                 "owner_session_required",
                 "Accepting an invite requires the invited user's session; project API keys are not accepted."),
-            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
         };
     }
 

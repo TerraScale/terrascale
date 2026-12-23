@@ -16,6 +16,7 @@ pub mod live;
 pub mod models;
 pub mod models_account;
 pub mod models_analytics;
+pub mod models_keys;
 pub mod models_tenancy;
 pub mod models_tenancy_jobs;
 pub mod pagination;
@@ -31,6 +32,7 @@ mod redirect;
 mod region_hint;
 pub mod schema;
 pub mod tenancy;
+pub mod tenant_tokens;
 mod sse;
 mod text;
 mod token;
@@ -80,6 +82,7 @@ pub use live::{
 pub use models::*;
 pub use models_account::*;
 pub use models_analytics::*;
+pub use models_keys::*;
 pub use models_tenancy::*;
 pub use models_tenancy_jobs::*;
 pub use vector_search::{VectorSearchHit, VectorSearchOptions, VectorSearchRequest, VectorSearchResponse, VECTOR_SEARCH_MAX_LIMIT};
@@ -98,6 +101,7 @@ pub use token::{TokenFuture, TokenProvider, TokenRequest};
 pub use transaction::TransactionBuilder;
 pub use transport::{RequestOptions, TimeoutSetting, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, NO_PROGRESS_TIMEOUT};
 pub use unset::merge_unset_patch;
+pub use tenant_tokens::{TenantTokenMinter, TENANT_TOKEN_DEFAULT_SECONDS, TENANT_TOKEN_MAX_SECONDS, TENANT_TOKEN_PREFIX};
 pub use webhook_sig::{
     compute_webhook_signature, verify_webhook_signature, VerifiedWebhookSignature, VerifyWebhookOptions,
     DEFAULT_WEBHOOK_TOLERANCE_SECONDS, WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,

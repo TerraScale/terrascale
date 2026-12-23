@@ -14,6 +14,15 @@ internal static class TenancyHttp
 
     internal static IResult Ok<T>(T value) => Results.Json(value, ServerJson.Options);
 
+    internal static async ValueTask<ApiKeyTenantAccess?> LimitedAccessAsync(RequestAuth auth, HttpContext context, CancellationToken cancellationToken) =>
+        await auth.ResolveCallerAsync(context, cancellationToken) is AuthenticatedApiKey { TenantAccess: { IsAll: false } limited } ? limited : null;
+
+    internal static IResult OutsideKeyTenants() =>
+        RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "tenant_access_limited", "This API key cannot reach tenants of this type or external ID.");
+
+    internal static IResult HiddenTenant(string tenantId) =>
+        RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "tenant_not_found", $"Tenant '{tenantId}' not found.");
+
     internal static IResult Denied(AccessDenied denied) =>
         RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message);
 

@@ -117,6 +117,7 @@ public static class RealtimeEndpointSupport
 
         var (callerKey, userId) = caller switch
         {
+            AuthenticatedApiKey { TokenTenantId: { } tenantId } token => (AddKey(watch, token.KeyId) + ":t:" + tenantId, (string?)null),
             AuthenticatedApiKey key => (AddKey(watch, key.KeyId), (string?)null),
             AuthenticatedUser user => ($"u:{user.UserId}", user.UserId),
             UnauthorizedCaller => ((string?)null, (string?)null),
@@ -125,6 +126,7 @@ public static class RealtimeEndpointSupport
         {
             WatchKeys = watch,
             UserId = userId,
+            ExpiresAt = caller is AuthenticatedApiKey { TokenExpiresAt: { } expires } ? expires : null,
         };
     }
 

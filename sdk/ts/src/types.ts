@@ -1,5 +1,6 @@
 import type { ApiKeyScope, DiscoveryCapabilities } from './types-account.js';
 import type { TenantDatabaseBinding } from './types-tenancy.js';
+import type { ApiKeyTenants } from './types-keys.js';
 
 export type JsonPrimitive = string | number | boolean | null;
 
@@ -183,6 +184,9 @@ export interface ApiKeyInfo {
   readonly scopes?: readonly ApiKeyScope[];
   readonly expiresAt?: string;
   readonly lastUsedAt?: string;
+  readonly tenants?: ApiKeyTenants;
+  readonly projectDatabases?: boolean;
+  readonly tenantTokens?: boolean;
 }
 
 export interface CreatedApiKeyResponse {

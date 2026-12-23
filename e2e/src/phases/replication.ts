@@ -14,6 +14,7 @@ import { linkToken, waitForMail } from "../mail.ts";
 import { sharedCrossRegionRelease } from "../replication-containers.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
+import { keyChangeAcrossNodes } from "./tenant-keys.ts";
 import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
@@ -303,19 +304,9 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(await bodies(), [converged, converged], "both nodes stay on the converged body");
   });
 
-  await step("API key revoked on gru-1 is rejected by fra-1 once replicated, not after the cache age", async () => {
-    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
-    const created = expectJson(await h1.post(`${projectBase}/keys`, { name: "repl-key", scopes: ["read"] }, { token }), 201, "create key on gru-1");
-    const keyId = str(obj(created["key"], "created.key")["id"], "key.id");
-    const secret = str(created["secret"], "key secret");
-    await eventually("fra-1 accepts the replicated key", 10_000, async () => {
-      expectJson(await h2.get(`${projectBase}/databases`, { token: secret }), 200, "key reads on fra-1");
-    });
-    expectJson(await h2.get(`${projectBase}/databases`, { token: secret }), 200, "key served again on fra-1");
-    expectJson(await h1.delete(`${projectBase}/keys/${keyId}`, { token }), 200, "revoke key on gru-1");
-    await eventually("fra-1 rejects the revoked key", 5_000, async () => {
-      expectStatus(await h2.get(`${projectBase}/databases`, { token: secret }), 401, "revoked key rejected on fra-1");
-    });
+  await step("API key narrowed or revoked on gru-1 is enforced by fra-1 once replicated, not after the cache age", async () => {
+    const timing = await keyChangeAcrossNodes(h1, h2, dbBase.slice(0, dbBase.lastIndexOf("/databases/")), token);
+    console.log(`key change reached fra-1: narrow ${timing.narrowMs.toFixed(0)} ms, revoke ${timing.revokeMs.toFixed(0)} ms`);
   });
 
   await step("write-then-delete in one transaction stays deleted on every node and after unique release", async () => {

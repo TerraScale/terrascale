@@ -43,7 +43,7 @@ public sealed class ListWebhookDeliveriesEndpoint(RequestAuth auth, WebhookServi
         }
 
         var projectId = WebhookEndpointSupport.RouteValue(HttpContext, "projectId");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await WebhookEndpointSupport.AuthorizeWebhookAsync(auth, HttpContext, projectId, webhooks, cancellationToken);
         return access switch
         {
             AccessDenied denied => WebhookEndpointSupport.From(denied) switch

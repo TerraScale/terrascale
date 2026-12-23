@@ -75,6 +75,26 @@ public readonly union CreateApiKeyOutcome(CreatedApiKeyResponse, ApiFailure) : I
     static CreateApiKeyOutcome ISdkOutcome<CreateApiKeyOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union UpdateApiKeyOutcome(ApiKeyInfo, ApiFailure) : ISdkOutcome<UpdateApiKeyOutcome>
+{
+    static UpdateApiKeyOutcome ISdkOutcome<UpdateApiKeyOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union ListKeyTenantsOutcome(KeyTenantReachResponse, ApiFailure) : ISdkOutcome<ListKeyTenantsOutcome>
+{
+    static ListKeyTenantsOutcome ISdkOutcome<ListKeyTenantsOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union IssueTenantTokenOutcome(TenantTokenResponse, ApiFailure) : ISdkOutcome<IssueTenantTokenOutcome>
+{
+    static IssueTenantTokenOutcome ISdkOutcome<IssueTenantTokenOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union CurrentKeyOutcome(CurrentKeyInfo, ApiFailure) : ISdkOutcome<CurrentKeyOutcome>
+{
+    static CurrentKeyOutcome ISdkOutcome<CurrentKeyOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union RevokeApiKeyOutcome(DeletedResponse, ApiFailure) : ISdkOutcome<RevokeApiKeyOutcome>
 {
     static RevokeApiKeyOutcome ISdkOutcome<RevokeApiKeyOutcome>.FromFailure(ApiFailure failure) => failure;

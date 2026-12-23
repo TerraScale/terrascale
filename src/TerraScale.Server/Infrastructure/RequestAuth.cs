@@ -164,10 +164,11 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason, requestId))),
+                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId))),
             AuthenticatedApiKey key when key.ProjectId != projectId => ValueTask.FromResult<ProjectAccessOutcome>(
                 new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.", requestId))),
             AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
+            AuthenticatedApiKey key when KeyRouteDenial(context, rule, key, requestId) is { } limited => ValueTask.FromResult<ProjectAccessOutcome>(limited),
             AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing, requestId)),
             AuthenticatedApiKey => LookupProjectForKeyAsync(projectId, requestId, cancellationToken),
             AuthenticatedUser user => LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, requestId, cancellationToken),
@@ -184,7 +185,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         return caller switch
         {
             UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
-                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason, requestId))),
+                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId))),
             AuthenticatedUser => ValueTask.FromResult<ProjectAccessOutcome>(new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError(
@@ -192,6 +193,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
                     "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session.",
                     requestId))),
             AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired(requestId)),
+            AuthenticatedApiKey key when KeyRouteDenial(context, rule, key, requestId) is { } limited => ValueTask.FromResult<ProjectAccessOutcome>(limited),
             AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing, requestId)),
             AuthenticatedApiKey key => LookupProjectForKeyAsync(key.ProjectId, requestId, cancellationToken),
         };

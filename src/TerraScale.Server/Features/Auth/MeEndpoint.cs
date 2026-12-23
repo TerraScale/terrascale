@@ -25,7 +25,7 @@ public sealed class MeEndpoint(RequestAuth auth, AuthStore authStore) : Endpoint
         {
             AuthenticatedUser user => await LoadUserAsync(user.UserId, cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required."),
-            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
         };
     }
 

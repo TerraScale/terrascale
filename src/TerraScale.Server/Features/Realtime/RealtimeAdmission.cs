@@ -18,6 +18,7 @@ public sealed partial class RealtimeAdmission : IDisposable
     private readonly Dictionary<string, List<RealtimeLease>> _watchers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<RealtimeLease>> _users = new(StringComparer.Ordinal);
     private readonly HashSet<RealtimeLease> _all = [];
+    private readonly TimeProvider _timeProvider;
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenRegistration _lifetimeRegistration;
     private int _activeSubscribers;
@@ -25,12 +26,13 @@ public sealed partial class RealtimeAdmission : IDisposable
     private bool _shuttingDown;
     private int _disposed;
 
-    public RealtimeAdmission(RealtimeConfig config, ILogger<RealtimeAdmission> logger, IHostApplicationLifetime? lifetime = null)
+    public RealtimeAdmission(RealtimeConfig config, ILogger<RealtimeAdmission> logger, IHostApplicationLifetime? lifetime = null, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(logger);
         _config = config;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         if (lifetime is not null)
         {
             _lifetimeRegistration = lifetime.ApplicationStopping.Register(static state => ((RealtimeAdmission)state!).BeginShutdown(), this);
@@ -82,6 +84,11 @@ public sealed partial class RealtimeAdmission : IDisposable
             lease = new RealtimeLease(this, identity, onTerminate, onReauthorize);
             Track(lease);
             Interlocked.Increment(ref _activeSubscribers);
+        }
+
+        if (identity.ExpiresAt is { } expiresAt)
+        {
+            lease.ReauthorizeAt(_timeProvider, expiresAt);
         }
 
         lease.Reauthorize();
@@ -284,6 +291,7 @@ public sealed class RealtimeLease : IDisposable
     private readonly RealtimeAdmission _owner;
     private readonly Action<string, string> _onTerminate;
     private readonly Action _onReauthorize;
+    private ITimer? _expiry;
     private int _released;
 
     internal RealtimeLease(RealtimeAdmission owner, RealtimeSubscriberIdentity identity, Action<string, string> onTerminate, Action onReauthorize)
@@ -302,6 +310,7 @@ public sealed class RealtimeLease : IDisposable
     {
         if (Interlocked.Exchange(ref _released, 1) == 0)
         {
+            Interlocked.Exchange(ref _expiry, null)?.Dispose();
             _owner.Release(this);
         }
     }
@@ -311,6 +320,21 @@ public sealed class RealtimeLease : IDisposable
         if (!IsReleased)
         {
             _onTerminate(eventType, reason);
+        }
+    }
+
+    internal void ReauthorizeAt(TimeProvider timeProvider, DateTimeOffset expiresAt)
+    {
+        var delay = expiresAt - timeProvider.GetUtcNow() + TimeSpan.FromMilliseconds(50);
+        var timer = timeProvider.CreateTimer(
+            static state => ((RealtimeLease)state!).Reauthorize(),
+            this,
+            delay < TimeSpan.Zero ? TimeSpan.Zero : delay,
+            Timeout.InfiniteTimeSpan);
+        Interlocked.Exchange(ref _expiry, timer)?.Dispose();
+        if (IsReleased)
+        {
+            Interlocked.Exchange(ref _expiry, null)?.Dispose();
         }
     }
 

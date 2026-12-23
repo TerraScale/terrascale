@@ -34,7 +34,7 @@ public sealed class PreviewProjectInviteEndpoint(RequestAuth auth, ProjectTeamSt
                 StatusCodes.Status403Forbidden,
                 "owner_session_required",
                 "Previewing an invite requires the invited user's session. Sign in to review the invitation."),
-            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
+            UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, u.Code, u.Reason),
         };
     }
 

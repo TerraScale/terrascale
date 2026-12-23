@@ -32,14 +32,17 @@ type UpdateProjectRequest struct {
 }
 
 type ApiKeyInfo struct {
-	ID         string        `json:"id"`
-	ProjectID  string        `json:"projectId"`
-	Name       string        `json:"name"`
-	Prefix     string        `json:"prefix"`
-	CreatedAt  string        `json:"createdAt"`
-	Scopes     []ApiKeyScope `json:"scopes,omitempty"`
-	ExpiresAt  string        `json:"expiresAt,omitempty"`
-	LastUsedAt string        `json:"lastUsedAt,omitempty"`
+	ID               string         `json:"id"`
+	ProjectID        string         `json:"projectId"`
+	Name             string         `json:"name"`
+	Prefix           string         `json:"prefix"`
+	CreatedAt        string         `json:"createdAt"`
+	Scopes           []ApiKeyScope  `json:"scopes,omitempty"`
+	ExpiresAt        string         `json:"expiresAt,omitempty"`
+	LastUsedAt       string         `json:"lastUsedAt,omitempty"`
+	Tenants          *ApiKeyTenants `json:"tenants,omitempty"`
+	ProjectDatabases *bool          `json:"projectDatabases,omitempty"`
+	TenantTokens     bool           `json:"tenantTokens,omitempty"`
 }
 
 type CreatedApiKeyResponse struct {

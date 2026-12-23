@@ -64,7 +64,9 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, FeatureGateStore fea
     {
         if (request is null || request.Database?.Trim() is not { Length: > 0 } database)
         {
-            return await CreateAsync(webhooks, project.Id, request, cancellationToken);
+            return await auth.ResolveCallerAsync(HttpContext, cancellationToken) is AuthenticatedApiKey { ReachesProjectDatabases: false }
+                ? new ApiForbidden("This API key reaches only tenant databases, so it cannot create a project-wide webhook.", "project_databases_denied")
+                : await CreateAsync(webhooks, project.Id, request, cancellationToken);
         }
 
         var scope = await auth.AuthorizeDatabaseScopeAsync(HttpContext, project, database, cancellationToken);

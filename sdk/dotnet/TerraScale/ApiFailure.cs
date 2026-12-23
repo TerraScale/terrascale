@@ -113,6 +113,7 @@ public static class ApiErrorCodes
 {
     public const string ValidationError = "validation_error";
     public const string Unauthorized = "unauthorized";
+    public const string KeyRevoked = "key_revoked";
     public const string Forbidden = "forbidden";
     public const string Conflict = "conflict";
     public const string InvalidCredentials = "invalid_credentials";

@@ -207,6 +207,9 @@ pub struct ApiKeyInfo {
     pub scopes: Option<Vec<String>>,
     pub expires_at: Option<String>,
     pub last_used_at: Option<String>,
+    pub tenants: Option<crate::models_keys::ApiKeyTenants>,
+    pub project_databases: Option<bool>,
+    pub tenant_tokens: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]

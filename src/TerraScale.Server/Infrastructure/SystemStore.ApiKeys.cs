@@ -4,6 +4,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -12,6 +13,13 @@ public sealed partial class SystemStore
     private const string ApiKeyScopesField = "scopes";
     private const string ApiKeyExpiresAtField = "expires_at";
     private const string ApiKeyLastUsedAtField = "last_used_at";
+    private const string ApiKeyTenantAccessField = "tenant_access";
+    private const string ApiKeyProjectDatabasesField = "project_databases";
+    private const string ApiKeyTokenKeyField = "token_key_enc";
+    private const string ApiKeyAccessLimitsField = "access_limits";
+    private const string ApiKeyParentKeyField = "parent_key_id";
+    private const string ApiKeyGuardedScopesField = "guarded_scopes";
+    private const string GuardedScopesMarker = "guarded";
     private const int MaxApiKeyNameLength = 80;
     private const int MaxTrackedKeyUsage = 10_000;
 
@@ -26,6 +34,12 @@ public sealed partial class SystemStore
         new FieldDefinition(ApiKeyScopesField, FieldType.Text),
         new FieldDefinition(ApiKeyExpiresAtField, FieldType.DateTime),
         new FieldDefinition(ApiKeyLastUsedAtField, FieldType.DateTime),
+        new FieldDefinition(ApiKeyTenantAccessField, FieldType.Text),
+        new FieldDefinition(ApiKeyProjectDatabasesField, FieldType.Text),
+        new FieldDefinition(ApiKeyTokenKeyField, FieldType.Text),
+        new FieldDefinition(ApiKeyAccessLimitsField, FieldType.Text),
+        new FieldDefinition(ApiKeyParentKeyField, FieldType.Text),
+        new FieldDefinition(ApiKeyGuardedScopesField, FieldType.Text),
         new FieldDefinition(CredentialAttribution.Field, FieldType.Text),
         .. CredentialAuthor.Fields.Select(static name => new FieldDefinition(name, FieldType.Text)),
     ];
@@ -87,15 +101,18 @@ public sealed partial class SystemStore
         }
 
         await EnsureApiKeyLedgerAsync(cancellationToken);
+        await EnsureTenantReachAsync(cancellationToken);
+        await EnsureTenantTokenCutoffsAsync(cancellationToken);
     }
 
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(string projectId, string name, CancellationToken cancellationToken) =>
-        await CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name), null, cancellationToken);
+        await CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name), null, limitsEnforceable: false, cancellationToken);
 
     public async ValueTask<ApiKeyCreateOutcome> CreateApiKeyAsync(
         string projectId,
         CreateApiKeyRequest request,
         CredentialAuthor? createdBy,
+        bool limitsEnforceable,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -108,19 +125,34 @@ public sealed partial class SystemStore
         var scopes = ApiKeyScopePolicy.Parse(request.Scopes);
         return scopes switch
         {
-            ApiKeyScopesParsed parsed => await InsertApiKeyAsync(projectId, trimmed, parsed.Scopes, request.ExpiresAt, createdBy, cancellationToken),
+            ApiKeyScopesParsed parsed => ApiKeyTenantAccess.Parse(request.Tenants, parsed.Scopes) switch
+            {
+                ApiKeyTenantsParsed tenants when !limitsEnforceable && NeedsGuard(parsed.Scopes, tenants.Access, request.ProjectDatabases ?? true) =>
+                    new KeyLimitsUnavailable(FleetKeyAccess.UnavailableMessage),
+                ApiKeyTenantsParsed tenants => await InsertApiKeyAsync(
+                    projectId,
+                    trimmed,
+                    new KeyGrant(parsed.Scopes, tenants.Access, request.ProjectDatabases ?? true),
+                    request.ExpiresAt,
+                    createdBy,
+                    cancellationToken),
+                ApiKeyTenantsInvalid invalid => new SystemValidation(invalid.Message),
+            },
             ApiKeyScopesInvalid invalid => new SystemValidation(invalid.Message),
         };
     }
 
+    private readonly record struct KeyGrant(ApiKeyScopes Scopes, ApiKeyTenantAccess Tenants, bool ProjectDatabases);
+
     private async ValueTask<ApiKeyCreateOutcome> InsertApiKeyAsync(
         string projectId,
         string name,
-        ApiKeyScopes scopes,
+        KeyGrant grant,
         DateTimeOffset? expiresAt,
         CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
+        var scopes = grant.Scopes;
         if (expiresAt is { } expiry && expiry <= timeProvider.GetUtcNow())
         {
             return new SystemValidation("expiresAt must be in the future.");
@@ -133,8 +165,11 @@ public sealed partial class SystemStore
             ["name"] = name,
             ["prefix"] = secret[..14],
             ["key_hash"] = crypto.HashToken(secret),
-            [ApiKeyScopesField] = ApiKeyScopePolicy.ToStored(scopes),
+            [ApiKeyTenantAccessField] = grant.Tenants.ToStored(),
+            [ApiKeyProjectDatabasesField] = grant.ProjectDatabases ? "true" : "false",
+            [ApiKeyTokenKeyField] = crypto.EncryptSecret(TenantTokens.DeriveSigningKeyText(secret)),
         };
+        PutScopes(fields, scopes, grant.Tenants, grant.ProjectDatabases);
         if (expiresAt is { } expires)
         {
             fields[ApiKeyExpiresAtField] = FormatInstant(expires);
@@ -214,6 +249,11 @@ public sealed partial class SystemStore
                 return revocationFailure;
             }
 
+            if (await RecordKeyRevocationAsync(GoneHashEntryId(GetString(doc, "key_hash")), keyId, cancellationToken) is { } goneFailure)
+            {
+                return goneFailure;
+            }
+
             var del = await engine.DeleteDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken);
             ForgetKeyUsage(keyId);
             _ = await DeleteDocQuietlyAsync(ApiKeyLedgerCol, UsageEntryId(keyId), cancellationToken);
@@ -275,6 +315,7 @@ public sealed partial class SystemStore
         {
             ["prefix"] = secret[..14],
             ["key_hash"] = crypto.HashToken(secret),
+            [ApiKeyTokenKeyField] = crypto.EncryptSecret(TenantTokens.DeriveSigningKeyText(secret)),
         };
         if (rotatedBy is { } author)
         {
@@ -408,7 +449,7 @@ public sealed partial class SystemStore
                     keyId,
                     new CachedReadKey(
                         GetString(doc, "project_id"),
-                        ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField)),
+                        UsableScopes(doc),
                         OptionalInstant(doc, ApiKeyExpiresAtField),
                         doc.CreatedAt,
                         doc.UpdatedAt,
@@ -459,6 +500,7 @@ public sealed partial class SystemStore
         var current = await ResolveApiKeyHashAsync(tokenHash, cancellationToken);
         return current switch
         {
+            UnknownApiKey { Code: UnauthorizedCaller.RevokedCode } revoked => revoked,
             UnknownApiKey => await ResolveApiKeyHashAsync(crypto.LegacyHashToken(token), cancellationToken),
             CachedApiKey key => key,
             UnauthorizedCaller failure => failure,
@@ -475,7 +517,7 @@ public sealed partial class SystemStore
         return keyQuery switch
         {
             QueryResponse resp when resp.Items.Count == 1 => await ReadApiKeyStateAsync(resp.Items[0], keyHash, cancellationToken),
-            QueryResponse => new UnknownApiKey("Invalid API key."),
+            QueryResponse => await UnknownOrRevokedAsync(keyHash, cancellationToken),
             CollectionNotFound => new UnauthorizedCaller("Auth store unavailable."),
             EngineValidationFailure => new UnauthorizedCaller("Auth validation failed."),
             StorageFailure => new UnauthorizedCaller("Auth storage unavailable."),
@@ -487,15 +529,8 @@ public sealed partial class SystemStore
         var ledger = await ReadKeyLedgerAsync(doc.Id, keyHash, cancellationToken);
         return ledger switch
         {
-            ApiKeyLedgerState { Revoked: true } => new UnknownApiKey("Invalid API key."),
-            ApiKeyLedgerState state => new CachedApiKey(
-                doc.Id,
-                GetString(doc, "project_id"),
-                GetString(doc, "name"),
-                ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField)),
-                GetOptionalString(doc, "prefix"),
-                OptionalInstant(doc, ApiKeyExpiresAtField),
-                Latest(state.LastUsedAt, OptionalInstant(doc, ApiKeyLastUsedAtField))),
+            ApiKeyLedgerState { Revoked: true } => await UnknownOrRevokedAsync(keyHash, cancellationToken),
+            ApiKeyLedgerState state => ToCachedApiKey(doc, Latest(state.LastUsedAt, OptionalInstant(doc, ApiKeyLastUsedAtField))),
             SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
         };
     }
@@ -597,16 +632,53 @@ public sealed partial class SystemStore
         }
     }
 
-    private static ApiKeyInfo ToScopedApiKeyInfo(StoredDocument doc, DateTimeOffset? ledgerLastUsed) =>
-        new(
+    private static ApiKeyScopes UsableScopes(StoredDocument doc) =>
+        OptionalString(doc, ApiKeyAccessLimitsField) is { Length: > 0 } || OptionalString(doc, ApiKeyParentKeyField) is { Length: > 0 }
+            ? ApiKeyScopes.None
+            : StoredScopes(doc);
+
+    private CachedApiKey ToCachedApiKey(StoredDocument doc, DateTimeOffset? lastUsed)
+    {
+        var scopes = UsableScopes(doc);
+        return new CachedApiKey(
+            doc.Id,
+            GetString(doc, "project_id"),
+            GetString(doc, "name"),
+            scopes,
+            GetOptionalString(doc, "prefix"),
+            OptionalInstant(doc, ApiKeyExpiresAtField),
+            lastUsed,
+            ApiKeyTenantAccess.Resolve(OptionalString(doc, ApiKeyTenantAccessField), scopes),
+            ReachesProjectDatabases(doc),
+            DecryptTokenKey(OptionalString(doc, ApiKeyTokenKeyField)));
+    }
+
+    private byte[]? DecryptTokenKey(string? encrypted) =>
+        encrypted is { Length: > 0 } && crypto.DecryptSecret(encrypted) is string text && TenantTokens.TryReadSigningKey(text, out var key)
+            ? key
+            : null;
+
+    private static bool ReachesProjectDatabases(StoredDocument doc) =>
+        !string.Equals(OptionalString(doc, ApiKeyProjectDatabasesField), "false", StringComparison.Ordinal);
+
+    private static ApiKeyInfo ToScopedApiKeyInfo(StoredDocument doc, DateTimeOffset? ledgerLastUsed)
+    {
+        var scopes = StoredScopes(doc);
+        return new(
             doc.Id,
             GetString(doc, "project_id"),
             GetString(doc, "name"),
             GetString(doc, "prefix"),
             doc.CreatedAt,
-            ApiKeyScopePolicy.ToNames(ApiKeyScopePolicy.FromStored(OptionalString(doc, ApiKeyScopesField))),
+            ApiKeyScopePolicy.ToNames(scopes),
             OptionalInstant(doc, ApiKeyExpiresAtField),
-            Latest(ledgerLastUsed, OptionalInstant(doc, ApiKeyLastUsedAtField)));
+            Latest(ledgerLastUsed, OptionalInstant(doc, ApiKeyLastUsedAtField)))
+        {
+            Tenants = ApiKeyTenantAccess.Resolve(OptionalString(doc, ApiKeyTenantAccessField), scopes).ToInfo(),
+            ProjectDatabases = ReachesProjectDatabases(doc),
+            TenantTokens = OptionalString(doc, ApiKeyTokenKeyField) is { Length: > 0 },
+        };
+    }
 
     private static string FormatInstant(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);

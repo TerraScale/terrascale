@@ -16,7 +16,7 @@ public sealed partial class RequestAuth
         {
             AuthenticatedUser user => await GrantUserRoleAsync(context, user, projectId, ProjectAccessPolicy.For(context).MinimumRole, requestId, cancellationToken),
             AuthenticatedApiKey => SessionRequired(requestId),
-            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason, requestId)),
+            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason, requestId)),
         };
     }
 

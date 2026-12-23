@@ -24,7 +24,7 @@ public static class OwnerSessionAccess
             AuthenticatedApiKey => new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError("owner_session_required", "This operation requires the project owner's user session; project API keys are not accepted.")),
-            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
+            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(u.Code, u.Reason)),
         };
     }
 

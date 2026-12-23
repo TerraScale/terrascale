@@ -1,0 +1,52 @@
+@using System.Globalization
+<button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-slideover-open="@KeysRoutes.TenantsSlideOverId(Key.Id)" aria-haspopup="dialog" aria-controls="@KeysRoutes.TenantsSlideOverId(Key.Id)" data-on:click="@KeysRoutes.LoadReach(Model.ProjectId, Key.Id)">Tenants</button>
+<SlideOverForm Id="@KeysRoutes.TenantsSlideOverId(Key.Id)"
+               Title="Tenant access"
+               Description="@($"Choose which tenant databases '{Key.Name}' can reach. Changes apply to the next request on every node.")"
+               Icon="Layers"
+               Action="@Model.UpdateKeyTenantsUrl"
+               Size="DialogSize.Panel"
+               SubmitLabel="Save tenant access"
+               BusyLabel="Saving tenant access…"
+               CloseOnSuccess="true"
+               SubmitDisabled="@(!Model.TenantLimits)"
+               DisabledReason="@(Model.TenantLimits ? null : KeysRoutes.TenantLimitsPendingMessage)"
+               SubmitExpression="@ConsoleActions.Submit(Model.UpdateKeyTenantsUrl)">
+    <input type="hidden" name="keyId" value="@Key.Id" />
+    <div class="ts-stack">
+        @if (Key.Tenants is { Derived: true })
+        {
+            <p class="ts-hint">This key was created before tenant access existed, so it follows its scopes: @KeysRoutes.DescribeTenants(Key).ToLowerInvariant(). Saving stores an explicit choice.</p>
+        }
+        <KeyTenantFields IdPrefix="@($"keys-edit-{Key.Id}")"
+                         Mode="@KeysRoutes.TenantMode(Key)"
+                         Ids="@KeysRoutes.JoinList(Key.Tenants?.Ids)"
+                         Types="@string.Join(", ", Key.Tenants?.Types ?? [])"
+                         Prefixes="@KeysRoutes.JoinList(Key.Tenants?.ExternalIdPrefixes)"
+                         ProjectDatabases="@Key.ProjectDatabases"
+                         LimitsAvailable="@Model.TenantLimits" />
+        <p class="ts-hint">
+            @if (Key.TenantTokens)
+            {
+                <span>This key can mint short-lived tenant tokens. Rotating or revoking it ends every token it issued.</span>
+            }
+            else
+            {
+                <span>Rotate this key once to let it mint short-lived tenant tokens.</span>
+            }
+        </p>
+        <section class="ts-stack-sm" aria-label="Tenants reached">
+            <span class="ts-label">Tenants reached</span>
+            <KeyReachList ElementId="@KeysRoutes.ReachElementId(Key.Id)" />
+        </section>
+    </div>
+</SlideOverForm>
+
+@code {
+    [Parameter, EditorRequired]
+    public KeysTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public ApiKeyInfo Key { get; set; } = default!;
+
+}

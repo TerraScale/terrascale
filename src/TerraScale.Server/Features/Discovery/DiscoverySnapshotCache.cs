@@ -14,6 +14,7 @@ public sealed class DiscoverySnapshotCache
     private readonly string _initialPublicUrl;
     private readonly DiscoveryEndpoints _endpoints;
     private readonly DiscoveryCapabilities _capabilities;
+    private readonly FleetKeyAccess? _fleet;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly Lock _gate = new();
     private CachedSnapshot? _snapshot;
@@ -32,6 +33,7 @@ public sealed class DiscoverySnapshotCache
         _initialPublicUrl = config.PublicUrl;
         _endpoints = BuildEndpoints(config.PublicUrl);
         _capabilities = CapabilityReport.Build(config, services);
+        _fleet = services.GetService<FleetKeyAccess>();
         _jsonOptions = jsonOptions?.Value.SerializerOptions ?? ServerJson.Options;
     }
 
@@ -39,9 +41,11 @@ public sealed class DiscoverySnapshotCache
     {
         var version = _discovery.Version;
         var publicUrl = _config.PublicUrl;
+        var tenantLimits = _fleet?.TenantLimits ?? true;
         var cached = Volatile.Read(ref _snapshot);
         if (cached is not null
             && cached.Version == version
+            && cached.TenantLimits == tenantLimits
             && string.Equals(cached.PublicUrl, publicUrl, StringComparison.Ordinal))
         {
             return cached.Result;
@@ -54,6 +58,7 @@ public sealed class DiscoverySnapshotCache
             cached = _snapshot;
             if (cached is not null
                 && cached.Version == version
+                && cached.TenantLimits == tenantLimits
                 && string.Equals(cached.PublicUrl, publicUrl, StringComparison.Ordinal))
             {
                 return cached.Result;
@@ -69,10 +74,10 @@ public sealed class DiscoverySnapshotCache
                 publicUrl,
                 LiveRegions.Snapshot(_config, _discovery),
                 endpoints,
-                _capabilities,
+                _capabilities with { Keys = new KeyAccessCapability(tenantLimits) },
                 []);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(document, _jsonOptions);
-            var built = new CachedSnapshot(version, publicUrl, new PreSerializedJsonResult(bytes));
+            var built = new CachedSnapshot(version, tenantLimits, publicUrl, new PreSerializedJsonResult(bytes));
             Volatile.Write(ref _snapshot, built);
             return built.Result;
         }
@@ -90,7 +95,7 @@ public sealed class DiscoverySnapshotCache
         $"{publicUrl}/api/docs",
         $"{publicUrl}/openapi/terrascale.json");
 
-    private sealed record CachedSnapshot(long Version, string PublicUrl, PreSerializedJsonResult Result);
+    private sealed record CachedSnapshot(long Version, bool TenantLimits, string PublicUrl, PreSerializedJsonResult Result);
 
     private sealed class PreSerializedJsonResult(byte[] utf8Json) : IResult
     {

@@ -122,10 +122,19 @@ public sealed record CachedApiKey(
     ApiKeyScopes Scopes,
     string? Prefix,
     DateTimeOffset? ExpiresAt,
-    DateTimeOffset? LastUsedAt)
+    DateTimeOffset? LastUsedAt,
+    ApiKeyTenantAccess? Tenants = null,
+    bool ProjectDatabases = true,
+    byte[]? TokenKey = null)
 {
-    internal AuthenticatedApiKey Identity { get; } = new(KeyId, ProjectId, Name, Scopes, Prefix);
+    internal AuthenticatedApiKey Identity { get; } = new(KeyId, ProjectId, Name, Scopes, Prefix)
+    {
+        Tenants = Tenants,
+        ProjectDatabases = ProjectDatabases,
+    };
 }
+
+public sealed record TokenSigner(CachedApiKey Key, bool Active);
 
 public sealed record CachedSession(string SessionId, string UserId, string Email, string Name, DateTimeOffset ExpiresAt)
 {
@@ -142,7 +151,12 @@ public sealed record CachedReadKey(
     DateTimeOffset UpdatedAt,
     bool Active);
 
-public readonly record struct UnknownApiKey(string Reason);
+public readonly record struct UnknownApiKey(string Reason)
+{
+    public string Code { get => field ?? "unauthorized"; init; }
+}
+
+public readonly record struct TenantTokenCutoff(long NotBefore);
 
 public readonly record struct UnknownSession(string Reason);
 
@@ -188,6 +202,8 @@ public sealed partial class AuthCache : IDisposable
     private readonly BoundedMap<string, TenantInfo> _tenants = new(MaxTenants, StringComparer.Ordinal);
     private readonly BoundedMap<string, UserInfo> _users = new(MaxUsers, StringComparer.Ordinal);
     private readonly BoundedMap<string, CachedReadKey> _readKeys = new(MaxCredentials, StringComparer.Ordinal);
+    private readonly BoundedMap<string, TokenSigner> _tokenSigners = new(MaxCredentials, StringComparer.Ordinal);
+    private readonly BoundedMap<string, TenantTokenCutoff> _tenantCutoffs = new(MaxTenants, StringComparer.Ordinal);
     private readonly Lock _invalidationListenersGate = new();
     private readonly List<Action<string?>> _invalidationListeners = [];
     private readonly IDisposable[] _subscriptions;
@@ -430,6 +446,30 @@ public sealed partial class AuthCache : IDisposable
     {
         var now = _timeProvider.GetTimestamp();
         return _readKeys.TryGet(keyId, now, _timeProvider, out var state) ? state : null;
+    }
+
+    public TokenSigner? FindTokenSigner(string keyId)
+    {
+        var now = _timeProvider.GetTimestamp();
+        return _tokenSigners.TryGet(keyId, now, _timeProvider, out var signer) ? signer : null;
+    }
+
+    public TenantTokenCutoff? FindTenantCutoff(string tenantId)
+    {
+        var now = _timeProvider.GetTimestamp();
+        return _tenantCutoffs.TryGet(tenantId, now, _timeProvider, out var cutoff) ? cutoff : null;
+    }
+
+    public TenantTokenCutoff RememberTenantCutoff(string tenantId, TenantTokenCutoff cutoff, AuthCacheEpoch epoch)
+    {
+        Remember(_tenantCutoffs, tenantId, cutoff, epoch);
+        return cutoff;
+    }
+
+    public TokenSigner RememberTokenSigner(string keyId, TokenSigner signer, AuthCacheEpoch epoch)
+    {
+        Remember(_tokenSigners, keyId, signer, epoch);
+        return signer;
     }
 
     public CachedReadKey RememberReadKey(string keyId, CachedReadKey state, AuthCacheEpoch epoch)

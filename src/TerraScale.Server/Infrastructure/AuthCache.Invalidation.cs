@@ -24,6 +24,7 @@ public sealed partial class AuthCache
         "analytics_rollups",
         "analytics_stops",
         "audit_logs",
+        SystemStore.KeyTenantReachCol,
         AuthFailures.Collection,
         "auth_features",
         "auth_pages",
@@ -359,6 +360,8 @@ public sealed partial class AuthCache
         _tenants.Clear();
         _users.Clear();
         _readKeys.Clear();
+        _tokenSigners.Clear();
+        _tenantCutoffs.Clear();
         _tenantGeneration++;
         _userGeneration++;
         _generation++;

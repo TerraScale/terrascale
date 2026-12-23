@@ -35,7 +35,7 @@ public sealed record KeyAccessSummary(
     int ScopeCount,
     bool IsElevated);
 
-public static class KeysRoutes
+public static partial class KeysRoutes
 {
     public const string Key = "keys";
     public const string ApiKeyFormId = "keys-api-form";
@@ -585,7 +585,7 @@ public static class KeysRoutes
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(access);
         var expanded = ExpandScopes(key.Scopes);
-        return DashboardFilter.Text(key.Name, key.Prefix, access.Label, access.Detail, string.Join(' ', expanded));
+        return DashboardFilter.Text(key.Name, key.Prefix, access.Label, access.Detail, DescribeTenants(key), string.Join(' ', expanded));
     }
 
     public static IReadOnlyList<string> ParseRedirectUris(string raw)

@@ -109,8 +109,10 @@ public sealed class ListTenantsEndpoint(RequestAuth auth, TenantCatalog catalog)
             }
         }
 
+        var limited = await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken);
         return await catalog.ListTenantsAsync(project.Id, request, platformOwnerUserId, cancellationToken) switch
         {
+            TenantListResponse page when limited is not null => TenancyHttp.Ok(page with { Items = [.. page.Items.Where(limited.Matches)] }),
             TenantListResponse page => TenancyHttp.Ok(page),
             SystemValidation invalid => TenancyHttp.Invalid(invalid),
             SystemStorageError error => TenancyHttp.Storage(error),
@@ -141,6 +143,9 @@ public sealed class EnsureTenantEndpoint(RequestAuth auth, TenantCatalog catalog
         return access switch
         {
             AccessDenied denied => TenancyHttp.Denied(denied),
+            AuthorizedProjectAccess granted when await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken) is { } limited
+                && !limited.Matches(TenantIdentity.TenantId(granted.Project.Id, request.Type ?? string.Empty, request.ExternalId ?? string.Empty), request.Type ?? string.Empty, request.ExternalId ?? string.Empty) =>
+                TenancyHttp.OutsideKeyTenants(),
             AuthorizedProjectAccess granted => TenancyHttp.PlatformProtected(granted.Project) ?? await catalog.EnsureTenantAsync(
                     granted.Project,
                     request,
@@ -182,6 +187,8 @@ public sealed class GetTenantEndpoint(RequestAuth auth, TenantCatalog catalog) :
             AccessDenied denied => TenancyHttp.Denied(denied),
             AuthorizedProjectAccess granted => await catalog.GetTenantAsync(granted.Project.Id, TenancyHttp.TenantId(HttpContext), cancellationToken) switch
             {
+                TenantInfo tenant when await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken) is { } limited && !limited.Matches(tenant) =>
+                    TenancyHttp.HiddenTenant(tenant.Id),
                 TenantInfo tenant => TenancyHttp.Ok(tenant),
                 SystemNotFound notFound => TenancyHttp.NotFound(notFound),
                 SystemStorageError error => TenancyHttp.Storage(error),
@@ -214,6 +221,7 @@ public sealed class CreateTenantDatabaseEndpoint(RequestAuth auth, TenantCatalog
         return access switch
         {
             AccessDenied denied => TenancyHttp.Denied(denied),
+            AuthorizedProjectAccess granted when await OutsideLimitedKeyAsync(granted.Project.Id, cancellationToken) is { } hidden => hidden,
             AuthorizedProjectAccess granted => TenancyHttp.PlatformProtected(granted.Project) ?? await catalog.CreateTenantDatabaseAsync(
                     granted.Project,
                     TenancyHttp.TenantId(HttpContext),
@@ -230,6 +238,23 @@ public sealed class CreateTenantDatabaseEndpoint(RequestAuth auth, TenantCatalog
                 SystemStorageError error => TenancyHttp.Storage(error),
                 TenancyAuthorityUnavailable unavailable => TenancyHttp.AuthorityUnavailable(unavailable),
             },
+        };
+    }
+
+    private async ValueTask<IResult?> OutsideLimitedKeyAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken) is not { } limited)
+        {
+            return null;
+        }
+
+        var tenantId = TenancyHttp.TenantId(HttpContext);
+        return await catalog.GetTenantAsync(projectId, tenantId, cancellationToken) switch
+        {
+            TenantInfo tenant when limited.Matches(tenant) => null,
+            TenantInfo => TenancyHttp.HiddenTenant(tenantId),
+            SystemNotFound notFound => TenancyHttp.NotFound(notFound),
+            SystemStorageError error => TenancyHttp.Storage(error),
         };
     }
 }

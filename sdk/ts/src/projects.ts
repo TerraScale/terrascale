@@ -28,12 +28,22 @@ import { TenancyClient } from './tenancy.js';
 import { WebhooksClient } from './webhooks.js';
 import type { SdkResult } from './result.js';
 import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
+import type {
+  ApiKeyTenants,
+  CurrentKeyInfo,
+  IssueTenantTokenRequest,
+  KeyTenantReachResponse,
+  TenantTokenResponse,
+  UpdateApiKeyRequest,
+} from './types-keys.js';
 import type { ApiKeyScope, Page, UpdateProjectRequest } from './types-account.js';
 import type { DatabaseDetails } from './types-data.js';
 
 export interface CreateApiKeyOptions extends RequestOptions {
   readonly scopes?: readonly ApiKeyScope[];
   readonly expiresAt?: string | Date;
+  readonly tenants?: ApiKeyTenants;
+  readonly projectDatabases?: boolean;
 }
 
 export interface CreateDatabaseOptions extends RequestOptions {
@@ -107,9 +117,41 @@ export class ProjectsClient {
         name,
         ...(options?.scopes === undefined ? {} : { scopes: [...options.scopes] }),
         ...(expiresAt === undefined ? {} : { expiresAt: expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt }),
+        ...(options?.tenants === undefined ? {} : { tenants: options.tenants }),
+        ...(options?.projectDatabases === undefined ? {} : { projectDatabases: options.projectDatabases }),
       },
       options,
     });
+  }
+
+  updateKey(projectId: string, keyId: string, input: UpdateApiKeyRequest, options?: RequestOptions): Promise<SdkResult<ApiKeyInfo>> {
+    return this.#transport.json<ApiKeyInfo>({
+      method: 'PATCH',
+      path: pathOf('projects', projectId, 'keys', keyId),
+      json: input,
+      options,
+    });
+  }
+
+  listKeyTenants(projectId: string, keyId: string, options?: RequestOptions): Promise<SdkResult<KeyTenantReachResponse>> {
+    return this.#transport.json<KeyTenantReachResponse>({
+      method: 'GET',
+      path: pathOf('projects', projectId, 'keys', keyId, 'tenants'),
+      options,
+    });
+  }
+
+  issueTenantToken(projectId: string, input: IssueTenantTokenRequest, options?: RequestOptions): Promise<SdkResult<TenantTokenResponse>> {
+    return this.#transport.json<TenantTokenResponse>({
+      method: 'POST',
+      path: pathOf('projects', projectId, 'tenant-tokens'),
+      json: input,
+      options,
+    });
+  }
+
+  currentKey(options?: RequestOptions): Promise<SdkResult<CurrentKeyInfo>> {
+    return this.#transport.json<CurrentKeyInfo>({ method: 'GET', path: '/auth/key', options });
   }
 
   rotateKey(projectId: string, keyId: string, options?: RequestOptions): Promise<SdkResult<CreatedApiKeyResponse>> {

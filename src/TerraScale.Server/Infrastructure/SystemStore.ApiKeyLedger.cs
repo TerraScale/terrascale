@@ -14,6 +14,7 @@ public sealed partial class SystemStore
     internal const string RevokedEntryPrefix = "revoked_";
     internal const string RetiredEntryPrefix = "retired_";
     internal const string UsageEntryPrefix = "used_";
+    internal const string GoneHashEntryPrefix = "gone_";
 
     private readonly record struct ApiKeyLedgerState(bool Revoked, DateTimeOffset? LastUsedAt);
 
@@ -30,6 +31,16 @@ public sealed partial class SystemStore
     private static string RetiredEntryId(string keyHash) => RetiredEntryPrefix + keyHash;
 
     private static string UsageEntryId(string keyId) => UsageEntryPrefix + keyId;
+
+    private static string GoneHashEntryId(string keyHash) => GoneHashEntryPrefix + keyHash;
+
+    private async ValueTask<ApiKeyResolution> UnknownOrRevokedAsync(string keyHash, CancellationToken cancellationToken) =>
+        await QueryLedgerAsync([GoneHashEntryId(keyHash)], cancellationToken) switch
+        {
+            IReadOnlyList<StoredDocument> { Count: > 0 } => new UnknownApiKey("API key was revoked.") { Code = UnauthorizedCaller.RevokedCode },
+            IReadOnlyList<StoredDocument> => new UnknownApiKey("Invalid API key."),
+            SystemStorageError => new UnauthorizedCaller("Auth storage unavailable."),
+        };
 
     private ValueTask EnsureApiKeyLedgerAsync(CancellationToken cancellationToken) =>
         EnsureCollectionAsync(new CreateCollectionRequest(

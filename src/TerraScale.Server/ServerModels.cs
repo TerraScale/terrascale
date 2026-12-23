@@ -49,7 +49,17 @@ public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTim
 
 public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items, string? NextCursor = null);
 
-public sealed record CreateApiKeyRequest(string Name, IReadOnlyList<string>? Scopes = null, DateTimeOffset? ExpiresAt = null);
+public sealed record CreateApiKeyRequest(
+    string Name,
+    IReadOnlyList<string>? Scopes = null,
+    DateTimeOffset? ExpiresAt = null,
+    ApiKeyTenantsRequest? Tenants = null,
+    bool? ProjectDatabases = null);
+
+public sealed record UpdateApiKeyRequest(
+    IReadOnlyList<string>? Scopes = null,
+    ApiKeyTenantsRequest? Tenants = null,
+    bool? ProjectDatabases = null);
 
 public sealed record ApiKeyInfo(
     string Id,
@@ -59,7 +69,14 @@ public sealed record ApiKeyInfo(
     DateTimeOffset CreatedAt,
     IReadOnlyList<string>? Scopes = null,
     DateTimeOffset? ExpiresAt = null,
-    DateTimeOffset? LastUsedAt = null);
+    DateTimeOffset? LastUsedAt = null)
+{
+    public ApiKeyTenantsInfo? Tenants { get; init; }
+
+    public bool ProjectDatabases { get; init; } = true;
+
+    public bool TenantTokens { get; init; }
+}
 
 public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 
@@ -140,8 +157,37 @@ public enum ApiKeyScopes : ulong
     All = Read | Write | Admin,
 }
 
-public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name, ApiKeyScopes Scopes, string? Prefix = null);
+public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name, ApiKeyScopes Scopes, string? Prefix = null)
+{
+    public ApiKeyTenantAccess? Tenants { get; init; }
 
-public readonly record struct UnauthorizedCaller(string Reason);
+    public bool ProjectDatabases { get; init; } = true;
+
+    public string? TokenTenantId { get; init; }
+
+    public DateTimeOffset? TokenExpiresAt { get; init; }
+
+    public ApiKeyTenantAccess TenantAccess => Tenants ?? ApiKeyTenantAccess.Derive(Scopes);
+
+    public bool IsTenantToken => TokenTenantId is not null;
+
+    public bool ReachesProjectDatabases => ProjectDatabases && TokenTenantId is null;
+
+    public ApiKeyTenantAccess VisibleTenantAccess => TokenTenantId is { } tenantId
+        ? new ApiKeyTenantAccess(TenantAccessMode.Selected, [tenantId], [], [], Derived: false)
+        : TenantAccess;
+
+    public bool IsTenantAdmin => (Scopes & ApiKeyScopes.TenancyManage) == ApiKeyScopes.TenancyManage && TenantAccess.IsAll && TokenTenantId is null;
+
+    public bool Reaches(TenantInfo tenant) =>
+        TenantAccess.Matches(tenant) && (TokenTenantId is null || string.Equals(TokenTenantId, tenant.Id, StringComparison.Ordinal));
+}
+
+public readonly record struct UnauthorizedCaller(string Reason)
+{
+    public const string RevokedCode = "key_revoked";
+
+    public string Code { get => field ?? "unauthorized"; init; }
+}
 
 public readonly union CallerIdentity(AuthenticatedUser, AuthenticatedApiKey, UnauthorizedCaller);

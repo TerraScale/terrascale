@@ -17,12 +17,67 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             return new KeysTabModel(projectId, [], null, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
         }
 
+        var limits = TenantLimitsAsync(scope.Client, cancellationToken);
         var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(scope.Client, projectId, cancellationToken));
         return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
         {
             UnverifiedEmail = scope.User.Info.EmailVerified ? null : scope.User.Email,
+            TenantLimits = await limits,
         };
     }
+
+    public static async ValueTask<ConsoleCommandOutcome> UpdateKeyTenantsAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        UpdateKeyTenantsInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.KeyId.Length == 0)
+        {
+            return new ConsoleInvalid("Key required", "Choose the API key whose tenant access should change.");
+        }
+
+        if (TenantsOf(input.Tenants) is not { } tenants)
+        {
+            return new ConsoleInvalid("Tenant access required", "Choose no tenants, all tenants, or the tenants this key may reach.");
+        }
+
+        if (tenants is { Mode: ApiKeyTenants.Selected, Ids: null, Types: null, ExternalIdPrefixes: null })
+        {
+            return new ConsoleInvalid("Tenants required", KeysRoutes.TenantChoiceRequiredMessage);
+        }
+
+        var request = new UpdateApiKeyRequest { Tenants = tenants, ProjectDatabases = input.Tenants.ProjectDatabases };
+        return await sdk.Projects.UpdateApiKeyAsync(projectId, input.KeyId, request, cancellationToken) switch
+        {
+            ApiKeyInfo updated => new ConsoleApplied(
+                null,
+                DashboardTones.Ok,
+                $"'{updated.Name}' now reaches {KeysRoutes.DescribeTenants(updated).ToLowerInvariant()}. Open sessions pick this up on their next request.",
+                "Tenant access updated"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
+    }
+
+    private static async Task<bool> TenantLimitsAsync(TerraScaleClient sdk, CancellationToken cancellationToken) =>
+        await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
+        {
+            DiscoveryResponse discovery => discovery.Capabilities?.Keys is { TenantLimits: true },
+            ApiFailure => false,
+        };
+
+    private static ApiKeyTenants? TenantsOf(KeyTenantInput input) => input.Mode switch
+    {
+        ApiKeyTenants.All => ApiKeyTenants.AllTenants,
+        ApiKeyTenants.None => ApiKeyTenants.NoTenants,
+        ApiKeyTenants.Selected => ApiKeyTenants.Choose(
+            KeysRoutes.SplitList(input.Ids),
+            KeysRoutes.SplitList(input.Types),
+            KeysRoutes.SplitLines(input.Prefixes)),
+        _ => null,
+    };
 
     public async ValueTask<ConsoleCommandOutcome> CreateApiKeyAsync(
         TerraScaleClient sdk,
@@ -58,12 +113,20 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             return new ConsoleInvalid("Expiry not supported", "Choose one of the listed expiry options.");
         }
 
-        return await sdk.Projects.CreateApiKeyAsync(
-            projectId,
-            name,
-            scopesRequested,
-            expiresAt,
-            cancellationToken) switch
+        var tenants = TenantsOf(input.Tenants);
+        if (tenants is { Mode: ApiKeyTenants.Selected, Ids: null, Types: null, ExternalIdPrefixes: null })
+        {
+            return new ConsoleInvalid("Tenants required", KeysRoutes.TenantChoiceRequiredMessage);
+        }
+
+        var request = new CreateApiKeyRequest(name)
+        {
+            Scopes = scopesRequested,
+            ExpiresAt = expiresAt,
+            Tenants = tenants,
+            ProjectDatabases = input.Tenants.ProjectDatabases,
+        };
+        return await sdk.Projects.CreateApiKeyAsync(projectId, request, cancellationToken) switch
         {
             CreatedApiKeyResponse created => new ConsoleRevealed(
                 ApiKeyReveal($"API key '{created.Key.Name}' created", created, input.EmailVerified),
@@ -269,7 +332,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
         return new SecretReveal(
             title,
             (emailVerified ? string.Empty : "This key stops working when you verify your email address. ")
-            + $"Scopes: {KeysRoutes.ScopesText(created.Key)} · Expires: {expiry}. Use this key as a Bearer token from your servers and keep it out of browsers and source control.",
+            + $"Scopes: {KeysRoutes.ScopesText(created.Key)} · Tenants: {KeysRoutes.DescribeTenants(created.Key)} · Expires: {expiry}. Use this key as a Bearer token from your servers and keep it out of browsers and source control.",
             "API key",
             created.Secret,
             [

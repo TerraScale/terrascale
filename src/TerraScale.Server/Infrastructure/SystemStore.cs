@@ -344,6 +344,11 @@ public sealed partial class SystemStore(
 
     public ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
     {
+        if (TenantTokens.IsTenantToken(token))
+        {
+            return AuthenticateTenantTokenAsync(token, cancellationToken);
+        }
+
         var digest = AuthTokenDigest.Compute(token.AsSpan());
         var fast = authCache.FindFastCredential(digest);
         if (fast is CachedApiKey fastKey)
@@ -361,6 +366,11 @@ public sealed partial class SystemStore(
 
     internal ValueTask<CallerIdentity> AuthenticateBearerSpanAsync(ReadOnlySpan<char> token, CancellationToken cancellationToken)
     {
+        if (TenantTokens.IsTenantToken(token))
+        {
+            return AuthenticateTenantTokenAsync(token, cancellationToken);
+        }
+
         var digest = AuthTokenDigest.Compute(token);
         var fast = authCache.FindFastCredential(digest);
         if (fast is CachedApiKey fastKey)
@@ -390,7 +400,7 @@ public sealed partial class SystemStore(
                 authCache.RememberFastCredential(digest, tokenHash, session, epoch);
                 return ValueTask.FromResult(AdmitSession(session));
             case UnknownApiKey unknown:
-                return ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason));
+                return ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason) { Code = unknown.Code });
             case UnknownSession unknown:
                 return ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason));
             case CredentialNotCached:
@@ -409,7 +419,7 @@ public sealed partial class SystemStore(
             return key switch
             {
                 CachedApiKey found => RememberAndAdmitApiKey(digest, tokenHash, found, epoch),
-                UnknownApiKey unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, epoch).Reason),
+                UnknownApiKey unknown => new UnauthorizedCaller(unknown.Reason) { Code = authCache.RememberCredential(tokenHash, unknown, epoch).Code },
                 UnauthorizedCaller failure => failure,
             };
         }

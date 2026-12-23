@@ -7,9 +7,9 @@ use crate::enums::{ApiKeyScope, ProjectRole};
 use crate::error::SdkResult;
 use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page};
 use crate::models_account::{
-    AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse,
-    ProjectInfo, ProjectInvitePreview, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
+    AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse, ProjectInfo, ProjectInvitePreview, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
 };
+use crate::models_keys::{ApiKeyTenants, CurrentKeyInfo, IssueTenantTokenRequest, KeyTenantReachResponse, TenantTokenResponse, UpdateApiKeyRequest};
 use crate::pagination::PageOptions;
 use crate::path::path_of;
 use crate::realtime::{ChangeSubscription, SubscribeOptions};
@@ -20,6 +20,8 @@ use crate::transport::{Call, RequestOptions, Transport};
 pub struct CreateApiKeyOptions {
     pub scopes: Option<Vec<ApiKeyScope>>,
     pub expires_at: Option<String>,
+    pub tenants: Option<ApiKeyTenants>,
+    pub project_databases: Option<bool>,
     pub request: RequestOptions,
 }
 
@@ -113,8 +115,32 @@ impl Projects {
         if let Some(expires) = options.and_then(|o| o.expires_at.as_ref()) {
             body.insert(String::from("expiresAt"), Value::String(expires.clone()));
         }
+        if let Some(tenants) = options.and_then(|o| o.tenants.as_ref()) {
+            body.insert(String::from("tenants"), json!(tenants));
+        }
+        if let Some(project_databases) = options.and_then(|o| o.project_databases) {
+            body.insert(String::from("projectDatabases"), Value::Bool(project_databases));
+        }
         let call = Call::post(path_of(&["projects", project_id, "keys"])?, options.map(|o| &o.request)).json(&body)?;
         self.transport.json(call).await
+    }
+
+    pub async fn update_key(&self, project_id: &str, key_id: &str, request: &UpdateApiKeyRequest, options: Option<&RequestOptions>) -> SdkResult<ApiKeyInfo> {
+        let call = Call::new(Method::PATCH, path_of(&["projects", project_id, "keys", key_id])?, options).json(request)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn list_key_tenants(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<KeyTenantReachResponse> {
+        self.transport.json(Call::get(path_of(&["projects", project_id, "keys", key_id, "tenants"])?, options)).await
+    }
+
+    pub async fn issue_tenant_token(&self, project_id: &str, request: &IssueTenantTokenRequest, options: Option<&RequestOptions>) -> SdkResult<TenantTokenResponse> {
+        let call = Call::post(path_of(&["projects", project_id, "tenant-tokens"])?, options).json(request)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn current_key(&self, options: Option<&RequestOptions>) -> SdkResult<CurrentKeyInfo> {
+        self.transport.json(Call::get(String::from("/auth/key"), options)).await
     }
 
     pub async fn rotate_key(&self, project_id: &str, key_id: &str, options: Option<&RequestOptions>) -> SdkResult<CreatedApiKeyResponse> {

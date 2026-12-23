@@ -25,6 +25,8 @@ public static class PlatformIdentity
         "projects",
         "api_keys",
         "api_key_ledger",
+        SystemStore.KeyTenantReachCol,
+        SystemStore.TenantTokenCutoffsCol,
         "auth_ledger",
         "auth_failures",
         Features.Auth.FeatureGateStore.Collection,

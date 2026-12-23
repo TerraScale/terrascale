@@ -12,6 +12,10 @@ public sealed record KeysTabModel(
 {
     public string? UnverifiedEmail { get; init; }
 
+    public bool TenantLimits { get; init; }
+
+    public string UpdateKeyTenantsUrl => KeysRoutes.ActionUrl("api-keys/tenants", ProjectId);
+
     public bool NeedsAdminRole => ApiKeysError is { NeedsAdminRole: true };
 
     public string CreateApiKeyUrl => KeysRoutes.ActionUrl("api-keys/create", ProjectId);

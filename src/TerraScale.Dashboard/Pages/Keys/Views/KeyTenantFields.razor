@@ -1,0 +1,80 @@
+<div class="ts-keys-section" id="@($"{IdPrefix}-tenants")" data-tenant-access>
+    @if (!LimitsAvailable)
+    {
+        <div class="ts-keys-section-head">
+            <span class="ts-label">Tenant databases</span>
+        </div>
+        <input type="hidden" name="tenantMode" value="@KeyTenantInput.Auto" />
+        <input type="hidden" name="projectDatabases" value="true" />
+        <p class="ts-hint">@KeysRoutes.TenantLimitsPendingMessage</p>
+    }
+    else
+    {
+        <div class="ts-keys-section-head">
+            <span class="ts-label">Tenant databases</span>
+        </div>
+        <div class="ts-stack-sm" role="radiogroup" aria-label="Tenant databases this key can reach">
+            @if (AllowAuto)
+            {
+                <label class="checkbox-row ts-keys-tenant-choice">
+                    <input type="radio" name="tenantMode" value="@KeyTenantInput.Auto" checked="@(Mode == KeyTenantInput.Auto)" />
+                    <span><strong>Follow scopes</strong> <span class="muted">All tenants when the key can manage tenancy, otherwise none.</span></span>
+                </label>
+            }
+            <label class="checkbox-row ts-keys-tenant-choice">
+                <input type="radio" name="tenantMode" value="@ApiKeyTenants.None" checked="@(Mode == ApiKeyTenants.None)" />
+                <span><strong>No tenants</strong> <span class="muted">Project databases only.</span></span>
+            </label>
+            <label class="checkbox-row ts-keys-tenant-choice">
+                <input type="radio" name="tenantMode" value="@ApiKeyTenants.All" checked="@(Mode == ApiKeyTenants.All)" />
+                <span><strong>All tenants</strong> <span class="muted">Every tenant, including tenants created later.</span></span>
+            </label>
+            <label class="checkbox-row ts-keys-tenant-choice">
+                <input type="radio" name="tenantMode" value="@ApiKeyTenants.Selected" checked="@(Mode == ApiKeyTenants.Selected)" />
+                <span><strong>Chosen tenants</strong> <span class="muted">Only the tenants that match below. New matching tenants are included.</span></span>
+            </label>
+        </div>
+        <div class="ts-stack-sm ts-keys-tenant-match">
+            <FormField Label="Tenant ids" For="@($"{IdPrefix}-tenant-ids")" Hint="One per line. Up to 100.">
+                <textarea id="@($"{IdPrefix}-tenant-ids")" class="ts-input input mono" name="tenantIds" rows="2" spellcheck="false" placeholder="3f2a…">@Ids</textarea>
+            </FormField>
+            <FormField Label="Tenant types" For="@($"{IdPrefix}-tenant-types")" Hint="For example organization. Up to 16.">
+                <input id="@($"{IdPrefix}-tenant-types")" class="ts-input input mono" name="tenantTypes" value="@Types" autocomplete="off" spellcheck="false" />
+            </FormField>
+            <FormField Label="External id prefixes" For="@($"{IdPrefix}-tenant-prefixes")" Hint="One per line, kept exactly as typed, spaces included. Matches tenants whose external id starts with any of these. Up to 20.">
+                <textarea id="@($"{IdPrefix}-tenant-prefixes")" class="ts-input input mono" name="tenantPrefixes" rows="2" spellcheck="false" placeholder="customer-">@Prefixes</textarea>
+            </FormField>
+        </div>
+        <input type="hidden" name="projectDatabases" value="false" />
+        <label class="checkbox-row ts-keys-tenant-choice">
+            <input type="checkbox" name="projectDatabases" value="true" checked="@ProjectDatabases" />
+            <span><strong>Project databases</strong> <span class="muted">Also reach databases that do not belong to a tenant.</span></span>
+        </label>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string IdPrefix { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool AllowAuto { get; set; }
+
+    [Parameter]
+    public string Mode { get; set; } = KeyTenantInput.Auto;
+
+    [Parameter]
+    public string Ids { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Types { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Prefixes { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool ProjectDatabases { get; set; } = true;
+
+    [Parameter]
+    public bool LimitsAvailable { get; set; } = true;
+}

@@ -161,6 +161,6 @@ public static class DatabaseDirectoryQueryParser
     private static bool HasControl(string value) =>
         value.AsSpan().ContainsAnyInRange('\u0000', '\u001f') || value.Contains('\u007f');
 
-    private static string? Clean(string? value) =>
+    internal static string? Clean(string? value) =>
         value?.Trim() is { Length: > 0 } trimmed ? trimmed : null;
 }

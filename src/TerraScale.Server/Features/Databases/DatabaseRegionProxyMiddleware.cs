@@ -334,7 +334,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         return access switch
         {
             AuthorizedProjectAccess granted when tenantBound => await AuthorizeTenantForWrongRegionAsync(context, granted.Project, db, cancellationToken),
-            AuthorizedProjectAccess => null,
+            AuthorizedProjectAccess => await auth.ProjectDatabaseDenialAsync(context, db.Name, cancellationToken),
             AccessDenied denied => denied,
         };
     }

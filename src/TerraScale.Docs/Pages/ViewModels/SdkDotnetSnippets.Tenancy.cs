@@ -29,6 +29,26 @@ internal static partial class SdkDotnetSnippets
         });
         """;
 
+    public const string TenantRuntimeKey = """
+        var runtime = await client.Projects.CreateApiKeyAsync(projectId, new CreateApiKeyRequest("customers-runtime")
+        {
+            Scopes = ["db:read", "db:write", "live:subscribe"],
+            Tenants = ApiKeyTenants.Choose(types: ["organization"]),
+            ProjectDatabases = false,
+        });
+
+        using var server = new TerraScaleClient(new Uri("https://terrascale.tech"), runtimeSecret);
+        var minter = await TenantTokenMinter.CreateAsync(server, runtimeSecret) switch
+        {
+            TenantTokenMinter ready => ready,
+            TenantTokenMinterUnavailable unavailable => throw new InvalidOperationException(unavailable.Reason),
+            ApiFailure failure => throw new InvalidOperationException($"{failure.Code}: {failure.Message}"),
+        };
+
+        using var customer = server.ForTenant(minter, tenantId, lifetime: TimeSpan.FromMinutes(5));
+        var orders = customer.Database(projectId, customerDatabase).Collection("orders");
+        """;
+
     public const string TenancyTypes = """
         var settings = await tenancy.UpdateSettingsAsync(new TenancySettings(
             PersonalDatabases: false,

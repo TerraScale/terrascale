@@ -581,8 +581,7 @@ public sealed class DatabaseAccess : IDisposable
             if (TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
             {
                 return stashed.Tenant is null
-                    ? ValueTask.FromResult<DatabaseAccessOutcome>(
-                        new AuthorizedDatabase(project, stashed, ResolveEngineKey(context, project.Id, stashed.Name)))
+                    ? GrantOrdinaryAsync(context, new AuthorizedDatabase(project, stashed, ResolveEngineKey(context, project.Id, stashed.Name)), cancellationToken)
                     : AuthorizeTenantAsync(context, project, stashed, cancellationToken);
             }
 
@@ -613,8 +612,7 @@ public sealed class DatabaseAccess : IDisposable
         lookup switch
         {
             DatabaseInfo db when db.Tenant is not null => AuthorizeTenantAsync(context, project, db, cancellationToken),
-            DatabaseInfo db => ValueTask.FromResult<DatabaseAccessOutcome>(
-                new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name))),
+            DatabaseInfo db => GrantOrdinaryAsync(context, new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)), cancellationToken),
             SystemNotFound nf => ValueTask.FromResult<DatabaseAccessOutcome>(
                 new AccessDenied(StatusCodes.Status404NotFound, new ApiError("database_not_found", nf.Message))),
             SystemStorageError s => ValueTask.FromResult<DatabaseAccessOutcome>(
@@ -641,12 +639,26 @@ public sealed class DatabaseAccess : IDisposable
         var lookup = await systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo { Tenant: null } db => new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)),
+            DatabaseInfo { Tenant: null } db => await GrantOrdinaryAsync(context, new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)), cancellationToken),
             DatabaseInfo db => await AuthorizeTenantAsync(context, project, db, cancellationToken),
             SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("database_not_found", nf.Message)),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
         };
     }
+
+    private ValueTask<DatabaseAccessOutcome> GrantOrdinaryAsync(HttpContext context, AuthorizedDatabase granted, CancellationToken cancellationToken)
+    {
+        var denial = auth.ProjectDatabaseDenialAsync(context, granted.Database.Name, cancellationToken);
+        if (denial.IsCompletedSuccessfully)
+        {
+            return ValueTask.FromResult<DatabaseAccessOutcome>(denial.Result is { } refused ? refused : granted);
+        }
+
+        return GrantOrdinarySlowAsync(granted, denial);
+    }
+
+    private static async ValueTask<DatabaseAccessOutcome> GrantOrdinarySlowAsync(AuthorizedDatabase granted, ValueTask<AccessDenied?> pending) =>
+        await pending is { } refused ? refused : granted;
 
     private async ValueTask<DatabaseAccessOutcome> AuthorizeTenantAsync(
         HttpContext context,

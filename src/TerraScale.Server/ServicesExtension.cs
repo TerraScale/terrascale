@@ -427,7 +427,7 @@ public static class ServicesExtension
             services.AddSingleton<ReplicationWireMetrics>();
             services.AddSingleton<PeerDiscovery>();
             services.AddSingleton<UnreplicatedWaitLimiter>();
-            services.AddSingleton<PeerHttpClient>();
+            services.AddSingleton<PeerHttpClient>().AddSingleton<FleetKeyAccess>();
             services.AddSingleton<RegionProxyClient>();
             services.AddSingleton<ReplicatedBlobSync>();
             services.AddSingleton(OpLogCompactionConfig.Load());

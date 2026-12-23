@@ -198,6 +198,12 @@ public sealed class TerraScaleClient : IDisposable
         return new TerraScaleClient(_lease.Acquire(), _transport.WithSession(_transport.Session.WithToken(token)));
     }
 
+    public TerraScaleClient ForTenant(TenantTokenMinter minter, string tenantId, IReadOnlyList<string>? scopes = null, TimeSpan? lifetime = null)
+    {
+        ArgumentNullException.ThrowIfNull(minter);
+        return WithToken(minter.Mint(tenantId, scopes, lifetime));
+    }
+
     public TerraScaleClient WithHeaders(IEnumerable<KeyValuePair<string, string>> headers)
     {
         ThrowIfDisposed();

@@ -393,7 +393,7 @@ public static class TenancyRules
         _ => null,
     };
 
-    private static bool IsKey(string value) => value.Length <= MaxKeyLength && Identifiers.IsValidName(value);
+    internal static bool IsKey(string value) => value.Length <= MaxKeyLength && Identifiers.IsValidName(value);
 
     private static bool HasControl(string value) => value.AsSpan().ContainsAnyInRange('\u0000', '\u001f') || value.Contains('\u007f');
 

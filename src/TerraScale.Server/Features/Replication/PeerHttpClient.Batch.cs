@@ -14,6 +14,7 @@ public sealed partial class PeerHttpClient
     private static readonly TimeSpan CapabilityRecheckInterval = TimeSpan.FromMinutes(2);
 
     private readonly ConcurrentDictionary<string, PeerWireCaps> _peerCaps = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _peerKeyAccess = new(StringComparer.Ordinal);
 
     public bool SupportsBatchPush(string peerNode) =>
         !_peerCaps.TryGetValue(peerNode, out var caps)
@@ -25,8 +26,11 @@ public sealed partial class PeerHttpClient
         || caps.BatchPull
         || IsProbeDue(caps.BatchPullRecheckAt);
 
+    public int KnownKeyAccess(string peerNode) => _peerKeyAccess.GetValueOrDefault(peerNode);
+
     public void NotePeerCapabilities(string peerNode, ReplicationWireCapabilities? capabilities)
     {
+        _peerKeyAccess[peerNode] = capabilities?.KeyAccess ?? 0;
         var recheckAt = NextRecheckStamp();
         if (capabilities is { } advertised)
         {

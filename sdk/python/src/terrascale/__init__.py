@@ -50,6 +50,7 @@ from .models import (
     TransactionResultItem,
 )
 from .query import AsyncQueryBuilder, QueryBuilder
+from .tenant_tokens import TENANT_TOKEN_DEFAULT_SECONDS, TENANT_TOKEN_MAX_SECONDS, TENANT_TOKEN_PREFIX, TenantTokenMinter
 from .transaction import AsyncTransactionBuilder, TransactionBuilder
 from .transport import (
     DEFAULT_MAX_ATTEMPTS,
@@ -109,6 +110,10 @@ __all__ = [
     "RelationDefinition",
     "RequestOptions",
     "StoredDocument",
+    "TENANT_TOKEN_DEFAULT_SECONDS",
+    "TENANT_TOKEN_MAX_SECONDS",
+    "TENANT_TOKEN_PREFIX",
+    "TenantTokenMinter",
     "TerraScaleClient",
     "TerraScaleError",
     "TransactionBuilder",
