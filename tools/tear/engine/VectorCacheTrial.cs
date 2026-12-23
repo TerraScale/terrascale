@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 
 namespace TerraScale.TearHost;
@@ -27,7 +28,7 @@ public sealed class VectorCacheTrial : ITearTest
     private static readonly string[] Ids = [.. Enumerable.Range(0, 12).Select(static i => "m" + i.ToString(CultureInfo.InvariantCulture))];
 
     private static readonly (string Op, int Weight)[] Ops =
-        [("write", 10), ("field", 3), ("race", 2), ("wide", 1), ("delete-database", 1), ("later", 1)];
+        [("write", 10), ("field", 3), ("race", 2), ("wide", 1), ("delete-database", 1), ("two-nodes", 1), ("later", 1)];
 
     private readonly DocumentEngine _engine;
     private readonly TrialClock _clock;
@@ -108,6 +109,9 @@ public sealed class VectorCacheTrial : ITearTest
                 break;
             case "race":
                 await RaceSchemaChangeAsync("race" + seed.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+                break;
+            case "two-nodes":
+                await WriteOnTwoNodesAtOnceAsync().ConfigureAwait(false);
                 break;
             case "wide":
                 await SearchManyFieldsAsync().ConfigureAwait(false);
@@ -193,6 +197,40 @@ public sealed class VectorCacheTrial : ITearTest
             }
 
             await CheckAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task WriteOnTwoNodesAtOnceAsync()
+    {
+        var root = Path.Combine(_rootDirectory, "pair");
+        await EngineHelpers.PrepareDirectoryAsync(root).ConfigureAwait(false);
+        var clock = new ManualTimeProvider(_clock.Now);
+        await using (var first = new DocumentEngine(Path.Combine(root, "a"), clock, "pair-a", 2))
+        await using (var second = new DocumentEngine(Path.Combine(root, "b"), clock, "pair-b", 2))
+        {
+            _ = EngineHelpers.RequireCreated(await first.CreateCollectionAsync(EngineHelpers.DatabaseKey, new CreateCollectionRequest(Mixed)).ConfigureAwait(false));
+            _ = EngineHelpers.RequireStored(await first.InsertDocumentAsync(EngineHelpers.DatabaseKey, Mixed, EngineHelpers.ParseElement("{\"v\":[1,0,0]}"), "p").ConfigureAwait(false), "insert p");
+            await SendAsync(first, second).ConfigureAwait(false);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            _ = EngineHelpers.RequireStored(await first.UpdateDocumentAsync(EngineHelpers.DatabaseKey, Mixed, "p", EngineHelpers.ParseElement("{\"v\":[1,2,3]}"), partial: true).ConfigureAwait(false), "update p");
+            _ = EngineHelpers.RequireStored(await second.UpdateDocumentAsync(EngineHelpers.DatabaseKey, Mixed, "p", EngineHelpers.ParseElement("{\"v\":[3,-1,2]}"), partial: true).ConfigureAwait(false), "update p");
+            await CompareAsync(first, Mixed, "v", null).ConfigureAwait(false);
+            await CompareAsync(second, Mixed, "v", null).ConfigureAwait(false);
+            await SendAsync(second, first).ConfigureAwait(false);
+            await SendAsync(first, second).ConfigureAwait(false);
+            await CompareAsync(first, Mixed, "v", null).ConfigureAwait(false);
+            await CompareAsync(second, Mixed, "v", null).ConfigureAwait(false);
+        }
+
+        await EngineHelpers.DeleteDirectoryAsync(root).ConfigureAwait(false);
+    }
+
+    private static async Task SendAsync(DocumentEngine from, DocumentEngine to)
+    {
+        if (await from.PullOpLogBatchAsync(EngineHelpers.DatabaseKey, 0, 1000, 1 << 20).ConfigureAwait(false) is not OpLogBatch batch
+            || await to.ApplyRemoteBatchAsync(EngineHelpers.DatabaseKey, batch.Entries, batch.RestoreEpoch, from.NodeId).ConfigureAwait(false) is not ApplyRemoteBatchResult)
+        {
+            throw new DefectException($"{from.NodeId} could not send its changes to {to.NodeId}");
         }
     }
 
@@ -327,12 +365,14 @@ public sealed class VectorCacheTrial : ITearTest
         }
     }
 
-    private async Task CompareAsync(string collection, string field, int? number)
+    private Task CompareAsync(string collection, string field, int? number) => CompareAsync(_engine, collection, field, number);
+
+    private async Task CompareAsync(DocumentEngine engine, string collection, string field, int? number)
     {
         var where = number is { } k ? new FilterNode(FilterOperator.Eq, "k", EngineHelpers.ParseElement(k.ToString(CultureInfo.InvariantCulture))) : null;
-        var found = await SearchAsync(EngineHelpers.DatabaseKey, collection, field, where).ConfigureAwait(false);
+        var found = await SearchAsync(engine, EngineHelpers.DatabaseKey, collection, field, where).ConfigureAwait(false);
         var documents = EngineHelpers.RequireQuery(
-            await _engine.QueryAsync(EngineHelpers.DatabaseKey, collection, new QueryRequest(where, Limit: SearchLimit)).ConfigureAwait(false), "read documents");
+            await engine.QueryAsync(EngineHelpers.DatabaseKey, collection, new QueryRequest(where, Limit: SearchLimit)).ConfigureAwait(false), "read documents");
         var expected = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var document in documents)
         {
@@ -380,9 +420,12 @@ public sealed class VectorCacheTrial : ITearTest
         return length == 0 ? null : vector.Zip(Probe).Sum(static pair => pair.First * pair.Second) / length;
     }
 
-    private async Task<IReadOnlyList<VectorSearchHit>> SearchAsync(string database, string collection, string field, FilterNode? where, IReadOnlyList<double>? probe = null)
+    private Task<IReadOnlyList<VectorSearchHit>> SearchAsync(string database, string collection, string field, FilterNode? where, IReadOnlyList<double>? probe = null) =>
+        SearchAsync(_engine, database, collection, field, where, probe);
+
+    private static async Task<IReadOnlyList<VectorSearchHit>> SearchAsync(DocumentEngine engine, string database, string collection, string field, FilterNode? where, IReadOnlyList<double>? probe = null)
     {
-        var outcome = await _engine.VectorSearchAsync(database, collection, new VectorSearchRequest(field, probe ?? Probe, where, SearchLimit)).ConfigureAwait(false);
+        var outcome = await engine.VectorSearchAsync(database, collection, new VectorSearchRequest(field, probe ?? Probe, where, SearchLimit)).ConfigureAwait(false);
         return outcome switch
         {
             VectorSearchResult result => result.Response.Items,
