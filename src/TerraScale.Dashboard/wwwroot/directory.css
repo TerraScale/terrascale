@@ -28,6 +28,24 @@
     white-space: nowrap;
   }
 
+  @media (max-width: 640px) {
+    .ts-db-directory-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+
+    .ts-db-tabs-row {
+      display: contents;
+    }
+
+    .ts-db-tabs-row .ts-db-tabs {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      border-bottom: 1px solid var(--ts-line);
+    }
+  }
+
   .ts-db-shortcuts {
     padding: 0 0 14px;
     border-bottom: 1px solid var(--ts-line);

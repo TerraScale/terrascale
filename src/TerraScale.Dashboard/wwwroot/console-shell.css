@@ -292,8 +292,10 @@
   }
 
   @media (max-width: 640px) {
-    .ts-project-picker { max-width: 52vw; }
-    .ts-picker-trigger { height: 44px; }
+    .ts-project-picker { flex: 1 1 auto; max-width: none; }
+    .ts-picker { min-width: 0; }
+    .ts-picker-trigger { max-width: 100%; height: 44px; padding-inline: 12px 8px; }
+    .ts-picker-trigger .ts-context-tile { display: none; }
     .ts-picker-menu { position: fixed; top: 60px; right: 12px; left: 12px; width: auto; }
     .ts-user-trigger-topbar { width: 44px; height: 44px; }
     .ts-user-panel { position: fixed; top: 60px; right: 12px; width: min(300px, calc(100vw - 24px)); }

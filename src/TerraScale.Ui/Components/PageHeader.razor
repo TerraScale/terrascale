@@ -21,10 +21,10 @@
         }
     </header>
 }
-else if (HasBarContent)
+else
 {
     <header class="@CompactRootClass" id="@Id">
-        <h1 class="sr-only">@Title</h1>
+        <h1 class="ts-page-name">@Title</h1>
         @if (Badges is not null)
         {
             <div class="ts-page-header-meta">@Badges</div>
@@ -34,10 +34,6 @@ else if (HasBarContent)
             <div class="section-header-actions">@Actions</div>
         }
     </header>
-}
-else
-{
-    <h1 class="sr-only" id="@Id">@Title</h1>
 }
 
 @code {
@@ -67,8 +63,6 @@ else
 
     [Parameter]
     public RenderFragment? Actions { get; set; }
-
-    private bool HasBarContent => Actions is not null || Badges is not null;
 
     private string RootClass =>
         Class is { Length: > 0 }

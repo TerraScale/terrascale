@@ -27,9 +27,6 @@ public sealed record HealthSnapshot(
     public string StatusLabel =>
         Limited ? "Limited availability" : Available ? "Operational" : "Service unreachable";
 
-    public string HeroHeadline =>
-        Limited ? "Limited availability" : Available ? "All systems operational" : "Service unreachable";
-
     public string StatusTone =>
         Available && !Limited ? DashboardTones.Ok : Available ? DashboardTones.Warn : DashboardTones.Danger;
 

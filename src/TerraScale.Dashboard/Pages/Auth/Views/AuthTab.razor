@@ -46,6 +46,7 @@
     else
     {
         <nav class="auth-nav" aria-label="Auth sections">
+            <span class="ts-page-name auth-nav-name" aria-hidden="true">Auth</span>
             <select class="ts-select select auth-nav-select" aria-label="Auth section" data-on:change="@DashboardNav.SelectedPage">
                 @foreach (var item in DashboardAuthSections.All)
                 {

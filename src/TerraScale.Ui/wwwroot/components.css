@@ -415,8 +415,6 @@
 
   .ts-flat-section-plain,
 
-  h1.sr-only + .ts-flat-section,
-
   .ts-page-header-bar:not(:has(> .ts-page-header-meta:has(*), > .section-header-actions:has(*))) + .ts-flat-section {
     padding-top: 0;
     border-top: 0;

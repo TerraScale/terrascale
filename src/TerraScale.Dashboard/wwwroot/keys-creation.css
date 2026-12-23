@@ -702,11 +702,6 @@
   }
 
   @media (max-width: 640px) {
-    .ts-keys-topbar .section-header-actions {
-      width: 100%;
-      justify-content: flex-end;
-    }
-
     .ts-keys-empty {
       padding: 24px 0;
     }
