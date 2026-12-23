@@ -201,32 +201,32 @@
                 {
                     <DataTable TItem="AccountSession" Items="@Tab.Sessions" Id="account-sessions-table" Caption="Active sessions" Flush="true" Compact="true" EmptyTitle="Only this device is signed in" EmptyMessage="">
                         <Header>
-                            <th>Status</th>
+                            <th>Session</th>
                             <th>Signed in</th>
-                            <th>Expires</th>
+                            <th>Ends</th>
                             <th><span class="sr-only">Actions</span></th>
                         </Header>
                         <Row Context="session">
                             <tr>
-                                <td data-label="Status">
+                                <td data-label="Session">
                                     @if (session.Current)
                                     {
                                         <StatusPill Label="This browser" Tone="@DashboardTones.Info" />
                                     }
                                     else
                                     {
-                                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" />
+                                        <span>Another browser or device</span>
                                     }
                                 </td>
                                 <td class="ts-nowrap" data-label="Signed in"><span class="stack-xs"><span>@Tab.Since(session.CreatedAt)</span><span class="muted">@DashboardFormat.Date(session.CreatedAt)</span></span></td>
-                                <td class="ts-nowrap" data-label="Expires"><span class="stack-xs"><span>@Tab.Until(session.ExpiresAt)</span><span class="muted">@DashboardFormat.Date(session.ExpiresAt)</span></span></td>
+                                <td class="ts-nowrap" data-label="Ends"><span class="stack-xs"><span>@Tab.Until(session.ExpiresAt)</span><span class="muted">@DashboardFormat.Date(session.ExpiresAt)</span></span></td>
                                 <td class="ts-nowrap" data-label="Actions">
                                     @if (!session.Current)
                                     {
                                         <div class="ts-row-actions">
-                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The device using this session is signed out immediately. API keys keep working.", "Revoke this session?", "Revoke session", target: $"Signed in {Tab.Since(session.CreatedAt)}", targetKind: "Session", busyLabel: "Revoking session…")">
+                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The browser or device using this session is signed out at once. API keys keep working.", "Sign out this session?", "Sign out session", target: $"Signed in {Tab.Since(session.CreatedAt)}", targetKind: "Session", busyLabel: "Signing out…")">
                                                 <input type="hidden" name="sessionId" value="@session.Id" />
-                                                <SubmitButton Busy="@Tab.Busy("revoke", session.Id)" Variant="danger" Size="sm">Revoke</SubmitButton>
+                                                <SubmitButton Busy="@Tab.Busy("revoke", session.Id)" Variant="danger" Size="sm" AriaLabel="@($"Sign out the session that started {DashboardFormat.Date(session.CreatedAt)}")">Sign out</SubmitButton>
                                             </form>
                                         </div>
                                     }
@@ -234,6 +234,7 @@
                             </tr>
                         </Row>
                     </DataTable>
+                    <p class="ts-hint" id="account-sessions-note">We do not record the browser, device or place of a session. If you do not recognize a start time, sign out that session and change your password.</p>
                 }
             </div>
         </SettingsSectionRow>
