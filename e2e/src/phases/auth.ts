@@ -363,6 +363,8 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const page = await http.get(`/app/keys?projectId=${a.id}`, { headers: { cookie } });
     expectStatus(page, 200, "GET /app/keys");
     assertDialogContract(page.text, "keys-api-form", { kind: "form", size: "panel", busyLabel: "Creating API key…" });
+    const chosen = [...page.text.matchAll(/<input type="checkbox"[^>]*name="scopes"[^>]*>/g)].map((match) => match[0]).filter((box) => / checked[ =>]/.test(box)).map((box) => /value="([^"]+)"/.exec(box)?.[1]);
+    equal(chosen, ["db:read", "fn:read", "files:read", "live:subscribe", "metrics:read"], "a new API key starts with read permissions only");
     const oauth = await http.get(`/app/auth?projectId=${a.id}&section=oauth`, { headers: { cookie } });
     expectStatus(oauth, 200, "GET /app/auth oauth");
     assertDialogContract(oauth.text, "keys-oauth-form", { kind: "form", size: "panel", busyLabel: "Registering OAuth app…" });

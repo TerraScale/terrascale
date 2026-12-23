@@ -183,17 +183,15 @@
     gap: 4px 12px;
   }
 
-  .ts-keys-presets {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-  }
+  .ts-keys-presets { display: grid; gap: 6px; }
 
   .ts-keys-preset {
-    min-height: 32px;
-    padding: 0 12px;
+    display: grid;
+    gap: 2px;
+    padding: 9px 12px;
+    text-align: start;
     border: 1px solid var(--ts-line);
-    border-radius: var(--ts-r-pill);
+    border-radius: var(--ts-r-md);
     background: transparent;
     color: var(--ts-ink-body);
     font-size: var(--ts-t-label);
@@ -201,6 +199,10 @@
     cursor: pointer;
     transition: border-color var(--ts-m-in) var(--ts-ease), background-color var(--ts-m-in) var(--ts-ease), color var(--ts-m-in) var(--ts-ease);
   }
+
+  .ts-keys-preset > strong { font-weight: var(--ts-w-emphasis); }
+  .ts-keys-preset > span { color: var(--ts-ink-body); font-weight: var(--ts-w-body, 400); }
+  .ts-keys-pill-detail { display: block; color: var(--ts-muted); font-weight: 400; }
 
   .ts-keys-preset:hover {
     border-color: var(--ts-line-strong);
@@ -329,9 +331,8 @@
   }
 
   .ts-keys-domain-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 8px;
+    display: grid;
+    gap: 6px;
     padding: 4px 6px 14px;
   }
 
@@ -385,6 +386,7 @@
   }
 
   .ts-keys-pill-text {
+    flex: 1;
     font-weight: var(--ts-w-medium);
   }
 

@@ -8,6 +8,7 @@ public sealed record ScopeAction(
     string Value,
     string Label,
     string Tone,
+    string Detail,
     bool Danger = false);
 
 public sealed record ScopeDomainGroup(
@@ -46,7 +47,7 @@ public static class KeysRoutes
 
     public const string DefaultExpiryDays = "90";
     public const string DefaultExpiryLabel = "90 days";
-    public const string DefaultPresetId = "backend";
+    public const string DefaultPresetId = "readonly";
 
     public const string BackendPresetScopes = "db:read db:write files:read files:write live:subscribe";
     public const string EdgeFunctionsPresetScopes = "fn:read fn:invoke fn:logs db:read db:write";
@@ -94,10 +95,10 @@ public static class KeysRoutes
     public static readonly IReadOnlyList<string> DefaultApiKeyScopes =
     [
         ApiKeyScopes.DbRead,
-        ApiKeyScopes.DbWrite,
+        ApiKeyScopes.FnRead,
         ApiKeyScopes.FilesRead,
-        ApiKeyScopes.FilesWrite,
         ApiKeyScopes.LiveSubscribe,
+        ApiKeyScopes.MetricsRead,
     ];
 
     public static readonly IReadOnlyList<ScopeDomainGroup> ScopeDomains =
@@ -107,55 +108,55 @@ public static class KeysRoutes
             "Databases & docs",
             "Database",
             [
-                new(ApiKeyScopes.DbRead, "Read", "teal"),
-                new(ApiKeyScopes.DbWrite, "Write", "cobalt"),
-                new(ApiKeyScopes.DbAdmin, "Schema & DBs", "amber", Danger: true),
-                new(ApiKeyScopes.BackupsManage, "Backups", "amber", Danger: true),
+                new(ApiKeyScopes.DbRead, "Read", "teal", "Reads documents, collections and their structure."),
+                new(ApiKeyScopes.DbWrite, "Write", "cobalt", "Adds, changes and deletes documents."),
+                new(ApiKeyScopes.DbAdmin, "Schema & DBs", "amber", "Creates, changes and deletes databases and collections.", Danger: true),
+                new(ApiKeyScopes.BackupsManage, "Backups", "amber", "Creates, restores and deletes backups.", Danger: true),
             ]),
         new(
             "functions",
             "Functions & apps",
             "Zap",
             [
-                new(ApiKeyScopes.FnRead, "Read", "teal"),
-                new(ApiKeyScopes.FnInvoke, "Invoke", "cobalt"),
-                new(ApiKeyScopes.FnDeploy, "Deploy", "amber", Danger: true),
-                new(ApiKeyScopes.FnLogs, "Logs", "cobalt"),
+                new(ApiKeyScopes.FnRead, "Read", "teal", "Sees functions and apps and their settings."),
+                new(ApiKeyScopes.FnInvoke, "Invoke", "cobalt", "Runs functions."),
+                new(ApiKeyScopes.FnDeploy, "Deploy", "amber", "Publishes new versions of functions and apps.", Danger: true),
+                new(ApiKeyScopes.FnLogs, "Logs", "cobalt", "Reads what functions and apps write to their logs."),
             ]),
         new(
             "files",
             "Files & buckets",
             "FolderOpen",
             [
-                new(ApiKeyScopes.FilesRead, "Read", "teal"),
-                new(ApiKeyScopes.FilesWrite, "Upload & delete", "cobalt"),
-                new(ApiKeyScopes.FilesAdmin, "Buckets", "amber", Danger: true),
+                new(ApiKeyScopes.FilesRead, "Read", "teal", "Lists and downloads files."),
+                new(ApiKeyScopes.FilesWrite, "Upload & delete", "cobalt", "Uploads and deletes files."),
+                new(ApiKeyScopes.FilesAdmin, "Buckets", "amber", "Creates, changes and deletes buckets.", Danger: true),
             ]),
         new(
             "realtime",
             "Realtime & webhooks",
             "RadioTower",
             [
-                new(ApiKeyScopes.LiveSubscribe, "Live subscribe", "teal"),
-                new(ApiKeyScopes.WebhooksManage, "Webhooks", "amber", Danger: true),
+                new(ApiKeyScopes.LiveSubscribe, "Live subscribe", "teal", "Gets changes to documents as they happen."),
+                new(ApiKeyScopes.WebhooksManage, "Webhooks", "amber", "Creates, changes and deletes webhooks.", Danger: true),
             ]),
         new(
             "tenancy",
             "Tenancy & observability",
             "Shield",
             [
-                new(ApiKeyScopes.TenancyManage, "Tenants & schemas", "amber", Danger: true),
-                new(ApiKeyScopes.MetricsRead, "Metrics", "teal"),
-                new(ApiKeyScopes.AuditRead, "Audit log", "amber", Danger: true),
+                new(ApiKeyScopes.TenancyManage, "Tenants & schemas", "amber", "Creates and deletes tenants and changes their collections.", Danger: true),
+                new(ApiKeyScopes.MetricsRead, "Metrics", "teal", "Reads request numbers, errors and response times."),
+                new(ApiKeyScopes.AuditRead, "Audit log", "amber", "Reads who did what in this project.", Danger: true),
             ]),
         new(
             "app-auth",
             "App sign-in",
             "Fingerprint",
             [
-                new(ApiKeyScopes.AuthUsersRead, "Read users", "teal"),
-                new(ApiKeyScopes.AuthUsersWrite, "Disable & sign out users", "amber", Danger: true),
-                new(ApiKeyScopes.AuthClientsManage, "Sign-in clients", "amber", Danger: true),
+                new(ApiKeyScopes.AuthUsersRead, "Read users", "teal", "Reads the people who signed up in your app."),
+                new(ApiKeyScopes.AuthUsersWrite, "Disable & sign out users", "amber", "Disables people in your app and signs them out.", Danger: true),
+                new(ApiKeyScopes.AuthClientsManage, "Sign-in clients", "amber", "Creates, changes and deletes the apps that people sign in to.", Danger: true),
             ]),
     ];
 
@@ -168,10 +169,18 @@ public static class KeysRoutes
     public static readonly IReadOnlyList<ScopePreset> ScopePresets =
     [
         new(
+            "readonly",
+            "Read only",
+            ReadOnlyPresetScopes,
+            "Can read documents, files and metrics. Cannot change anything.",
+            "Activity",
+            "teal",
+            [ApiKeyScopes.DbRead, ApiKeyScopes.FnRead, ApiKeyScopes.FilesRead, ApiKeyScopes.LiveSubscribe, ApiKeyScopes.MetricsRead]),
+        new(
             "backend",
             "Backend",
             BackendPresetScopes,
-            "Read and write databases and files, plus live subscriptions",
+            "Can read, add, change and delete documents and files. For your own server.",
             "Database",
             "cobalt",
             [ApiKeyScopes.DbRead, ApiKeyScopes.DbWrite, ApiKeyScopes.FilesRead, ApiKeyScopes.FilesWrite, ApiKeyScopes.LiveSubscribe]),
@@ -179,7 +188,7 @@ public static class KeysRoutes
             "edge",
             "Edge functions",
             EdgeFunctionsPresetScopes,
-            "Read, invoke, and stream function logs with database read and write",
+            "Can run functions, read their logs, and read and change documents.",
             "Zap",
             "sky",
             [ApiKeyScopes.FnRead, ApiKeyScopes.FnInvoke, ApiKeyScopes.FnLogs, ApiKeyScopes.DbRead, ApiKeyScopes.DbWrite]),
@@ -187,23 +196,15 @@ public static class KeysRoutes
             "ci",
             "CI / Deploy",
             CiDeployPresetScopes,
-            "Deploy functions, read logs, and manage schemas and tenants",
+            "Can publish functions, and change or delete databases, collections and tenants. For a build server.",
             "Rocket",
             "amber",
             [ApiKeyScopes.FnDeploy, ApiKeyScopes.FnLogs, ApiKeyScopes.DbAdmin, ApiKeyScopes.TenancyManage]),
         new(
-            "readonly",
-            "Read only",
-            ReadOnlyPresetScopes,
-            "Read databases, functions, files, live streams, and metrics",
-            "Activity",
-            "teal",
-            [ApiKeyScopes.DbRead, ApiKeyScopes.FnRead, ApiKeyScopes.FilesRead, ApiKeyScopes.LiveSubscribe, ApiKeyScopes.MetricsRead]),
-        new(
             "full",
             "Full access",
             FullAccessPresetScopes,
-            "All permissions across every project resource domain",
+            "Can do everything in this project, including deleting data. Give it to no one else.",
             "Shield",
             "amber",
             [ApiKeyScopes.Read, ApiKeyScopes.Write, ApiKeyScopes.Admin]),
@@ -212,38 +213,38 @@ public static class KeysRoutes
     public static readonly IReadOnlyList<ScopePreset> EmptyStateStarters =
     [
         new(
+            "starter-analytics",
+            "Read only",
+            ReadOnlyPresetScopes,
+            "Read documents, files and metrics. Cannot change anything",
+            "Activity",
+            "teal",
+            [ApiKeyScopes.DbRead, ApiKeyScopes.MetricsRead, ApiKeyScopes.FilesRead, ApiKeyScopes.FnRead, ApiKeyScopes.LiveSubscribe]),
+        new(
             "starter-backend",
-            "Backend · Read & Write",
+            "Backend",
             BackendPresetScopes,
-            "Databases, files, and live subscriptions for backend APIs",
+            "Read, add, change and delete documents and files from your own server",
             "Database",
             "cobalt",
             [ApiKeyScopes.DbRead, ApiKeyScopes.DbWrite, ApiKeyScopes.FilesRead, ApiKeyScopes.FilesWrite, ApiKeyScopes.LiveSubscribe]),
         new(
             "starter-edge",
-            "Edge Functions · Invoke & Logs",
+            "Edge functions",
             EdgeFunctionsPresetScopes,
-            "Invoke functions, inspect logs, and read or write project data",
+            "Run functions, read their logs, and read and change documents",
             "Zap",
             "sky",
             [ApiKeyScopes.FnRead, ApiKeyScopes.FnInvoke, ApiKeyScopes.FnLogs, ApiKeyScopes.DbRead, ApiKeyScopes.DbWrite]),
-        new(
-            "starter-analytics",
-            "Read-Only Analytics",
-            ReadOnlyPresetScopes,
-            "Query databases, files, live streams, and metrics with zero writes",
-            "Activity",
-            "teal",
-            [ApiKeyScopes.DbRead, ApiKeyScopes.MetricsRead, ApiKeyScopes.FilesRead, ApiKeyScopes.FnRead, ApiKeyScopes.LiveSubscribe]),
     ];
 
     public static readonly IReadOnlyList<ExpiryOption> ExpiryChipOptions =
     [
+        new("7", "7d", "7 days"),
         new("30", "30d", "30 days"),
         new("90", "90d", "90 days"),
         new("365", "1y", "1 year"),
         new(string.Empty, "Never", "Never expires"),
-        new("7", "7d", "7 days"),
     ];
 
     public static readonly IReadOnlyList<(string Value, string Label)> ExpiryOptions =
@@ -304,6 +305,9 @@ public static class KeysRoutes
         + "const target = [...new Set(chip.dataset.scopes.split(' ').flatMap(s => map[s] || [s]))].sort().join(' '); "
         + "chip.setAttribute('aria-pressed', String(target === key)); "
         + "}); "
+        + "const chosen = el.querySelector('[data-scopes][aria-pressed=true]'); "
+        + "const submit = form.querySelector('[data-submit-label]'); "
+        + "if (submit && form.getAttribute('aria-busy') !== 'true') submit.textContent = 'Create key: ' + (chosen ? chosen.dataset.label.toLowerCase() : checked.length === 0 ? 'no permissions' : checked.length + (checked.length === 1 ? ' permission' : ' permissions')); "
         + "el.querySelectorAll('[data-domain]').forEach(dom => { "
         + "const all = [...dom.querySelectorAll('input[name=scopes]')]; "
         + "const on = all.filter(b => b.checked); "
@@ -405,7 +409,9 @@ public static class KeysRoutes
         ],
         StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> BackendExpandedSet = new(DefaultApiKeyScopes, StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> BackendExpandedSet = new(
+        [ApiKeyScopes.DbRead, ApiKeyScopes.DbWrite, ApiKeyScopes.FilesRead, ApiKeyScopes.FilesWrite, ApiKeyScopes.LiveSubscribe],
+        StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> EdgeExpandedSet = new(
         [ApiKeyScopes.FnRead, ApiKeyScopes.FnInvoke, ApiKeyScopes.FnLogs, ApiKeyScopes.DbRead, ApiKeyScopes.DbWrite],
@@ -569,7 +575,9 @@ public static class KeysRoutes
     public static string ScopesText(ApiKeyInfo key)
     {
         ArgumentNullException.ThrowIfNull(key);
-        return key.Scopes is { Count: > 0 } scopes ? string.Join(", ", scopes) : "Full access";
+        return key.Scopes is { Count: > 0 } scopes
+            ? string.Join(", ", ExpandScopes(scopes).OrderBy(static scope => scope, StringComparer.Ordinal))
+            : "Full access";
     }
 
     public static string FilterSearchText(ApiKeyInfo key, KeyAccessSummary access)

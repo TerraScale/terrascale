@@ -59,7 +59,7 @@
                                TriggerClass="ts-btn ts-btn-primary btn btn-primary"
                                Action="@Model.CreateApiKeyUrl"
                                Size="DialogSize.Panel"
-                               SubmitLabel="Create API key"
+                               SubmitLabel="Create key: read only"
                                BusyLabel="Creating API key…"
                                CloseOnSuccess="true"
                                SubmitExpression="@($"{OpenScopesWhenEmpty}; {KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)}")">
@@ -85,13 +85,17 @@
                             </FormField>
                             <div class="ts-keys-section">
                                 <div class="ts-keys-section-head">
-                                    <span class="ts-label" id="keys-api-presets-label">Permissions</span>
+                                    <span class="ts-label" id="keys-api-presets-label">What this key may do</span>
+                                    <span class="ts-hint">Starts with read only. Choose more only if the key needs it.</span>
                                 </div>
                                 <div class="ts-keys-presets" role="group" aria-labelledby="keys-api-presets-label">
                                     @foreach (var preset in KeysRoutes.ScopePresets)
                                     {
                                         var isDefault = string.Equals(preset.Id, KeysRoutes.DefaultPresetId, StringComparison.Ordinal);
-                                        <button type="button" class="@($"ts-keys-preset is-{preset.Accent}")" data-preserve-attr="aria-pressed" data-scopes="@preset.Scopes" aria-pressed="@(isDefault ? "true" : "false")" data-on:click="@KeysRoutes.ApplyPresetScript">@preset.Label</button>
+                                        <button type="button" class="@($"ts-keys-preset is-{preset.Accent}")" data-preserve-attr="aria-pressed" data-scopes="@preset.Scopes" data-label="@preset.Label" aria-pressed="@(isDefault ? "true" : "false")" data-on:click="@KeysRoutes.ApplyPresetScript">
+                                            <strong>@preset.Label</strong>
+                                            <span>@preset.Summary</span>
+                                        </button>
                                     }
                                 </div>
                             </div>
@@ -122,7 +126,7 @@
                                                             <label class="@(scope.Danger ? "ts-keys-pill is-danger" : $"ts-keys-pill is-{scope.Tone}")">
                                                                 <input type="checkbox" class="ts-keys-pill-input" name="scopes" value="@scope.Value" data-danger="@(scope.Danger ? "true" : "false")" checked="@KeysRoutes.IsDefaultScope(scope.Value)" />
                                                                 <span class="ts-keys-pill-check" aria-hidden="true">@UiIcons.Svg("Check", 11)</span>
-                                                                <span class="ts-keys-pill-text">@scope.Label</span>
+                                                                <span class="ts-keys-pill-text">@scope.Label<span class="ts-keys-pill-detail">@scope.Detail</span></span>
                                                                 <code class="ts-keys-pill-code">@scope.Value</code>
                                                             </label>
                                                         }
@@ -315,7 +319,7 @@
                                 <td class="ts-nowrap tabular-nums">
                                     @if (key.ExpiresAt is { } expiresAt)
                                     {
-                                        <time datetime="@expiresAt.ToString("O")" title="@DashboardFormat.Date(expiresAt)">@Relative(expiresAt, now)</time>
+                                        <time datetime="@expiresAt.ToString("O")" title="@DashboardFormat.Date(expiresAt)">@expiresAt.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time>
                                     }
                                     else
                                     {
