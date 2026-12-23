@@ -7,6 +7,7 @@ import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { serverIdentity, serverLimits } from "../server.ts";
 import { SseStream, type SseEvent } from "../sse.ts";
+import { assertDialogContract } from "../dialog-contract.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
 
 const methods = ["get", "put", "post", "delete", "patch", "head", "options", "trace"] as const;
@@ -420,6 +421,36 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     ok(rejected.text.includes("Already exists") && /unique/i.test(rejected.text) && !rejected.text.includes("Documents imported"), "explorer import must surface the exact atomic failure");
     expectStatus(await http.get(`${docs}/n3`, { token: key }), 404, "failed import rolled back atomically");
     equal(expectJson(await http.get(`/databases/${db}/collections/${col}/count`, { token: key }), 200, "count after import")["count"], 5, "explorer import inserted two documents");
+  });
+
+  await step("explorer document dialogs: add dialog contract, side inspector with a labelled title, delete by name with a version guard", async () => {
+    ok(tenant !== undefined, "tenant from previous step");
+    const { projectId, key } = tenant;
+    const login = await http.form("/login", { email: tenant.email, password: tenant.password }, { redirect: "manual", headers: { origin: http.baseUrl } });
+    expectStatus(login, 303, "POST /login");
+    const cookie = sessionCookie(login.headers.getSetCookie());
+    const explorer = await http.get(`/app/explorer?projectId=${projectId}&db=${db}&col=${col}`, { headers: { cookie } });
+    expectStatus(explorer, 200, "GET /app/explorer");
+    assertDialogContract(explorer.text, "explorer-insert-drawer", { kind: "form", size: "panel", busyLabel: "Adding document…" });
+    const inspector = /<aside\b[^>]*\bid="explorer-inspector"[^>]*>/.exec(explorer.text)?.[0] ?? "";
+    ok(inspector.includes('aria-labelledby="explorer-inspector-title"') && inspector.includes("hidden"), "the inspector is a closed side region labelled by its title");
+    ok(!/<dialog\b[^>]*\bid="explorer-inspector"/.test(explorer.text), "the inspector is not a modal dialog, so the list stays usable");
+    ok(/<h2\b[^>]*\bid="explorer-inspector-title"[^>]*>Document<\/h2>/.test(explorer.text), "the inspector title is a heading");
+    ok(/aria-controls="explorer-inspector"[^>]*data-inspect/.test(explorer.text), "each Inspect button controls the inspector");
+    ok(explorer.text.includes(`This permanently removes the document from ${col} in ${db}.`) && !explorer.text.includes(`in project '${projectId}'`), "the delete confirm names the collection and database, not the project id");
+
+    const docs = `/databases/${db}/collections/${col}/documents`;
+    const doomed = expectJson(await http.post(docs, { id: "d1", sku: "D", status: "open" }, { token: key }), 201, "insert d1");
+    const remove = `/app/_/explorer/delete?projectId=${projectId}`;
+    const headers = { cookie, origin: http.baseUrl };
+    const stale = await http.form(remove, { db, col, id: "d1", expectedUpdatedAt: "2000-01-01T00:00:00.0000000+00:00" }, { headers });
+    expectStatus(stale, 200, "console delete with a stale version");
+    ok(stale.text.includes("Document changed elsewhere") && !stale.text.includes("Document deleted"), "a stale delete is refused with the reason");
+    expectStatus(await http.get(`${docs}/d1`, { token: key }), 200, "the refused delete kept d1");
+    const deleted = await http.form(remove, { db, col, id: "d1", expectedUpdatedAt: str(doomed["updatedAt"], "d1.updatedAt") }, { headers });
+    expectStatus(deleted, 200, "console delete");
+    ok(deleted.text.includes("Document deleted"), "the console delete confirms the result");
+    expectStatus(await http.get(`${docs}/d1`, { token: key }), 404, "the console delete removed d1");
   });
 
   await step("webhook outbox: a committed write reaches the subscriber once, signed, earlier writes never", async () => {

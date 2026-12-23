@@ -4,6 +4,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { SseStream, type SseEvent } from "../sse.ts";
+import { assertDialogContract, dialogMarkup } from "../dialog-contract.ts";
 import { createTenant } from "../tenant.ts";
 import { tenantLifecycle } from "./tenant-lifecycle.ts";
 
@@ -79,6 +80,62 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
   const { http } = ctx;
 
   await step("tenants reserve pinned databases once beside ordinary ones, activate on first write and keep data through a blocked rollout", () => tenantLifecycle(ctx));
+
+  await step("console tenant dialogs explain a missing external ID and a full plan before the server refuses", async () => {
+    const registered = expectJson(
+      await http.post("/auth/register", { email: `tenant-dialogs-${randomUUID().slice(0, 8)}@example.com`, password: "correct-horse-battery-staple", name: "tenant dialogs" }),
+      201,
+      "register tenant dialogs owner",
+    );
+    const token = str(registered["token"], "tenant dialogs token");
+    const projectId = str(expectJson(await http.post("/projects", { name: "tenant-dialogs" }, { token }), 201, "POST tenant dialogs project")["id"], "project.id");
+    const base = `/projects/${projectId}`;
+    const organization = { key: "organization", label: "Organization", fields: [{ name: "billing_email", type: "email", required: true }], databases: [{ name: "main" }, { name: "files" }] };
+    expectJson(await http.send("PUT", `${base}/tenancy`, { token, json: { personalDatabases: false, types: [organization] } }), 200, "PUT tenancy");
+    const cookie = `ts_session=${token}`;
+    const tenantsPage = async (query = ""): Promise<string> => {
+      const res = await http.get(`/app/databases?projectId=${projectId}&view=tenants${query}`, { headers: { cookie } });
+      expectStatus(res, 200, "GET tenants page");
+      return res.text;
+    };
+    const listing = await tenantsPage();
+    assertDialogContract(listing, "databases-tenant-add", { kind: "form", size: "panel", busyLabel: "Adding tenant…" });
+    assertDialogContract(listing, "databases-tenant-type-new-form", { kind: "form", size: "panel", busyLabel: "Adding type…" });
+    assertDialogContract(listing, "databases-tenant-type-organization-form", { kind: "form", size: "panel", busyLabel: "Saving type…" });
+    const add = dialogMarkup(listing, "databases-tenant-add");
+    ok(add.includes(">Billing email<") && !add.includes(">billing_email<"), "tenant fields are labelled in words, not by their raw key");
+    ok(!/<select[^>]*name="type"/.test(add) && add.includes('name="type" value="organization"'), "a single tenant type needs no type picker");
+    ok(add.includes("Gets 2 databases right away: main (production, app), files (production, app)."), "the add dialog says which databases a tenant gets");
+
+    const ensure = `/app/_/databases/tenants/ensure?projectId=${projectId}`;
+    const headers = { cookie, origin: http.baseUrl };
+    const fields = { type: "organization", displayName: "Acme", attrKeys: "organization.billing_email", "attr.organization.billing_email": "billing@acme.test" };
+    const missing = await http.form(ensure, { ...fields, externalId: " " }, { headers });
+    expectStatus(missing, 200, "console add tenant without an external ID");
+    ok(missing.text.includes("Enter the external ID, the ID your app already uses for this customer."), "a missing external ID gets a clear message");
+    const none = arr(expectJson(await http.get(`${base}/tenants`, { token }), 200, "tenants after refused add")["items"], "tenants.items");
+    equal(none.length, 0, "the refused add created no tenant");
+
+    const added = await http.form(ensure, { ...fields, externalId: "org_acme" }, { headers, redirect: "manual" });
+    ok(added.status === 200 || added.status === 303, `console add tenant succeeds (got ${added.status})`);
+    const acme = obj(arr(expectJson(await http.get(`${base}/tenants`, { token }), 200, "tenants after add")["items"], "tenants.items")[0], "tenant");
+    equal([acme["externalId"], acme["displayName"]], ["org_acme", "Acme"], "the console add created the tenant");
+    const tenantId = str(acme["id"], "tenant.id");
+    const tenantPage = await tenantsPage(`&tenant=${tenantId}`);
+    assertDialogContract(tenantPage, "databases-tenant-db-" + tenantId, { kind: "form", size: "panel", busyLabel: "Creating database…" });
+    const create = dialogMarkup(tenantPage, "databases-tenant-db-" + tenantId);
+    ok(!create.includes('value="main"') && create.includes("Already used in production, app: files, main."), "the new database name does not default to one the tenant already has");
+    ok(create.includes('class="ts-dialog-more"'), "environment, service and regions wait in a closed section");
+
+    for (const name of ["one", "two", "three"]) {
+      expectJson(await http.post(`${base}/databases`, { name }, { token }), 201, `POST database ${name}`);
+    }
+    const full = dialogMarkup(await tenantsPage(), "databases-tenant-add");
+    ok(/<button type="submit"[^>]*\bdisabled\b/.test(full), "add tenant is disabled while no type fits in the plan");
+    ok(full.includes("A new Organization tenant needs 2 databases, and none are left on your plan."), "the full plan is explained before the server refuses");
+    const fullTenant = dialogMarkup(await tenantsPage(`&tenant=${tenantId}`), "databases-tenant-db-" + tenantId);
+    ok(/<button type="submit"[^>]*\bdisabled\b/.test(fullTenant) && fullTenant.includes("This project uses all 5 databases in its plan."), "a tenant database at the plan limit is blocked with the reason");
+  });
 
   await step("tenant B with a same-name database is refused on every data route of tenant A and sees none of its data", async () => {
     const marker = `iso-${randomUUID()}`;
