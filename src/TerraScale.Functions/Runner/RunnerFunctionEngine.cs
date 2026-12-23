@@ -106,9 +106,12 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                         return new FunctionBusy(TimeSpan.FromMilliseconds(100));
                     case FrameKind.Exited:
                         var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
-                        return exited?.KilledFor is { } kind
-                            ? Failed("compile_" + kind, $"preparing the function exceeded its {kind.Replace('_', ' ')} limit")
-                            : Failed("runner_lost", "the runner stopped while preparing the function: " + (exited?.Reason ?? "exited"));
+                        return exited?.KilledFor switch
+                        {
+                            null => Failed("runner_lost", "the runner stopped while preparing the function: " + (exited?.Reason ?? "exited")),
+                            { } name when RunnerKills.Parse(name) is { } kill => Failed("compile_" + RunnerKills.Name(kill), $"preparing the function exceeded its {RunnerKills.Name(kill).Replace('_', ' ')} limit"),
+                            { } name => Failed("runner_fault", $"protocol violation: the functions container sent the unknown kill reason {name}"),
+                        };
                     default:
                         continue;
                 }
@@ -355,15 +358,22 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
     private FunctionFailed Lost(FunctionHostGate gate, long started, long cpuNanoseconds, ExitedMessage? exited, FunctionBudget budget)
     {
         var usage = Usage(gate, started, cpuNanoseconds);
-        FunctionFailure failure = exited?.KilledFor switch
+        if (exited?.KilledFor is { } name && RunnerKills.Parse(name) is null)
         {
-            "cpu" => new LimitExceeded("cpu", (long)budget.Cpu.TotalMilliseconds, (long)usage.Cpu.TotalMilliseconds),
-            "memory" => new LimitExceeded("memory", budget.MemoryBytes, exited.PeakResidentBytes),
-            "wall_clock" => new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)usage.Wall.TotalMilliseconds),
-            "stack" => new LimitExceeded("stack", budget.MaxStackBytes, budget.MaxStackBytes),
-            "deferred" => new Cancelled(Cancelled.Deferred),
-            _ when exited?.Reason == "pressure" => new Cancelled("the server was short of memory for functions and stopped this runner; the call can be retried"),
-            _ => new Cancelled("the runner stopped: " + (exited?.Reason ?? "it was lost") + (exited?.ExitCode is { } code ? $" (exit code {code})" : "")),
+            return new FunctionFailed(new EngineFault($"protocol violation: the functions container sent the unknown kill reason {name}"), usage, gate.Logs);
+        }
+
+        FunctionFailure failure = (exited?.KilledFor is { } known ? RunnerKills.Parse(known) : null) switch
+        {
+            RunnerKill.Cpu => new LimitExceeded("cpu", (long)budget.Cpu.TotalMilliseconds, (long)usage.Cpu.TotalMilliseconds),
+            RunnerKill.Memory => new LimitExceeded("memory", budget.MemoryBytes, exited?.PeakResidentBytes ?? 0),
+            RunnerKill.WallClock => new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)usage.Wall.TotalMilliseconds),
+            RunnerKill.Stack => new LimitExceeded("stack", budget.MaxStackBytes, budget.MaxStackBytes),
+            RunnerKill.Deferred => new Cancelled(Cancelled.Deferred),
+            RunnerKill.IdleCpu => new Cancelled("the runner used CPU while no invocation ran and was stopped; the call can be retried"),
+            null when exited?.Reason == "pressure" => new Cancelled("the server was short of memory for functions and stopped this runner; the call can be retried"),
+            null => new Cancelled("the runner stopped: " + (exited?.Reason ?? "it was lost") + (exited?.ExitCode is { } code ? $" (exit code {code})" : "")),
+            _ => throw new ArgumentOutOfRangeException(nameof(exited)),
         };
         return new FunctionFailed(failure, usage, gate.Logs);
     }
@@ -438,7 +448,8 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         {
             "prepared" => new RemotePreparedFunction(artifact, prepared.Value.Exports ?? [], frame.Payload.ToArray(), prepared.Value.ApproximateBytes),
             "busy" => new FunctionBusy(TimeSpan.FromMilliseconds(prepared.Value.RetryAfterMilliseconds)),
-            _ => new FunctionBuildFailed([.. (prepared.Value.Diagnostics ?? []).Select(static diagnostic => diagnostic.FromWire())]),
+            "buildFailed" => new FunctionBuildFailed([.. (prepared.Value.Diagnostics ?? []).Select(static diagnostic => diagnostic.FromWire())]),
+            var unknown => Failed("runner_fault", $"protocol violation: the runner sent the unknown prepare result {unknown}"),
         };
     }
 
