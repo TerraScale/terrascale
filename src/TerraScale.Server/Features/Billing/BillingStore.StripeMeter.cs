@@ -60,14 +60,25 @@ public sealed partial class BillingStore
                 }
                 if (owner is ProjectOwner project)
                 {
+                    var ownerId = delta.OwnerId is { Length: > 0 } requestOwner ? requestOwner : project.OwnerId;
+                    var ownerMeter = await OwnerMeterAsync(ownerId, period, bucketId, delta.Requests, batch, ct);
+                    if (ownerMeter is BillingStorageError meterError)
+                    {
+                        return meterError;
+                    }
+
                     List<TransactionOperation> operations =
                     [
                         new(bucket is null ? TransactionOpKind.Create : TransactionOpKind.Update, UsageRequestsCol, bucketId, payload),
-                        AccountMeter(project.OwnerId, period, engine.NodeId, bucketId, payload.GetProperty("requests_count").GetInt64(), batch),
+                        ownerMeter switch
+                        {
+                            TransactionOperation operation => operation,
+                            BillingStorageError => throw new InvalidOperationException(),
+                        },
                     ];
                     if (config.AutomaticUsageBilling || config.PreviewUsageBilling)
                     {
-                        var account = await ReadAccountBillingAsync(project.OwnerId, ct);
+                        var account = await ReadAccountBillingAsync(ownerId, ct);
                         if (account is BillingStorageError failure)
                         {
                             return failure;
@@ -87,7 +98,7 @@ public sealed partial class BillingStore
                             var meter = BuildObject(writer =>
                             {
                                 MeterFields(writer, subscription, period, "requests", count + delta.Requests);
-                                writer.WriteString("user_id", project.OwnerId);
+                                writer.WriteString("user_id", ownerId);
                                 writer.WriteString("customer_id", billing.Subscription.StripeCustomerId);
                             });
                             operations.Add(new(TransactionOpKind.Upsert, StripeUsage, id, meter));
