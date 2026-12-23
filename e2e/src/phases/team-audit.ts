@@ -5,7 +5,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { assertDialogContract, assertSharedConfirm, dialogMarkup } from "../dialog-contract.ts";
+import { assertDialogContract, assertDialogsNamed, assertSharedConfirm, dialogMarkup } from "../dialog-contract.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
 type Person = {
