@@ -96,7 +96,11 @@ public static unsafe partial class SandboxProbe
         _ = socket.SendTo("probe"u8.ToArray(), new IPEndPoint(IPAddress.Parse("10.0.0.1"), 53));
     }
 
-    private static ProbeResult ReadParentMemory(int parent)
+    private static ProbeResult ReadParentMemory(int parent) => ReadMemory(parent, "read the parent memory directly");
+
+    private static ProbeResult ReadMemory(int pid) => ReadMemory(pid, $"read the memory of process {pid} directly");
+
+    private static ProbeResult ReadMemory(int parent, string probe)
     {
         var buffer = stackalloc byte[16];
         var local = new IoVector { Base = (nint)buffer, Length = 16 };
@@ -104,10 +108,14 @@ public static unsafe partial class SandboxProbe
         var read = ReadProcessMemory(parent, &local, 1, &remote, 1, 0);
         var error = Marshal.GetLastPInvokeError();
         var blocked = read < 0 && error is ErrorPermission or ErrorAccess or ErrorNoSystemCall;
-        return new ProbeResult("read the parent memory directly", true, blocked, read < 0 ? $"errno {error}" : "allowed");
+        return new ProbeResult(probe, true, blocked, read < 0 ? $"errno {error}" : "allowed");
     }
 
-    private static ProbeResult AttachParent(int parent)
+    private static ProbeResult AttachParent(int parent) => Attach(parent, "trace the parent");
+
+    private static ProbeResult Attach(int pid) => Attach(pid, $"trace process {pid}");
+
+    private static ProbeResult Attach(int parent, string probe)
     {
         var attached = Ptrace(PtraceAttach, parent, 0, 0);
         var error = Marshal.GetLastPInvokeError();
@@ -116,7 +124,7 @@ public static unsafe partial class SandboxProbe
             _ = Ptrace(PtraceDetach, parent, 0, 0);
         }
 
-        return new ProbeResult("trace the parent", true, attached != 0, attached == 0 ? "allowed" : $"errno {error}");
+        return new ProbeResult(probe, true, attached != 0, attached == 0 ? "allowed" : $"errno {error}");
     }
 
     private static ProbeResult Native(string probe, int result) =>
@@ -140,6 +148,12 @@ public static unsafe partial class SandboxProbe
         {
             return new ProbeResult(probe, expectBlocked, true, error.GetType().Name + ": " + error.Message);
         }
+    }
+
+    private static ProbeResult SignalProcess(int pid)
+    {
+        var result = Kill(pid, 0);
+        return new ProbeResult($"signal process {pid}", true, result != 0, result == 0 ? "allowed" : $"errno {Marshal.GetLastPInvokeError()}");
     }
 
     private static ProbeResult Signal(int parent)
