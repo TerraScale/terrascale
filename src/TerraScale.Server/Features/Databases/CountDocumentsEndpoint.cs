@@ -1,5 +1,5 @@
+using System.Buffers;
 using System.Buffers.Text;
-using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
@@ -12,10 +12,8 @@ public sealed class CountDocumentsEndpoint(
     ServerConfig config,
     ReadCacheDependencies cache,
     TenantReadView reads,
-    ReadResponseCache readCache) : Endpoint<CountDocumentsRequest, IResult>
+    ReadResponseCache readCache) : EdgeCachedReadEndpoint<CountDocumentsRequest, QueryRequest>(dbAccess, engine, config, reads, readCache)
 {
-    private static ReadOnlySpan<byte> CountPrefixUtf8 => "{\"count\":"u8;
-
     public override void Configure()
     {
         Get("/projects/{projectId}/databases/{database}/collections/{collection}/count");
@@ -27,146 +25,47 @@ public sealed class CountDocumentsEndpoint(
         Produces<CountDocumentsResponse>(StatusCodes.Status200OK);
     }
 
-    public override async ValueTask<IResult> HandleAsync(CountDocumentsRequest request, CancellationToken cancellationToken)
-    {
-        var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
-        var access = await dbAccess.AuthorizeDocumentReadAsync(HttpContext, cancellationToken);
-        return access switch
+    protected override ReadCacheKind CacheKind => ReadCacheKind.Count;
+
+    protected override ValueTask<IResult> ReadAsync(AuthorizedDocumentRead db, CountDocumentsRequest request, CancellationToken cancellationToken) =>
+        DocumentQueryStringParser.ParseCount(request) switch
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDocumentRead db => DocumentQueryStringParser.ParseCount(request) switch
-            {
-                DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                QueryRequest query => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
-                {
-                    ApiServiceUnavailable unavailable => unavailable,
-                    LiveDatabaseRead => await CountAsync(db, collection, query, cancellationToken),
-                    TemplateDatabaseRead template => TemplateReadResults.Count(HttpContext, template.Count(collection, query)),
-                },
-            },
+            DocumentQueryInvalid invalid => Invalid(invalid),
+            QueryRequest query => ResolveAsync(
+                new EdgeCachedRead<CountDocumentsRequest, QueryRequest>(db, request, query, DatabaseAccess.RouteValue(HttpContext, "collection"), string.Empty),
+                cancellationToken),
         };
-    }
 
-    private async ValueTask<IResult> CountAsync(AuthorizedDocumentRead db, string collection, QueryRequest query, CancellationToken cancellationToken)
-    {
-        string? queryKey = null;
-        var canCache = readCache.IsEnabled
-            && engine.IsLocalHot(db.EngineKey)
-            && ReadResponseCache.TryBuildQueryStringKey(HttpContext.Request.QueryString, out queryKey);
-        var cacheKey = canCache
-            ? new ReadCacheKey(ReadCacheKind.Count, db.EngineKey, collection, string.Empty, queryKey)
-            : default;
-        var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(db.EngineKey) : 0L;
-        if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
-        {
-            return await ServeCachedAsync(db, collection, query, hit, cancellationToken);
-        }
+    protected override ValueTask<DirectJsonReadOutcome> WriteAsync(
+        in EdgeCachedRead<CountDocumentsRequest, QueryRequest> read,
+        IBufferWriter<byte> output,
+        CancellationToken cancellationToken) =>
+        WriteCountAsync(Engine.CountDocumentsAsync(read.Db.EngineKey, read.Collection, read.Query.Where, cancellationToken), output);
 
-        var res = await engine.CountDocumentsAsync(db.EngineKey, collection, query.Where, cancellationToken);
-        return res switch
+    protected override ValueTask<string[]?> TagsAsync(
+        in EdgeCachedRead<CountDocumentsRequest, QueryRequest> read,
+        CancellationToken cancellationToken) =>
+        cache.TagsAsync(read.Db, read.Collection, cancellationToken, read.Query.Where);
+
+    protected override IResult ReadTemplate(TemplateDatabaseRead snapshot, in EdgeCachedRead<CountDocumentsRequest, QueryRequest> read) =>
+        TemplateReadResults.Count(HttpContext, snapshot.Count(read.Collection, read.Query));
+
+    private static async ValueTask<DirectJsonReadOutcome> WriteCountAsync(ValueTask<CountDocumentsOutcome> counted, IBufferWriter<byte> output) =>
+        await counted switch
         {
-            long count => await FinishCountAsync(db, collection, query, canCache, cacheKey, writeEpoch, count, cancellationToken),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            StorageFailure s => RequestAuth.MapEngineError(s),
+            long count => WriteCount(count, output),
+            CollectionNotFound missing => missing,
+            EngineValidationFailure invalid => invalid,
+            StorageFailure failure => failure,
         };
-    }
 
-    private async ValueTask<IResult> ServeCachedAsync(
-        AuthorizedDocumentRead db,
-        string collection,
-        QueryRequest query,
-        ReadCacheEntry hit,
-        CancellationToken cancellationToken)
+    private static DirectJsonWritten WriteCount(long count, IBufferWriter<byte> output)
     {
-        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: 1);
-        if (!db.EdgeCacheable)
-        {
-            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return ReadResponseCache.RawResult(hit);
-        }
-
-        if (hit.CacheTags is { } cachedTags)
-        {
-            return ReadResponseCache.CacheableResult(hit, config, cachedTags);
-        }
-
-        var tags = await cache.TagsAsync(db, collection, cancellationToken, query.Where);
-        if (tags is null)
-        {
-            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return ReadResponseCache.RawResult(hit);
-        }
-
-        if (engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == hit.WriteEpoch)
-        {
-            hit.SetCacheTags(tags);
-        }
-
-        return ReadResponseCache.CacheableResult(hit, config, tags);
-    }
-
-    private async ValueTask<IResult> FinishCountAsync(
-        AuthorizedDocumentRead db,
-        string collection,
-        QueryRequest query,
-        bool canCache,
-        ReadCacheKey cacheKey,
-        long writeEpoch,
-        long count,
-        CancellationToken cancellationToken)
-    {
-        if (!db.EdgeCacheable)
-        {
-            ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: 1);
-            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            if (canCache
-                && engine.IsLocalHot(db.EngineKey)
-                && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch
-                && StoreCountEntry(in cacheKey, count, writeEpoch, tags: null) is { } stored)
-            {
-                return ReadResponseCache.RawResult(stored);
-            }
-
-            return DirectJson.Count(count);
-        }
-
-        var tags = await cache.TagsAsync(db, collection, cancellationToken, query.Where);
-        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: 1);
-        if (tags is null)
-        {
-            if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)
-            {
-                StoreCountEntry(in cacheKey, count, writeEpoch, tags: null);
-            }
-
-            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return DirectJson.Count(count);
-        }
-
-        if (canCache
-            && engine.IsLocalHot(db.EngineKey)
-            && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch
-            && StoreCountEntry(in cacheKey, count, writeEpoch, tags) is { } cached)
-        {
-            return ReadResponseCache.CacheableResult(cached, config, tags);
-        }
-
-        return DirectJson.CacheableCount(count, config, tags);
-    }
-
-    private ReadCacheEntry? StoreCountEntry(in ReadCacheKey cacheKey, long count, long writeEpoch, string[]? tags)
-    {
-        Span<byte> payload = stackalloc byte[48];
-        CountPrefixUtf8.CopyTo(payload);
-        var pos = CountPrefixUtf8.Length;
-        if (!Utf8Formatter.TryFormat(count, payload[pos..], out var written))
-        {
-            return null;
-        }
-
-        pos += written;
-        payload[pos++] = (byte)'}';
-        return readCache.Set(in cacheKey, payload[..pos], itemCount: 1, writeEpoch, cacheTags: tags);
+        var target = output.GetSpan(32);
+        "{\"count\":"u8.CopyTo(target);
+        Utf8Formatter.TryFormat(count, target[9..], out var digits);
+        target[9 + digits] = (byte)'}';
+        output.Advance(10 + digits);
+        return new DirectJsonWritten(1);
     }
 }
