@@ -62,7 +62,7 @@ public sealed partial class AnalyticsCluster
         CancellationToken cancellationToken)
     {
         var hourly = window.Table == AnalyticsWindow.HourTable;
-        var accumulator = new MetricsRollup(window);
+        var accumulator = new MetricsRollup(window) { NamesSince = store.NamesSince, Now = timeProvider.GetUtcNow().ToUnixTimeSeconds() };
         var nodes = new SortedDictionary<string, AnalyticsNodeCoverage>(StringComparer.Ordinal);
         var listed = discovery.GetPeers();
         var started = timeProvider.GetTimestamp();

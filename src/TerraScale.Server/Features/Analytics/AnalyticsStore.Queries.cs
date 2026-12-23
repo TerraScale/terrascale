@@ -21,13 +21,18 @@ public sealed class MetricsRollup(AnalyticsWindow window)
 
     public bool NotRecordedUndated { get; private set; }
 
+    public long NamesSince { get; init; } = long.MaxValue;
+
+    public long Now { get; init; } = long.MaxValue;
+
     internal void Add(long epoch, string endpoint, MetricTotals values)
     {
         AddBucket(epoch, values);
         AddEndpoint(endpoint, values);
         if (EndpointNames.IsLegacy(endpoint))
         {
-            NoteNotRecorded(epoch + Window.StepSeconds);
+            var latest = epoch < NamesSince ? Math.Min(NamesSince, Now) : Now;
+            NoteNotRecorded(Math.Min(epoch + Window.StepSeconds, latest));
         }
     }
 
@@ -206,7 +211,7 @@ public sealed partial class AnalyticsStore
         CancellationToken cancellationToken)
     {
         var command = source.Query(projectId, window, database);
-        var rollup = new MetricsRollup(window);
+        var rollup = new MetricsRollup(window) { NamesSince = this.NamesSince, Now = timeProvider.GetUtcNow().ToUnixTimeSeconds() };
         MetricTotals? values = null;
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {

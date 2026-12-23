@@ -25,6 +25,10 @@ public sealed partial class AnalyticsStore(
     public const int MaxPruneBatches = 200;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private long _namesSince = long.MaxValue;
+
+    public long NamesSince => Volatile.Read(ref _namesSince);
+
     private SqliteConnection? _connection;
     private int _disposed;
     private int _billingQueue;
@@ -393,6 +397,10 @@ public sealed partial class AnalyticsStore(
             command.CommandText = SchemaSql();
             await command.ExecuteNonQueryAsync(cancellationToken);
             await MigrateColumnsAsync(conn, cancellationToken);
+            command.CommandText = "CREATE TABLE IF NOT EXISTS endpoint_names (id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER NOT NULL); INSERT OR IGNORE INTO endpoint_names (id, since) VALUES (1, @now); SELECT since FROM endpoint_names WHERE id = 1";
+            command.Parameters.AddWithValue("@now", timeProvider.GetUtcNow().ToUnixTimeSeconds());
+            Volatile.Write(ref _namesSince, Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture));
+            command.Parameters.Clear();
             command.CommandText = "DELETE FROM operation_transfers WHERE scope < @period";
             command.Parameters.AddWithValue("@period", BillingPeriod(timeProvider.GetUtcNow().ToUnixTimeSeconds()));
             await command.ExecuteNonQueryAsync(cancellationToken);
