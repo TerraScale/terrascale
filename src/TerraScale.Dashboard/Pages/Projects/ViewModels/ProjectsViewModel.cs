@@ -48,9 +48,16 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
                 onboarding ? DashboardTabs.PageUrl("databases", project.Id) + "#databases-create" : ProjectsRoutes.PageUrl(project.Id),
                 project.Id,
                 false),
+            ApiFailure failure when IsDuplicateName(failure) => new ProjectValidationFailed(DuplicateName(name)),
             ApiFailure failure => new ProjectFailed(null, CreateRefusal(failure)),
         };
     }
+
+    private static bool IsDuplicateName(ApiFailure failure) =>
+        failure is Conflict { Code: ApiErrorCodes.Conflict or ApiErrorCodes.UniqueViolation } conflict &&
+        conflict.Message.EndsWith("already exists.", StringComparison.Ordinal);
+
+    private static string DuplicateName(string name) => $"A project named {name} already exists. Choose a different name.";
 
     private static DashboardError CreateRefusal(ApiFailure failure) =>
         failure is Forbidden { Code: ApiErrorCodes.FeatureDisabled }
@@ -89,6 +96,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
         return await sdk.Projects.UpdateProjectAsync(input.Target, input.Name, cancellationToken) switch
         {
             ProjectInfo => new ProjectRedirected(ProjectsRoutes.PageUrl(activeProjectId), null, false),
+            ApiFailure failure when IsDuplicateName(failure) => new ProjectValidationFailed(DuplicateName(input.Name)),
             ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
         };
     }
