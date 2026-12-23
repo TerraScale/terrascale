@@ -108,8 +108,10 @@ export function assertDialogContract(html: string, id: string, expect: DialogExp
 export function assertSharedConfirm(html: string): void {
   const start = html.search(/<div\b[^>]*\bid="ts-confirm"/);
   ok(start >= 0, "shared confirm #ts-confirm is rendered");
-  const end = html.indexOf("</footer>", start);
-  ok(end > start, "shared confirm has a footer");
+  const accept = html.indexOf('id="ts-confirm-accept"', start);
+  const end = html.indexOf("</button>", accept);
+  ok(accept > start && end > accept, "shared confirm has its accept button");
+  ok(!/<(header|footer)\b/.test(html.slice(start, end)), "shared confirm has no header or footer landmark");
   const all = tags(html.slice(start, end));
   const root = all[0] ?? fail("shared confirm root is missing");
   ok(has(root, "data-attr:aria-busy"), "shared confirm exposes its busy state");
@@ -120,6 +122,6 @@ export function assertSharedConfirm(html: string): void {
   const input = find(all, (tag) => tag.attrs.get("id") === "ts-confirm-input", "shared confirm typed input");
   equal(input.attrs.get("placeholder"), "Type the name", "typed confirm placeholder never shows the answer");
   find(all, (tag) => tag.attrs.get("id") === "ts-confirm-hint", "shared confirm blocked reason");
-  const accept = find(all, (tag) => tag.attrs.get("id") === "ts-confirm-accept", "shared confirm accept");
-  ok(has(accept, "data-attr:disabled") && has(accept, "data-attr:aria-busy"), "shared confirm accept locks while busy");
+  const acceptTag = find(all, (tag) => tag.attrs.get("id") === "ts-confirm-accept", "shared confirm accept");
+  ok(has(acceptTag, "data-attr:disabled") && has(acceptTag, "data-attr:aria-busy"), "shared confirm accept locks while busy");
 }
