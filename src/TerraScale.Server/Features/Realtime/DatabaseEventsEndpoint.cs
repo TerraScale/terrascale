@@ -13,6 +13,7 @@ public readonly union DatabaseEventsResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -74,6 +75,7 @@ public sealed class DatabaseEventsEndpoint(
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await OpenAsync(changes, database, cursor, filter, cancellationToken),

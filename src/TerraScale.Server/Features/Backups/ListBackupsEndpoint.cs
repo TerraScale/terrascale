@@ -10,6 +10,7 @@ public readonly union ListBackupsResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -41,6 +42,7 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await ListAsync(backups, database, cancellationToken),

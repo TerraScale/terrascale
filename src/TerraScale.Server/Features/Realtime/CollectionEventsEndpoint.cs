@@ -27,6 +27,7 @@ public readonly union CollectionEventsResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -95,6 +96,7 @@ public sealed class CollectionEventsEndpoint(
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await OpenAsync(changes, database, collection, afterSeq, filter, cancellationToken),

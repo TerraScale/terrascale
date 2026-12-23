@@ -46,6 +46,7 @@ public sealed class CreateBackupEndpoint(DatabaseAccess access, AuditStore audit
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await CreateAsync(backups, database, request.Label, cancellationToken),

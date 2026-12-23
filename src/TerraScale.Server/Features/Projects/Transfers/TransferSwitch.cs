@@ -64,6 +64,7 @@ public sealed partial class TransferSwitch(
     public const string PersonalName = "personal";
     public const string NoRoomPrefix = "no_room:";
     public const string AskAgainPrefix = "grew:";
+    public const string RoomFoundReason = "room_found";
     public static readonly TimeSpan AskAgainWindow = TimeSpan.FromDays(2);
     public const string LateReason = "authority_was_down";
     public static readonly TimeSpan LateAfter = TimeSpan.FromMinutes(1);
@@ -125,6 +126,8 @@ public sealed partial class TransferSwitch(
                 return await RescheduleAsync(transfer, NoRoomPrefix + report.Blockers[0].Code, cancellationToken, report.Blockers[0]);
             case TransferFitReport report when TransferFit.NewCost(report, transfer) is { } cost:
                 return await AskAgainAsync(transfer, cost, cancellationToken);
+            case TransferFitReport when transfer.FenceStart is { } fenceStart && fenceStart > time.GetUtcNow():
+                return await RescheduleAsync(transfer, RoomFoundReason, cancellationToken);
             case TransferFitReport:
                 break;
             case SystemStorageError s:
@@ -365,11 +368,11 @@ public sealed partial class TransferSwitch(
         }
 
         var moves = transfer.Reschedules + 1;
-        var next = now + (moves > QuietReschedules ? timing.StuckRetryDelay : timing.RetryDelay);
+        var next = now + (moves > QuietReschedules && noRoom is null ? timing.StuckRetryDelay : timing.RetryDelay);
         var updated = await store.UpdateAsync(transfer, new Dictionary<string, object?>
         {
             ["switch_at"] = TransferStore.Stamp(next),
-            ["fence_start"] = TransferStore.Stamp(next - timing.Lead),
+            ["fence_start"] = TransferStore.Stamp(noRoom is null ? next - timing.Lead : Max(next, SwitchDeadline(transfer))),
             ["reschedules"] = moves,
             ["reschedule_reason"] = reason,
         }, cancellationToken);
@@ -397,11 +400,11 @@ public sealed partial class TransferSwitch(
                 await mail.NoRoomAsync(moved, blocker, SwitchDeadline(moved), cancellationToken);
             }
         }
-        else if (moves > QuietReschedules)
+        else if (reason != RoomFoundReason && moves > QuietReschedules)
         {
             await mail.StuckAsync(moved, cancellationToken);
         }
-        else if (moves == 1)
+        else if (reason != RoomFoundReason && moves == 1)
         {
             await mail.RescheduledAsync(moved, notify: true, cancellationToken);
         }

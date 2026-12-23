@@ -44,6 +44,7 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audi
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await EvictAsync(tiering, database, cancellationToken),

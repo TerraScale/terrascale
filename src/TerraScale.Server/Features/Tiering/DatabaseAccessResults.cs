@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
 
-public readonly union DatabaseAccessFailure(ApiUnauthorized, ApiForbidden, ApiNotFound, ApiInternalError);
+public readonly union DatabaseAccessFailure(ApiUnauthorized, ApiForbidden, ApiNotFound, ApiConflict, ApiInternalError);
 
 public static class DatabaseAccessResults
 {
@@ -22,6 +22,11 @@ public static class DatabaseAccessResults
         if (denied.StatusCode == StatusCodes.Status404NotFound)
         {
             return new ApiNotFound(denied.Error.Message, denied.Error.Code);
+        }
+
+        if (denied.StatusCode == StatusCodes.Status409Conflict)
+        {
+            return new ApiConflict(denied.Error.Message, denied.Error.Code);
         }
 
         return new ApiInternalError(denied.Error.Message, denied.Error.Code);

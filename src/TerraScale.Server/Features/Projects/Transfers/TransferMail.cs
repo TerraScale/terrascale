@@ -419,7 +419,7 @@ public sealed partial class TransferMail(
         string[] paragraphs =
         [
             $"The project '{transfer.ProjectName}' no longer fits the plan of {transfer.ToEmail}, for example because it grew during the hold. What is missing: {blocker.Message}",
-            $"Nothing moved: the project stays with {transfer.FromName} and keeps working. TerraScale tries the switch again every few minutes until {by}. A larger plan for {transfer.ToEmail}, or less data in the project, lets it go ahead.",
+            $"Nothing moved: the project stays with {transfer.FromName} and keeps working, and {transfer.FromName} can use and change it as before. TerraScale tries the switch again every few minutes until {by}. A larger plan for {transfer.ToEmail}, or removing what does not fit, lets it go ahead.",
             "If it still does not fit by then, the transfer is cancelled and the project stays with the sender.",
         ];
         foreach (var (email, userId) in await PartiesAsync(transfer, cancellationToken))

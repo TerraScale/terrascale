@@ -43,6 +43,7 @@ public sealed class DownloadBackupEndpoint(DatabaseAccess access, AuditStore aud
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await DownloadAsync(backups, database, cancellationToken),

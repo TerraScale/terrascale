@@ -67,6 +67,7 @@ public static class AnalyticsQuery
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedProjectAccess granted => await QueryAsync(

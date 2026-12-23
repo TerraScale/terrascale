@@ -11,6 +11,7 @@ public readonly union DeleteBackupResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -42,6 +43,7 @@ public sealed class DeleteBackupEndpoint(DatabaseAccess access, AuditStore audit
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await DeleteAsync(backups, database, cancellationToken),

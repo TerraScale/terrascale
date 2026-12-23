@@ -9,6 +9,7 @@ public readonly union DatabaseStorageResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -40,6 +41,7 @@ public sealed class GetDatabaseStorageEndpoint(DatabaseAccess access, TieredStor
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await StatusAsync(tiering, database, cancellationToken),

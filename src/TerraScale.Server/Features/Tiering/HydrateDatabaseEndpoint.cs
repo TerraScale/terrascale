@@ -50,6 +50,7 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, AuditStore au
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedDatabase database => await HydrateAsync(tiering, database, cancellationToken),

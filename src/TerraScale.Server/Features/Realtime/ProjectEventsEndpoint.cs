@@ -13,6 +13,7 @@ public readonly union ProjectEventsResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -64,6 +65,7 @@ public sealed class ProjectEventsEndpoint(
                 ApiUnauthorized unauthorized => unauthorized,
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
+                ApiConflict conflict => conflict,
                 ApiInternalError error => error,
             },
             AuthorizedProjectAccess project => await OpenAsync(changes, project.Project.Id, filter, cancellationToken),
