@@ -91,6 +91,8 @@ public interface IFunctionEngine : IDisposable
 {
     FunctionLanguage Language { get; }
 
+    string? RestartReason { get; }
+
     FunctionEngineDescription Describe();
 
     ValueTask<FunctionPrepareOutcome> PrepareAsync(FunctionArtifact artifact, string projectId, FunctionBudget budget, CancellationToken cancellationToken);

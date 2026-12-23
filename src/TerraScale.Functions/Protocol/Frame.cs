@@ -24,6 +24,8 @@ public enum FrameKind : ushort
     CanaryResult = 17,
     Status = 18,
     Stop = 19,
+    Retiring = 20,
+    Limits = 21,
 }
 
 public sealed record Frame(FrameKind Kind, uint Runner, long Id, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Payload)
@@ -86,7 +88,7 @@ public static class FrameLimits
         FrameKind.Log => 64 * 1024,
         FrameKind.Hello or FrameKind.Spawn or FrameKind.Spawned or FrameKind.Exited or FrameKind.Ready or FrameKind.Prepare
             or FrameKind.Cancel or FrameKind.Measured or FrameKind.Canary or FrameKind.CanaryResult or FrameKind.Status
-            or FrameKind.Stop => MaxHeaderBytes,
+            or FrameKind.Stop or FrameKind.Retiring or FrameKind.Limits => MaxHeaderBytes,
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 }

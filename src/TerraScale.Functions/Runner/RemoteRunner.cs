@@ -86,7 +86,12 @@ public sealed class RemoteRunner
         if (frame.Kind == FrameKind.Exited)
         {
             Lost = true;
-            LostReason = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> exited ? exited.Value.Reason : "exited";
+            LostReason ??= frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> exited ? exited.Value.Reason : "exited";
+        }
+        else if (frame.Kind == FrameKind.Retiring)
+        {
+            Lost = true;
+            LostReason = "retiring";
         }
 
         _ = inbox.Writer.TryWrite(frame);

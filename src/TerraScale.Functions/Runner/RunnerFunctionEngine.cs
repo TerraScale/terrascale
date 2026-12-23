@@ -24,9 +24,12 @@ public sealed class RemotePreparedFunction(FunctionArtifact artifact, IReadOnlyL
 
 public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngineDescription description, IRunnerPool pool, TimeProvider time) : IFunctionEngine
 {
+    private const int MaxUnstartedRunners = 3;
     private static readonly TimeSpan ReplyGrace = TimeSpan.FromSeconds(2);
 
     public FunctionLanguage Language => language;
+
+    public string? RestartReason => null;
 
     public FunctionEngineDescription Describe() => description;
 
@@ -43,7 +46,6 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             return new FunctionBuildFailed([invalid]);
         }
 
-        RemoteRunner runner;
         RunnerLease lease;
         try
         {
@@ -54,17 +56,15 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             return Failed("cancelled", "preparing the function was cancelled");
         }
 
-        switch (lease)
+        return lease switch
         {
-            case RemoteRunner leased:
-                runner = leased;
-                break;
-            case RunnerUnavailable unavailable:
-                return new FunctionBusy(unavailable.RetryAfter);
-            default:
-                return new FunctionBusy(TimeSpan.FromSeconds(1));
-        }
+            RemoteRunner runner => await PrepareOnAsync(runner, artifact, projectId, budget, cancellationToken).ConfigureAwait(false),
+            RunnerUnavailable unavailable => new FunctionBusy(unavailable.RetryAfter),
+        };
+    }
 
+    private async ValueTask<FunctionPrepareOutcome> PrepareOnAsync(RemoteRunner runner, FunctionArtifact artifact, string projectId, FunctionBudget budget, CancellationToken cancellationToken)
+    {
         try
         {
             if (!await LoadAsync(runner, artifact, cancellationToken).ConfigureAwait(false))
@@ -102,6 +102,8 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                         }
 
                         return Prepared(artifact, frame);
+                    case FrameKind.Retiring:
+                        return new FunctionBusy(TimeSpan.FromMilliseconds(100));
                     case FrameKind.Exited:
                         var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
                         return exited?.KilledFor is { } kind
@@ -129,49 +131,62 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             return new FunctionFailed(new EngineFault("the prepared function belongs to another engine"), FunctionUsage.None, []);
         }
 
-        RemoteRunner runner;
-        RunnerLease lease;
-        try
-        {
-            lease = await pool.AcquireAsync(invocation.ProjectId, language, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return new FunctionFailed(new Cancelled("the invocation was cancelled before it started"), FunctionUsage.None, []);
-        }
-
-        switch (lease)
-        {
-            case RemoteRunner leased:
-                runner = leased;
-                break;
-            case RunnerUnavailable unavailable:
-                return new FunctionBusy(unavailable.RetryAfter);
-            default:
-                return new FunctionBusy(TimeSpan.FromSeconds(1));
-        }
-
         var started = time.GetTimestamp();
         using var gate = new FunctionHostGate(host, budget, description.MaxConcurrentHostCalls);
+        for (var runners = 0; runners <= MaxUnstartedRunners; runners++)
+        {
+            RunnerLease lease;
+            try
+            {
+                lease = await pool.AcquireAsync(invocation.ProjectId, language, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return new FunctionFailed(new Cancelled("the invocation was cancelled before it started"), FunctionUsage.None, []);
+            }
+
+            switch (lease)
+            {
+                case RunnerUnavailable unavailable:
+                    return new FunctionBusy(unavailable.RetryAfter);
+                case RemoteRunner runner:
+                    if (await RunOnAsync(runner, remote, invocation, gate, budget, started, cancellationToken).ConfigureAwait(false) is ExchangeFinished finished)
+                    {
+                        return finished.Outcome;
+                    }
+
+                    break;
+            }
+        }
+
+        return new FunctionBusy(TimeSpan.FromSeconds(1));
+    }
+
+    private async ValueTask<ExchangeResult> RunOnAsync(RemoteRunner runner, RemotePreparedFunction remote, FunctionInvocation invocation, FunctionHostGate gate, FunctionBudget budget, long started, CancellationToken cancellationToken)
+    {
+        pool.Track(runner, invocation);
         try
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 if (!await LoadAsync(runner, remote.Artifact, cancellationToken).ConfigureAwait(false))
                 {
-                    return Lost(gate, started, 0, null, budget);
+                    return new ExchangeNotStarted();
                 }
 
-                var outcome = await ExchangeAsync(runner, remote, invocation, gate, budget, started, cancellationToken).ConfigureAwait(false);
-                if (outcome is { } value)
+                switch (await ExchangeAsync(runner, remote, invocation, gate, budget, started, cancellationToken).ConfigureAwait(false))
                 {
-                    return value;
+                    case ExchangeFinished finished:
+                        return finished;
+                    case ExchangeMissing:
+                        runner.Forget(remote.Sha256);
+                        break;
+                    case ExchangeNotStarted notStarted:
+                        return notStarted;
                 }
-
-                runner.Forget(remote.Sha256);
             }
 
-            return new FunctionFailed(new EngineFault("the runner lost the module twice"), Usage(gate, started, 0), gate.Logs);
+            return Finished(new FunctionFailed(new EngineFault("the runner lost the module twice"), Usage(gate, started, 0), gate.Logs));
         }
         finally
         {
@@ -179,18 +194,20 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         }
     }
 
-    private async ValueTask<FunctionRunOutcome?> ExchangeAsync(RemoteRunner runner, RemotePreparedFunction prepared, FunctionInvocation invocation, FunctionHostGate gate, FunctionBudget budget, long started, CancellationToken cancellationToken)
+    private async ValueTask<ExchangeResult> ExchangeAsync(RemoteRunner runner, RemotePreparedFunction prepared, FunctionInvocation invocation, FunctionHostGate gate, FunctionBudget budget, long started, CancellationToken cancellationToken)
     {
         var id = NewId();
         if (!await runner.SendAsync(Frame.Create(FrameKind.Run, 0, id, new RunMessage(prepared.Sha256, invocation.ToWire(), budget.ToWire())), cancellationToken).ConfigureAwait(false))
         {
-            return Lost(gate, started, 0, null, budget);
+            return new ExchangeNotStarted();
         }
 
         using var calls = new CancellationTokenSource();
         var cpu = 0L;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(budget.WallClock + ReplyGrace + ReplyGrace);
+        var backstop = budget.WallClock + ReplyGrace + ReplyGrace;
+        var frozen = 0L;
+        deadline.CancelAfter(backstop);
         using var grace = new CancellationTokenSource();
         var cancelled = false;
         try
@@ -212,12 +229,12 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                 catch (OperationCanceledException) when (cancelled)
                 {
                     runner.Stop();
-                    return new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs);
+                    return Finished(new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs));
                 }
                 catch (OperationCanceledException)
                 {
                     runner.Stop();
-                    return new FunctionFailed(new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)time.GetElapsedTime(started).TotalMilliseconds), Usage(gate, started, cpu), gate.Logs);
+                    return Finished(new FunctionFailed(new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)time.GetElapsedTime(started).TotalMilliseconds), Usage(gate, started, cpu), gate.Logs));
                 }
 
                 switch (frame.Kind)
@@ -230,12 +247,21 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                         break;
                     case FrameKind.Measured when frame.Id == id && frame.Read<MeasuredMessage>() is FrameHeaderValue<MeasuredMessage> measured:
                         cpu = measured.Value.CpuNanoseconds;
+                        if (measured.Value.FrozenMilliseconds > frozen && !cancelled)
+                        {
+                            frozen = measured.Value.FrozenMilliseconds;
+                            var remaining = backstop + TimeSpan.FromMilliseconds(frozen) - time.GetElapsedTime(started);
+                            deadline.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+                        }
+
                         break;
+                    case FrameKind.Retiring when !cancelled:
+                        return new ExchangeNotStarted();
                     case FrameKind.Done when frame.Id == id:
                         if (frame.Read<DoneMessage>() is not FrameHeaderValue<DoneMessage> done)
                         {
                             runner.Stop();
-                            return new FunctionFailed(new EngineFault("the runner sent a malformed result"), Usage(gate, started, cpu), gate.Logs);
+                            return Finished(new FunctionFailed(new EngineFault("the runner sent a malformed result"), Usage(gate, started, cpu), gate.Logs));
                         }
 
                         if (done.Value.Retiring)
@@ -245,17 +271,17 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
 
                         if (done.Value.Outcome.Kind == "missing")
                         {
-                            return null;
+                            return new ExchangeMissing();
                         }
 
-                        return cancelled
+                        return Finished(cancelled
                             ? new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs)
-                            : OutcomeCodec.Decode(done.Value.Outcome, frame.Payload, Usage(gate, started, cpu), gate.Logs);
+                            : OutcomeCodec.Decode(done.Value.Outcome, frame.Payload, Usage(gate, started, cpu), gate.Logs));
                     case FrameKind.Exited:
                         var exited = frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> message ? message.Value : null;
-                        return cancelled
+                        return Finished(cancelled
                             ? new FunctionFailed(new Cancelled("the invocation was cancelled"), Usage(gate, started, cpu), gate.Logs)
-                            : Lost(gate, started, exited?.CpuNanoseconds ?? cpu, exited, budget);
+                            : Lost(gate, started, exited?.CpuNanoseconds ?? cpu, exited, budget));
                     default:
                         break;
                 }
@@ -335,6 +361,7 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             "memory" => new LimitExceeded("memory", budget.MemoryBytes, exited.PeakResidentBytes),
             "wall_clock" => new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)usage.Wall.TotalMilliseconds),
             "stack" => new LimitExceeded("stack", budget.MaxStackBytes, budget.MaxStackBytes),
+            "deferred" => new Cancelled(Cancelled.Deferred),
             _ when exited?.Reason == "pressure" => new Cancelled("the server was short of memory for functions and stopped this runner; the call can be retried"),
             _ => new Cancelled("the runner stopped: " + (exited?.Reason ?? "it was lost") + (exited?.ExitCode is { } code ? $" (exit code {code})" : "")),
         };
@@ -415,6 +442,8 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         };
     }
 
+    private static ExchangeFinished Finished(FunctionRunOutcome outcome) => new(outcome);
+
     private static FunctionBuildFailed Failed(string code, string message) =>
         new([new FunctionDiagnostic(FunctionDiagnosticSeverity.Error, code, message, null)]);
 
@@ -422,3 +451,11 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
 
     private static long nextId;
 }
+
+internal sealed record ExchangeFinished(FunctionRunOutcome Outcome);
+
+internal sealed record ExchangeMissing;
+
+internal sealed record ExchangeNotStarted;
+
+internal readonly union ExchangeResult(ExchangeFinished, ExchangeMissing, ExchangeNotStarted);

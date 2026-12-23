@@ -154,6 +154,16 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
       ok(names.some((name) => name.startsWith("connect to unix:")), "the self-test attacked the server socket");
     });
 
+    await step("functions: until the server sends limits, the container caps all runners at its CPU ceiling and each runner at a quarter of it", async () => {
+      const health = await until("the first status with CPU limits", 30_000, async () => {
+        const current = await functions();
+        return num(current["totalCpuMilli"], "totalCpuMilli") > 0 ? current : undefined;
+      });
+      const total = num(health["totalCpuMilli"], "totalCpuMilli");
+      equal(num(health["perRunnerCpuMilli"], "perRunnerCpuMilli"), Math.max(1, Math.floor(total / 4)), `each runner gets a quarter of ${total} millicores`);
+      equal(arr(health["shares"], "shares").filter((share) => obj(share, "share")["frozen"] === true), [], "no runner is frozen");
+    });
+
     await step("functions: a killed functions container makes functions unavailable while the database keeps working, and functions recover", async () => {
       await launcher.kill();
       const down = await until("the server to notice the container is gone", 30_000, async () => {

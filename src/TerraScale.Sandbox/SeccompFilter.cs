@@ -19,6 +19,7 @@ public static class SeccompFilter
     private const uint ArchArm64 = 0xC00000B7;
     private const int SetModeFilter = 1;
     private const int FlagThreadSync = 1;
+    private const uint SetName = 15;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Instruction
@@ -38,6 +39,20 @@ public static class SeccompFilter
 
     private sealed record Table(uint Arch, long Seccomp, int CloneCall, int Kill, int ThreadGroupKill, int[] Killed, int[] ProcessCreation, int[] Denied, int[] NoSystemCall, bool X32Check);
 
+    private static readonly int[] SteadyX64 =
+    [
+        0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19, 20, 21, 24, 25, 28, 32, 35, 39, 60, 62, 72, 73, 77, 89, 96, 97, 98, 99,
+        102, 104, 107, 108, 110, 131, 143, 144, 145, 146, 147, 186, 201, 202, 203, 204, 217, 219, 228, 229, 230, 231, 232, 233, 234, 257,
+        262, 267, 269, 271, 273, 281, 290, 292, 293, 318, 324, 332, 334, 439, 441,
+    ];
+
+    private static readonly int[] SteadyArm64 =
+    [
+        19, 21, 22, 23, 24, 25, 32, 46, 48, 56, 57, 61, 62, 63, 64, 65, 66, 67, 73, 78, 79, 80, 93, 94, 98, 99, 101, 113, 114, 115, 119,
+        120, 121, 122, 123, 124, 125, 126, 128, 129, 131, 132, 134, 135, 139, 163, 165, 169, 172, 173, 174, 175, 176, 177, 178, 179, 214,
+        215, 216, 222, 226, 233, 278, 283, 291, 293, 439, 441,
+    ];
+
     private static readonly Table X64 = new(ArchX64, 317, 56, 62, 234,
         [59, 322],
         [57, 58],
@@ -54,20 +69,23 @@ public static class SeccompFilter
             425, 426, 427, 264, 265, 440, 45, 143, 144, 145, 146, 147, 149, 151, 152, 159, 91],
         [435], false);
 
-    public static string? Install(SandboxProfile profile)
-    {
-        var table = RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.X64 => X64,
-            Architecture.Arm64 => Arm64,
-            _ => null,
-        };
-        if (table is null)
-        {
-            return $"seccomp: unsupported architecture {RuntimeInformation.ProcessArchitecture}";
-        }
+    public static string? Install(SandboxProfile profile) =>
+        Current() is { } table ? Load(table, Build(table, (uint)Native.GetPid(), profile)) : Unsupported();
 
-        var code = Build(table, (uint)Native.GetPid(), profile);
+    public static string? InstallSteady() =>
+        Current() is { } table ? Load(table, BuildSteady(table, table == X64 ? SteadyX64 : SteadyArm64, table == X64 ? 157 : 167)) : Unsupported();
+
+    private static Table? Current() => RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.X64 => X64,
+        Architecture.Arm64 => Arm64,
+        _ => null,
+    };
+
+    private static string Unsupported() => $"seccomp: unsupported architecture {RuntimeInformation.ProcessArchitecture}";
+
+    private static string? Load(Table table, Instruction[] code)
+    {
         var handle = GCHandle.Alloc(code, GCHandleType.Pinned);
         try
         {
@@ -130,6 +148,38 @@ public static class SeccompFilter
         Add(code, table.Denied, DenyPermission);
         Add(code, table.NoSystemCall, DenyNoSystemCall);
         code.Add(Ret(Allow));
+        return [.. code];
+    }
+
+    private static Instruction[] BuildSteady(Table table, int[] allowed, int prctl)
+    {
+        var code = new List<Instruction>
+        {
+            Load(4),
+            Jump(JumpEqual, table.Arch, 1, 0),
+            Ret(KillProcess),
+            Load(0),
+        };
+        if (table.X32Check)
+        {
+            code.Add(Jump(JumpGreaterEqual, 0x40000000, 0, 1));
+            code.Add(Ret(KillProcess));
+        }
+
+        code.Add(Jump(JumpEqual, (uint)table.CloneCall, 0, 5));
+        code.Add(Load(16));
+        code.Add(Jump(JumpSet, CloneNamespaces, 2, 0));
+        code.Add(Jump(JumpSet, CloneThread, 0, 1));
+        code.Add(Ret(Allow));
+        code.Add(Ret(DenyPermission));
+        code.Add(Jump(JumpEqual, (uint)prctl, 0, 4));
+        code.Add(Load(16));
+        code.Add(Jump(JumpEqual, SetName, 0, 1));
+        code.Add(Ret(Allow));
+        code.Add(Ret(DenyPermission));
+        Add(code, table.NoSystemCall, DenyNoSystemCall);
+        Add(code, allowed, Allow);
+        code.Add(Ret(DenyPermission));
         return [.. code];
     }
 

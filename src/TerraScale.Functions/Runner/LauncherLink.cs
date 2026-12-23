@@ -17,6 +17,8 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
     private FrameChannel? channel;
     private long nextRequest;
     private long generation;
+    private long retired;
+    private string? lastRetireReason;
     private Task? loop;
 
     public bool Connected => channel is not null;
@@ -28,6 +30,10 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
     public StatusMessage? LastStatus { get; private set; }
 
     public DateTimeOffset? LastStatusAt { get; private set; }
+
+    public long RetiredRunners => Interlocked.Read(ref retired);
+
+    public string? LastRetireReason => Volatile.Read(ref lastRetireReason);
 
     public void Start() => loop ??= Task.Run(() => RunAsync(stopping.Token));
 
@@ -51,6 +57,9 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
     public async ValueTask<bool> SendAsync(Frame frame, CancellationToken cancellationToken) =>
         channel is { } current && await current.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+
+    public ValueTask<bool> SendLimitsAsync(LimitsMessage limits, CancellationToken cancellationToken) =>
+        SendAsync(Frame.Create(FrameKind.Limits, 0, 0, limits), cancellationToken);
 
     public async ValueTask<SpawnOutcome> SpawnAsync(string projectId, FunctionLanguage language, TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -282,6 +291,17 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
                 }
 
                 return;
+            case FrameKind.Retiring:
+                var reason = frame.Read<RetiringMessage>() is FrameHeaderValue<RetiringMessage> retiring ? retiring.Value.Reason : "no reason given";
+                _ = Interlocked.Increment(ref retired);
+                Volatile.Write(ref lastRetireReason, reason);
+                LogRetiring(logger, frame.Runner, reason);
+                if (runners.TryGetValue(frame.Runner, out var leaving))
+                {
+                    leaving.Deliver(frame);
+                }
+
+                return;
             case FrameKind.Measured or FrameKind.HostCall or FrameKind.Log or FrameKind.Done or FrameKind.Prepared:
                 if (runners.TryGetValue(frame.Runner, out var runner))
                 {
@@ -290,7 +310,7 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
                 return;
             case FrameKind.Hello or FrameKind.Spawn or FrameKind.Ready or FrameKind.Load or FrameKind.Prepare or FrameKind.Run
-                or FrameKind.HostReply or FrameKind.Cancel or FrameKind.Canary or FrameKind.Stop:
+                or FrameKind.HostReply or FrameKind.Cancel or FrameKind.Canary or FrameKind.Stop or FrameKind.Limits:
                 UnexpectedFrame(logger, frame.Kind);
                 return;
             default:
@@ -310,6 +330,9 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
     [LoggerMessage(EventId = 8504, Level = LogLevel.Warning, Message = "Functions container sent an unexpected {Kind} frame")]
     private static partial void UnexpectedFrame(ILogger logger, FrameKind kind);
+
+    [LoggerMessage(EventId = 8505, Level = LogLevel.Information, Message = "Functions runner {Runner} retires: {Reason}")]
+    private static partial void LogRetiring(ILogger logger, uint runner, string reason);
 }
 
 public readonly union SpawnOutcome(RemoteRunner, RunnerUnavailable);

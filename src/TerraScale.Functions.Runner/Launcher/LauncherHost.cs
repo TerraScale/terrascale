@@ -15,6 +15,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
     private readonly SpawnThread spawner = new(() => options.RunnerUidCount > 0 ? TerraScale.Sandbox.RunnerIdentity.ShareWithChildren() : null);
     private readonly Lock uidGate = new();
     private readonly HashSet<int> uidsInUse = [];
+    private readonly CpuShares shares = new(time, options.ContainerCpuMilli > 0 ? options.ContainerCpuMilli : CpuShares.ContainerCeilingMilli());
     private FrameChannel? server;
     private uint nextId;
     private string? problem;
@@ -185,11 +186,19 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
                 }
 
                 return;
+            case FrameKind.Limits when frame.Read<LimitsMessage>() is FrameHeaderValue<LimitsMessage> limits:
+                foreach (var thawed in shares.Apply(limits.Value, runners.Values))
+                {
+                    await ReportFrozenAsync(thawed, time.GetTimestamp(), false, token).ConfigureAwait(false);
+                }
+
+                return;
             case FrameKind.Load or FrameKind.Prepare or FrameKind.Run or FrameKind.HostReply or FrameKind.Cancel:
                 await ForwardToRunnerAsync(frame, token).ConfigureAwait(false);
                 return;
             case FrameKind.Hello or FrameKind.Spawned or FrameKind.Exited or FrameKind.Ready or FrameKind.Prepared or FrameKind.HostCall
-                or FrameKind.Log or FrameKind.Done or FrameKind.Measured or FrameKind.CanaryResult or FrameKind.Status:
+                or FrameKind.Log or FrameKind.Done or FrameKind.Measured or FrameKind.CanaryResult or FrameKind.Status or FrameKind.Retiring
+                or FrameKind.Limits:
                 log($"launcher: the server sent an unexpected {frame.Kind} frame");
                 return;
             default:
@@ -432,6 +441,16 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             case FrameKind.HostCall or FrameKind.Log when runner.State == RunnerState.Assigned && runner.Active is not null:
                 await SendAsync(frame.WithRunner(runner.Id), token).ConfigureAwait(false);
                 return true;
+            case FrameKind.Retiring when frame.Read<RetiringMessage>() is FrameHeaderValue<RetiringMessage> retiring:
+                runner.Retiring = true;
+                log($"launcher: runner {runner.Id} retires: {retiring.Value.Reason}");
+                if (runner.State == RunnerState.Assigned && !runner.Canary)
+                {
+                    await SendAsync(frame.WithRunner(runner.Id), token).ConfigureAwait(false);
+                }
+
+                Kill(runner, KillReason.Retired);
+                return false;
             default:
                 log($"launcher: runner {runner.Id} sent an unexpected {frame.Kind} frame and is stopped");
                 return false;
@@ -491,13 +510,19 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             }
 
             RelieveMemoryPressure();
+            shares.Tick(runners.Values, now);
 
             if (time.GetElapsedTime(lastStatus) >= options.StatusInterval)
             {
                 lastStatus = now;
+                foreach (var frozen in runners.Values.Where(static runner => runner.Frozen && runner.Active is not null))
+                {
+                    await ReportFrozenAsync(frozen, now, true, token).ConfigureAwait(false);
+                }
+
                 var resident = runners.Values.Sum(runner => Math.Max(0, ProcessClock.ResidentBytes(runner.Pid)));
                 var spares = runners.Values.Count(runner => runner.State == RunnerState.Spare);
-                await SendAsync(Frame.Create(FrameKind.Status, 0, 0, new StatusMessage(runners.Count, spares, resident, problem)), token).ConfigureAwait(false);
+                await SendAsync(Frame.Create(FrameKind.Status, 0, 0, new StatusMessage(runners.Count, spares, resident, problem, shares.TotalCpuMilli, shares.PerRunnerCpuMilli, shares.Report(runners.Values, now))), token).ConfigureAwait(false);
             }
         }
     }
@@ -550,7 +575,14 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         if (runner.Active is { } active)
         {
             active.PeakResident = Math.Max(active.PeakResident, resident);
-            var wall = time.GetElapsedTime(active.StartedAt, now);
+            var frozen = shares.FrozenFor(runner, active, now);
+            if (frozen > CpuShares.MaxFrozen)
+            {
+                Kill(runner, KillReason.Deferred);
+                return;
+            }
+
+            var wall = time.GetElapsedTime(active.StartedAt, now) - frozen;
             active.LastCpu = Math.Max(active.LastCpu, Math.Max(0, Cpu(runner) - active.CpuStart));
             var cpu = TimeSpan.FromTicks(active.LastCpu / 100);
             var processCpu = active.ProcessCpuStart < 0 ? TimeSpan.Zero : TimeSpan.FromTicks(Math.Max(0, ProcessClock.ProcessCpuNanoseconds(runner.Pid) - active.ProcessCpuStart) / 100);
@@ -653,6 +685,8 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         KillReason.Recycled => ("recycled", null),
         KillReason.Pressure => ("pressure", null),
         KillReason.IdleCpu => ("killed", "idle_cpu"),
+        KillReason.Deferred => ("deferred", "deferred"),
+        KillReason.Retired => ("retired", null),
         _ => throw new ArgumentOutOfRangeException(nameof(reason)),
     };
 
@@ -705,6 +739,24 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         }
 
         Replenish();
+    }
+
+    private async Task ReportFrozenAsync(RunnerProcess runner, long now, bool ahead, CancellationToken token)
+    {
+        if (runner.Active is not { } active || runner.State != RunnerState.Assigned)
+        {
+            return;
+        }
+
+        var frozen = (long)shares.FrozenFor(runner, active, now).TotalMilliseconds;
+        var reported = Math.Min((long)CpuShares.MaxFrozen.TotalMilliseconds, ahead ? frozen + (long)(options.StatusInterval.TotalMilliseconds * 2) : frozen);
+        if (reported <= active.FrozenReportedMilliseconds)
+        {
+            return;
+        }
+
+        active.FrozenReportedMilliseconds = reported;
+        await SendAsync(Frame.Create(FrameKind.Measured, runner.Id, active.Id, new MeasuredMessage(active.LastCpu, active.PeakResident, null, reported)), token).ConfigureAwait(false);
     }
 
     private static long Cpu(RunnerProcess runner) => runner.Thread == 0 ? 0 : Math.Max(0, ProcessClock.ThreadCpuNanoseconds(runner.Pid, runner.Thread));

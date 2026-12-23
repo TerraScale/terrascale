@@ -1,0 +1,16 @@
+<Project>
+  <ItemGroup>
+    <ServerProject Include="$(MSBuildThisFileDirectory)../../src/TerraScale.Server/TerraScale.Server.csproj" />
+    <RunnerProject Include="$(MSBuildThisFileDirectory)../../src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj" />
+  </ItemGroup>
+
+  <Target Name="Restore">
+    <MSBuild Projects="@(ServerProject);@(RunnerProject)" Targets="Restore" BuildInParallel="false" />
+  </Target>
+
+  <Target Name="Publish">
+    <Error Condition="'$(PublishDir)' == ''" Text="Publish.proj needs an output folder" />
+    <MSBuild Projects="@(ServerProject)" Targets="Publish" Properties="PublishDir=$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))" BuildInParallel="false" />
+    <MSBuild Projects="@(RunnerProject)" Targets="Publish" Properties="PublishDir=$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))fn/" BuildInParallel="false" />
+  </Target>
+</Project>

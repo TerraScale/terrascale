@@ -61,7 +61,7 @@ runs:
         }
         sdk=${SDK:-$(dotnet --version)}
         system=$RUNNER_OS-$RUNNER_ARCH
-        tools=(.github/scripts/ReadyToRunCache.cs .github/scripts/publish-native.sh global.json NuGet.config 'Directory.*.props' 'Directory.*.targets' 'sdk/ui/Directory.*.props')
+        tools=(.github/scripts/ReadyToRunCache.cs .github/scripts/publish-native.sh .github/scripts/Publish.proj global.json NuGet.config 'Directory.*.props' 'Directory.*.targets' 'sdk/ui/Directory.*.props')
         dependencies=$(content "${tools[@]}" TerraScale.slnx 'src/*.csproj' 'sdk/dotnet/*.csproj' 'sdk/ui/*.csproj' 'tools/TerraScale.Cli/*.csproj')
         recipe=$(content "${tools[@]}" .github/scripts/CompileCache.targets .editorconfig BannedSymbols.txt 'src/*.targets' 'src/*.props' 'sdk/dotnet/*.targets' 'sdk/dotnet/*.props')
         tree=$(content src sdk/apps sdk/dotnet sdk/ui tools/TerraScale.Cli)
