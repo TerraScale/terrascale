@@ -322,8 +322,11 @@
             }
             else
             {
-                <EmptyState Title="@($"No collections in {Model.State.Database}")" Message="Create a collection to start adding documents." Icon="Layers">
-                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">Create collection</button>
+                <EmptyState Title="@($"No collections in {Model.State.Database}")" Message="@(CanCreateCollection ? "Create a collection to start adding documents." : "Ask a project member, admin or owner to create a collection.")" Icon="Layers">
+                    @if (CanCreateCollection)
+                    {
+                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">Create collection</button>
+                    }
                 </EmptyState>
             }
         </DetailContent>
@@ -375,7 +378,7 @@
 
     private CollectionCount DocumentCount => Model.Page is { } page ? CollectionCounts.Of(page.Total) : CollectionCounts.Unknown;
 
-    private bool CanCreateCollection => !Model.Cold && (Model.Definition is not null || Model.Error is null);
+    private bool CanCreateCollection => Model.CanCreateDatabase && !Model.Cold && (Model.Definition is not null || Model.Error is null);
 
     private string HydrateBusy => ExplorerRoutes.Busy(Model.ProjectId, "hydrate", Model.State.Database);
 

@@ -9,7 +9,7 @@
                 <CountBadge Count="@CollectionCounts.Of(Model.Collections.Count)" Noun="@CollectionNoun" Id="explorer-collections-count" />
             }
         </span>
-        @if (CanOpenSchema)
+        @if (CanOpenSchema && Model.CanCreateDatabase)
         {
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Create collection" aria-label="Create collection" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
                 @UiIcons.Svg("Plus", 14)

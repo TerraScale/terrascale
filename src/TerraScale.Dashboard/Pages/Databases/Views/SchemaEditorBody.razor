@@ -46,7 +46,13 @@
         }
         @if (edit.Notice is { Length: > 0 } notice)
         {
-            <p class="ts-se-notice is-info">@UiIcons.Svg("Info", 14)<span>@notice</span></p>
+            <p class="ts-se-notice is-info">
+                @UiIcons.Svg("Info", 14)<span>@notice</span>
+                @if (plan.Problems.Count > 0)
+                {
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm ts-se-notice-go" data-on:click="@FocusProblem(plan.Problems[0].Target)">Go to @SchemaEditText.ProblemLabel(edit, plan.Problems[0].Target)</button>
+                }
+            </p>
         }
     </div>
 

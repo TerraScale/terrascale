@@ -77,6 +77,7 @@
                         var key = $"f{i}";
                         var original = Collection.Fields.FirstOrDefault(field => string.Equals(field.Name, row.Origin, StringComparison.Ordinal));
                         var change = plan.ChangeFor(key);
+                        var conflicted = !Locked && !row.IsNew && edit.Conflicts.Any(conflict => string.Equals(conflict.Field, row.Origin, StringComparison.Ordinal));
                         var frozen = Locked || row.Removed || original is { Type: FieldType.Ref };
                         var type = SchemaEditRules.Type(row.Type);
                         var rowClass = row.Removed ? "ts-se-row is-removed"
@@ -110,7 +111,7 @@
                                            data-se-next="@(row.IsNew && i == lastNew ? "true" : null)" @attributes="@(Invalid(index, "n"))" />
                                 }
                                 @Problem(index, "n")
-                                @if (!Locked && !row.IsNew && edit.Conflicts.Any(conflict => string.Equals(conflict.Field, row.Origin, StringComparison.Ordinal)))
+                                @if (conflicted)
                                 {
                                     <span class="ts-se-conflict">
                                         <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" name="@SchemaEditForm.Op" value="@SchemaEditForm.Op1(SchemaEditForm.KeepTheirs, i)" aria-label="@($"Keep their version of {row.Origin}")">Keep theirs</button>
@@ -130,17 +131,20 @@
                                         }
                                     </span>
                                 }
-                                @if (row.Removed)
+                                @if (!conflicted)
                                 {
-                                    <span class="ts-se-row-note is-danger">Removed when you apply, with its values</span>
-                                }
-                                else if (original is not null && change is { Kind: SchemaChangeKind.ReplaceField })
-                                {
-                                    <span class="ts-se-row-note is-danger">Was @original.Name, @SchemaEditText.TypeName(original.Type). Applying deletes its saved values.</span>
-                                }
-                                else if (original is { Type: FieldType.Ref } && !Locked)
-                                {
-                                    <span class="ts-se-row-note">Reference fields can't be changed or removed yet.</span>
+                                    if (row.Removed)
+                                    {
+                                        <span class="ts-se-row-note is-danger">Removed when you apply, with its values</span>
+                                    }
+                                    else if (original is not null && change is { Kind: SchemaChangeKind.ReplaceField })
+                                    {
+                                        <span class="ts-se-row-note is-danger">Was @original.Name, @SchemaEditText.TypeName(original.Type). Applying deletes its saved values.</span>
+                                    }
+                                    else if (original is { Type: FieldType.Ref } && !Locked)
+                                    {
+                                        <span class="ts-se-row-note">Reference fields can't be changed or removed yet.</span>
+                                    }
                                 }
                             </th>
                             <td class="ts-se-cell-type" data-label="Type">

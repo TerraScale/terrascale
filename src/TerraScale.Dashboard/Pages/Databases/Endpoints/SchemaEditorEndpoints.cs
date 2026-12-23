@@ -65,10 +65,9 @@ public sealed class SchemaEditEndpoint(DashboardTabScopes scopes) : WorkspaceAct
         var state = SchemaEditorState.For(edit, saved, context.Collections) with { ReadOnly = context.ReadOnly };
         if (edit.Reviewing && state.Plan.Problems.Count > 0)
         {
-            var count = state.Plan.Problems.Count;
             state = state with
             {
-                Edit = edit with { Reviewing = false, Focus = state.Plan.Problems[0].Target, Notice = count == 1 ? "Fix the problem marked below, then review again." : $"Fix the {count} problems marked below, then review again." },
+                Edit = edit with { Reviewing = false, Focus = state.Plan.Problems[0].Target, Notice = SchemaEditText.ProblemNotice(edit, state.Plan.Problems) },
             };
         }
         else if (edit.Reviewing && !state.Plan.HasChanges)
@@ -79,7 +78,7 @@ public sealed class SchemaEditEndpoint(DashboardTabScopes scopes) : WorkspaceAct
         {
             var impact = await SchemaEditorActions.ImpactAsync(scope.Client, projectId, context.Database, saved.Name, state.Plan, cancellationToken);
             state = UniqueDefault(state, impact) is { } clash
-                ? state with { Plan = state.Plan with { Problems = [clash] }, Edit = edit with { Reviewing = false, Focus = clash.Target, Notice = "Fix the problem marked below, then review again." } }
+                ? state with { Plan = state.Plan with { Problems = [clash] }, Edit = edit with { Reviewing = false, Focus = clash.Target, Notice = SchemaEditText.ProblemNotice(edit, [clash]) } }
                 : state with { Impact = impact, ReviewHash = state.Plan.Hash(SchemaEdit.Fingerprint(saved)), Edit = edit with { Focus = "schema-review" } };
         }
 

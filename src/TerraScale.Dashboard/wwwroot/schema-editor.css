@@ -241,6 +241,11 @@
     display: none;
   }
 
+  .ts-se-notice-go {
+    flex-shrink: 0;
+    margin: -4px 0 -4px auto;
+  }
+
   .ts-se-notice {
     display: flex;
     align-items: flex-start;
@@ -466,6 +471,11 @@
       flex-wrap: wrap;
       max-width: 100%;
       margin-top: 4px;
+    }
+
+    .ts-se-inline-rules .ts-se-chip {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     .ts-se-table { table-layout: fixed; }

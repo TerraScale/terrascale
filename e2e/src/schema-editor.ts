@@ -153,7 +153,7 @@ export async function schemaEditorJourney(ctx: Context): Promise<void> {
   const merged = await http.form(edit, { ...mine, op: "review" }, { headers });
   expectStatus(merged, 200, "review a draft made before someone else changed the schema");
   const mergedHtml = html(merged.text);
-  ok(mergedHtml.includes("Someone changed qty after you started") && mergedHtml.includes("Keep theirs") && !mergedHtml.includes('id="schema-review"'), "a field changed on both sides is a question at that field and blocks the review");
+  ok(mergedHtml.includes("Someone changed qty to") && mergedHtml.includes("Keep theirs") && !mergedHtml.includes('id="schema-review"'), "a field changed on both sides is a question at that field and blocks the review");
   const conflicted = editorForm(merged.text);
   ok(!mergedHtml.includes("Change note") && conflicted[`f${rowOf(conflicted, "note")}t`] === "Whole", "a field only someone else changed shows their version and is not part of the plan");
   const theirs = await http.form(edit, { ...conflicted, op: `keep-theirs:${rowOf(conflicted, "qty")}` }, { headers });

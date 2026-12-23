@@ -90,7 +90,7 @@ public static class SchemaEditMerge
         var notice = conflicts.Count switch
         {
             0 => $"Someone changed {latest.Name} after you started editing. The list now shows their changes, and yours are still here.",
-            1 => $"Someone changed {latest.Name} after you started editing. Their changes are shown and yours are kept. One field was changed by both of you: choose below which version to keep.",
+            1 => $"Someone changed {latest.Name} after you started editing. Their changes are shown and yours are kept. You both changed {conflicts[0].Field}: choose which version to keep.",
             _ => $"Someone changed {latest.Name} after you started editing. Their changes are shown and yours are kept. {conflicts.Count} fields were changed by both of you: choose below which version to keep.",
         };
         if (notes.Count > 0)
@@ -153,15 +153,15 @@ public static class SchemaEditMerge
         ArgumentNullException.ThrowIfNull(mine);
         if (conflict.Theirs is not { } theirs)
         {
-            return $"Someone removed or renamed {conflict.Field} after you started. Keep theirs drops your change to it; keep yours adds {Name(mine, conflict.Field)} back with your settings.";
+            return $"Someone removed or renamed {conflict.Field} after you started. Keep theirs or yours?";
         }
 
         if (mine.Removed)
         {
-            return $"You remove {conflict.Field}, but someone changed it after you started: it is now {Summary(theirs)}. Keep theirs keeps the field; keep yours removes it.";
+            return $"Someone changed {conflict.Field} to {Summary(theirs)} after you removed it. Keep theirs or yours?";
         }
 
-        return $"Someone changed {conflict.Field} after you started: it is now {Summary(theirs)}. Keep theirs drops your change to it; keep yours applies your version over theirs.";
+        return $"Someone changed {conflict.Field} to {Summary(theirs)} after you started. Keep theirs or yours?";
     }
 
     public static string Summary(SchemaEditField field)
@@ -186,8 +186,6 @@ public static class SchemaEditMerge
 
         return string.Join(", ", parts);
     }
-
-    private static string Name(SchemaEditField mine, string fallback) => mine.Name.Length > 0 ? mine.Name : fallback;
 
     private static bool Matches(SchemaEditField row, FieldDefinition saved) =>
         row with { Origin = string.Empty, Removed = false } == SchemaEditField.From(saved) with { Origin = string.Empty };

@@ -131,6 +131,36 @@ public static class SchemaEditText
         return string.Join("; ", parts.Where(static part => part.Length > 0));
     }
 
+    public static string ProblemLabel(SchemaEdit edit, string target)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        ArgumentNullException.ThrowIfNull(target);
+        var digits = new string([.. target.Skip(1).TakeWhile(char.IsAsciiDigit)]);
+        if (target.Length == 0 || !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var row))
+        {
+            return "the field";
+        }
+
+        return target[0] switch
+        {
+            'f' when row < edit.Fields.Count => Named(edit.Fields[row].Name, edit.Fields[row].Origin, $"new field {row + 1}"),
+            'x' when row < edit.Indexes.Count => $"index {Named(edit.Indexes[row].Name, edit.Indexes[row].Origin, $"{row + 1}")}",
+            'r' when row < edit.Relations.Count => $"relation {Named(edit.Relations[row].Name, edit.Relations[row].Origin, $"{row + 1}")}",
+            _ => "the field",
+        };
+    }
+
+    public static string ProblemNotice(SchemaEdit edit, IReadOnlyList<SchemaProblem> problems)
+    {
+        ArgumentNullException.ThrowIfNull(problems);
+        var first = ProblemLabel(edit, problems.Count > 0 ? problems[0].Target : string.Empty);
+        return problems.Count == 1
+            ? $"Fix the problem at {first}, then review again."
+            : $"Fix the {problems.Count} problems marked below, starting at {first}, then review again.";
+    }
+
+    private static string Named(string name, string origin, string fallback) => name.Length > 0 ? name : origin.Length > 0 ? origin : fallback;
+
     public static string Count(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
     public static string Plural(long value, string one, string many) => value == 1 ? $"1 {one}" : $"{Count(value)} {many}";
