@@ -226,6 +226,16 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       equal((await call(http, team.key, team.projectId, fn, "whoami", {})).headers.get("x-terrascale-version"), String(v1.number), "v1 serves after the rollback");
     });
 
+    await step("functions api: going back to an older version ends a running gradual rollout of a third one", async () => {
+      const v3 = await deployReady(http, team.userToken, team.projectId, fn, roundTripHandlers);
+      await activate(http, team.userToken, team.projectId, fn, v2.id);
+      expectJson(await http.send("PATCH", `${p}/functions/${fn}/environments/production`, { token: team.userToken, json: { candidate: { version: v3.id, percent: 99 } } }), 200, "start a rollout of v3");
+      await activate(http, team.userToken, team.projectId, fn, v1.id);
+      const state = expectJson(await http.get(`${p}/functions/${fn}/environments/production`, { token: team.userToken }), 200, "state after going back");
+      ok(state["candidate"] === undefined, `no rollout is left: ${JSON.stringify(state["candidate"])}`);
+      for (let i = 0; i < 5; i++) equal((await call(http, team.key, team.projectId, fn, "whoami", {})).headers.get("x-terrascale-version"), String(v1.number), "v1 serves every call");
+    });
+
     await step("functions api: an Idempotency-Key replays the answer, and the same key with another body answers 422", async () => {
       const key = `e2e-${randomUUID()}`;
       const first = await call(http, team.key, team.projectId, fn, "whoami", { n: 1 }, { "Idempotency-Key": key, "Idempotency-Retention": "2" });

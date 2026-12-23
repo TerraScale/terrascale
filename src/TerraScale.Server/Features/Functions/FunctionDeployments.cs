@@ -234,9 +234,10 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
                 ActiveVersionId = target.Id,
                 ActiveNumber = target.Number,
                 ActivatedAt = now,
-                Candidate = deployment.Candidate?.VersionId == target.Id ? null : deployment.Candidate,
+                Candidate = null,
                 UpdatedAt = now,
             };
+            windows.TryRemove(DeploymentId(function.ProjectId, function.Name, environment.Name), out _);
             return await SaveAsync(next, new ActivationRecord(Ulid.NewUlid(now).ToString(), function.ProjectId, function.Name, environment.Name, kind, target.Id, target.Number, null, reason, by, now), cancellationToken);
         }
         finally
