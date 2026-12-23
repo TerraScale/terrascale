@@ -107,7 +107,9 @@ public static class SchemaEditRules
         }
         else if (existingCollection && row.Required && defaultValue.Length == 0)
         {
-            problems.Add(new SchemaProblem(Id("d"), "Required fields need a default here, so documents that already exist get a value. Enter one, or untick Required."));
+            problems.Add(new SchemaProblem(Id("d"), row.Origin.Length > 0 && row.Origin != row.Name
+                ? $"Renaming clears the saved {row.Origin} values, so a required field needs a default for documents that already exist. Enter one, or untick Required."
+                : "Required fields need a default here, so documents that already exist get a value. Enter one, or untick Required."));
         }
 
         if (row.Searchable && !text)

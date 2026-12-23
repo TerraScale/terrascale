@@ -345,7 +345,7 @@
     border: 1px solid var(--ts-line);
     border-radius: var(--ts-r-sm);
     font-family: var(--ts-font-mono, "Geist Mono", monospace);
-    font-size: 12px;
+    font-size: 13px;
   }
 
   .ts-se-toolbar-actions {
@@ -514,7 +514,7 @@
   .ts-se-marker {
     display: block;
     min-height: 0;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 500;
     line-height: 1.4;
   }
@@ -554,7 +554,7 @@
     display: block;
     margin-top: 4px;
     color: var(--ts-muted);
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.35;
   }
 
@@ -644,17 +644,19 @@
   }
 
   .ts-se-chip {
-    display: inline-flex;
-    align-items: center;
+    display: inline-block;
     max-width: 100%;
     margin: 4px 4px 0 0;
     padding: 2px 8px;
+    overflow: hidden;
     border: 1px solid var(--ts-line);
-    border-radius: 999px;
+    border-radius: var(--ts-r-sm);
     color: var(--ts-ink);
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.5;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    vertical-align: top;
   }
 
   .ts-se-chip.is-plain {

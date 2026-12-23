@@ -236,7 +236,7 @@
     border: 1px solid var(--ts-line);
     border-radius: 999px;
     color: var(--ts-muted);
-    font-size: 12px;
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
 
@@ -519,8 +519,8 @@
 
     .ts-se-row {
       display: grid !important;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      gap: 10px 12px;
+      grid-template-columns: auto auto minmax(0, 1fr);
+      gap: 8px 16px;
       padding: 12px 4px 14px 14px;
       border-bottom: 1px solid var(--ts-line);
       position: relative;
@@ -548,7 +548,7 @@
       display: block;
       margin-bottom: 4px;
       color: var(--ts-muted);
-      font-size: 12px;
+      font-size: 13px;
     }
 
     .ts-se-cell-type,
@@ -569,6 +569,21 @@
 
     .ts-se-check {
       min-height: 44px;
+      gap: 8px;
+    }
+
+    .ts-se-row > td.ts-se-cell-flag::before {
+      display: none !important;
+    }
+
+    .ts-se-table .ts-se-check-text {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip: auto;
+      color: var(--ts-ink);
+      font-size: 15px;
     }
 
     .ts-se-check input {
@@ -577,7 +592,9 @@
     }
 
     .ts-se-cell-actions {
-      grid-column: 1 / -1;
+      grid-column: 3;
+      grid-row: 3;
+      align-self: center;
       display: flex !important;
       justify-content: flex-end;
       gap: 6px;
