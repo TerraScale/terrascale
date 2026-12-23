@@ -1,3 +1,5 @@
+using TerraScale.Ui.Runtime;
+
 namespace TerraScale.Ui.Components;
 
 public sealed record CommandPaletteItem(
@@ -11,7 +13,7 @@ public sealed record CommandPaletteItem(
     string? Keywords = null,
     string? OnClick = null,
     string? HrefExpression = null,
-    bool IsNew = false);
+    ReleaseStage? Stage = null);
 
 public sealed record ScopePillOption(
     string Value,

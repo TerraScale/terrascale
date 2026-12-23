@@ -215,6 +215,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const home = await http.get("/app", { headers });
     expectStatus(home, 200, "owner console");
     ok(home.text.includes(`data-project="${projectId}"`) && !home.text.includes('data-tab="setup"'), "select the internal project on first load");
+    const navItem = (key: string) => new RegExp(`data-tab="${key}"[^]*?</a>`).exec(home.text)?.[0] ?? "";
+    ok(["apps", "containers"].every(key => navItem(key).includes('class="ts-badge-new ts-badge-alpha"') && navItem(key).includes(">Alpha<")), "mark Apps and Containers as Alpha in the console navigation");
     const tab = async (name: string, query = "") => {
       const response = await http.get(`/app/_/tabs/${name}?projectId=${projectId}${query}`, { headers });
       expectStatus(response, 200, name);

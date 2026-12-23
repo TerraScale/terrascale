@@ -343,7 +343,7 @@ else
                     Keywords: $"{item.Section} {item.Key}",
                     OnClick: DashboardNav.Page,
                     HrefExpression: NavigationHref(item.Key),
-                    IsNew: item.IsNew));
+                    Stage: item.Stage));
             }
 
             foreach (var section in DashboardAuthSections.All.Where(static section => section.Key != DashboardAuthSections.Overview))
@@ -356,7 +356,7 @@ else
                     Icon: section.Icon,
                     Keywords: $"auth {section.Group} {section.Key}",
                     OnClick: DashboardNav.Page,
-                    IsNew: section.IsNew));
+                    Stage: section.Stage));
             }
 
             foreach (var project in Projects.Where(project => project.Id != ActiveProjectId))
@@ -395,7 +395,7 @@ else
                 Shortcut: "?",
                 Keywords: "keyboard shortcuts hotkeys keys help",
                 OnClick: "document.getElementById('ts-shortcuts-dialog')?.showModal()",
-                IsNew: true));
+                Stage: ReleaseStage.New));
             items.Add(new CommandPaletteItem(
                 Id: "sidebar-toggle",
                 Label: "Toggle sidebar",

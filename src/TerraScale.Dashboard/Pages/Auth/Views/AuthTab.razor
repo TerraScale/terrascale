@@ -64,9 +64,9 @@
                         <a class="@(current ? "auth-nav-item is-active" : "auth-nav-item")" href="@Model.Link(item.Key)" aria-current="@(current ? "page" : null)" data-on:click="@DashboardNav.Page">
                             <span class="auth-nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                             <span class="auth-nav-label">@item.Label</span>
-                            @if (item.IsNew)
+                            @if (item.Stage is { } stage)
                             {
-                                <NewBadge Feature="true" />
+                                <NewBadge Stage="@stage" />
                             }
                         </a>
                     </li>

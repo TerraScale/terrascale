@@ -248,11 +248,23 @@
     box-shadow: none;
   }
 
+  .ts-badge-alpha {
+    border-color: color-mix(in oklab, var(--ts-cat-slate) 40%, transparent);
+    background: color-mix(in oklab, var(--ts-cat-slate) 14%, transparent);
+    color: var(--ts-ink);
+  }
+
   :root[data-theme="light"] .ts-badge-new {
     border-color: color-mix(in oklab, var(--ts-accent) 30%, transparent);
     background: var(--ts-accent-soft);
     color: var(--ts-link);
     box-shadow: none;
+  }
+
+  :root[data-theme="light"] .ts-badge-alpha {
+    border-color: color-mix(in oklab, var(--ts-cat-slate) 36%, transparent);
+    background: color-mix(in oklab, var(--ts-cat-slate) 10%, transparent);
+    color: var(--ts-ink);
   }
 
   :root[data-theme="light"] .ts-badge-new-feature {

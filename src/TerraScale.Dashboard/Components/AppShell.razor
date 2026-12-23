@@ -50,12 +50,12 @@
                                 @foreach (var item in DashboardTabs.Nav(section).Where(item => User.Products.Allows(item.Key)))
                                 {
                                     var goKey = WorkspaceMain.GoKey(item.Key);
-                                    <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" data-go-key="@goKey" title="@(goKey is { } k ? $"{item.Label} (G {k})" : item.Label)" aria-current="@(item.Key == Tab.NavKey ? "page" : null)" data-class:active="@NavActive(item)" data-attr:aria-current="@($"({NavActive(item)}) ? 'page' : false")" data-attr:href="@WorkspaceMain.NavigationHref(item.Key)" data-on:click="@DashboardNav.Page">
+                                    <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" data-go-key="@goKey" title="@NavTitle(item, goKey)" aria-current="@(item.Key == Tab.NavKey ? "page" : null)" data-class:active="@NavActive(item)" data-attr:aria-current="@($"({NavActive(item)}) ? 'page' : false")" data-attr:href="@WorkspaceMain.NavigationHref(item.Key)" data-on:click="@DashboardNav.Page">
                                         <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                                         <span class="nav-label">@item.Label</span>
-                                        @if (item.IsNew)
+                                        @if (item.Stage is { } stage)
                                         {
-                                            <NewBadge Feature="true" />
+                                            <NewBadge Stage="@stage" />
                                         }
                                         @if (goKey is { } key)
                                         {
@@ -177,6 +177,12 @@
             };
             return DashboardResponses.Signals(signals);
         }
+    }
+
+    private static string NavTitle(DashboardTab item, string? goKey)
+    {
+        var label = item.Stage is { } stage ? $"{item.Label} · {stage.Label}" : item.Label;
+        return goKey is { } key ? $"{label} (G {key})" : label;
     }
 
     private string NavClass(DashboardTab item) => item.Key == Tab.NavKey ? "nav-item active" : "nav-item";

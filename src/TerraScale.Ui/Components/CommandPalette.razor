@@ -34,9 +34,9 @@
                                         <span class="ts-cmdk-item-desc">@item.Description</span>
                                     }
                                 </span>
-                                @if (item.IsNew)
+                                @if (item.Stage is { } stage)
                                 {
-                                    <NewBadge Feature="true" />
+                                    <NewBadge Stage="@stage" />
                                 }
                                 @if (item.Shortcut is { Length: > 0 })
                                 {
@@ -59,9 +59,9 @@
                                         <span class="ts-cmdk-item-desc">@item.Description</span>
                                     }
                                 </span>
-                                @if (item.IsNew)
+                                @if (item.Stage is { } stage)
                                 {
-                                    <NewBadge Feature="true" />
+                                    <NewBadge Stage="@stage" />
                                 }
                                 @if (item.Shortcut is { Length: > 0 })
                                 {

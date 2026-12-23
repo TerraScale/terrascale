@@ -1,7 +1,10 @@
 @inject TimeProvider Clock
 @if (Visible)
 {
-    <span class="@CssClass" title="@Tooltip">@Label</span>
+    <span class="@CssClass" title="@Tooltip">@(Stage?.Label ?? Label)@if (Stage?.Spoken is { } spoken)
+        {
+            <span class="sr-only">, @spoken</span>
+        }</span>
 }
 
 @code {
@@ -23,6 +26,9 @@
     public bool Feature { get; set; }
 
     [Parameter]
+    public ReleaseStage? Stage { get; set; }
+
+    [Parameter]
     public string? Title { get; set; }
 
     [Parameter]
@@ -32,7 +38,7 @@
         CreatedAt is not { } created
         || (Now ?? Clock.GetUtcNow()) - created is var age && age >= TimeSpan.FromMinutes(-5) && age <= Window;
 
-    private string Tooltip => Title ?? (Feature
+    private string Tooltip => Title ?? Stage?.Description ?? (Feature
         ? "New feature"
         : CreatedAt is { } created ? $"Created {DashboardFormat.Date(created)}" : "New");
 
@@ -40,7 +46,7 @@
     {
         get
         {
-            var kind = Feature ? " ts-badge-new-feature" : string.Empty;
+            var kind = Stage is { } stage ? $" {stage.CssClass}" : Feature ? " ts-badge-new-feature" : string.Empty;
             var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
             return $"ts-badge-new{kind}{extra}";
         }
