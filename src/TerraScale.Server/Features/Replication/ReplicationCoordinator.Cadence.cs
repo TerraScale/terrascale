@@ -5,6 +5,7 @@ namespace TerraScale.Server.Features.Replication;
 public sealed partial class ReplicationCoordinator
 {
     public static readonly TimeSpan IdleRoundCeiling = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan PendingPeerRoundCeiling = TimeSpan.FromSeconds(5);
 
     private readonly ConcurrentDictionary<string, byte> _owedPeers = new(StringComparer.Ordinal);
     private TaskCompletionSource _roundWake = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,7 +53,8 @@ public sealed partial class ReplicationCoordinator
     private TimeSpan RoundDelay(int quietRounds)
     {
         var interval = _config.AntiEntropyInterval;
-        var ceiling = interval > IdleRoundCeiling ? interval : IdleRoundCeiling;
+        var idle = PeerAwaitsContact() ? PendingPeerRoundCeiling : IdleRoundCeiling;
+        var ceiling = interval > idle ? interval : idle;
         var delay = interval;
         for (var i = 0; i < quietRounds && delay < ceiling; i++)
         {
@@ -60,6 +62,20 @@ public sealed partial class ReplicationCoordinator
         }
 
         return delay < ceiling ? delay : ceiling;
+    }
+
+    private bool PeerAwaitsContact()
+    {
+        var peers = _discovery.GetPeers();
+        for (var i = 0; i < peers.Count; i++)
+        {
+            if (_owedPeers.ContainsKey(peers[i].Node) || !_discovery.IsReachable(peers[i].Node))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async ValueTask WaitForNextRoundAsync(long roundStarted, Task wake, CancellationToken cancellationToken)
