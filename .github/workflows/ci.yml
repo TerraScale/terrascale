@@ -464,6 +464,7 @@ jobs:
           options=(-m:1)
           [[ $RESTORED != true ]] || options+=(--no-restore)
           bash .github/scripts/publish-native.sh "${options[@]}"
+          bash .github/scripts/write-openapi.sh "$RUNNER_TEMP/publish"
 
       - name: Drop the package archives that a restore never reads
         if: steps.packages.outputs.cache-hit != 'true' && steps.published.outputs.cache-hit != 'true'
