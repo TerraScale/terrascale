@@ -5,7 +5,7 @@ var profile = args.Length > 0 ? args[0] : "runtime";
 var policy = profile switch
 {
     "runtime" => SandboxPolicy.Runtime(),
-    "compiler" when args.Length > 1 => SandboxPolicy.Compiler(Path.GetFullPath(args[1]), 10, args.Skip(2).Select(Path.GetDirectoryName).OfType<string>().ToArray()),
+    "compiler" when args.Length > 1 => SandboxPolicy.Compiler(Path.GetFullPath(args[1]), 10, SandboxPolicy.ToolRoots([.. args.Skip(2)])),
     _ => null,
 };
 if (policy is null)
