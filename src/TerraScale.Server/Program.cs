@@ -3,6 +3,7 @@ using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Endpoints;
+using TerraScale.Functions.Hosting;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
 using TerraScale.Server.Features.Projects;
@@ -65,7 +66,8 @@ builder.Services
     .AddTerraScaleLive()
     .AddTerraScaleContainerUsage()
     .AddTerraScaleMail()
-    .AddTerraScaleServerDashboard(config, security);
+    .AddTerraScaleServerDashboard(config, security)
+    .AddTerraScaleFunctions(FunctionsSettings.FromEnvironment(config.DataDirectory, [config.Port, config.InternalPort ?? 0], config.IsProduction));
 
 var app = builder.Build();
 

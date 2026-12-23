@@ -1,3 +1,4 @@
+using TerraScale.Functions.Runner;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure.Mail;
 using TerraScale.Storage;
@@ -20,7 +21,10 @@ public sealed record SaturationReport(
     MailSaturation? Mail,
     StreamSaturation Streams,
     AuthGuessSaturation? AuthGuesses,
-    ObjectUploadSaturation ObjectUploads);
+    ObjectUploadSaturation ObjectUploads)
+{
+    public RunnerPoolHealth? Functions { get; init; }
+}
 
 public sealed record ProcessSaturation(
     long WorkingSetBytes,
