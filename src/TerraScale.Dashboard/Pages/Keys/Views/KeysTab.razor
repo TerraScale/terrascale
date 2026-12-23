@@ -61,6 +61,7 @@
                                Size="DialogSize.Panel"
                                SubmitLabel="Create API key"
                                BusyLabel="Creating API key…"
+                               CloseOnSuccess="true"
                                SubmitExpression="@($"{OpenScopesWhenEmpty}; {KeysRoutes.SubmitWithScope(Model.CreateApiKeyUrl)}")">
                     <ChildContent>
                         <div class="ts-keys-form-body" data-scope-picker data-on:change="@($"{SyncScopeCount}; {KeysRoutes.SyncDialogScript}")">

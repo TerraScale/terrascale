@@ -24,6 +24,7 @@ else
                            Size="DialogSize.Panel"
                            SubmitLabel="Register OAuth app"
                            BusyLabel="Registering OAuth app…"
+                           CloseOnSuccess="true"
                            SubmitExpression="@ConsoleActions.Submit(CreateUrl)">
                 <FormField Label="App name" For="auth-oauth-name" Required="true" Hint="People see this name when they approve sign-in.">
                     <input id="auth-oauth-name" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="Customer portal" autocomplete="off" required />
@@ -147,6 +148,7 @@ else
                            Size="DialogSize.Compact"
                            SubmitLabel="Save changes"
                            BusyLabel="Saving changes…"
+                           CloseOnSuccess="true"
                            SubmitExpression="@ConsoleActions.Submit(UpdateUrl)">
                 <input type="hidden" name="clientId" value="@client.ClientId" />
                 <FormField Label="App name" For="@($"auth-oauth-edit-name-{client.ClientId}")" Required="true">

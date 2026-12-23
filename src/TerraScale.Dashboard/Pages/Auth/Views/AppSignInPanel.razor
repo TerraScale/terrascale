@@ -22,6 +22,7 @@ else
                                Size="DialogSize.Panel"
                                SubmitLabel="Add sign-in client"
                                BusyLabel="Adding sign-in client…"
+                               CloseOnSuccess="true"
                                SubmitExpression="@ConsoleActions.Submit(CreateUrl)">
                     <FormField Label="App" For="auth-app-sign-in-app" Required="true" Hint="People sign in with this app's accounts.">
                         <select id="auth-app-sign-in-app" class="ts-select select" name="app" required>
@@ -186,6 +187,7 @@ else
                                        Size="DialogSize.Panel"
                                        SubmitLabel="Save changes"
                                        BusyLabel="Saving changes…"
+                                       CloseOnSuccess="true"
                                        SubmitExpression="@ConsoleActions.Submit(UpdateUrl)">
                             <input type="hidden" name="app" value="@app" />
                             <input type="hidden" name="clientId" value="@client.Id" />
