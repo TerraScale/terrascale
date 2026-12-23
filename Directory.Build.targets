@@ -1,4 +1,9 @@
 <Project>
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' != 'true'">
+    <IncludeSourceRevisionInInformationalVersion Condition="'$(PackAsTool)' != 'true'">false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+
   <Target Name="RequireSingleFileAnalyzer" BeforeTargets="CoreCompile" Condition="'$(TS_SINGLE_FILE_ANALYSIS)' == 'true' and '$(EnableSingleFileAnalyzer)' == 'true' and '$(RunAnalyzers)' != 'false' and '$(DesignTimeBuild)' != 'true'">
     <ItemGroup>
       <_SingleFileAnalyzer Include="@(Analyzer)" Condition="'%(Filename)' == 'ILLink.RoslynAnalyzer'" />
