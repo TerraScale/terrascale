@@ -309,7 +309,7 @@ internal sealed class CompiledCollection
         out SimpleScalarValue v0, out SimpleScalarValue v1, out SimpleScalarValue v2, out SimpleScalarValue v3)
     {
         plan = null; filterCount = 0; v0 = v1 = v2 = v3 = default;
-        if ((request.GroupBy?.Count ?? 0) > MaxSimpleAggregateGroupBy || (request.Metrics?.Count ?? 0) > MaxSimpleAggregateMetrics) { return false; }
+        if (request.Explain || request.Numbers != AggregateNumbers.Json || (request.GroupBy?.Count ?? 0) > MaxSimpleAggregateGroupBy || (request.Metrics?.Count ?? 0) > MaxSimpleAggregateMetrics) { return false; }
         if (!TryMatchSimpleFilter(request.Where, out filterCount, out var f0, out var f1, out var f2, out var f3, out var opFlags, out v0, out v1, out v2, out v3)) { return false; }
         var filterKey = new SimpleAggregateFilterKey(filterCount, f0, f1, f2, f3, opFlags);
         var groupBy = request.GroupBy;

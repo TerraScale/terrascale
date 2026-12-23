@@ -216,6 +216,11 @@ internal static partial class QueryCompiler
             };
         }
 
+        if (node.Fields is { } tupleFields)
+        {
+            return CompileTupleMembership(schema, node, tupleFields, alias, parameters, counter);
+        }
+
         if (string.IsNullOrWhiteSpace(node.Field))
         {
             return new QueryCompileError($"Operator '{node.Op}' requires a field.");

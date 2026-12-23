@@ -168,7 +168,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, AggregateRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken = default)
     {
         if (request is null || string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Aggregate request and collection are required.")); }
-
+        if (request.Explain || request.Numbers != AggregateNumbers.Json) { return WriteAggregateJsonFallbackAsync(databaseKey, collectionName, request, destination, cancellationToken); }
         if (!cancellationToken.IsCancellationRequested && TryRentFastRawHandle(databaseKey, out var rawHot))
         {
             using (rawHot)
@@ -214,6 +214,7 @@ public sealed partial class DocumentEngine
 
     private static DirectJsonReadOutcome WriteAggregateResponseDirectOutcome(IBufferWriter<byte> destination, AggregateResponse resp)
     {
+        if (resp.Explain is { } explain) { return WriteExplainedAggregate(destination, resp, explain); }
         if (!AggregateResponseJsonConverter.TryWriteDirect(destination, resp))
         {
             if (destination is ArrayBufferWriter<byte> abw)
@@ -305,7 +306,8 @@ public sealed partial class DocumentEngine
             return validationError;
         }
 
-        return RunAggregateSql(db, state, compiledWhere, columns, sql, cancellationToken);
+        var result = RunAggregateSql(db, state, compiledWhere, columns, sql, request.Numbers == AggregateNumbers.Text, cancellationToken);
+        return request.Explain && result is AggregateResponse answered ? AttachExplain(db, schema, request, sql, answered) : result;
     }
 
     private static EngineValidationFailure? PrepareAggregateSql(
@@ -713,7 +715,7 @@ public sealed partial class DocumentEngine
 
     private static AggregateDocumentsOutcome RunAggregateSql(
         sqlite3 db, RawHandleState? state, CompiledWhere compiled,
-        List<AggregateColumn> columns, string sql, CancellationToken cancellationToken)
+        List<AggregateColumn> columns, string sql, bool wholeAsText, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var prepErr = SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: compiled.Parameters.Count == 0);
@@ -739,7 +741,7 @@ public sealed partial class DocumentEngine
                         healthy = true;
                         return new EngineValidationFailure($"Aggregate produces more than {QueryLimits.MaxAggregateRows} rows; narrow the filter or group by fewer fields.");
                     }
-                    var row = ReadAggregateRowRaw(columns, stmt, pStmt, buffer, writer);
+                    var row = ReadAggregateRowRaw(columns, stmt, pStmt, buffer, writer, wholeAsText);
                     if (row is null) { return AggregateOverflow(); }
                     rows.Add(row);
                 }
@@ -760,7 +762,7 @@ public sealed partial class DocumentEngine
     }
 
     private static RawJsonDocumentData? ReadAggregateRowRaw(
-        List<AggregateColumn> columns, sqlite3_stmt stmt, nint pStmt, ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer)
+        List<AggregateColumn> columns, sqlite3_stmt stmt, nint pStmt, ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer, bool wholeAsText)
     {
         buffer.ResetWrittenCount();
         writer.Reset(buffer);
@@ -775,7 +777,7 @@ public sealed partial class DocumentEngine
             else if (colType == raw.SQLITE_INTEGER)
             {
                 var v = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, i) : raw.sqlite3_column_int64(stmt, i);
-                if (col.IsBool) { writer.WriteBooleanValue(v != 0); } else { writer.WriteNumberValue(v); }
+                if (col.IsBool) { writer.WriteBooleanValue(v != 0); } else if (wholeAsText) { writer.WriteStringValue(v.ToString(System.Globalization.CultureInfo.InvariantCulture)); } else { writer.WriteNumberValue(v); }
             }
             else if (colType == raw.SQLITE_FLOAT)
             {

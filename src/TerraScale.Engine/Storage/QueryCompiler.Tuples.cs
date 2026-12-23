@@ -1,0 +1,130 @@
+using System.Buffers;
+using System.Text;
+using System.Text.Json;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+
+namespace TerraScale.Engine.Storage;
+
+internal static partial class QueryCompiler
+{
+    public const int MaxTupleFields = 4;
+
+    private static CompileFragmentOutcome CompileTupleMembership(
+        CollectionDefinition schema,
+        FilterNode node,
+        IReadOnlyList<string> fields,
+        string alias,
+        List<(string Name, object? Value)> parameters,
+        Counter counter)
+    {
+        if (node.Op is not (FilterOperator.In or FilterOperator.NotIn))
+        {
+            return new QueryCompileError($"'fields' is only valid with In and NotIn, not with {node.Op}.");
+        }
+        if (node.Field is not null)
+        {
+            return new QueryCompileError("A filter takes either 'field' or 'fields', not both.");
+        }
+        if (fields.Count is < 1 or > MaxTupleFields)
+        {
+            return new QueryCompileError($"'fields' takes between 1 and {MaxTupleFields} fields.");
+        }
+        var expressions = new string[fields.Count];
+        var types = new FieldType?[fields.Count];
+        for (var i = 0; i < fields.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(fields[i]) || fields.Take(i).Contains(fields[i], StringComparer.Ordinal))
+            {
+                return new QueryCompileError($"'fields' entry {i} must name a field once.");
+            }
+            switch (SchemaCompiler.ResolveFieldExpression(schema, fields[i], alias))
+            {
+                case FieldExpression expr:
+                    expressions[i] = expr.Sql;
+                    types[i] = DeclaredType(schema, fields[i]);
+                    break;
+                case FieldPathError err:
+                    return new QueryCompileError($"Filter {err.Message}");
+            }
+        }
+        if (node.Value is not { ValueKind: JsonValueKind.Array } tuples)
+        {
+            return new QueryCompileError($"{node.Op} with 'fields' requires an array of value arrays, one value per field.");
+        }
+        if (tuples.GetArrayLength() > QueryLimits.MaxInValues)
+        {
+            return new QueryCompileError($"{node.Op} with 'fields' accepts at most {QueryLimits.MaxInValues} value arrays; got {tuples.GetArrayLength()}.");
+        }
+        if (parameters.Count + 1 > QueryLimits.MaxParameters)
+        {
+            return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
+        }
+        var encoded = EncodeTuples(tuples, fields, types);
+        if (encoded is QueryCompileError encodeError)
+        {
+            return encodeError;
+        }
+        var json = encoded switch { CompiledSql sql => sql.Sql, QueryCompileError => string.Empty };
+        var pName = counter.NextParam();
+        parameters.Add((pName, json));
+        var columns = new StringBuilder();
+        for (var i = 0; i < fields.Count; i++)
+        {
+            if (i > 0) { columns.Append(", "); }
+            columns.Append("value ->> ").Append(i);
+        }
+        var left = fields.Count == 1 ? expressions[0] : $"({string.Join(", ", expressions)})";
+        var list = $"(SELECT {columns} FROM json_each({pName}))";
+        return new CompiledSql(node.Op == FilterOperator.In ? $"({left} IN {list})" : $"COALESCE({left} NOT IN {list}, 1)");
+    }
+
+    private static CompileFragmentOutcome EncodeTuples(JsonElement tuples, IReadOnlyList<string> fields, FieldType?[] types)
+    {
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            var index = 0;
+            foreach (var tuple in tuples.EnumerateArray())
+            {
+                if (tuple.ValueKind != JsonValueKind.Array || tuple.GetArrayLength() != fields.Count)
+                {
+                    return new QueryCompileError($"Value array {index} must hold exactly {fields.Count} values, one per field.");
+                }
+                writer.WriteStartArray();
+                var position = 0;
+                foreach (var item in tuple.EnumerateArray())
+                {
+                    if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    {
+                        return new QueryCompileError($"Value array {index} has a value for '{fields[position]}' that is not a string, number or boolean.");
+                    }
+                    switch (NormalizeScalar(item, fields[position], types[position]))
+                    {
+                        case QueryCompileError err:
+                            return err;
+                        case FilterScalar { Value: null }:
+                            return new QueryCompileError($"Value array {index} has a null for '{fields[position]}'; use IsNull to match missing values.");
+                        case FilterScalar { Value: string text }:
+                            writer.WriteStringValue(text);
+                            break;
+                        case FilterScalar { Value: long whole }:
+                            writer.WriteNumberValue(whole);
+                            break;
+                        case FilterScalar { Value: double real }:
+                            writer.WriteNumberValue(real);
+                            break;
+                        case FilterScalar:
+                            return new QueryCompileError($"Value array {index} has a value for '{fields[position]}' that is not a string, number or boolean.");
+                    }
+                    position++;
+                }
+                writer.WriteEndArray();
+                index++;
+            }
+            writer.WriteEndArray();
+        }
+        return new CompiledSql(Encoding.UTF8.GetString(buffer.WrittenSpan));
+    }
+}

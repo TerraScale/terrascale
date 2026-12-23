@@ -12,7 +12,7 @@ internal static class FilterJson
     private const string SupportedLogicalOperators = "$and, $or, $not, $relation";
 
     private static readonly FrozenSet<string> CanonicalProperties =
-        new[] { "op", "field", "value", "children", "relationName", "relationFilter" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+        new[] { "op", "field", "fields", "value", "children", "relationName", "relationFilter" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenDictionary<string, FilterOperator> CanonicalOperators =
         Enum.GetValues<FilterOperator>().ToFrozenDictionary(static op => op.ToString(), static op => op, StringComparer.OrdinalIgnoreCase);
@@ -70,6 +70,17 @@ internal static class FilterJson
         if (node.Field is { } field)
         {
             writer.WriteString("field", field);
+        }
+
+        if (node.Fields is { } fields)
+        {
+            writer.WriteStartArray("fields");
+            foreach (var name in fields)
+            {
+                writer.WriteStringValue(name);
+            }
+
+            writer.WriteEndArray();
         }
 
         if (node.Value is { ValueKind: not JsonValueKind.Undefined } value)
@@ -145,7 +156,7 @@ internal static class FilterJson
 
                 hasOp = true;
             }
-            else if (Is(property.Name, "field"))
+            else if (Is(property.Name, "field") || Is(property.Name, "fields"))
             {
                 hasField = true;
             }
@@ -181,12 +192,17 @@ internal static class FilterJson
         List<FilterNode>? children = null;
         string? relationName = null;
         FilterNode? relationFilter = null;
+        List<string>? fields = null;
         foreach (var property in element.EnumerateObject())
         {
             var item = property.Value;
             if (Is(property.Name, "op"))
             {
                 op = ParseCanonicalOperator(item);
+            }
+            else if (Is(property.Name, "fields"))
+            {
+                fields = ParseFieldList(item);
             }
             else if (Is(property.Name, "field"))
             {
@@ -210,7 +226,17 @@ internal static class FilterJson
             }
         }
 
-        return new FilterNode(op, field, value, children, relationName, relationFilter);
+        return new FilterNode(op, field, value, children, relationName, relationFilter, fields);
+    }
+
+    private static List<string> ParseFieldList(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.EnumerateArray().Any(static f => f.ValueKind != JsonValueKind.String))
+        {
+            throw new JsonException("Filter 'fields' must be an array of field names.");
+        }
+
+        return [.. element.EnumerateArray().Select(static f => f.GetString()!)];
     }
 
     private static FilterOperator ParseCanonicalOperator(JsonElement element)

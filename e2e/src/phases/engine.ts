@@ -289,6 +289,55 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(expectJson(await get("/collections/staff/documents/s04"), 200, "GET s04")["data"], { name: "Staff 4", team: "green", badge: null }, "refused PATCH left s04 unchanged");
   });
 
+  await step("aggregate sums a list of composite groups, explains its index use and returns exact whole numbers as text on request", async () => {
+    expectJson(await post("/collections", { name: "movements", mode: "Schema", fields: [textField("location"), textField("variant"), textField("period"), { name: "quantity", type: "Whole", required: true }] }), 201, "POST movements");
+    const rows = Array.from({ length: 36 }, (_, i) => ({ id: `m${String(i).padStart(2, "0")}`, location: `L${i % 3}`, variant: `V${i % 4}`, period: i < 18 ? "2026-11" : "2026-12", quantity: (i % 5) - 1 }));
+    expectJson(await post("/collections/movements/bulk/insert", { documents: rows }), 201, "bulk insert movements");
+    const expected = (location: string, variant: string, from = ""): number =>
+      rows.filter((r) => r.location === location && r.variant === variant && r.period >= from).reduce((sum, r) => sum + r.quantity, 0);
+    const groups = [["L0", "V0"], ["L1", "V1"], ["L2", "V3"], ["L0", "V9"]];
+    const listed = { op: "In", fields: ["location", "variant"], value: groups };
+    const request = { where: listed, groupBy: ["location", "variant"], metrics: [{ as: "quantity", function: "Sum", field: "quantity" }, { as: "movements", function: "Count" }] };
+    const sums = (body: JsonObject, label: string) =>
+      arr(body["rows"], `${label}.rows`).map((row, i) => { const r = obj(row, `${label}.rows[${i}]`); return [r["location"], r["variant"], r["quantity"]]; });
+    const plain = expectJson(await post("/collections/movements/aggregate", request), 200, "aggregate listed groups");
+    equal(sums(plain, "listed"), [["L0", "V0", expected("L0", "V0")], ["L1", "V1", expected("L1", "V1")], ["L2", "V3", expected("L2", "V3")]], "only the listed groups, a group without movements absent");
+    equal(Object.keys(plain), ["rows"], "the answer without explain is unchanged");
+    const recent = expectJson(await post("/collections/movements/aggregate", { ...request, where: { op: "And", children: [listed, { op: "Gte", field: "period", value: "2026-12" }] } }), 200, "listed groups, last period");
+    equal(sums(recent, "recent"), [["L0", "V0", expected("L0", "V0", "2026-12")], ["L1", "V1", expected("L1", "V1", "2026-12")], ["L2", "V3", expected("L2", "V3", "2026-12")]], "listed groups with a time range");
+    const others = expectJson(await post("/collections/movements/aggregate", { where: { op: "NotIn", fields: ["location", "variant"], value: groups }, metrics: [{ as: "movements", function: "Count" }] }), 200, "NotIn listed groups");
+    equal(field(arr(field(others, "rows", "NotIn"), "NotIn rows")[0], "movements", "NotIn"), rows.filter((r) => !groups.some(([l, v]) => l === r.location && v === r.variant)).length, "NotIn counts every other movement");
+    const invalid: [JsonObject, string][] = [
+      [{ op: "In", fields: ["location", "variant"], value: [["L0", null]] }, "null in a value array"],
+      [{ op: "In", fields: ["location", "variant"], value: [["L0"]] }, "value array of the wrong length"],
+      [{ op: "In", field: "location", fields: ["location"], value: [["L0"]] }, "field and fields together"],
+      [{ op: "Eq", fields: ["location", "variant"], value: [["L0", "V0"]] }, "fields with Eq"],
+      [{ op: "In", fields: ["location", "missing"], value: [["L0", "V0"]] }, "unknown field"],
+    ];
+    for (const [where, label] of invalid) {
+      equal(expectJson(await post("/collections/movements/aggregate", { where, metrics: [{ as: "n", function: "Count" }] }), 400, label)["code"], "validation_error", `${label} code`);
+    }
+    const listedDocs = toItems(expectJson(await post("/collections/movements/query", { where: { op: "In", fields: ["location", "variant"], value: [["L1", "V1"]] }, limit: 100 }), 200, "query listed group"), "listed query");
+    equal(listedDocs.map((d) => d.id), rows.filter((r) => r.location === "L1" && r.variant === "V1").map((r) => r.id), "query takes the same filter");
+
+    const explained = async (label: string): Promise<JsonObject> => obj(expectJson(await post("/collections/movements/aggregate", { ...request, explain: true }), 200, label)["explain"], `${label}.explain`);
+    expectJson(await post("/collections/movements/indexes", { name: "by_group_period", fields: ["location", "variant", "period"] }), 201, "index without the summed field");
+    const reading = await explained("explain without a covering index");
+    equal([reading["access"], reading["index"], reading["covering"], reading["warning"]], ["indexSearch", "by_group_period", false, "aggregate_reads_documents"], "explain names the index and warns that it reads documents");
+    expectJson(await post("/collections/movements/indexes", { name: "by_group_period_quantity", fields: ["location", "variant", "period", "quantity"] }), 201, "covering index");
+    const covering = await explained("explain with a covering index");
+    equal([covering["access"], covering["index"], covering["covering"], covering["warning"]], ["indexSearch", "by_group_period_quantity", true, null], "explain shows the covering index and no warning");
+    equal(sums(expectJson(await post("/collections/movements/aggregate", request), 200, "aggregate through the covering index"), "covering"), sums(plain, "listed"), "the covering index gives the same sums");
+
+    const exact = await http.send("POST", `${base}/collections/movements/bulk/insert`, { token, contentType: "application/json", body: '{"documents":[{"id":"big1","location":"LX","variant":"VX","period":"2026-12","quantity":9007199254740993},{"id":"big2","location":"LX","variant":"VX","period":"2026-12","quantity":2}]}' });
+    expectJson(exact, 201, "insert values above 2^53");
+    const text = expectJson(await post("/collections/movements/aggregate", { where: { op: "In", fields: ["location", "variant"], value: [["LX", "VX"]] }, groupBy: ["variant"], metrics: [{ as: "quantity", function: "Sum", field: "quantity" }, { as: "movements", function: "Count" }], numbers: "Text" }), 200, "numbers as text");
+    equal(arr(text["rows"], "text.rows"), [{ variant: "VX", quantity: "9007199254740995", movements: "2" }], "whole numbers arrive as exact text");
+    equal(expectJson(await post("/collections/movements/aggregate", { metrics: [{ as: "n", function: "Count" }], numbers: "Decimal" }), 400, "unknown numbers value")["code"], "validation_error", "unknown numbers value code");
+    const removed = expectJson(await post("/collections/movements/bulk/delete", { where: { op: "In", fields: ["location", "variant"], value: [["LX", "VX"]] } }), 200, "bulk delete listed group");
+    equal([...arr(removed["ids"], "removed.ids")].sort(), ["big1", "big2"], "bulk delete with the same filter removes only that group");
+  });
+
   await step("racing job workers on two clients claim and run a due job exactly once", async () => {
     const dbName = base.split("/").at(-1) ?? "";
     const queueFor = () => createJobQueue<{ race: { n: number } }>(createClient({ url: http.baseUrl, apiKey: token }).db(dbName), { collection: "race_jobs" });
