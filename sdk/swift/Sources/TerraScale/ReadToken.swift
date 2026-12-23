@@ -44,11 +44,12 @@ func parseEdgeReadToken(_ raw: String?) -> CachedReadToken? {
 final class ReadTokenCache: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: CachedReadToken] = [:]
+    private var owner: String?
 
-    func get(projectKey: String, now: TimeInterval = Date().timeIntervalSince1970) -> CachedReadToken? {
+    func get(projectKey: String, bearer: String?, now: TimeInterval = Date().timeIntervalSince1970) -> CachedReadToken? {
         lock.lock()
         defer { lock.unlock() }
-        guard let entry = entries[projectKey] else {
+        guard owner == bearer, let entry = entries[projectKey] else {
             return nil
         }
         if Double(entry.expiresAt) > now + edgeReadTokenRefreshMarginSeconds {
@@ -58,13 +59,17 @@ final class ReadTokenCache: @unchecked Sendable {
         return nil
     }
 
-    func observe(_ raw: String?, inferredProject: Bool, now: TimeInterval = Date().timeIntervalSince1970) {
+    func observe(_ raw: String?, bearer: String?, inferredProject: Bool, now: TimeInterval = Date().timeIntervalSince1970) {
         guard let entry = parseEdgeReadToken(raw),
               Double(entry.expiresAt) > now + edgeReadTokenRefreshMarginSeconds else {
             return
         }
         lock.lock()
         defer { lock.unlock() }
+        if owner != bearer {
+            entries.removeAll()
+            owner = bearer
+        }
         putLocked(key: entry.projectId, entry: entry)
         if inferredProject {
             putLocked(key: "", entry: entry)

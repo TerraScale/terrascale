@@ -349,21 +349,7 @@ final class TerraScaleTransport: Sendable {
             let readProjectKey = (hasAuthOverride || effectiveHasBookmark)
                 ? nil
                 : eligibleReadProjectKey(method: method, path: path)
-            var usedEdgeToken: String?
-            var attemptPath = path
-            if !edgeTokenFailed, let readProjectKey, let cached = sessionBox.readTokens.get(projectKey: readProjectKey) {
-                usedEdgeToken = cached.token
-                if inferredProject {
-                    attemptPath = "/projects/\(try encodePathSegment(cached.projectId))\(path)"
-                }
-            }
-            let url = try buildRequestURL(baseURL: baseURL, path: attemptPath, query: query)
-            let resolvedAuth: (token: String?, fromProvider: Bool)
-            if let usedEdgeToken {
-                resolvedAuth = (usedEdgeToken, false)
-            } else {
-                resolvedAuth = try await resolveToken(renewedToken: renewedToken)
-            }
+            let resolvedAuth = try await resolveToken(renewedToken: renewedToken)
             if let bearer = resolvedAuth.token, !isValidHeaderValue(bearer) {
                 throw TerraScaleError(
                     kind: resolvedAuth.fromProvider ? .network : .invalid,
@@ -373,6 +359,18 @@ final class TerraScaleTransport: Sendable {
                         : "The supplied token is not a valid HTTP header value; the request was not sent."
                 )
             }
+
+            var usedEdgeToken: String?
+            var attemptPath = path
+            if !edgeTokenFailed,
+               let readProjectKey,
+               let cached = sessionBox.readTokens.get(projectKey: readProjectKey, bearer: resolvedAuth.token) {
+                usedEdgeToken = cached.token
+                if inferredProject {
+                    attemptPath = "/projects/\(try encodePathSegment(cached.projectId))\(path)"
+                }
+            }
+            let url = try buildRequestURL(baseURL: baseURL, path: attemptPath, query: query)
 
             let remaining = try remainingTimeout(deadline: deadline, configuredTimeout: effectiveTimeout)
             var urlRequest = URLRequest(url: url)
@@ -392,7 +390,7 @@ final class TerraScaleTransport: Sendable {
                     urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 }
             }
-            if !hasAuthOverride, let bearer = resolvedAuth.token {
+            if !hasAuthOverride, let bearer = usedEdgeToken ?? resolvedAuth.token {
                 urlRequest.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
             }
             if let currentBookmark {
@@ -428,6 +426,7 @@ final class TerraScaleTransport: Sendable {
                     if (200..<300).contains(httpResponse.statusCode) || httpResponse.statusCode == 304 {
                         sessionBox.readTokens.observe(
                             responseHeaders[terraScaleReadTokenHeader],
+                            bearer: resolvedAuth.token,
                             inferredProject: inferredProject
                         )
                     } else if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {

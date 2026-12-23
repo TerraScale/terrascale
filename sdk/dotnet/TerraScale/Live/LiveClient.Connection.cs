@@ -438,6 +438,10 @@ public sealed partial class LiveClient
 
     private LiveDecision Reject(LiveError error, LivePlan plan)
     {
+        if (EndsOnRejection)
+        {
+            return Terminate(error);
+        }
         _attempt = 0;
         Broadcast(LiveStatus.Error, core => core.OnFailure(error));
         EvaluateSettled();

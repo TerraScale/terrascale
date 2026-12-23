@@ -4,11 +4,13 @@ import asyncio
 import base64
 import json
 import re
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from functools import wraps
+from typing import Any, Concatenate, ParamSpec, TypeVar
 from urllib.parse import unquote, urlparse
 
 from .paths import trim_trailing_slashes
@@ -31,6 +33,18 @@ _ELIGIBLE_READ_PATH_RE = re.compile(
 _REGION_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _UNSAFE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _locked(method: Callable[Concatenate[Any, _P], _R]) -> Callable[Concatenate[Any, _P], _R]:
+    @wraps(method)
+    def run(self: Any, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return run
 
 
 @dataclass(frozen=True)
@@ -86,6 +100,7 @@ def bookmark_scope(path: str) -> str:
 
 class BookmarkState:
     def __init__(self, initial: str | None = None, ttl_seconds: float = DEFAULT_BOOKMARK_TTL_SECONDS) -> None:
+        self._lock = threading.Lock()
         self._marks: dict[str, BookmarkMark] = {}
         self._ttl_seconds = ttl_seconds
         self._pinned: BookmarkMark | None = to_bookmark_mark(initial)
@@ -95,6 +110,7 @@ class BookmarkState:
     def bookmark(self) -> str | None:
         return self._latest.raw if self._latest is not None else None
 
+    @_locked
     def set_bookmark(self, raw: str | None) -> None:
         mark = to_bookmark_mark(raw)
         self._pinned = mark
@@ -102,6 +118,7 @@ class BookmarkState:
         if mark is None:
             self._marks.clear()
 
+    @_locked
     def for_scope(self, scope: str, now: float | None = None) -> str | None:
         current_time = time.monotonic() if now is None else now
         scoped = self._marks.get(scope)
@@ -111,6 +128,7 @@ class BookmarkState:
         mark = newer_mark(scoped, self._pinned)
         return mark.raw if mark is not None else None
 
+    @_locked
     def observe(self, raw: str | None, scope: str, now: float | None = None) -> None:
         if not raw:
             return
@@ -201,8 +219,10 @@ def parse_edge_read_token(raw: str | None) -> CachedReadToken | None:
 
 class ReadTokenCache:
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._entries: dict[str, CachedReadToken] = {}
 
+    @_locked
     def get(self, project_key: str, now_seconds: float | None = None) -> CachedReadToken | None:
         now = time.time() if now_seconds is None else now_seconds
         entry = self._entries.get(project_key)
@@ -213,6 +233,7 @@ class ReadTokenCache:
         self._entries.pop(project_key, None)
         return None
 
+    @_locked
     def observe(self, raw: str | None, inferred_project: bool, now_seconds: float | None = None) -> None:
         now = time.time() if now_seconds is None else now_seconds
         entry = parse_edge_read_token(raw)
@@ -222,6 +243,7 @@ class ReadTokenCache:
         if inferred_project:
             self._put("", entry)
 
+    @_locked
     def evict(self, project_key: str, token: str) -> None:
         current = self._entries.get(project_key)
         if current is not None and current.token == token:
@@ -234,6 +256,7 @@ class ReadTokenCache:
         if inferred is not None and inferred.token == token:
             self._entries.pop("", None)
 
+    @_locked
     def clear(self) -> None:
         self._entries.clear()
 
@@ -274,6 +297,7 @@ def database_route_key(path: str) -> str | None:
 
 class RegionHintCache:
     def __init__(self, base_url: str, region_urls: Mapping[str, str] | None = None) -> None:
+        self._lock = threading.Lock()
         self._base_url = trim_trailing_slashes(base_url)
         self._region_urls: dict[str, str] = {}
         if region_urls:
@@ -285,6 +309,7 @@ class RegionHintCache:
                     self._region_urls[region] = trim_trailing_slashes(url)
         self._entries: OrderedDict[str, tuple[str, float]] = OrderedDict()
 
+    @_locked
     def get(self, db_key: str, now: float | None = None) -> str | None:
         current_time = time.time() if now is None else now
         entry = self._entries.get(db_key)
@@ -296,6 +321,7 @@ class RegionHintCache:
         self._entries.pop(db_key, None)
         return None
 
+    @_locked
     def observe(self, db_key: str, header_value: str | None, now: float | None = None) -> None:
         if not header_value:
             return
@@ -320,11 +346,13 @@ class RegionHintCache:
         self._entries.pop(db_key, None)
         self._entries[db_key] = (origin, current_time + REGION_HINT_TTL_SECONDS)
 
+    @_locked
     def evict(self, db_key: str, origin: str) -> None:
         current = self._entries.get(db_key)
         if current is not None and current[0] == origin:
             self._entries.pop(db_key, None)
 
+    @_locked
     def clear(self) -> None:
         self._entries.clear()
 
@@ -357,6 +385,7 @@ class CachedETagEntry:
 
 class ETagReadCache:
     def __init__(self, max_entries: int = 256) -> None:
+        self._lock = threading.Lock()
         self._max_entries = max(0, max_entries)
         self._entries: OrderedDict[tuple[int, str], CachedETagEntry] = OrderedDict()
 
@@ -364,6 +393,7 @@ class ETagReadCache:
     def enabled(self) -> bool:
         return self._max_entries > 0
 
+    @_locked
     def get(self, revision: int, url: str) -> CachedETagEntry | None:
         if self._max_entries <= 0:
             return None
@@ -373,6 +403,7 @@ class ETagReadCache:
             self._entries.move_to_end(key)
         return entry
 
+    @_locked
     def put(self, revision: int, url: str, entry: CachedETagEntry) -> None:
         if self._max_entries <= 0:
             return
@@ -382,9 +413,11 @@ class ETagReadCache:
         while len(self._entries) > self._max_entries:
             self._entries.popitem(last=False)
 
+    @_locked
     def delete(self, revision: int, url: str) -> None:
         self._entries.pop((revision, url), None)
 
+    @_locked
     def clear(self) -> None:
         self._entries.clear()
 

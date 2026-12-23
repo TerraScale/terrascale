@@ -165,7 +165,7 @@ final class EventStreamDelegate: RedirectGuard, URLSessionDataDelegate, @uncheck
         continuation.yield(.data(data))
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    override func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
             continuation.finish(throwing: error)
         } else if emitResponseIfNeeded(task.response) {

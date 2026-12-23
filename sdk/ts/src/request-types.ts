@@ -46,6 +46,7 @@ export type PreparedRequest = {
   readonly authOverride: boolean;
   readonly scope: string;
   readonly readProjectKey: string | null;
+  credential: string | null;
   readonly isDocumentRead: boolean;
   readonly hasBookmark: boolean;
   readonly hasIfNoneMatch: boolean;

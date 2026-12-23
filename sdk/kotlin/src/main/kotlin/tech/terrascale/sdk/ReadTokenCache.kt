@@ -56,9 +56,13 @@ internal fun parseEdgeReadToken(raw: String?): CachedReadToken? {
 internal class ReadTokenCache {
     private val lock = Any()
     private val entries = HashMap<String, CachedReadToken>()
+    private var owner: String? = null
 
-    fun get(projectKey: String, nowSeconds: Long = System.currentTimeMillis() / 1000L): CachedReadToken? =
+    fun get(projectKey: String, bearer: String?, nowSeconds: Long = System.currentTimeMillis() / 1000L): CachedReadToken? =
         synchronized(lock) {
+            if (bearer != owner) {
+                return null
+            }
             val entry = entries[projectKey] ?: return null
             if (entry.expiresAtSeconds > nowSeconds + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
                 entry
@@ -68,12 +72,21 @@ internal class ReadTokenCache {
             }
         }
 
-    fun observe(raw: String?, inferredProject: Boolean, nowSeconds: Long = System.currentTimeMillis() / 1000L) {
+    fun observe(
+        raw: String?,
+        inferredProject: Boolean,
+        bearer: String?,
+        nowSeconds: Long = System.currentTimeMillis() / 1000L,
+    ) {
         val entry = parseEdgeReadToken(raw) ?: return
         if (entry.expiresAtSeconds <= nowSeconds + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
             return
         }
         synchronized(lock) {
+            if (bearer != owner) {
+                entries.clear()
+                owner = bearer
+            }
             putLocked(entry.projectId, entry)
             if (inferredProject) {
                 putLocked("", entry)

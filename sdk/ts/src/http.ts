@@ -4,7 +4,7 @@ import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, t
 import { abortedError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
 import { trimTrailingSlashes, type RequestPath } from './http-path.js';
 import { prepareRequest, setRequestHeader } from './http-prepare.js';
-import { executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, validateProvidedToken, type Consume, type DirectMode } from './http-send.js';
+import { applyReadToken, executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, validateProvidedToken, type Consume, type DirectMode, type ResolvedAttemptAuth } from './http-send.js';
 import { InFlightReads } from './in-flight-reads.js';
 import { createReadBatcher, type ReadBatcher, type ReadBatchingOptions } from './read-batch.js';
 import { finalizeReadCacheSuccess, resolveTransportCacheScope, type CacheWriteContext, type ResolvedCacheScope } from './read-cache-transport.js';
@@ -545,19 +545,16 @@ export class Transport {
         request.url = `${request.defaultRoot}${request.pathWithQuery}`;
       }
       const authEpoch = this.#authEpoch;
-      const authStep = resolveAttemptAuthSync(
-        this.#auth,
-        this.#readTokens,
-        request,
-        pinnedOrigin,
-        edgeTokenFailed,
-        renewedToken,
-      );
+      const authStep = resolveAttemptAuthSync(this.#auth, renewedToken);
       const resolvedAuth = authStep.ready ? authStep.result : validateProvidedToken(await authStep.pending);
       if (!resolvedAuth.ok) {
         return resolvedAuth;
       }
-      const { token, provided, usedEdgeToken, usedEdgeTokenExpiresAtMs } = resolvedAuth.data;
+      request.credential = resolvedAuth.data.token;
+      const readable: boolean = !edgeTokenFailed && renewedToken === null && this.#authEpoch === authEpoch;
+      const { token, provided, usedEdgeToken, usedEdgeTokenExpiresAtMs }: ResolvedAttemptAuth = readable
+        ? applyReadToken(resolvedAuth.data, this.#readTokens, request, pinnedOrigin)
+        : resolvedAuth.data;
       if (limits.deadline !== null && Date.now() >= limits.deadline) {
         return fail(withRetryInfo(timeoutError(limits.timeoutMs ?? 0, undefined), true, false));
       }
@@ -740,7 +737,7 @@ export class Transport {
       this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
     }
     if ((response.ok || response.status === 304) && !request.authOverride && this.#auth.exclusive !== true && this.#authEpoch === authEpoch) {
-      this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
+      this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject, request.credential);
     }
   }
 

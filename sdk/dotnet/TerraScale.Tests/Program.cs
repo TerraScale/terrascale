@@ -46,6 +46,48 @@ using (var dropping = new StandIn(path => path.EndsWith("/warm", StringCompariso
     Check(dropping.Heads.Count == 1, $"a conditional delete arrived {dropping.Heads.Count} times after a lost connection");
 }
 
+var claims = $$"""{"p":"p","s":"read","exp":{{TimeProvider.System.GetUtcNow().ToUnixTimeSeconds() + 3600}}}""";
+var issued = $"v0.{System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(claims))}.";
+string? user = null;
+using (var accounts = new StandIn(_ => $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-TerraScale-Read-Token: {issued}{user}\r\nContent-Length: {document.Length}\r\n\r\n{document}"))
+{
+    using var client = new TerraScaleClient(new TerraScaleClientOptions
+    {
+        BaseUrl = new Uri($"http://127.0.0.1:{accounts.Port}"),
+        TokenProvider = (_, _) => ValueTask.FromResult(user),
+    });
+    var collection = client.Database("d").Collection("c");
+    var sent = new List<string>();
+    foreach (var next in new[] { "ana", "ana", "bob", "bob", null })
+    {
+        user = next;
+        _ = await collection.GetAsync("a").ConfigureAwait(false);
+        var line = accounts.Heads.TryDequeue(out var head) ? Array.Find(head.Split("\r\n"), value => value.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase)) : "nothing sent";
+        sent.Add(line?.Split(' ')[^1].Replace(issued, "read:", StringComparison.Ordinal) ?? "none");
+    }
+    Check(string.Join(' ', sent) == "ana read:ana bob read:bob none", $"reads after a user switch sent {string.Join(' ', sent)}");
+}
+
+const string refusal = """{"error":{"code":"unauthorized","message":"Wrong key."}}""";
+using (var refusing = new StandIn(_ => $"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {refusal.Length}\r\n\r\n{refusal}"))
+{
+    using var client = new TerraScaleClient(new Uri($"http://127.0.0.1:{refusing.Port}"), "secret");
+    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var ended = false;
+    try
+    {
+        await foreach (var _ in client.Database("d").Collection("c").Query().WatchAsync(limit.Token).ConfigureAwait(false))
+        {
+        }
+        ended = !limit.IsCancellationRequested;
+    }
+    catch (OperationCanceledException)
+    {
+        ended = false;
+    }
+    Check(ended, "a watch with a refused key did not end");
+}
+
 Console.WriteLine(failures == 0 ? "ok" : $"{failures} checks failed");
 return failures == 0 ? 0 : 1;
 

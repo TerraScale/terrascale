@@ -54,6 +54,8 @@ public sealed partial class LiveClient : IAsyncDisposable
 
     public LiveSessionOptions Options { get; }
 
+    internal bool EndsOnRejection { get; init; }
+
     public LiveStatus Status
     {
         get

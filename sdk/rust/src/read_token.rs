@@ -33,6 +33,7 @@ pub(crate) struct CachedReadToken {
 struct ReadTokenState {
     entries: HashMap<Arc<str>, CachedReadToken>,
     inferred_project: Option<Arc<str>>,
+    owner: Option<Arc<str>>,
     epoch: u64,
 }
 
@@ -132,7 +133,7 @@ impl ReadTokenCache {
         self.epoch.load(Ordering::Acquire)
     }
 
-    pub fn observe_for_epoch(&self, raw: &str, inferred: bool, expected_epoch: u64) -> bool {
+    pub fn observe_for_epoch(&self, raw: &str, inferred: bool, owner: Option<&Arc<str>>, expected_epoch: u64) -> bool {
         let Some((trimmed, claims, header)) = parse_read_token(raw) else {
             return false;
         };
@@ -143,6 +144,11 @@ impl ReadTokenCache {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.epoch != expected_epoch {
             return false;
+        }
+        if guard.owner.as_ref() != owner {
+            guard.entries.clear();
+            guard.inferred_project = None;
+            guard.owner = owner.cloned();
         }
         if let Some(existing) = guard.entries.get(claims.p.as_str()) {
             if existing.exp > claims.exp && existing.exp.saturating_sub(now) > READ_TOKEN_MARGIN_SECONDS {
@@ -167,11 +173,14 @@ impl ReadTokenCache {
         true
     }
 
-    pub fn get(&self, project_id: Option<&str>) -> Option<CachedReadToken> {
+    pub fn get(&self, project_id: Option<&str>, owner: Option<&Arc<str>>) -> Option<CachedReadToken> {
         if !self.has_entries.load(Ordering::Acquire) {
             return None;
         }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.owner.as_ref() != owner {
+            return None;
+        }
         let entry = {
             let key = match project_id.filter(|p| !p.is_empty()) {
                 Some(id) => id,

@@ -529,6 +529,10 @@ func canonicalKey(k string) string {
 		if strings.EqualFold(k, "value") {
 			return "value"
 		}
+	case 6:
+		if strings.EqualFold(k, "fields") {
+			return "fields"
+		}
 	case 8:
 		if strings.EqualFold(k, "children") {
 			return "children"
@@ -596,6 +600,22 @@ func canonicalFromMap(m map[string]any) (FilterNode, error) {
 				return FilterNode{}, filterShapeError(k, "must be a string")
 			}
 			n.Field = s
+		case "fields":
+			if v == nil {
+				continue
+			}
+			if !isArrayValue(v) {
+				return FilterNode{}, filterShapeError(k, "must be an array of strings")
+			}
+			items := arrayItems(v)
+			n.Fields = make([]string, len(items))
+			for i, item := range items {
+				s, ok := item.(string)
+				if !ok {
+					return FilterNode{}, filterShapeError(k, "must be an array of strings")
+				}
+				n.Fields[i] = s
+			}
 		case "value":
 			n.Value = toFilterValue(v)
 			n.HasValue = true

@@ -79,9 +79,10 @@ export function parseEdgeReadToken(raw: string | null): ParsedReadToken | null {
 
 export class ReadTokenCache {
   readonly #entries = new Map<string, CachedReadToken>();
+  #owner: string | null = null;
 
-  get(projectKey: string, nowSeconds?: number): CachedReadToken | null {
-    if (this.#entries.size === 0) {
+  get(projectKey: string, owner: string | null, nowSeconds?: number): CachedReadToken | null {
+    if (this.#entries.size === 0 || this.#owner !== owner) {
       return null;
     }
     const entry = this.#entries.get(projectKey);
@@ -96,12 +97,16 @@ export class ReadTokenCache {
     return null;
   }
 
-  observe(raw: string | null, inferredProject: boolean, nowSeconds = Date.now() / 1000): void {
+  observe(raw: string | null, inferredProject: boolean, owner: string | null, nowSeconds = Date.now() / 1000): void {
     const parsed = parseEdgeReadToken(raw);
     if (parsed === null || raw === null || parsed.expiresAt <= nowSeconds + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
       return;
     }
     const entry: CachedReadToken = { token: raw, projectId: parsed.projectId, expiresAt: parsed.expiresAt };
+    if (this.#owner !== owner) {
+      this.#entries.clear();
+      this.#owner = owner;
+    }
     this.#put(parsed.projectId, entry);
     if (inferredProject) {
       this.#put('', entry);

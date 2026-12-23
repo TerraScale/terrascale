@@ -260,6 +260,7 @@ type reqCtl struct {
 	useReadToken         bool
 	checkedReadToken     bool
 	initialReadToken     *cachedReadToken
+	credential           string
 	readProject          string
 	rewrittenReadProject string
 	inferredProject      bool
@@ -403,10 +404,10 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	}
 	inferredProject := isInferredProjectPath(c.path)
 	reqPath := c.path
-	if c.readToken && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
+	if c.readToken && t.source == nil && !t.cfg.hasBookmark && bm == "" && (opts == nil || len(opts.Headers) == 0) && len(c.headers) == 0 {
 		ctl.checkedReadToken = true
 		if !t.readTokens.empty() {
-			if tok := t.readTokens.get(c.readProject, ensureNow(&now)); tok != nil {
+			if tok := t.readTokens.get(c.readProject, t.staticToken(), ensureNow(&now)); tok != nil {
 				ctl.initialReadToken = tok
 				if !c.files && dbKey != "" && c.readProject == "" && inferredProject {
 					ctl.rewrittenReadProject = tok.projectID
@@ -499,13 +500,19 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 	var renewed *bearer
 	for attempt, sends := 1, 1; ; attempt, sends = attempt+1, sends+1 {
 		var attemptNow time.Time
+		cur, authErr := t.attemptBearer(ctl, renewed)
+		if authErr != nil {
+			ctl.release()
+			return nil, nil, authErr
+		}
+		ctl.credential = cur.raw
 		var usedReadToken *cachedReadToken
 		if ctl.useReadToken && !readTokenExhausted {
 			if sends == 1 && ctl.checkedReadToken {
 				usedReadToken = ctl.initialReadToken
 			} else if !t.readTokens.empty() {
 				attemptNow = time.Now()
-				usedReadToken = t.readTokens.get(ctl.readProject, attemptNow)
+				usedReadToken = t.readTokens.get(ctl.readProject, cur.raw, attemptNow)
 			}
 		}
 		if !c.files && ctl.dbKey != "" {
@@ -541,19 +548,10 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 				rewrittenReadProject = targetReadProject
 			}
 		}
-		var cur bearer
 		if usedReadToken != nil {
 			req.Header["Authorization"] = usedReadToken.header
-		} else {
-			var authErr *SdkError
-			cur, authErr = t.attemptBearer(ctl, renewed)
-			if authErr != nil {
-				ctl.release()
-				return nil, nil, authErr
-			}
-			if !ctl.override {
-				cur.apply(req.Header, t.cfg.headers["Authorization"])
-			}
+		} else if !ctl.override {
+			cur.apply(req.Header, t.cfg.headers["Authorization"])
 		}
 		guarded := usedReadToken != nil || (cur.provided && !ctl.override)
 		resp, failure := t.attempt(ctl, req, c, sends, idem, guarded)
@@ -637,7 +635,7 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	}
 	if !ctl.override && resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		if values := resp.Header[canonReadToken]; len(values) > 0 {
-			t.readTokens.observe(values[0], ctl.inferredProject, ensureNow(&respNow))
+			t.readTokens.observe(values[0], ctl.credential, ctl.inferredProject, ensureNow(&respNow))
 		}
 	}
 	if ctl.watch != nil {

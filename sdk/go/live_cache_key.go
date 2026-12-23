@@ -275,12 +275,15 @@ func appendCanonFallback(b []byte, v any, stack *[]uintptr) []byte {
 }
 
 func appendCanonFilter(b []byte, n *FilterNode, stack *[]uintptr) []byte {
-	kvs := make([]canonKV, 0, 6)
+	kvs := make([]canonKV, 0, 7)
 	if n.Children != nil {
 		kvs = append(kvs, canonKV{"children", n.Children})
 	}
 	if n.Field != "" {
 		kvs = append(kvs, canonKV{"field", n.Field})
+	}
+	if n.Fields != nil {
+		kvs = append(kvs, canonKV{"fields", n.Fields})
 	}
 	kvs = append(kvs, canonKV{"op", string(n.Op)})
 	if n.RelationFilter != nil {

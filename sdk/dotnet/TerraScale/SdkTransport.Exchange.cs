@@ -84,7 +84,13 @@ internal sealed partial class SdkTransport
             var origin = pinnedOrigin ?? baseAddress;
             var requestPath = path;
             string? usedEdgeToken = null;
-            SdkBearerOutcome resolved;
+            var resolved = renewed is { } fresh ? (SdkBearerOutcome)new SdkBearer(fresh, Provided: true) : await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
+            var (bearer, unavailable) = Split(resolved);
+            if (unavailable is { } failure)
+            {
+                return (ApiFailure)failure;
+            }
+            var credential = bearer.Token;
             if (!edgeTokenFailed && renewed is null && canUseEdgeReadToken && session.ReadTokens.HasEntries)
             {
                 if (!readProjectKeyResolved)
@@ -92,28 +98,15 @@ internal sealed partial class SdkTransport
                     readProjectKey = EdgeReadTokenCache.EligibleReadProjectKey(method, path);
                     readProjectKeyResolved = true;
                 }
-                if (readProjectKey is not null && session.ReadTokens.TryGet(readProjectKey, timeProvider) is { } cachedReadToken)
+                if (readProjectKey is not null && session.ReadTokens.TryGet(readProjectKey, credential, timeProvider) is { } cachedReadToken)
                 {
                     usedEdgeToken = cachedReadToken.Token;
                     if (readProjectKey.Length == 0)
                     {
                         requestPath = $"projects/{Uri.EscapeDataString(cachedReadToken.ProjectId)}/{path.TrimStart('/')}";
                     }
-                    resolved = new SdkBearer(cachedReadToken.Token, Provided: false);
+                    bearer = new SdkBearer(cachedReadToken.Token, Provided: false);
                 }
-                else
-                {
-                    resolved = await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            else
-            {
-                resolved = renewed is { } fresh ? (SdkBearerOutcome)new SdkBearer(fresh, Provided: true) : await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
-            }
-            var (bearer, unavailable) = Split(resolved);
-            if (unavailable is { } failure)
-            {
-                return (ApiFailure)failure;
             }
             using var request = CreateRequest(method, origin, requestPath, body, accept, headers, bearer.Token, activeBookmark);
             var sent = request.RequestUri!;
@@ -140,7 +133,7 @@ internal sealed partial class SdkTransport
                 }
                 if (response.IsSuccessStatusCode && !authorized && !session.ExclusiveToken)
                 {
-                    ObserveReadToken(response, path);
+                    ObserveReadToken(response, path, credential);
                 }
                 deadline.Touch();
                 if (pinnedOrigin is not null && dbKey is not null && regionHints is not null && (int)response.StatusCode >= 500)
@@ -412,14 +405,14 @@ internal sealed partial class SdkTransport
         }
     }
 
-    private void ObserveReadToken(HttpResponseMessage response, string path)
+    private void ObserveReadToken(HttpResponseMessage response, string path, string? credential)
     {
         if (response.Headers.TryGetValues(EdgeHeaders.ReadToken, out var values))
         {
             var inferredProject = EdgeReadTokenCache.IsInferredProjectPath(path);
             foreach (var value in values)
             {
-                session.ReadTokens.Observe(value, inferredProject, timeProvider);
+                session.ReadTokens.Observe(value, inferredProject, credential, timeProvider);
             }
         }
     }

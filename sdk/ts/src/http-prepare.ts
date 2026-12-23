@@ -187,6 +187,7 @@ export function prepareRequest(ctx: PrepareContext, spec: CallSpec, accept: stri
       authOverride,
       scope,
       readProjectKey,
+      credential: null,
       isDocumentRead,
       hasBookmark,
       hasIfNoneMatch,

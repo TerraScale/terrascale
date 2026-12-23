@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 from typing import Any
 
 from .canonical import (
@@ -226,7 +225,7 @@ class AsyncCollectionHandle:
         patch: Mapping[str, Any],
         *,
         unset: Sequence[str] | None = None,
-        expected_updated_at: str | datetime | None = None,
+        expected_updated_at: str | None = None,
         options: RequestOptions | None = None,
     ) -> StoredDocument:
         body = merge_unset_patch(patch, unset)
@@ -246,7 +245,7 @@ class AsyncCollectionHandle:
         document_id: str,
         data: Mapping[str, Any],
         *,
-        expected_updated_at: str | datetime | None = None,
+        expected_updated_at: str | None = None,
         options: RequestOptions | None = None,
     ) -> StoredDocument:
         payload = validate_document_payload(data, "Document")
@@ -266,7 +265,7 @@ class AsyncCollectionHandle:
         self,
         document_id: str,
         *,
-        expected_updated_at: str | datetime | None = None,
+        expected_updated_at: str | None = None,
         options: RequestOptions | None = None,
     ) -> DeletedResponse:
         expected = format_expected_updated_at(expected_updated_at)

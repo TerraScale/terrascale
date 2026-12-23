@@ -8,6 +8,7 @@ use crate::error::{UPSTREAM_TIMEOUT, UNKNOWN_REGION};
 use crate::handler::{Bytes, HandlerFuture, HeaderMap, HeaderValue, HttpRequest, HttpResponse, Method, StatusCode};
 use crate::http_error::http_error;
 use crate::live::{LiveQueryOptions, LiveSessionOptions};
+use crate::token::{TokenFuture, TokenRequest};
 
 const DOC: &str = r#"{"id":"a","createdAt":"c","updatedAt":"u","data":{}}"#;
 
@@ -262,4 +263,45 @@ async fn in_flight_read_token_does_not_repopulate_cache_after_set_token() {
     todos.get("a", None).await.unwrap();
     let seen = auths.lock().unwrap().clone();
     assert_eq!(seen, vec![Some(String::from("Bearer tok-1")), Some(String::from("Bearer tok-2"))]);
+}
+
+#[tokio::test]
+async fn a_read_token_is_used_only_for_the_user_it_was_issued_to() {
+    let prefix = format!("v0.{}.", base64url(&format!(r#"{{"p":"p","s":"read","exp":{}}}"#, now() + 3600)));
+    let user = Arc::new(Mutex::new(None::<String>));
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let current = user.clone();
+    let provider = move |_: TokenRequest| -> TokenFuture {
+        let token = current.lock().unwrap().clone();
+        Box::pin(async move { Ok(token) })
+    };
+    let (seen, issued) = (sent.clone(), prefix.clone());
+    let handler = move |request: HttpRequest| -> HandlerFuture {
+        let auth = request.headers.get("authorization").map_or("", |v| v.to_str().unwrap()).replace("Bearer ", "");
+        let mut headers = HeaderMap::new();
+        if !auth.is_empty() && !auth.starts_with("v0.") {
+            headers.insert("x-terrascale-read-token", HeaderValue::from_str(&format!("{issued}{auth}")).unwrap());
+        }
+        seen.lock().unwrap().push(auth.replace(&issued, "read:"));
+        Box::pin(async move { Ok(HttpResponse::from_bytes(StatusCode::OK, headers, DOC)) })
+    };
+    let client = TerraScaleClient::new(ClientOptions::new("http://edge.invalid").token_provider(provider).handler(handler)).unwrap();
+    let todos = client.db("main").collection::<Value>("todos");
+    for next in [Some("ana"), Some("ana"), Some("bob"), Some("bob"), None] {
+        *user.lock().unwrap() = next.map(str::to_owned);
+        todos.get("a", None).await.unwrap();
+    }
+    assert_eq!(*sent.lock().unwrap(), ["ana", "read:ana", "bob", "read:bob", ""]);
+}
+
+fn base64url(text: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in text.as_bytes().chunks(3) {
+        let bits = chunk.iter().fold(0_u32, |all, byte| (all << 8) | u32::from(*byte)) << (8 * (3 - chunk.len()));
+        for index in 0..=chunk.len() {
+            out.push(char::from(ALPHABET[(bits >> (18 - 6 * index)) as usize & 63]));
+        }
+    }
+    out
 }

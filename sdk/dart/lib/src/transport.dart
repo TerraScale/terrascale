@@ -362,24 +362,7 @@ final class TerraScaleTransport {
           message: 'Request was aborted because the session token changed.',
         );
       }
-      final currentBookmark = _forwardBookmarks && !hasBookmarkHeader ? _bookmarks.forScope(scope) : null;
-      final effectiveHasBookmark = hasBookmarkHeader || currentBookmark != null;
-      final readProjectKey = (hasAuthOverride || effectiveHasBookmark) ? null : eligibleReadProjectKey(method, path);
-      String? usedEdgeToken;
-      var attemptPath = path;
-      if (!edgeTokenFailed && readProjectKey != null) {
-        final cached = _readTokens.get(readProjectKey);
-        if (cached != null) {
-          usedEdgeToken = cached.token;
-          if (inferredProject) {
-            attemptPath = '/projects/${encodePathSegment(cached.projectId)}$path';
-          }
-        }
-      }
-      final uri = Uri.parse(buildRequestUrl(baseUrl, attemptPath, query));
-      final resolvedAuth = usedEdgeToken != null
-          ? _ResolvedToken(token: usedEdgeToken, fromProvider: false)
-          : await _resolveToken(renewedToken: renewedToken);
+      final resolvedAuth = await _resolveToken(renewedToken: renewedToken);
       if (resolvedAuth.token != null && !isValidHeaderValue(resolvedAuth.token!)) {
         throw TerraScaleError(
           kind: resolvedAuth.fromProvider ? TerraScaleErrorKind.network : TerraScaleErrorKind.invalid,
@@ -389,7 +372,21 @@ final class TerraScaleTransport {
               : 'The supplied token is not a valid HTTP header value; the request was not sent.',
         );
       }
-
+      final currentBookmark = _forwardBookmarks && !hasBookmarkHeader ? _bookmarks.forScope(scope) : null;
+      final effectiveHasBookmark = hasBookmarkHeader || currentBookmark != null;
+      final readProjectKey = (hasAuthOverride || effectiveHasBookmark) ? null : eligibleReadProjectKey(method, path);
+      String? usedEdgeToken;
+      var attemptPath = path;
+      if (!edgeTokenFailed && readProjectKey != null) {
+        final cached = _readTokens.get(readProjectKey, credential: resolvedAuth.token);
+        if (cached != null) {
+          usedEdgeToken = cached.token;
+          if (inferredProject) {
+            attemptPath = '/projects/${encodePathSegment(cached.projectId)}$path';
+          }
+        }
+      }
+      final uri = Uri.parse(buildRequestUrl(baseUrl, attemptPath, query));
       final remaining = _remainingTimeout(stopwatch, timeout);
       final headers = <String, String>{...requestHeaders};
       if (!hasAccept) {
@@ -398,8 +395,9 @@ final class TerraScaleTransport {
       if (encodedBody != null && !_hasHeader(headers, 'content-type')) {
         headers['content-type'] = 'application/json';
       }
-      if (!hasAuthOverride && resolvedAuth.token != null) {
-        headers['authorization'] = 'Bearer ${resolvedAuth.token}';
+      final bearer = usedEdgeToken ?? resolvedAuth.token;
+      if (!hasAuthOverride && bearer != null) {
+        headers['authorization'] = 'Bearer $bearer';
       }
       if (currentBookmark != null) {
         headers[bookmarkHeader] = currentBookmark;
@@ -432,7 +430,11 @@ final class TerraScaleTransport {
           }
           if (!hasAuthOverride) {
             if ((response.statusCode >= 200 && response.statusCode < 300) || response.statusCode == 304) {
-              _readTokens.observe(findHeaderValue(response.headers, readTokenHeader), inferredProject: inferredProject);
+              _readTokens.observe(
+                findHeaderValue(response.headers, readTokenHeader),
+                credential: resolvedAuth.token,
+                inferredProject: inferredProject,
+              );
             } else if (response.statusCode == 401 || response.statusCode == 403) {
               if (response.statusCode == 401 && usedEdgeToken != null && readProjectKey != null) {
                 _readTokens.evict(readProjectKey, usedEdgeToken);

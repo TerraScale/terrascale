@@ -74,6 +74,8 @@ class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         }
         completionHandler(next)
     }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {}
 }
 
 final class GuardedSession: Sendable {

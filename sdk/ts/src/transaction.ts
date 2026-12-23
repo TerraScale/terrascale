@@ -90,6 +90,8 @@ export class TransactionBuilder {
     return this.#pushDocument('upsert', collection, id, data);
   }
 
+  delete<TShape extends CollectionShape>(collection: CollectionHandle<TShape>, id: string): this;
+  delete(collection: CollectionTarget, id: string): this;
   delete(collection: CollectionTarget, id: string): this {
     return this.#push('delete', collection, id, undefined);
   }

@@ -95,69 +95,49 @@ export type AttemptAuthStep =
   | { readonly ready: true; readonly result: SdkResult<ResolvedAttemptAuth> }
   | { readonly ready: false; readonly pending: Promise<SdkResult<string | null>> };
 
-export function resolveAttemptAuthSync(
-  auth: SessionState,
-  readTokens: ReadTokenCache,
-  request: PreparedRequest,
-  pinnedOrigin: string | null,
-  edgeTokenFailed: boolean,
-  renewedToken: string | null,
-): AttemptAuthStep {
-  let token: string | null = null;
-  let provided = false;
-  let usedEdgeToken: string | null = null;
-  let usedEdgeTokenExpiresAtMs: number | null = null;
-  const emptyTokenOverride = auth.token === '' && (auth.exclusive === true || (auth.apiKey !== null && auth.apiKey !== ''));
-  if (!edgeTokenFailed && !emptyTokenOverride && renewedToken === null && request.readProjectKey !== null && auth.exclusive !== true) {
-    const cached = readTokens.get(request.readProjectKey);
-    if (cached !== null) {
-      token = usedEdgeToken = cached.token;
-      usedEdgeTokenExpiresAtMs = cached.expiresAt * 1000;
-      if (request.inferredProject) {
-        request.url = `${pinnedOrigin ?? request.defaultRoot}/projects/${encodeURIComponent(cached.projectId)}${request.pathWithQuery}`;
-      }
-    }
+export function resolveAttemptAuthSync(auth: SessionState, renewedToken: string | null): AttemptAuthStep {
+  if (renewedToken !== null) {
+    return { ready: true, result: resolvedAuth(renewedToken, true) };
   }
-  if (usedEdgeToken === null) {
-    if (renewedToken !== null) {
-      token = renewedToken;
-      provided = true;
-    } else {
-      const raw = auth.token;
-      if (auth.exclusive === true) {
-        if (raw === null || raw === '') {
-          return { ready: true, result: fail(emptyTokenError()) };
-        }
-        token = raw;
-      } else if (raw !== null) {
-        if (raw !== '') {
-          token = raw;
-        } else if (auth.apiKey !== null && auth.apiKey !== '') {
-          return { ready: true, result: fail(emptyTokenError()) };
-        } else {
-          token = null;
-        }
-      } else if (auth.source !== undefined) {
-        return { ready: false, pending: auth.source.get() };
-      } else {
-        token = auth.apiKey !== null && auth.apiKey !== '' ? auth.apiKey : null;
-      }
-    }
+  const raw = auth.token;
+  if (raw !== null && raw !== '') {
+    return { ready: true, result: resolvedAuth(raw, false) };
   }
-  if (token !== null && !isHeaderValue(token)) {
-    return { ready: true, result: fail(invalidTokenError(provided)) };
+  const hasApiKey = auth.apiKey !== null && auth.apiKey !== '';
+  if (auth.exclusive === true || (raw === '' && hasApiKey)) {
+    return { ready: true, result: fail(emptyTokenError()) };
   }
-  return { ready: true, result: ok({ token, provided, usedEdgeToken, usedEdgeTokenExpiresAtMs }) };
+  if (raw === null && auth.source !== undefined) {
+    return { ready: false, pending: auth.source.get() };
+  }
+  return { ready: true, result: resolvedAuth(hasApiKey ? auth.apiKey : null, false) };
 }
 
 export function validateProvidedToken(fetched: SdkResult<string | null>): SdkResult<ResolvedAttemptAuth> {
-  if (!fetched.ok) {
-    return fetched;
+  return fetched.ok ? resolvedAuth(fetched.data, true) : fetched;
+}
+
+function resolvedAuth(token: string | null, provided: boolean): SdkResult<ResolvedAttemptAuth> {
+  if (token !== null && !isHeaderValue(token)) {
+    return fail(invalidTokenError(provided));
   }
-  if (fetched.data !== null && !isHeaderValue(fetched.data)) {
-    return fail(invalidTokenError(true));
+  return ok({ token, provided, usedEdgeToken: null, usedEdgeTokenExpiresAtMs: null });
+}
+
+export function applyReadToken(
+  resolved: ResolvedAttemptAuth,
+  readTokens: ReadTokenCache,
+  request: PreparedRequest,
+  pinnedOrigin: string | null,
+): ResolvedAttemptAuth {
+  const cached = request.readProjectKey === null ? null : readTokens.get(request.readProjectKey, resolved.token);
+  if (cached === null) {
+    return resolved;
   }
-  return ok({ token: fetched.data, provided: true, usedEdgeToken: null, usedEdgeTokenExpiresAtMs: null });
+  if (request.inferredProject) {
+    request.url = `${pinnedOrigin ?? request.defaultRoot}/projects/${encodeURIComponent(cached.projectId)}${request.pathWithQuery}`;
+  }
+  return { token: cached.token, provided: false, usedEdgeToken: cached.token, usedEdgeTokenExpiresAtMs: cached.expiresAt * 1000 };
 }
 
 export function resolveRequestLimits(

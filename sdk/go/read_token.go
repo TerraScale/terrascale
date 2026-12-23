@@ -39,6 +39,7 @@ type readTokenCache struct {
 	mu              sync.Mutex
 	entries         map[string]*cachedReadToken
 	inferredProject string
+	owner           string
 }
 
 func newReadTokenCache() *readTokenCache {
@@ -91,7 +92,7 @@ func parseReadToken(raw string) (string, readTokenClaims, bool) {
 	return trimmed, claims, true
 }
 
-func (c *readTokenCache) observe(raw string, inferred bool, now time.Time) bool {
+func (c *readTokenCache) observe(raw, owner string, inferred bool, now time.Time) bool {
 	trimmed, claims, ok := parseReadToken(raw)
 	if !ok {
 		return false
@@ -102,6 +103,11 @@ func (c *readTokenCache) observe(raw string, inferred bool, now time.Time) bool 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.owner != owner {
+		c.entries = nil
+		c.inferredProject = ""
+		c.owner = owner
+	}
 	if c.entries == nil {
 		c.entries = make(map[string]*cachedReadToken, 4)
 	}
@@ -124,12 +130,15 @@ func (c *readTokenCache) observe(raw string, inferred bool, now time.Time) bool 
 	return true
 }
 
-func (c *readTokenCache) get(projectID string, now time.Time) *cachedReadToken {
+func (c *readTokenCache) get(projectID, owner string, now time.Time) *cachedReadToken {
 	if c == nil || !c.nonEmpty.Load() {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.owner != owner {
+		return nil
+	}
 	key := projectID
 	if key == "" {
 		key = c.inferredProject

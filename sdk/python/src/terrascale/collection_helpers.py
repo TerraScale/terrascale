@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
 from typing import Any
 
 from .canonical import to_include_spec, to_sort_specs
@@ -19,14 +18,14 @@ def validate_document_payload(value: Any, label: str) -> dict[str, Any]:
     return dict(value)
 
 
-def format_expected_updated_at(value: str | datetime | None) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
-        return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    return value
+def format_expected_updated_at(value: str | None) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    raise TerraScaleError(
+        "invalid",
+        "validation_error",
+        "expected_updated_at must be the document's updated_at text, unchanged. A datetime cannot hold all its digits.",
+    )
 
 
 def merge_unset_patch(patch: Mapping[str, Any], unset: Sequence[str] | None = None) -> dict[str, Any]:

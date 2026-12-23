@@ -123,11 +123,6 @@ public struct WriteConditionOptions: Sendable, Equatable {
         self.expectedUpdatedAt = expectedUpdatedAt
         self.request = request
     }
-
-    public init(expectedUpdatedAtDate: Date, request: RequestOptions? = nil) {
-        self.expectedUpdatedAt = formatISO8601Date(expectedUpdatedAtDate)
-        self.request = request
-    }
 }
 
 public struct UpdateDocumentOptions: Sendable, Equatable {
@@ -141,16 +136,6 @@ public struct UpdateDocumentOptions: Sendable, Equatable {
         request: RequestOptions? = nil
     ) {
         self.expectedUpdatedAt = expectedUpdatedAt
-        self.unset = unset
-        self.request = request
-    }
-
-    public init(
-        expectedUpdatedAtDate: Date,
-        unset: [String]? = nil,
-        request: RequestOptions? = nil
-    ) {
-        self.expectedUpdatedAt = formatISO8601Date(expectedUpdatedAtDate)
         self.unset = unset
         self.request = request
     }

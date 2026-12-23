@@ -282,6 +282,29 @@ describe('transport', () => {
     expect(fetchCalls).toBe(0);
   });
 
+  test('a read token is used only for the user it was issued to when getToken switches users', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const payload = btoa(JSON.stringify({ p: 'p', s: 'read', exp })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    let user: string | null = 'ana';
+    const sent: (string | null)[] = [];
+    const client = createClient({
+      url: 'http://sdk.invalid',
+      getToken: () => user,
+      fetch: (_input, init) => {
+        const auth = new Headers(init?.headers).get('authorization');
+        sent.push(auth);
+        const headers = { 'x-terrascale-read-token': `v0.${payload}.${auth?.split('.').at(-1)?.replace('Bearer ', '') ?? 'none'}` };
+        return Promise.resolve(Response.json({ id: 'a', createdAt: 'c', updatedAt: 'u', data: {} }, { headers }));
+      },
+    });
+    const items = client.db('p', 'd').collection('c');
+    for (const next of ['ana', 'ana', 'bob', 'bob', null]) {
+      user = next;
+      expect((await items.get('a')).ok).toBe(true);
+    }
+    expect(sent).toEqual(['Bearer ana', `Bearer v0.${payload}.ana`, 'Bearer bob', `Bearer v0.${payload}.bob`, null]);
+  });
+
   test('in-flight read token response from old auth epoch is ignored after setToken', async () => {
     const exp = Math.floor(Date.now() / 1000) + 3600;
     const payload = btoa(JSON.stringify({ p: 'p', s: 'read', exp })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

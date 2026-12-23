@@ -259,7 +259,7 @@
 <p><code>getMany(ids, options)</code> fetches up to <span class="tabular-nums">500</span> IDs in one query in input order with <code>null</code> for missing IDs. Every read returns <code>StoredDocument&lt;T&gt;</code> (<code>{ id, createdAt, updatedAt, data }</code>), and <code>get(id, { include, select })</code> projects fields and relations.</p>
 
 <DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<p>Pass the last read <code>updatedAt</code> as <code>expectedUpdatedAt</code> (ISO string or <code>Date</code>) and list fields in <code>unset</code> to remove them atomically:</p>
+<p>Pass the last read <code>updatedAt</code> as <code>expectedUpdatedAt</code> (the unchanged string: a <code>Date</code> loses digits and does not match) and list fields in <code>unset</code> to remove them atomically:</p>
 <CodeSnippet Language="TypeScript" Title="Optimistic concurrency and field removal" Code="@SdkTypeScriptSnippets.S15" Id="sdk-typescript-code-15" />
 <p>Mismatches fail with <span class="tabular-nums">412</span> <code>precondition_failed</code> (<code>conflict</code>). Both <code>patch.$unset</code> and <code>unset</code> are merged and deduplicated without mutating inputs; invalid objects fail locally with <code>invalid_document</code> or <code>validation_error</code>. See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>. Two writes at the same time through different servers can both succeed; see <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
 

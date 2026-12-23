@@ -120,6 +120,16 @@ type bearer struct {
 	provided bool
 }
 
+func (t *transport) staticToken() string {
+	if c := t.token.Load(); c != nil {
+		return c.raw
+	}
+	if t.apiKey != nil && !t.exclusive {
+		return t.apiKey.raw
+	}
+	return ""
+}
+
 func (t *transport) bearer(ctx context.Context) (bearer, *SdkError) {
 	cred := t.token.Load()
 	if t.exclusive {

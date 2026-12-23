@@ -165,10 +165,11 @@ internal class TerraScaleTransport private constructor(
             } else {
                 eligibleReadProjectKey(method, path)
             }
+            val sessionAuth = resolveToken(renewedToken)
             var usedEdgeToken: String? = null
             var attemptPath = path
             if (!edgeTokenFailed && readProjectKey != null) {
-                val cached = session.readTokens.get(readProjectKey)
+                val cached = session.readTokens.get(readProjectKey, sessionAuth.token)
                 if (cached != null) {
                     usedEdgeToken = cached.token
                     if (inferredProject) {
@@ -180,7 +181,7 @@ internal class TerraScaleTransport private constructor(
             val resolvedAuth = if (usedEdgeToken != null) {
                 ResolvedToken(token = usedEdgeToken, fromProvider = false)
             } else {
-                resolveToken(renewedToken)
+                sessionAuth
             }
             val bearer = resolvedAuth.token
             if (bearer != null && !isValidHeaderValue(bearer)) {
@@ -223,7 +224,7 @@ internal class TerraScaleTransport private constructor(
                 session.observeBookmark(response.headers[BOOKMARK_HEADER], scope, startRevision)
                 if (session.revision == startRevision && !hasAuthOverride) {
                     if (response.statusCode in 200..299 || response.statusCode == 304) {
-                        session.readTokens.observe(response.headers[READ_TOKEN_HEADER], inferredProject)
+                        session.readTokens.observe(response.headers[READ_TOKEN_HEADER], inferredProject, sessionAuth.token)
                     } else if (response.statusCode == 401 || response.statusCode == 403) {
                         if (response.statusCode == 401 && usedEdgeToken != null && readProjectKey != null) {
                             session.readTokens.evict(readProjectKey, usedEdgeToken)

@@ -222,7 +222,7 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
         LiveSessionOptions? options,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var session = _collection.Database.Live(options);
+        var session = new LiveClient(_collection.Database, options ?? new LiveSessionOptions()) { EndsOnRejection = true };
         try
         {
             using var query = session.Watch(_collection, request, null);
@@ -303,7 +303,7 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
         LiveSessionOptions? options,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var session = _collection.Untyped.Database.Live(options);
+        var session = new LiveClient(_collection.Untyped.Database, options ?? new LiveSessionOptions()) { EndsOnRejection = true };
         try
         {
             using var query = session.Watch(_collection, request, null);

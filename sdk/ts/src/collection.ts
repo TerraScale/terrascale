@@ -108,7 +108,7 @@ export interface CreateIndexOptions extends RequestOptions {
 }
 
 export interface WriteConditionOptions extends RequestOptions {
-  readonly expectedUpdatedAt?: string | Date;
+  readonly expectedUpdatedAt?: string;
 }
 
 export interface UpdateDocumentOptions<TField extends string = string> extends WriteConditionOptions {

@@ -211,13 +211,10 @@ String? resolveExpectedUpdatedAt(Object? value) {
   if (value is String) {
     return value;
   }
-  if (value is DateTime) {
-    return value.toUtc().toIso8601String();
-  }
   throw TerraScaleError(
     kind: TerraScaleErrorKind.invalid,
     code: 'validation_error',
-    message: 'expectedUpdatedAt must be an ISO-8601 String or DateTime.',
+    message: 'expectedUpdatedAt must be the updatedAt text of the document you read. A DateTime loses its last digit and does not match.',
   );
 }
 

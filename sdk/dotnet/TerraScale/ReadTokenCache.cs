@@ -18,11 +18,13 @@ internal sealed class EdgeReadTokenCache
 
     private volatile bool _hasEntries;
 
+    private string? _owner;
+
     internal readonly record struct CachedReadToken(string Token, string ProjectId, long ExpiresAt);
 
     public bool HasEntries => _hasEntries;
 
-    public CachedReadToken? TryGet(string projectKey, TimeProvider timeProvider)
+    public CachedReadToken? TryGet(string projectKey, string? owner, TimeProvider timeProvider)
     {
         if (!_hasEntries)
         {
@@ -31,7 +33,7 @@ internal sealed class EdgeReadTokenCache
         var minExpiry = timeProvider.GetUtcNow().ToUnixTimeSeconds() + RefreshMarginSeconds;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(projectKey, out var entry))
+            if (!string.Equals(_owner, owner, StringComparison.Ordinal) || !_entries.TryGetValue(projectKey, out var entry))
             {
                 return null;
             }
@@ -45,7 +47,7 @@ internal sealed class EdgeReadTokenCache
         }
     }
 
-    public void Observe(string? raw, bool inferredProject, TimeProvider timeProvider)
+    public void Observe(string? raw, bool inferredProject, string? owner, TimeProvider timeProvider)
     {
         if (!TryParse(raw, out var projectId, out var expiresAt))
         {
@@ -59,6 +61,11 @@ internal sealed class EdgeReadTokenCache
         var entry = new CachedReadToken(raw!, projectId, expiresAt);
         lock (_gate)
         {
+            if (!string.Equals(_owner, owner, StringComparison.Ordinal))
+            {
+                _entries.Clear();
+                _owner = owner;
+            }
             PutLocked(projectId, entry);
             if (inferredProject)
             {

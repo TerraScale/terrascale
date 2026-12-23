@@ -353,6 +353,7 @@ impl Transport {
             project_id: call.project_id,
             inferred_project,
             read_token_epoch,
+            credential: None,
         })
     }
 
@@ -416,7 +417,7 @@ impl Transport {
         let code = response.status().as_u16();
         if !prepared.auth_overridden && (200..400).contains(&code) {
             if let Some(raw) = response.headers().get(READ_TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
-                self.read_tokens.observe_for_epoch(raw, prepared.inferred_project, prepared.read_token_epoch);
+                self.read_tokens.observe_for_epoch(raw, prepared.inferred_project, prepared.credential.as_ref(), prepared.read_token_epoch);
             }
         }
         Ok(response)
@@ -489,45 +490,39 @@ impl Transport {
             } else {
                 None
             };
-            let used_read_token: Option<CachedReadToken> = if prepared.use_read_token && !read_token_exhausted {
-                self.read_tokens.get(prepared.project_id.as_deref())
+            let mut token_error: Option<SdkError> = None;
+            let mut provided: Option<Option<Arc<str>>> = None;
+            if let Some(source) = prepared.source.clone() {
+                match renewed.take() {
+                    Some(token) => provided = Some(Some(token)),
+                    None => match with_deadline(plan.deadline, plan.limit, source.get()).await {
+                        Ok(Ok(token)) => provided = Some(token),
+                        Ok(Err(error)) => token_error = Some(error.classify(plan.idempotent)),
+                        Err(timeout) => return Err(timeout.classify(true)),
+                    },
+                }
+            }
+            prepared.credential = provided.clone().flatten();
+            let used_read_token: Option<CachedReadToken> = if prepared.use_read_token && !read_token_exhausted && token_error.is_none() {
+                self.read_tokens.get(prepared.project_id.as_deref(), prepared.credential.as_ref())
             } else {
                 None
             };
             let default_base = if prepared.use_files_url { &self.shared.files_url } else { &self.shared.base_url };
             prepared.set_origin(default_base, pinned_origin.as_deref(), used_read_token.as_ref());
-            let mut token_error: Option<SdkError> = None;
             let used = if let Some(ref entry) = used_read_token {
                 prepared.headers.insert(AUTHORIZATION, entry.header.clone());
                 auth_replaced_by_read_token = true;
                 None
+            } else if let Some(token) = provided {
+                prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
+                Some(token)
             } else {
-                match prepared.source.clone() {
-                    None => {
-                        if auth_replaced_by_read_token && !prepared.auth_overridden {
-                            prepared.restore_primary_auth();
-                            auth_replaced_by_read_token = false;
-                        }
-                        None
-                    }
-                    Some(source) => match renewed.take() {
-                        Some(token) => {
-                            prepared.authorize(Some(token.as_ref()), self.shared.default_auth.as_ref())?;
-                            Some(Some(token))
-                        }
-                        None => match with_deadline(plan.deadline, plan.limit, source.get()).await {
-                            Ok(Ok(token)) => {
-                                prepared.authorize(token.as_deref(), self.shared.default_auth.as_ref())?;
-                                Some(token)
-                            }
-                            Ok(Err(error)) => {
-                                token_error = Some(error.classify(plan.idempotent));
-                                None
-                            }
-                            Err(timeout) => return Err(timeout.classify(true)),
-                        },
-                    },
+                if prepared.source.is_none() && auth_replaced_by_read_token && !prepared.auth_overridden {
+                    prepared.restore_primary_auth();
+                    auth_replaced_by_read_token = false;
                 }
+                None
             };
             let (error, dispatched) = match token_error {
                 Some(error) => (error, false),
@@ -672,6 +667,7 @@ struct Prepared {
     project_id: Option<String>,
     inferred_project: bool,
     read_token_epoch: u64,
+    credential: Option<Arc<str>>,
 }
 
 impl Prepared {

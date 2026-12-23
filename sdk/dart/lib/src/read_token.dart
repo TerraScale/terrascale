@@ -14,14 +14,16 @@ final class CachedReadToken {
     required this.projectId,
     required this.token,
     required this.expiresAtSeconds,
+    this.credential,
   });
 
   final String projectId;
   final String token;
   final int expiresAtSeconds;
+  final String? credential;
 }
 
-CachedReadToken? parseEdgeReadToken(String? raw) {
+CachedReadToken? parseEdgeReadToken(String? raw, {String? credential}) {
   if (raw == null || raw.isEmpty || raw.contains('\r') || raw.contains('\n') || !isValidHeaderValue(raw)) {
     return null;
   }
@@ -49,16 +51,17 @@ CachedReadToken? parseEdgeReadToken(String? raw) {
     projectId: projectId,
     token: raw,
     expiresAtSeconds: exp,
+    credential: credential,
   );
 }
 
 final class ReadTokenCache {
   final Map<String, CachedReadToken> _entries = <String, CachedReadToken>{};
 
-  CachedReadToken? get(String projectKey, {int? nowSeconds}) {
+  CachedReadToken? get(String projectKey, {required String? credential, int? nowSeconds}) {
     final now = nowSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
     final entry = _entries[projectKey];
-    if (entry == null) {
+    if (entry == null || entry.credential != credential) {
       return null;
     }
     if (entry.expiresAtSeconds > now + edgeReadTokenRefreshMarginSeconds) {
@@ -68,9 +71,9 @@ final class ReadTokenCache {
     return null;
   }
 
-  void observe(String? raw, {required bool inferredProject, int? nowSeconds}) {
+  void observe(String? raw, {required String? credential, required bool inferredProject, int? nowSeconds}) {
     final now = nowSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
-    final entry = parseEdgeReadToken(raw);
+    final entry = parseEdgeReadToken(raw, credential: credential);
     if (entry == null || entry.expiresAtSeconds <= now + edgeReadTokenRefreshMarginSeconds) {
       return;
     }
@@ -104,7 +107,7 @@ final class ReadTokenCache {
 
   void _put(String key, CachedReadToken entry) {
     final existing = _entries[key];
-    if (existing == null || entry.expiresAtSeconds >= existing.expiresAtSeconds) {
+    if (existing == null || existing.credential != entry.credential || entry.expiresAtSeconds >= existing.expiresAtSeconds) {
       _entries[key] = entry;
     }
   }

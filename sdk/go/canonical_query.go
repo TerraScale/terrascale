@@ -47,6 +47,10 @@ func appendCanonicalFilter(b []byte, n *FilterNode) ([]byte, error) {
 		sep(`"field":`)
 		b = appendJSONString(b, n.Field)
 	}
+	if n.Fields != nil {
+		sep(`"fields":`)
+		b = appendStrings(b, n.Fields)
+	}
 	sep(`"op":`)
 	b = appendJSONString(b, string(n.Op))
 	if n.RelationFilter != nil {
