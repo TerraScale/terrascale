@@ -62,8 +62,22 @@ public static class OverviewViewModel
             resources.Add(new("overview-apps", "Apps", "Rocket", apps, DashboardTabs.PageUrl("apps", projectId)));
         }
 
-        return new OverviewModel(project, await trafficTask, resources, activity, names, activityError, manage);
+        var traffic = await trafficTask;
+        var neverRequested = manage && await NeverRequestedAsync(sdk, project, traffic, clock, cancellationToken);
+        return new OverviewModel(project, traffic, resources, activity, names, activityError, manage, neverRequested);
     }
+
+    private static async ValueTask<bool> NeverRequestedAsync(
+        TerraScaleClient sdk,
+        ProjectInfo project,
+        OverviewTraffic traffic,
+        TimeProvider clock,
+        CancellationToken cancellationToken) =>
+        !project.IsPlatform
+        && traffic.OnlySetupTraffic
+        && traffic.LoadedAt - project.CreatedAt < OverviewModel.TrafficMemory
+        && (traffic.Range == OverviewRoutes.LongestRange
+            || (await LoadTrafficAsync(sdk, project.Id, OverviewRoutes.LongestRange, clock, cancellationToken)).OnlySetupTraffic);
 
     public static async ValueTask<OverviewTraffic> LoadTrafficAsync(
         TerraScaleClient sdk,

@@ -12,6 +12,8 @@ public static class OverviewRoutes
 
     public const string DefaultRange = "24h";
 
+    public const string LongestRange = "30d";
+
     public const string TrafficRoute = "/app/_/overview/traffic";
 
     public const string TrafficId = "overview-traffic";
@@ -80,7 +82,8 @@ public sealed record OverviewModel(
     IReadOnlyList<AuditLogEntry> Activity,
     AuditNames ActivityNames,
     DashboardError? ActivityError,
-    bool CanViewActivity)
+    bool CanViewActivity,
+    bool NeverRequested)
 {
     public string ProjectId => Project.Id;
 
@@ -94,14 +97,14 @@ public sealed record OverviewModel(
 
     public static readonly TimeSpan StartWindow = TimeSpan.FromDays(7);
 
+    public static readonly TimeSpan TrafficMemory = TimeSpan.FromDays(29);
+
     public int? ApiKeyCount => CountOf("overview-keys");
 
     public int? DatabaseCount => CountOf("overview-databases");
 
     public bool Starting =>
-        !Project.IsPlatform
-        && CanManage
-        && Traffic.OnlySetupTraffic
+        NeverRequested
         && (ApiKeyCount is 0 || DatabaseCount is 0 || Traffic.LoadedAt - Project.CreatedAt < StartWindow);
 
     private int? CountOf(string id) => Resources.FirstOrDefault(resource => resource.Id == id)?.Count.Value;

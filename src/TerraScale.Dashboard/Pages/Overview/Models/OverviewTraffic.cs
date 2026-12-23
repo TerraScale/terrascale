@@ -43,7 +43,8 @@ public sealed record OverviewTraffic(
 
     public bool HasTraffic => Requests > 0;
 
-    public bool OnlySetupTraffic => Analytics is { } analytics
+    public bool OnlySetupTraffic => !Partial
+        && Analytics is { } analytics
         && analytics.Endpoints.Where(static endpoint => endpoint.Requests > 0).All(static endpoint => endpoint.EndpointGroup is "databases" or "keys" or "webhooks" or "billing" or "analytics" or "other");
 
     public long Status4xx => Totals?.Status4xx ?? 0L;
