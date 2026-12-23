@@ -1,4 +1,4 @@
-<div class="ts-modal-backdrop modal-backdrop"
+<div class="ts-modal-backdrop modal-backdrop ts-dialog-scrim"
      id="projects-seed-report"
      role="dialog"
      aria-modal="true"
@@ -7,22 +7,21 @@
      data-init="@OpenExpression"
      data-on:click="@BackdropExpression"
      data-on:keydown__window="@KeyExpression">
-    <div class="ts-modal modal">
-        <div class="modal-header">
-            <h2 class="confirm-title" id="projects-seed-title">Starter demo ready in <span class="mono">@Report.Database</span></h2>
-            <StatusPill Label="Seeded" Tone="@DashboardTones.Ok" />
-        </div>
-        <div class="modal-body stack" id="projects-seed-message">
-            <p class="muted">Sample relational and schemaless collections added without overwriting existing rows.</p>
+    <div class="ts-modal modal ts-dialog ts-dialog-compact">
+        <header class="ts-dialog-header">
+            <span class="ts-dialog-icon" aria-hidden="true">@UiIcons.Svg("Sparkles", 18)</span>
+            <div class="ts-dialog-heading">
+                <div class="ts-dialog-title-row">
+                    <h2 class="ts-dialog-title" id="projects-seed-title">Starter demo added</h2>
+                </div>
+                <p class="ts-dialog-desc" id="projects-seed-message">Sample customers, orders and events are in <span class="mono">@Report.Database</span>. Rows that already existed were kept.</p>
+            </div>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
+                @UiIcons.Svg("X", 16)
+            </button>
+        </header>
+        <div class="ts-dialog-body ts-modal-body">
             <KeyValueMetaRow AriaLabel="Starter demo summary">
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Project ID</dt>
-                    <dd><CopyPill Value="@ProjectId" Label="project id" /></dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Database</dt>
-                    <dd class="mono">@Report.Database</dd>
-                </div>
                 <div class="ts-kv-item">
                     <dt class="stat-label">Customers</dt>
                     <dd class="tabular-nums">@DashboardFormat.Count(Report.Customers)</dd>
@@ -35,19 +34,26 @@
                     <dt class="stat-label">Events</dt>
                     <dd class="tabular-nums">@DashboardFormat.Count(Report.Events)</dd>
                 </div>
-                @if (Report.Created.Count > 0)
-                {
-                    <div class="ts-kv-item">
-                        <dt class="stat-label">Created</dt>
-                        <dd class="mono">@string.Join(", ", Report.Created)</dd>
-                    </div>
-                }
             </KeyValueMetaRow>
+            @if (Report.Created.Count > 0)
+            {
+                <div class="stack-xs">
+                    <span class="ts-label">New collections</span>
+                    <ul class="ts-seed-created" aria-label="New collections">
+                        @foreach (var name in Report.Created)
+                        {
+                            <li><code class="mono">@name</code></li>
+                        }
+                    </ul>
+                </div>
+            }
         </div>
-        <div class="modal-footer">
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="projects-seed-close" data-on:click="@DashboardDialog.Dismiss">Done</button>
-            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@ExplorerUrl" data-on:click="@ExplorerExpression">@UiIcons.Svg("Search", 14)<span>Inspect orders in Explorer</span></a>
-        </div>
+        <footer class="ts-dialog-footer ts-modal-footer">
+            <div class="ts-dialog-actions">
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" id="projects-seed-close" data-dialog-cancel data-on:click="@DashboardDialog.Dismiss">Done</button>
+                <a class="ts-btn ts-btn-primary btn btn-primary" href="@ExplorerUrl" data-on:click="@ExplorerExpression">@UiIcons.Svg("Search", 14)<span>Open orders</span></a>
+            </div>
+        </footer>
     </div>
 </div>
 
@@ -58,10 +64,10 @@
     [Parameter, EditorRequired]
     public string ProjectId { get; set; } = string.Empty;
 
-    private static readonly string OpenExpression = DashboardDialog.Open("#projects-seed-close");
+    private static readonly string OpenExpression = DashboardDialog.Open();
 
     private static readonly string KeyExpression =
-        $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#projects-seed-close').click()); {DashboardDialog.TrapFocus}";
+        "evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#projects-seed-close').click())";
 
     private static readonly string BackdropExpression =
         "evt.target === el && el.querySelector('#projects-seed-close')?.click()";
