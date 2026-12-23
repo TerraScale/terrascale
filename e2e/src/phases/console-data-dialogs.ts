@@ -6,7 +6,17 @@ import type { Step } from "../runner.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
 
 const decode = (value: string): string =>
-  value.replaceAll("&quot;", "\"").replaceAll("&#x27;", "'").replaceAll("&#39;", "'").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">");
+  value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+
+const dialog = (html: string, id: string, expect: { readonly kind: "form" | "confirm"; readonly size: "compact" | "panel"; readonly busyLabel: string; readonly confirmText?: string }): void => {
+  const { busyLabel, ...rest } = expect;
+  assertDialogContract(html, id, rest);
+  const submit = /<button\b[^>]*\bdata-dialog-submit\b[^>]*>/.exec(dialogMarkup(html, id))?.[0] ?? "";
+  equal(decode(/data-busy-label="([^"]*)"/.exec(submit)?.[1] ?? ""), busyLabel, `dialog #${id} busy label`);
+};
 
 const formAction = (markup: string): string => {
   const match = /<form\b[^>]*\baction="([^"]+)"/.exec(markup);
@@ -39,7 +49,7 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     tenant = await createTenant(http, "dialogs", db);
     const { projectId, key } = session();
     const listing = await page(`/app/databases?projectId=${projectId}`);
-    assertDialogContract(listing, "databases-create-slideover", { kind: "form", size: "compact", busyLabel: "Creating database…" });
+    dialog(listing, "databases-create-slideover", { kind: "form", size: "compact", busyLabel: "Creating database…" });
     const create = formAction(dialogMarkup(listing, "databases-create-slideover"));
 
     const refused = await post(create, { name: "Bad Name" });
@@ -54,11 +64,11 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     ok((await names()).includes("scratchdb"), "console create database creates it");
 
     const opened = await page(`/app/databases?projectId=${projectId}&db=${db}`);
-    assertDialogContract(opened, `ts-delete-db-${db}`, { kind: "confirm", size: "compact", confirmText: db, busyLabel: "Deleting database…" });
+    dialog(opened, `ts-delete-db-${db}`, { kind: "confirm", size: "compact", confirmText: db, busyLabel: "Deleting database…" });
     ok(!/\b0 (backups|collections)/.test(dialogMarkup(opened, `ts-delete-db-${db}`)), "delete text never counts zero items");
 
     const backups = await page(`/app/databases?projectId=${projectId}&db=${db}`);
-    assertDialogContract(backups, "databases-create-backup-slideover", { kind: "form", size: "compact", busyLabel: "Creating backup…" });
+    dialog(backups, "databases-create-backup-slideover", { kind: "form", size: "compact", busyLabel: "Creating backup…" });
     const backupCreate = formAction(dialogMarkup(backups, "databases-create-backup-slideover"));
     const made = await post(backupCreate, { db, label: "before-migration" });
     expectStatus(made, 200, "console create backup");
@@ -71,7 +81,7 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
 
     const withBackup = await page(`/app/databases?projectId=${projectId}&db=${db}`);
     const restoreId = `ts-restore-backup-${db}-${backupId}`;
-    assertDialogContract(withBackup, restoreId, { kind: "confirm", size: "compact", confirmText: db, busyLabel: "Restoring backup…" });
+    dialog(withBackup, restoreId, { kind: "confirm", size: "compact", confirmText: db, busyLabel: "Restoring backup…" });
     ok(dialogMarkup(withBackup, restoreId).includes("before-migration"), "restore dialog names the snapshot");
     const deleteGuard = guardOf(withBackup, formAction(dialogMarkup(withBackup, restoreId)).replace("backups/restore", "backups/delete"));
     ok(deleteGuard.includes("Delete this backup?") && deleteGuard.includes("before-migration") && !deleteGuard.includes(backupId.slice(0, 8)), "delete backup confirm names the backup instead of its id");
@@ -89,7 +99,7 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
   await step("console files dialogs: compact create bucket, typed name to delete a bucket that holds files", async () => {
     const { projectId, key } = session();
     const empty = await page(`/app/files?projectId=${projectId}`);
-    assertDialogContract(empty, "files-create-bucket-slideover", { kind: "form", size: "compact", busyLabel: "Creating bucket…" });
+    dialog(empty, "files-create-bucket-slideover", { kind: "form", size: "compact", busyLabel: "Creating bucket…" });
     const create = formAction(dialogMarkup(empty, "files-create-bucket-slideover"));
     const refused = await post(create, { name: "Bad Name" });
     expectStatus(refused, 200, "console create bucket with a bad name");
@@ -106,7 +116,7 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     const fullGuard = guardOf(full, "/app/_/files/buckets/delete");
     ok(/\$_confirmTyped = "photos"/.test(fullGuard), "deleting a bucket that holds files asks for its name");
     ok(fullGuard.includes("Delete this bucket and its files?"), "the title says the files go too");
-    assertDialogContract(full, `files-upload-slideover-${projectId}-photos`, { kind: "form", size: "panel", busyLabel: "Uploading file…" });
+    dialog(full, `files-upload-slideover-${projectId}-photos`, { kind: "form", size: "panel", busyLabel: "Uploading file…" });
 
     const spare = await page(`/app/files?projectId=${projectId}&bucket=spare`);
     const spareGuard = guardOf(spare, "/app/_/files/buckets/delete");
@@ -120,7 +130,7 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
   await step("console webhook dialogs: https rule at the field and on the server", async () => {
     const { projectId, key } = session();
     const html = await page(`/app/webhooks?projectId=${projectId}`);
-    assertDialogContract(html, "webhooks-create", { kind: "form", size: "panel", busyLabel: "Creating webhook…" });
+    dialog(html, "webhooks-create", { kind: "form", size: "panel", busyLabel: "Creating webhook…" });
     const markup = dialogMarkup(html, "webhooks-create");
     ok(/id="webhooks-create-url"[^>]*pattern="https:\/\//.test(markup), "the URL field checks https before submit");
     const before = arr(expectJson(await http.get("/webhooks", { token: key }), 200, "GET webhooks")["webhooks"], "webhooks").length;
