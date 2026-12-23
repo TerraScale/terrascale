@@ -6,17 +6,23 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 run_e2e=0
 run_dotnet=1
 run_sdks=1
-usage="usage: scripts/verify.sh [--e2e] [--skip-sdks | --only-sdks]"
+run_packages=1
+only_packages=0
+usage="usage: scripts/verify.sh [--e2e] [--skip-sdks | --only-sdks] [--skip-packages | --only-packages]"
 for arg in "$@"; do
   case "$arg" in
     --e2e) run_e2e=1 ;;
     --skip-sdks) run_sdks=0 ;;
     --only-sdks) run_dotnet=0 ;;
+    --skip-packages) run_packages=0 ;;
+    --only-packages) only_packages=1 ;;
     -h|--help)
       echo "$usage"
-      echo "  --e2e         also run the minimal critical e2e suite"
-      echo "  --skip-sdks   skip the TypeScript, Go and Rust SDK checks"
-      echo "  --only-sdks   run only the policy checks and the TypeScript, Go and Rust SDK checks"
+      echo "  --e2e            also run the minimal critical e2e suite"
+      echo "  --skip-sdks      skip the TypeScript, Go and Rust SDK checks"
+      echo "  --only-sdks      run only the policy checks and the TypeScript, Go and Rust SDK checks"
+      echo "  --skip-packages  skip the .NET SDK and CLI pack checks and the samples outside the solution"
+      echo "  --only-packages  run only the policy checks and what --skip-packages skips, after building the .NET SDK, UIKit and CLI"
       exit 0
       ;;
     *)
@@ -33,6 +39,17 @@ fi
 if ((run_e2e && !run_dotnet)); then
   echo "verify: --e2e needs the .NET build, so it cannot be combined with --only-sdks" >&2
   exit 2
+fi
+if ((only_packages && (run_e2e || !run_dotnet || !run_sdks || !run_packages))); then
+  echo "verify: --only-packages runs nothing but the package checks, so it cannot be combined with --e2e, --skip-sdks, --only-sdks or --skip-packages" >&2
+  exit 2
+fi
+if ((!run_packages && !run_dotnet)); then
+  echo "verify: --only-sdks already leaves the package checks out, so it cannot be combined with --skip-packages" >&2
+  exit 2
+fi
+if ((only_packages)); then
+  run_sdks=0
 fi
 
 step() {
@@ -261,12 +278,18 @@ bun_install() {
 }
 
 build_dotnet() {
-  step "solution release build"
-  local -a cache_args=()
+  local target
+  local -a targets=(TerraScale.slnx) cache_args=()
+  if ((only_packages)); then
+    targets=("${dotnet_sdk_packages[@]}" tools/TerraScale.Cli/TerraScale.Cli.csproj)
+  fi
   if [[ -n "${TS_COMPILE_CACHE:-}" ]]; then
     cache_args+=("-p:CustomAfterMicrosoftCommonTargets=$PWD/.github/scripts/CompileCache.targets")
   fi
-  dotnet build TerraScale.slnx -c Release -warnaserror "${cache_args[@]}"
+  for target in "${targets[@]}"; do
+    step "release build $target"
+    dotnet build "$target" -c Release -warnaserror "${cache_args[@]}"
+  done
 }
 
 build_dotnet_samples() {
@@ -584,18 +607,18 @@ if ((run_sdks)); then
   if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
     start_check check_rust_sdk
   fi
-elif ((run_dotnet)) && [[ -f e2e/package.json && -f sdk/ts/package.json ]]; then
+elif ((run_dotnet && !only_packages)) && [[ -f e2e/package.json && -f sdk/ts/package.json ]]; then
   start_check build_typescript_for_e2e
 fi
 
 failed=0
 finish_check check_typescript_sdk || failed=1
 finish_check build_typescript_for_e2e || failed=1
-if ((run_dotnet)) && [[ -f e2e/package.json ]] && ((failed == 0)); then
+if ((run_dotnet && !only_packages)) && [[ -f e2e/package.json ]] && ((failed == 0)); then
   start_check prepare_e2e
 fi
 if finish_check build_dotnet; then
-  if ((run_dotnet)); then
+  if ((run_dotnet && run_packages)); then
     if [[ -f sdk/dotnet/TerraScale/TerraScale.csproj ]]; then
       start_check check_dotnet_sdk
     fi
