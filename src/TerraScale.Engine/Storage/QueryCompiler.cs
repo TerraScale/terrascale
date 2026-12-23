@@ -119,7 +119,7 @@ internal static partial class QueryCompiler
         }
 
         var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter { RowsKnown = rowsKnown };
+        var counter = new Counter { RowsKnown = rowsKnown, OneRow = NamesOneRow(schema, filter) };
         var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
         return sqlOutcome switch
         {
@@ -287,63 +287,6 @@ internal static partial class QueryCompiler
         return new CompiledSql(string.Join(joiner, parts));
     }
 
-    private static CompileFragmentOutcome CompileRelationExists(
-        CollectionDefinition schema,
-        ResolvedRelation rel,
-        FilterNode? relationFilter,
-        IReadOnlyDictionary<string, CollectionDefinition> allCollections,
-        string alias,
-        List<(string Name, object? Value)> parameters,
-        Counter counter,
-        int depth)
-    {
-        if (counter.RelationDepth >= QueryLimits.MaxRelationDepth)
-        {
-            return new QueryCompileError($"Relation filter nesting exceeds limit of {QueryLimits.MaxRelationDepth}.");
-        }
-
-        var targetSchema = allCollections[rel.TargetCollection];
-        var subAlias = $"t{counter.NextAlias()}";
-        var localResolved = SchemaCompiler.ResolveFieldExpression(schema, rel.LocalField, alias);
-        var targetResolved = SchemaCompiler.ResolveFieldExpression(targetSchema, rel.TargetField, subAlias);
-        return localResolved switch
-        {
-            FieldPathError localErr => new QueryCompileError($"Relation '{rel.Name}' localField: {localErr.Message}"),
-            FieldExpression localExpr => targetResolved switch
-            {
-                FieldPathError targetErr => new QueryCompileError($"Relation '{rel.Name}' targetField: {targetErr.Message}"),
-                FieldExpression targetExpr => CompileRelationExistsJoin(
-                    targetSchema, subAlias, $"{targetExpr.Sql} = {localExpr.Sql}", relationFilter, allCollections, parameters, counter, depth),
-            },
-        };
-    }
-
-    private static CompileFragmentOutcome CompileRelationExistsJoin(
-        CollectionDefinition targetSchema,
-        string subAlias,
-        string joinCondition,
-        FilterNode? relationFilter,
-        IReadOnlyDictionary<string, CollectionDefinition> allCollections,
-        List<(string Name, object? Value)> parameters,
-        Counter counter,
-        int depth)
-    {
-        var targetTable = Identifiers.Quote(Identifiers.CollectionTable(targetSchema.Name));
-        if (relationFilter is null)
-        {
-            return new CompiledSql($"EXISTS (SELECT 1 FROM {targetTable} {subAlias} WHERE {joinCondition})");
-        }
-
-        counter.RelationDepth++;
-        var subOutcome = CompileNode(targetSchema, relationFilter, allCollections, subAlias, parameters, counter, depth + 1);
-        counter.RelationDepth--;
-        return subOutcome switch
-        {
-            CompiledSql subSql => new CompiledSql($"EXISTS (SELECT 1 FROM {targetTable} {subAlias} WHERE {joinCondition} AND ({subSql.Sql}))"),
-            QueryCompileError err => err,
-        };
-    }
-
     private static QueryCompileError? AddFragment(List<string> parts, string sql)
     {
         parts.Add($"({sql})");
@@ -362,6 +305,8 @@ internal static partial class QueryCompiler
         public int RelationDepth { get; set; }
 
         public bool RowsKnown { get; init; }
+
+        public bool OneRow { get; init; }
 
         public string NextParam()
         {

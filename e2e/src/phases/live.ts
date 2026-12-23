@@ -9,6 +9,7 @@ import { serverFeatures } from "../server.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 import { concurrentReadsStep } from "./concurrent-reads.ts";
 import { listenerFaultsStep } from "./listener-faults.ts";
+import { relationFiltersStep } from "./relation-filters.ts";
 
 const db = "realtimedb";
 
@@ -347,4 +348,5 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
   });
   await concurrentReadsStep(http, step);
   await listenerFaultsStep(step);
+  await relationFiltersStep(http, step);
 }
