@@ -227,7 +227,15 @@ else
                         Description="@(Model.Error?.Message ?? "This transfer could not be loaded.")"
                         Tone="@(Model.Error?.Tone ?? DashboardTones.Warn)"
                         PrimaryHref="@DashboardUrls.AppHome"
-                        PrimaryLabel="Back to projects" />
+                        PrimaryLabel="Back to projects">
+                <div class="ts-stack-xs">
+                    <p class="ts-hint">Signed in as <span class="mono ts-break">@Model.User.Email</span>. If the offer went to another address, sign in with that account.</p>
+                    <form method="post" action="@DashboardUrls.Logout">
+                        <input type="hidden" name="next" value="@TransferRoutes.ReviewUrl(Model.TransferId)" />
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Switch account</button>
+                    </form>
+                </div>
+            </StatusPage>
         </ChildContent>
     </DocumentShell>
 }

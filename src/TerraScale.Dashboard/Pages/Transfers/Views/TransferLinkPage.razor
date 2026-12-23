@@ -30,7 +30,7 @@
 
     private string Heading => Block ? "Stop project offers to this address" : "Cancel the project transfer";
 
-    private string? Subtitle => Block ? "Someone offered a TerraScale project to this email address." : "The project stays in your account.";
+    private string? Subtitle => Model.Error is not null ? null : Block ? "Someone offered a TerraScale project to this email address." : "The project stays in your account.";
 
     private string Action => Block ? TransferRoutes.BlockLink : TransferRoutes.CancelLink;
 

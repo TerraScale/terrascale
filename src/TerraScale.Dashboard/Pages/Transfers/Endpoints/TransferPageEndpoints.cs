@@ -160,7 +160,7 @@ public sealed class TransferReviewSubmitEndpoint(DashboardSession session, Dashb
 
     private static string Accepted(ProjectTransferInfo accepted) =>
         accepted.SwitchAt is { } at
-            ? $"Accepted. The project moves to your account on {TransferRoutes.When(at)}. The sender can still cancel until then."
+            ? $"Accepted. The project moves to your account on {TransferRoutes.When(at)}. {(accepted.Kind == "admin" ? "Support" : "The sender")} can still cancel until then."
             : "Accepted.";
 
     private static string? Optional(string value) => value.Trim() is { Length: > 0 } trimmed ? trimmed : null;
