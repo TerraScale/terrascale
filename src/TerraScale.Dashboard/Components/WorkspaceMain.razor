@@ -58,6 +58,7 @@ else
             </div>
         </header>
         @Body
+        <WorkspaceNavigationState />
         <CommandPalette Items="@CommandItems" />
         <dialog id="ts-shortcuts-dialog" class="ts-dialog ts-dialog-panel ts-shortcuts-dialog" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="ts-shortcuts-title" aria-describedby="ts-shortcuts-desc" data-dialog>
             <div class="ts-dialog-frame">
@@ -177,27 +178,7 @@ else
                         </div>
                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
                     </div>
-                    <div class="tab-loading" aria-busy="true" role="status" aria-label="Loading view">
-                        <div class="ts-skeleton-head">
-                            <div class="ts-skeleton-stack">
-                                <span class="ts-skeleton-bar" style="width: 72px"></span>
-                                <span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 220px"></span>
-                                <span class="ts-skeleton-bar" style="width: 340px; max-width: 100%"></span>
-                            </div>
-                            <span class="ts-skeleton-bar ts-skeleton-bar-btn"></span>
-                        </div>
-                        <div class="ts-skeleton-metrics">
-                            <div class="ts-skeleton-metric"><span class="ts-skeleton-bar" style="width: 84px"></span><span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 64px"></span></div>
-                            <div class="ts-skeleton-metric"><span class="ts-skeleton-bar" style="width: 96px"></span><span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 88px"></span></div>
-                            <div class="ts-skeleton-metric"><span class="ts-skeleton-bar" style="width: 78px"></span><span class="ts-skeleton-bar ts-skeleton-bar-lg" style="width: 112px"></span></div>
-                        </div>
-                        <div class="ts-skeleton-table">
-                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 140px"></span><span class="ts-skeleton-bar" style="width: 90px"></span></div>
-                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 190px"></span><span class="ts-skeleton-bar" style="width: 110px"></span></div>
-                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 165px"></span><span class="ts-skeleton-bar" style="width: 84px"></span></div>
-                            <div class="ts-skeleton-row"><span class="ts-skeleton-bar" style="width: 210px"></span><span class="ts-skeleton-bar" style="width: 96px"></span></div>
-                        </div>
-                    </div>
+                    <WorkspaceSkeleton />
                 }
             </LiveRegion>
         </div>

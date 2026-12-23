@@ -1,0 +1,28 @@
+<div id="ts-nav-state" class="workspace-body ts-nav-state" data-tabs="@Labels">
+    <div class="ts-page-container">
+        <div data-nav-loading>
+            <h1 class="ts-nav-state-title" data-nav-title></h1>
+            <WorkspaceSkeleton />
+            <div class="ts-nav-slow" role="status" data-nav-slow hidden>
+                <span>This is taking longer than usual.</span>
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-on:click="@DashboardNav.Retry">Try again</button>
+            </div>
+        </div>
+        <section class="ts-nav-failed" data-nav-failed aria-labelledby="ts-nav-failed-title">
+            <span class="ts-nav-failed-icon" aria-hidden="true">@UiIcons.Svg("CircleAlert", 20)</span>
+            <div role="alert">
+                <h1 class="ts-nav-failed-title" id="ts-nav-failed-title" tabindex="-1"><span data-nav-title></span> could not be loaded</h1>
+                <p class="ts-nav-failed-reason" data-nav-reason></p>
+            </div>
+            <div class="ts-nav-failed-actions">
+                <button type="button" class="ts-btn ts-btn-primary" data-nav-retry data-on:click="@DashboardNav.Retry">Retry</button>
+                <a class="ts-btn ts-btn-secondary" href="@DashboardUrls.Status" target="_blank" rel="noopener">Check service status</a>
+            </div>
+        </section>
+    </div>
+</div>
+
+@code {
+    private static readonly string Labels = DashboardResponses.Signals(
+        DashboardTabs.All.ToDictionary(static tab => tab.Key, static tab => (object?)tab.Label, StringComparer.Ordinal));
+}

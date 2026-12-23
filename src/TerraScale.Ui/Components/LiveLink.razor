@@ -31,7 +31,7 @@ else
         : $"@get({DashboardJson.JsString(StreamUrl ?? string.Empty)}, {{retry: 'always', retryInterval: 1500, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 100000, requestCancellation: 'cleanup'}})";
 
     private string RetryExpression =>
-        $"evt.detail.el === el && (evt.detail.type === 'retrying' || evt.detail.type === 'retries-failed') && (${IndicatorSignal} = false{ClearLoading}{MarkFailed})";
+        $"evt.detail.el === el && (evt.detail.type === 'retrying' || evt.detail.type === 'retries-failed') && (${IndicatorSignal} = false, window.tsNavigation?.waiting() || (true{ClearLoading}{MarkFailed}))";
 
     private string ClearLoading => LoadingSignal is { Length: > 0 } loading ? $", ${loading} = false" : string.Empty;
 

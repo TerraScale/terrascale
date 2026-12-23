@@ -328,6 +328,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       ok(explorer.text.includes('id="ts-confirm"'), "explorer must render the ts-confirm dialog");
       ok(explorer.text.includes("/api/docs"), "explorer must link the API reference");
       ok(!explorer.text.includes("window.confirm("), "explorer must not use window.confirm(");
+      ok(explorer.text.includes('id="ts-nav-state"') && explorer.text.includes("data-nav-retry") && explorer.text.includes("window.tsNavigation?.start(") && explorer.text.includes("window.tsNavigation?.track("), "every page carries its own loading and failure view with Retry");
       expectStatus(nav, 200, "GET /app/_/navigate");
       equal(nav.headers.get("content-encoding"), "br", "dashboard navigation compresses Datastar patches");
       equal(live.headers.get("content-encoding"), "br", "live dashboard rows use negotiated compression");

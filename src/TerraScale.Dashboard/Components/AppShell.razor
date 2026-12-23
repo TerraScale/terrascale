@@ -24,6 +24,7 @@
         <link rel="stylesheet" href="@StaticAssets["schema-editor.css"]" />
         <link rel="stylesheet" href="@StaticAssets["schema-editor-review.css"]" />
         <script src="@StaticAssets["console-shell.js"]" defer></script>
+        <script src="@StaticAssets["console-navigation.js"]" defer></script>
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
         <script src="@StaticAssets["assets/dialogs.js"]" defer></script>
         <script src="@StaticAssets["assets/focus-settle.js"]" defer></script>
@@ -98,7 +99,7 @@
                 </div>
             </div>
         </aside>
-        <div class="ts-route-progress" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
+        <div class="ts-route-progress" aria-hidden="true" data-effect="@SettleExpression" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
         <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
     </div>
     <Toast />
@@ -124,7 +125,9 @@
     ];
 
     private static readonly string FetchExpression =
-        $"(evt.detail.type === 'error' || evt.detail.type === 'retries-failed') && (${DashboardTabs.LoadingSignal} = false); {Toast.ErrorExpression}";
+        $"const navigation = window.tsNavigation?.track(evt.detail); (navigation === 'failed' || !navigation && (evt.detail.type === 'error' || evt.detail.type === 'retries-failed')) && (${DashboardTabs.LoadingSignal} = false); navigation || {Toast.ErrorExpression}";
+
+    private static readonly string SettleExpression = $"${DashboardTabs.LoadingSignal} || window.tsNavigation?.settle()";
 
     [Parameter, EditorRequired]
     public DashboardUser User { get; set; } = default!;

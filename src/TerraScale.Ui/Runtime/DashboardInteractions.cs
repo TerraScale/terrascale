@@ -31,7 +31,7 @@ public static class DashboardNav
         $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.NavSignal} = false, {StartLoading}, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')")})";
 
     public static readonly string Refine =
-        $"{PlainClick} && (evt.preventDefault(), {AlreadyShown} || ({StartRefining}, {SelectOption}, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')")}))";
+        $"{PlainClick} && (evt.preventDefault(), {AlreadyShown} || ({StartRefining}, {SelectOption}, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')", refine: true)}))";
 
     public static readonly string SelectedPage =
         $"const target = el.selectedOptions[0].dataset.url; {StartLoading}; history.pushState(null, '', target); {NavigateTo("target")}";
@@ -39,12 +39,15 @@ public static class DashboardNav
     public static readonly string PopState =
         $"location.pathname.startsWith('/app') && ({StartLoading}, {NavigateTo("location.pathname + location.search")})";
 
+    public static readonly string Retry =
+        $"{StartLoading}, {NavigateTo("location.pathname + location.search")}";
+
     public static readonly string Inert = $"${DashboardTabs.LoadingSignal} && !${DashboardTabs.RefineSignal}";
 
     public static string InTab(string fragmentUrl, bool refine = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentUrl);
-        var fetch = $"history.pushState(null, '', el.href), @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}, retryMaxCount: 2}})";
+        var fetch = $"history.pushState(null, '', el.href), {Begin("el.href", refine ? "refine" : "section")}, @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}, retryMaxCount: 2}})";
         return refine
             ? $"{PlainClick} && (evt.preventDefault(), {AlreadyShown} || ({StartRefining}, {SelectOption}, {fetch}))"
             : $"{PlainClick} && (evt.preventDefault(), {StartLoading}, {fetch})";
@@ -54,7 +57,7 @@ public static class DashboardNav
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentRoute);
         return $"{StartLoading}; history.pushState(null, '', el.getAttribute('action') + '?' + new URLSearchParams(new FormData(el)) + {DashboardJson.JsString(hash)}); "
-            + $"@get({DashboardJson.JsString(fragmentRoute)}, {{contentType: 'form', requestCancellation: {Controller}, retryMaxCount: 2}})";
+            + $"{Begin("location.href", "refine")}; @get({DashboardJson.JsString(fragmentRoute)}, {{contentType: 'form', requestCancellation: {Controller}, retryMaxCount: 2}})";
     }
 
     public static string NavHref(string tabKey) =>
@@ -65,8 +68,11 @@ public static class DashboardNav
 
     public static string IsTab(string tabKey) => $"${DashboardTabs.TabSignal} === {DashboardJson.JsString(tabKey)}";
 
-    private static string NavigateTo(string targetExpression) =>
-        $"@get({DashboardJson.JsString($"{DashboardTabs.NavigateRoute}?{DashboardTabs.NavigateQuery}=")} + encodeURIComponent({targetExpression}) + '&{DashboardTabs.ShellQuery}=' + (document.querySelector('#ts-main:not([hidden])')?.dataset.shell || ''), {{requestCancellation: {Controller}, retryMaxCount: 2}})";
+    private static string Begin(string targetExpression, string kind) =>
+        $"${DashboardTabs.TabSignal} = window.tsNavigation?.start(el, {targetExpression}, '{kind}') ?? ${DashboardTabs.TabSignal}";
+
+    private static string NavigateTo(string targetExpression, bool refine = false) =>
+        $"{Begin(targetExpression, refine ? "refine" : "page")}, @get({DashboardJson.JsString($"{DashboardTabs.NavigateRoute}?{DashboardTabs.NavigateQuery}=")} + encodeURIComponent({targetExpression}) + '&{DashboardTabs.ShellQuery}=' + (document.querySelector('#ts-main:not([hidden])')?.dataset.shell || ''), {{requestCancellation: {Controller}, retryMaxCount: 2}})";
 }
 
 public static class DashboardConfirm

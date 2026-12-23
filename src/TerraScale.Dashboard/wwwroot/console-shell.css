@@ -204,6 +204,18 @@
     0%, 100% { opacity: 0.45; }
     50% { opacity: 0.85; }
   }
+  .ts-nav-state { display: none; }
+  .workspace[data-nav] > .workspace-body { display: none; }
+  .workspace[data-nav] > .ts-nav-state { display: flex; }
+  .workspace[data-nav="loading"] [data-nav-failed], .workspace[data-nav="failed"] [data-nav-loading] { display: none; }
+  .ts-nav-state-title { margin: 0 0 20px; font-size: 1.5rem; font-weight: var(--ts-w-emphasis); color: var(--ts-ink); }
+  .ts-nav-slow { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; color: var(--ts-muted); font-size: var(--ts-t-ui); }
+  .ts-nav-slow[hidden] { display: none; }
+  .ts-nav-failed { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; max-width: 60ch; padding-block: 48px; }
+  .ts-nav-failed-icon { display: inline-flex; color: var(--ts-danger); }
+  .ts-nav-failed-title { margin: 0 0 8px; font-size: 1.5rem; font-weight: var(--ts-w-emphasis); color: var(--ts-ink); }
+  .ts-nav-failed-reason { margin: 0; color: var(--ts-ink-body); font-size: var(--ts-t-body); }
+  .ts-nav-failed-actions { display: flex; flex-wrap: wrap; gap: 10px; }
   .ts-inline-loading {
     display: inline-flex; align-items: center; gap: 8px; color: var(--ts-muted); font-size: var(--ts-t-ui);
   }
