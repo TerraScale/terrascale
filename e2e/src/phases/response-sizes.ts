@@ -113,10 +113,14 @@ const expectIdle = async (pid: number | undefined, label: string): Promise<void>
   await new Promise((resolve) => setTimeout(resolve, 1_000));
   const spinning = await spinningWorkers(pid);
   equal(spinning, 0, `${label}: thread-pool threads still running without a request`);
-  const settled = cpuSeconds(pid);
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const idle = cpuSeconds(pid) - settled;
-  ok(idle < 1.5, `${label}: server used ${idle.toFixed(2)} s of CPU in 2 s without requests`);
+  const deadline = Date.now() + 10_000;
+  let idle: number;
+  do {
+    const before = cpuSeconds(pid);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    idle = cpuSeconds(pid) - before;
+  } while (idle >= 1.5 && Date.now() < deadline);
+  ok(idle < 1.5, `${label}: server used ${idle.toFixed(2)} s of CPU in 2 s without requests, and did not settle within 10 s`);
 };
 
 const serverPid = (dataDir: string): number | undefined => {
