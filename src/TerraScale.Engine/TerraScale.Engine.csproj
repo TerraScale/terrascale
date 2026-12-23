@@ -8,4 +8,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Ulid" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../TerraScale.Storage/DurableFiles.cs" Link="Storage/DurableFiles.cs" />
+  </ItemGroup>
 </Project>

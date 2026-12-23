@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using TerraScale.Storage;
 
 namespace TerraScale.Engine.Storage;
 
@@ -269,7 +270,7 @@ internal static partial class SqliteAdapter
         File.Move(stagedPath, targetDbPath, overwrite: true);
         if (Path.GetDirectoryName(Path.GetFullPath(targetDbPath)) is { Length: > 0 } parentDir)
         {
-            SyncDirectory(parentDir);
+            DurableFiles.SyncDirectory(parentDir);
         }
 
         DeleteSidecars(targetDbPath);

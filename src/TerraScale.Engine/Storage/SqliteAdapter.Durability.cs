@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
-using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
+using TerraScale.Storage;
 
 namespace TerraScale.Engine.Storage;
 
@@ -127,187 +125,6 @@ internal static partial class SqliteAdapter
         stream.Flush(flushToDisk: true);
     }
 
-    private const int LinuxReadOnlyCloseOnExec = 0x80000;
-    private const int MaxCachedDirectoryStates = 4096;
-
-    private static readonly ConcurrentDictionary<string, DirectorySyncState> DirectoryStates = new(StringComparer.Ordinal);
-    private static int _directoryPruning;
-
-    public static void SyncDirectory(string directory)
-    {
-        int flags;
-        if (OperatingSystem.IsLinux())
-        {
-            flags = LinuxReadOnlyCloseOnExec;
-        }
-        else if (OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
-        {
-            flags = 0;
-        }
-        else
-        {
-            return;
-        }
-
-        var key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        var state = DirectoryStates.GetOrAdd(key, static _ => new DirectorySyncState());
-        state.Sync(key, flags);
-
-        if (DirectoryStates.Count > MaxCachedDirectoryStates)
-        {
-            PruneIdleDirectoryStates();
-        }
-    }
-
-    private static void PruneIdleDirectoryStates()
-    {
-        if (Interlocked.CompareExchange(ref _directoryPruning, 1, 0) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            foreach (var entry in DirectoryStates)
-            {
-                if (entry.Value.IsIdle)
-                {
-                    DirectoryStates.TryRemove(entry);
-                }
-            }
-        }
-        finally
-        {
-            Volatile.Write(ref _directoryPruning, 0);
-        }
-    }
-
-    private static void FsyncDirectory(string directory, int flags)
-    {
-        var fd = OpenDirectory(directory, flags);
-        if (fd < 0)
-        {
-            throw new IOException($"Cannot open directory '{directory}' to sync it (errno {Marshal.GetLastPInvokeError().ToString(CultureInfo.InvariantCulture)}).");
-        }
-
-        try
-        {
-            if (FsyncFd(fd) != 0)
-            {
-                throw new IOException($"Cannot sync directory '{directory}' (errno {Marshal.GetLastPInvokeError().ToString(CultureInfo.InvariantCulture)}).");
-            }
-        }
-        finally
-        {
-            _ = CloseFd(fd);
-        }
-    }
-
-    [SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Engine project does not enable unsafe code blocks.")]
-    [DllImport("libc", EntryPoint = "open", ExactSpelling = true, SetLastError = true)]
-    private static extern int OpenDirectory([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
-
-    [SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Engine project does not enable unsafe code blocks.")]
-    [DllImport("libc", EntryPoint = "fsync", ExactSpelling = true, SetLastError = true)]
-    private static extern int FsyncFd(int fd);
-
-    [SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Engine project does not enable unsafe code blocks.")]
-    [DllImport("libc", EntryPoint = "close", ExactSpelling = true)]
-    private static extern int CloseFd(int fd);
-
-    private sealed class DirectorySyncState
-    {
-        private readonly object _monitor = new();
-        private long _startedEpoch;
-        private long _finishedEpoch;
-        private long _lastSuccessEpoch;
-        private Exception? _lastError;
-        private bool _syncing;
-        private int _active;
-
-        public bool IsIdle => Volatile.Read(ref _active) == 0;
-
-        public void Sync(string directory, int flags)
-        {
-            Interlocked.Increment(ref _active);
-            try
-            {
-                long myEpoch;
-                var isLeader = false;
-                lock (_monitor)
-                {
-                    if (!_syncing)
-                    {
-                        _syncing = true;
-                        myEpoch = ++_startedEpoch;
-                        isLeader = true;
-                    }
-                    else
-                    {
-                        var neededEpoch = _startedEpoch + 1;
-                        myEpoch = neededEpoch;
-                        while (_finishedEpoch < neededEpoch)
-                        {
-                            if (!_syncing)
-                            {
-                                _syncing = true;
-                                myEpoch = ++_startedEpoch;
-                                isLeader = true;
-                                break;
-                            }
-
-                            Monitor.Wait(_monitor);
-                        }
-
-                        if (!isLeader)
-                        {
-                            if (_lastSuccessEpoch >= neededEpoch)
-                            {
-                                return;
-                            }
-
-                            throw new IOException(_lastError?.Message ?? $"Cannot sync directory '{directory}'.", _lastError);
-                        }
-                    }
-                }
-
-                Exception? failure = null;
-                try
-                {
-                    FsyncDirectory(directory, flags);
-                }
-                catch (Exception ex)
-                {
-                    failure = ex;
-                    throw;
-                }
-                finally
-                {
-                    lock (_monitor)
-                    {
-                        _finishedEpoch = myEpoch;
-                        if (failure is null)
-                        {
-                            _lastSuccessEpoch = myEpoch;
-                            _lastError = null;
-                        }
-                        else
-                        {
-                            _lastError = failure;
-                        }
-
-                        _syncing = false;
-                        Monitor.PulseAll(_monitor);
-                    }
-                }
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _active);
-            }
-        }
-    }
-
     public static async ValueTask<bool> CheckpointTruncateQuietlyAsync(string path, CancellationToken cancellationToken)
     {
         if (!File.Exists(path))
@@ -363,13 +180,6 @@ internal static partial class SqliteAdapter
         }
     }
 
-    public static ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
-        SqliteConnection source,
-        string destinationPath,
-        TimeProvider timeProvider,
-        CancellationToken cancellationToken) =>
-        BackupSteppedAsync(source, destinationPath, timeProvider, durable: true, cancellationToken);
-
     public static async ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
         SqliteConnection source,
         string destinationPath,
@@ -418,7 +228,7 @@ internal static partial class SqliteAdapter
             completed = true;
             if (durable && Path.GetDirectoryName(fullPath) is { Length: > 0 } parentDir)
             {
-                SyncDirectory(parentDir);
+                DurableFiles.SyncDirectory(parentDir);
             }
 
             return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);
