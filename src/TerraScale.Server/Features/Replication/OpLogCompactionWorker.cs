@@ -23,6 +23,7 @@ public sealed partial class OpLogCompactionWorker(
     private readonly Lock _lock = new();
     private readonly Dictionary<string, DateTimeOffset> _due = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ScanState> _scans = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _holdAdvances = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _warnedAt = new(StringComparer.Ordinal);
     private IDisposable[] _subscriptions = [];
     private readonly HashSet<string> _tallied = new(StringComparer.Ordinal);
@@ -195,23 +196,24 @@ public sealed partial class OpLogCompactionWorker(
             names[i] = peers[i].Node;
         }
 
+        var advances = HoldAdvancesOf(databaseKey);
         var resolution = coordinator.OpLogHolds.Resolve(databaseKey, names, scan.RestoreEpoch, config.PeerHoldBound);
         var scanned = now - scan.LastFullScan >= config.FullRescanEvery ? 0 : scan.ScannedThrough;
         var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause);
         var outcome = await engine.CompactOpLogAsync(databaseKey, plan, cancellationToken);
         _ = outcome switch
         {
-            OpLogCompactionPass pass => HandleCompacted(databaseKey, pass, resolution.Stale, scan, scanned == 0 ? now : scan.LastFullScan, now),
+            OpLogCompactionPass pass => HandleCompacted(databaseKey, pass, resolution.Stale, scan, scanned == 0 ? now : scan.LastFullScan, now, advances),
             OpLogCompactionCold => HandleCold(databaseKey),
             OpLogEpochMoved moved => HandleEpochMoved(databaseKey, moved.RestoreEpoch, now),
             StorageFailure failure => HandlePassFailed(databaseKey, failure.Detail, now),
         };
     }
 
-    private int HandleCompacted(string databaseKey, OpLogCompactionPass pass, IReadOnlyList<OpLogHoldView> stale, ScanState scan, DateTimeOffset lastFullScan, DateTimeOffset now)
+    private int HandleCompacted(string databaseKey, OpLogCompactionPass pass, IReadOnlyList<OpLogHoldView> stale, ScanState scan, DateTimeOffset lastFullScan, DateTimeOffset now, long advances)
     {
         WarnStalePeers(databaseKey, pass, stale, now);
-        Completed(pass, scan, lastFullScan, now);
+        Completed(pass, scan, lastFullScan, now, HoldAdvancesOf(databaseKey) != advances);
         return 0;
     }
 
@@ -256,7 +258,7 @@ public sealed partial class OpLogCompactionWorker(
         return new ScanState(engine.GetCachedRestoreEpoch(databaseKey), 0, DateTimeOffset.MinValue, 0, now);
     }
 
-    private void Completed(OpLogCompactionPass pass, ScanState previous, DateTimeOffset lastFullScan, DateTimeOffset now)
+    private void Completed(OpLogCompactionPass pass, ScanState previous, DateTimeOffset lastFullScan, DateTimeOffset now, bool holdAdvancedDuringPass)
     {
         var held = pass.HeldBy is OpLogHeldByPeer or OpLogHeldByConsumer;
         var heldSince = held && previous.Horizon == pass.Horizon ? previous.HeldSince : now;
@@ -289,10 +291,10 @@ public sealed partial class OpLogCompactionWorker(
             Accumulate(pass);
         }
 
-        Schedule(pass.DatabaseKey, NextDue(pass, now));
+        Schedule(pass.DatabaseKey, NextDue(pass, now, holdAdvancedDuringPass));
     }
 
-    private DateTimeOffset? NextDue(OpLogCompactionPass pass, DateTimeOffset now)
+    private DateTimeOffset? NextDue(OpLogCompactionPass pass, DateTimeOffset now, bool holdAdvancedDuringPass)
     {
         if (pass.MoreWork)
         {
@@ -301,7 +303,7 @@ public sealed partial class OpLogCompactionWorker(
 
         return pass.HeldBy switch
         {
-            OpLogHeldByPeer => now + (PeerHeldRecheck > config.Interval ? PeerHeldRecheck : config.Interval),
+            OpLogHeldByPeer => now + (PeerHeldRecheck > config.Interval && !holdAdvancedDuringPass ? PeerHeldRecheck : config.Interval),
             OpLogHeldByConsumer => now + config.Interval,
             OpLogHeldByRetention => Later(pass.OldestRetainedAt is { } oldest ? oldest + config.Retention : now, now + config.Interval),
             OpLogNotHeld => pass.LastWriteAt + config.DeletedRetention + config.Interval is { } settled && settled > now ? settled : null,
@@ -395,10 +397,19 @@ public sealed partial class OpLogCompactionWorker(
         var due = timeProvider.GetUtcNow() + config.Interval;
         lock (_lock)
         {
+            _holdAdvances[databaseKey] = (_holdAdvances.TryGetValue(databaseKey, out var count) ? count : 0) + 1;
             if (_scans.TryGetValue(databaseKey, out var scan) && scan.PeerHeld)
             {
                 _due[databaseKey] = _due.TryGetValue(databaseKey, out var existing) && existing < due ? existing : due;
             }
+        }
+    }
+
+    private long HoldAdvancesOf(string databaseKey)
+    {
+        lock (_lock)
+        {
+            return _holdAdvances.TryGetValue(databaseKey, out var count) ? count : 0;
         }
     }
 
@@ -421,6 +432,7 @@ public sealed partial class OpLogCompactionWorker(
         {
             _due.Remove(databaseKey);
             _scans.Remove(databaseKey);
+            _holdAdvances.Remove(databaseKey);
         }
 
         report.Forget(databaseKey);
