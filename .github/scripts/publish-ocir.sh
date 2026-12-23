@@ -22,6 +22,11 @@ case "$operation" in
     proven[arm64]=${2:?proven arm64 digest required}
     proven[amd64]=${3:?proven amd64 digest required}
     ;;
+  index-early)
+    arch=${2:?architecture required}
+    [[ $arch == arm64 || $arch == amd64 ]] || exit 2
+    proven[$arch]=${3:?proven image digest required}
+    ;;
   tag)
     index=${2:?index digest required}
     [[ $index =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
@@ -107,6 +112,23 @@ assemble_index() {
   index="sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f 1)"
 }
 
+is_indexed() {
+  [[ $(oras resolve "$(repository_of "$1"):$revision" 2>/dev/null) == "$index" ]]
+}
+
+has_other() {
+  [[ $(oras resolve "$(repository_of "$1"):$revision-$other" 2>/dev/null) == "${proven[$other]}" ]]
+}
+
+write_index() {
+  assemble_index us-sanjose-1
+  if run_regions is_indexed; then
+    echo "Every region already has $index"
+  else
+    run_regions index_region
+  fi
+}
+
 index_region() {
   local repository amd64 arm64
   repository=$(repository_of "$1")
@@ -134,10 +156,20 @@ case "$operation" in
     result="linux/$arch at ${proven[$arch]}"
     ;;
   index)
-    assemble_index us-sanjose-1
-    run_regions index_region
+    write_index
     echo "digest=$index" >> "${GITHUB_OUTPUT:-/dev/null}"
     result="index $index (linux/amd64 ${proven[amd64]}, linux/arm64 ${proven[arm64]})"
+    ;;
+  index-early)
+    other=amd64
+    [[ $arch == arm64 ]] || other=arm64
+    proven[$other]=$(oras resolve "$(repository_of us-sanjose-1):$revision-$other" 2>/dev/null || true)
+    if [[ ! ${proven[$other]} =~ ^sha256:[0-9a-f]{64}$ ]] || ! run_regions has_other; then
+      echo "The linux/$other image is not in every region yet, so its job writes the index"
+      exit 0
+    fi
+    write_index
+    result="early index $index (linux/amd64 ${proven[amd64]}, linux/arm64 ${proven[arm64]})"
     ;;
   tag)
     previous=$(oras resolve "$(repository_of "${regions[0]}"):main" 2>/dev/null || true)
