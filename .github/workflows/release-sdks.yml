@@ -34,6 +34,7 @@ jobs:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
       USE_NUGET_OIDC: ${{ secrets.NUGET_USER != '' }}
       HAS_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY != '' }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     steps:
@@ -146,6 +147,32 @@ jobs:
             echo "npm_tag=latest" >> "$GITHUB_OUTPUT"
           fi
           echo "Releasing SDK version $dotnet_version (dry run: $DRY_RUN)"
+
+      - name: Check that npm accepts this workflow before anything is published
+        if: env.DRY_RUN != 'true' && env.HAS_NPM_TOKEN != 'true'
+        working-directory: sdk/ts
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+          SDK_VERSION: ${{ steps.version.outputs.version }}
+          NPM_TAG: ${{ steps.version.outputs.npm_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(npm view "@terrascale/sdk@${SDK_VERSION%%+*}" version 2>/dev/null || true)" ]; then
+            echo "@terrascale/sdk@${SDK_VERSION%%+*} is already published on npm"
+            exit 0
+          fi
+          status=0
+          report="$(npm publish --dry-run --ignore-scripts --access public --tag "$NPM_TAG" 2>&1)" || status=$?
+          if grep -qF 'requires you to be logged in' <<< "$report"; then
+            echo "::error title=npm sign-in::npm does not accept this workflow, so nothing was published. Add release-sdks.yml of TerraScale/terrascale as a trusted publisher of @terrascale/sdk on npmjs.com, or set the NPM_TOKEN secret."
+            exit 1
+          fi
+          if [ "$status" != 0 ]; then
+            printf '%s\n' "$report"
+            echo "::error title=npm publish::npm would refuse @terrascale/sdk@$SDK_VERSION, so nothing was published."
+            exit 1
+          fi
+          echo "npm accepts this workflow for @terrascale/sdk@$SDK_VERSION"
 
       - name: Verify Go module release tag
         if: env.DRY_RUN != 'true'
