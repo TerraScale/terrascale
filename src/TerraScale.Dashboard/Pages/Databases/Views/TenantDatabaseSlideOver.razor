@@ -89,11 +89,15 @@
 
     private string SlideOverId => $"databases-tenant-db-{Tenant.Id}";
 
-    private string SuggestedName => Taken.Contains("main", StringComparer.Ordinal) ? string.Empty : "main";
+    private IReadOnlyList<string> Used => Model.Selected?.Tenant is { } open && open.TenantId == Tenant.Id && open.Environment == TenancyForms.DefaultEnvironment && open.Service == TenancyForms.DefaultService && !Taken.Contains(open.Name, StringComparer.Ordinal)
+        ? [.. Taken, open.Name]
+        : Taken;
 
-    private string NameHint => Taken.Count == 0
+    private string SuggestedName => Used.Contains("main", StringComparer.Ordinal) ? string.Empty : "main";
+
+    private string NameHint => Used.Count == 0
         ? "Unique for this tenant in each environment and service."
-        : $"Unique for this tenant in each environment and service. Already used in production, app: {string.Join(", ", Taken.Take(5))}{(Taken.Count > 5 ? $" and {Taken.Count - 5} more" : string.Empty)}.";
+        : $"Unique for this tenant in each environment and service. Already used in production, app: {string.Join(", ", Used.Take(5))}{(Used.Count > 5 ? $" and {Used.Count - 5} more" : string.Empty)}.";
 
     private static string MoreValue => $"{TenancyForms.DefaultEnvironment} · {TenancyForms.DefaultService}";
 }
