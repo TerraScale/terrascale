@@ -446,7 +446,8 @@ public sealed partial class ReplicationCoordinator
 
         if (databaseKey == SystemStore.SystemDb && since > 0)
         {
-            await SyncMissingBlobsFromPeersAsync(cancellationToken);
+            Volatile.Write(ref _blobHealRequested, 1);
+            RequestRound();
         }
 
         Pulse(databaseKey);

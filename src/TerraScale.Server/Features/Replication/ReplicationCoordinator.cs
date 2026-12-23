@@ -67,6 +67,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
     private readonly TaskCompletionSource _pushLoopDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _seeded;
     private int _blobHealRequested = 1;
+    private Task _blobHeal = Task.CompletedTask;
     private int _draining;
     private long _droppedOutboundBatches;
 
@@ -202,10 +203,10 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
             await CheckAwaitingAdoptionsAsync(cancellationToken);
             await DriveHandoffAsync(cancellationToken);
             await _index.FlushAsync(cancellationToken);
-            if (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue)
+            if (_blobHeal.IsCompleted && (Interlocked.Exchange(ref _blobHealRequested, 0) == 1 || healDue))
             {
                 lastHeal = started;
-                await SyncMissingBlobsFromPeersAsync(cancellationToken);
+                _blobHeal = HealBlobsBesideRoundsAsync(cancellationToken);
             }
 
             SettleRound(before);
@@ -215,7 +216,27 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
 
     public ValueTask CloseIndexAsync(CancellationToken cancellationToken) => _index.CloseAsync(cancellationToken);
 
-    public async ValueTask SyncMissingBlobsFromPeersAsync(CancellationToken cancellationToken)
+    private async Task HealBlobsBesideRoundsAsync(CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        try
+        {
+            await SyncMissingBlobsFromPeersAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Volatile.Write(ref _blobHealRequested, 1);
+            LogBlobHealFailed(_logger, ex.GetType().Name);
+        }
+    }
+
+    [LoggerMessage(EventId = 7195, Level = LogLevel.Warning, Message = "Copying missing file bytes from peers failed with {Error}; replication rounds go on and the copy is tried again")]
+    private static partial void LogBlobHealFailed(ILogger logger, string error);
+
+    private async ValueTask SyncMissingBlobsFromPeersAsync(CancellationToken cancellationToken)
     {
         var healed = await _blobSync.HealMissingBlobsAsync(cancellationToken);
         if (!healed)

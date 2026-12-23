@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
@@ -31,6 +32,9 @@ public sealed partial class ReplicatedBlobSync(
 
     public FileCatalogStore FileCatalog => fileCatalog;
 
+    private static readonly TimeSpan SilentPeerPause = TimeSpan.FromSeconds(30);
+
+    private readonly ConcurrentDictionary<string, long> _silentPeers = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
     private int _disposed;
 
@@ -233,7 +237,7 @@ public sealed partial class ReplicatedBlobSync(
                 }
 
                 if (discovery.Find(node) is { } preferred
-                    && discovery.IsReachable(preferred.Node)
+                    && Answering(preferred.Node)
                     && await TryDownloadFromPeerAsync(preferred, item, cancellationToken))
                 {
                     return true;
@@ -244,7 +248,7 @@ public sealed partial class ReplicatedBlobSync(
         var peers = discovery.GetPeers();
         for (var i = 0; i < peers.Count; i++)
         {
-            if (!tried.Add(peers[i].Node) || !discovery.IsReachable(peers[i].Node))
+            if (!tried.Add(peers[i].Node) || !Answering(peers[i].Node))
             {
                 continue;
             }
@@ -269,9 +273,19 @@ public sealed partial class ReplicatedBlobSync(
             BlobDownloaded file => await InstallVerifiedAsync(item, file, cancellationToken),
             PeerBlobNotFound => false,
             PeerBlobIoFailure => false,
-            PeerUnreachable => false,
+            PeerUnreachable => NoteSilent(peer.Node),
             PeerRejected => false,
         };
+    }
+
+    private bool Answering(string node) =>
+        discovery.IsReachable(node)
+        && !(_silentPeers.TryGetValue(node, out var since) && timeProvider.GetElapsedTime(since) < SilentPeerPause);
+
+    private bool NoteSilent(string node)
+    {
+        _silentPeers[node] = timeProvider.GetTimestamp();
+        return false;
     }
 
     private async ValueTask<bool> InstallVerifiedAsync(FileObjectRecord item, BlobDownloaded file, CancellationToken cancellationToken)

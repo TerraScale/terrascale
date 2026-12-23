@@ -265,6 +265,13 @@ public sealed partial class PeerHttpClient : IDisposable
         }
     }
 
+    private async Task<HttpResponseMessage> SendForHeadersAsync(HttpRequestMessage message, CancellationToken transfer)
+    {
+        using var headers = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
+        using var registration = transfer.UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), headers);
+        return await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, headers.Token);
+    }
+
     public async ValueTask<SnapshotDownloadOutcome> DownloadSnapshotAsync(PeerDescriptor peer, string databaseKey, string destinationFilePath, CancellationToken cancellationToken)
     {
         var outcome = await SendSnapshotDownloadAsync(peer, databaseKey, destinationFilePath, cancellationToken);
@@ -286,7 +293,7 @@ public sealed partial class PeerHttpClient : IDisposable
         try
         {
             using var message = CreateRequest(HttpMethod.Get, peer, $"internal/replication/snapshot/{Uri.EscapeDataString(databaseKey)}");
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            using var response = await SendForHeadersAsync(message, token);
             if (!response.IsSuccessStatusCode)
             {
                 return Rejected(peer, response, started);
@@ -373,7 +380,7 @@ public sealed partial class PeerHttpClient : IDisposable
         {
             var path = $"internal/replication/blobs/{Uri.EscapeDataString(projectId)}/{Uri.EscapeDataString(bucket)}/{EscapeKey(key)}";
             using var message = CreateRequest(HttpMethod.Get, peer, path);
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+            using var response = await SendForHeadersAsync(message, token);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 return new PeerBlobNotFound(key);
