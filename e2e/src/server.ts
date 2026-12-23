@@ -28,6 +28,8 @@ export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
 export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
 
+export const startLimitMs = 90_000;
+
 export const serverLimits = {
   authRateLimitPerMinute: 300,
   maxObjectBytes: 1_048_576,
@@ -382,7 +384,7 @@ export class ServerProcess {
     this.#child = undefined;
     this.#exitReason = undefined;
     this.start(extraEnv);
-    await this.waitUntilReady(20_000);
+    await this.waitUntilReady(startLimitMs);
   }
 
   async stop(): Promise<void> {

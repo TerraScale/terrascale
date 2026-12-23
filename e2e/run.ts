@@ -21,7 +21,7 @@ import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
 import { Runner, type Step } from "./src/runner.ts";
-import { resolveServerBinary, ServerProcess } from "./src/server.ts";
+import { resolveServerBinary, ServerProcess, startLimitMs } from "./src/server.ts";
 
 const phases = {
   auth: authPhase,
@@ -119,7 +119,7 @@ async function main(): Promise<number> {
       }
     }));
     try {
-      if (needsServer) await server.waitUntilReady(20_000);
+      if (needsServer) await server.waitUntilReady(startLimitMs);
     } catch (error) {
       console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
       return 1;

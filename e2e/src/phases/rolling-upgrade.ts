@@ -9,7 +9,7 @@ import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import { resolvePreviousServerBinary, resolveRuntimeOf } from "../previous-server.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveServerBinary } from "../server.ts";
+import { reservePorts, resolveServerBinary, startLimitMs } from "../server.ts";
 
 type NodeName = "gru-1" | "gru-2";
 type Check = { readonly name: string; readonly holds: () => Promise<boolean> };
@@ -70,7 +70,7 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     site.build = binary === previous ? "the live server" : "this build";
     nodes.push(site.node);
     site.node.start();
-    await site.node.waitReady(90_000);
+    await site.node.waitReady(startLimitMs);
   };
 
   const step: Step = (name, body) => runStep(name, async () => {

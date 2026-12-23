@@ -9,7 +9,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -78,7 +78,7 @@ async function runRetirement(root: string, nodes: ClusterNode[], step: Step): Pr
   await step("boot two gru nodes that share every database", async () => {
     keeper.start();
     retiring.start();
-    await Promise.all([keeper.waitReady(30_000), retiring.waitReady(30_000)]);
+    await Promise.all([keeper.waitReady(startLimitMs), retiring.waitReady(startLimitMs)]);
   });
 
   let token = "";

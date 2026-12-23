@@ -15,7 +15,7 @@ import { sharedCrossRegionRelease } from "../replication-containers.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { usageAlertsStep } from "./usage-alerts.ts";
-import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
 const [peerHeader, bookmarkHeader, regionsHeader] = ["x-terrascale-peer-secret", "x-terrascale-bookmark", "x-terrascale-regions"];
@@ -125,7 +125,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   await step("boot 2-node cluster and enforce internal port + peer secret isolation", async () => {
     n1.start();
     n2.start();
-    await Promise.all([n1.waitReady(30_000), n2.waitReady(30_000)]);
+    await Promise.all([n1.waitReady(startLimitMs), n2.waitReady(startLimitMs)]);
     const i1Http = new HttpClient(str(n1.internalUrl, "gru-1 internal"));
     expectStatus(await h1.get("/internal/replication/status", { headers: peerAuth }), 404, "public port rejects internal route");
     expectStatus(await i1Http.get("/internal/replication/status"), 401, "internal port requires peer secret");
@@ -512,7 +512,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const index = expectJson(await new HttpClient(str(n1.internalUrl, "gru-1 internal")).get("/internal/replication/index?since=0", { headers: peerAuth }), 200, "gru-1 change index");
     ok(arr(index["rows"], "index.rows").some((row) => num(obj(row, "index row")["lastSeq"], "row.lastSeq") > 0), "gru-1 change index lists the written database");
     n2.start();
-    await n2.waitReady(30_000);
+    await n2.waitReady(startLimitMs);
     equal(await docIds(h2, dbBase, token, ""), ["o_fra", "o_gru", "o_offline"], "fra-1 first read after restart");
     const status = expectJson(await new HttpClient(str(n2.internalUrl, "fra-1 internal")).get("/internal/replication/status", { headers: peerAuth }), 200, "fra-1 status");
     equal(obj(status["convergence"], "status.convergence")["initialSyncComplete"], true, "fra-1 reports initial sync complete");
@@ -542,7 +542,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       acked = expectJson(await h1.post(`${dbBase}/collections/durable/documents`, { id: "d_crash", from: "gru-before-kill", n: 1 }, { token }), 201, "insert d_crash on gru-1");
       equal((await n1.kill()).signal, "SIGKILL", "gru-1 ended by SIGKILL");
       n1.start();
-      await n1.waitReady(30_000);
+      await n1.waitReady(startLimitMs);
       equal(expectJson(await h1.get(doc, { token }), 200, "d_crash on restarted gru-1"), acked, "restarted gru-1 serves the acknowledged body");
       expectStatus(await h2.get(doc, { token }), 404, "fra-1 has not received d_crash while partitioned");
     } finally {

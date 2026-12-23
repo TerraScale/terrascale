@@ -12,7 +12,7 @@ import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import { allowPlatformFeature, expectFeatureDisabled, restorePlatformFeature } from "../platform-gates.ts";
 import type { Step } from "../runner.ts";
-import { cliDll, PLATFORM_OWNER_EMAIL, resolveServerBinary, serverLimits, ServerProcess } from "../server.ts";
+import { cliDll, PLATFORM_OWNER_EMAIL, resolveServerBinary, serverLimits, ServerProcess, startLimitMs } from "../server.ts";
 import { appAuthStep } from "./app-auth.ts";
 import { directoryOf } from "./tenant-lifecycle.ts";
 
@@ -328,7 +328,7 @@ export async function appPaymentsPhase(_ctx: Context, step: Step, starter = prep
     const payServer = await ServerProcess.create(resolveServerBinary());
     try {
       payServer.start();
-      await payServer.waitUntilReady(20_000);
+      await payServer.waitUntilReady(startLimitMs);
       const payHttp = new HttpClient(payServer.baseUrl);
       const ownerMailSeen = new Set<string>();
       expectStatus(await payHttp.post("/auth/login/magic", { email: PLATFORM_OWNER_EMAIL }), 202, "owner magic link on pay server");

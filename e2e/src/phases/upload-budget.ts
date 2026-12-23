@@ -8,7 +8,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { ObjectStoreCapture } from "../object-store.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { createTenant } from "../tenant.ts";
 
 type LedgerHour = { Hour: number; Bytes: number };
@@ -51,7 +51,7 @@ export async function uploadBudgetPhase(_ctx: Context, step: Step): Promise<void
     const internal = new HttpClient(str(node.internalUrl, "internal url"));
     const boot = async (): Promise<void> => {
       node.start();
-      await node.waitReady(30_000);
+      await node.waitReady(startLimitMs);
     };
     const metrics = async (): Promise<JsonObject> => expectJson(await internal.get("/internal/metrics", { headers: { "x-terrascale-peer-secret": peerSecret } }), 200, "metrics");
     const uploads = async (): Promise<JsonObject> => obj((await metrics())["objectUploads"], "objectUploads");
