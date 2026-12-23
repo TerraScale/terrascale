@@ -17,7 +17,7 @@ public sealed class LiveRefreshTrial : ITearTest
 
     private static readonly (string Op, int Weight)[] Ops =
     [
-        ("write", 12), ("send", 8), ("schema", 2), ("bulk", 2), ("compact", 1), ("restore", 1), ("scene", 3), ("later", 1),
+        ("write", 12), ("send", 8), ("schema", 2), ("bulk", 2), ("compact", 1), ("restore", 1), ("scene", 3), ("later", 1), ("crowd", 1),
     ];
 
     private readonly LiveNode[] _nodes;
@@ -26,6 +26,7 @@ public sealed class LiveRefreshTrial : ITearTest
     private readonly int _seed;
     private int _step;
     private long _epoch;
+    private bool _crowded;
     private bool _closed;
 
     private LiveRefreshTrial(LiveNode[] nodes, Dictionary<string, CreateCollectionRequest> shapes, string rootDirectory, int seed)
@@ -160,6 +161,14 @@ public sealed class LiveRefreshTrial : ITearTest
                 foreach (var waiting in _nodes)
                 {
                     waiting.Clock.Advance(LaterMilliseconds);
+                }
+
+                break;
+            case "crowd":
+                if (!_crowded)
+                {
+                    _crowded = true;
+                    await LiveCrowd.PlayAsync(Path.Combine(_rootDirectory, "crowd")).ConfigureAwait(false);
                 }
 
                 break;
