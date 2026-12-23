@@ -118,7 +118,6 @@ else
                                         <div class="ts-stack-xs">
                                             <div class="ts-row">
                                                 <strong class="ts-break">@client.Name</strong>
-                                                <NewBadge CreatedAt="@client.CreatedAt" />
                                             </div>
                                             <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>
                                             <span class="muted">Refresh tokens: @AppSignInModel.Lifetime(client.RefreshTokenLifetimeSeconds) max, @AppSignInModel.Lifetime(client.RefreshTokenIdleSeconds) idle</span>

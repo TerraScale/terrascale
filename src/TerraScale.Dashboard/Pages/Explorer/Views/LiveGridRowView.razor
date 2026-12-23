@@ -67,7 +67,6 @@ else
             <td class="ts-nowrap">
                 <div class="ts-media" style="gap: 6px">
                     <code class="mono" title="@doc.Id">@ShortId(doc.Id)</code>
-                    <NewBadge CreatedAt="@doc.CreatedAt" />
                     <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy="@doc.Id" aria-label="@($"Copy document id {doc.Id}")">
                         @UiIcons.Svg("Copy", 13)
                         <span class="sr-only" data-copy-label>Copy ID</span>

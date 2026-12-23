@@ -43,7 +43,6 @@
                            data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))">
                             @UiIcons.Svg(selected ? "FolderOpen" : "Folder", 16)
                             <span class="truncate">@bucket.Name</span>
-                            <NewBadge CreatedAt="@bucket.CreatedAt" />
                         </a>
                     }
                 </nav>

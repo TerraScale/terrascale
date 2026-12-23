@@ -5,7 +5,7 @@
             <div class="ts-resource-card-heading">
                 @CardIcon
                 <div class="ts-resource-card-titles">
-                    <h3 class="ts-resource-card-title">@Title @if (CreatedAt is { } created) { <NewBadge CreatedAt="@created" /> }</h3>
+                    <h3 class="ts-resource-card-title">@Title</h3>
                     @CardSubtitle
                 </div>
             </div>
@@ -29,10 +29,6 @@ else
                         else
                         {
                             @Title
-                        }
-                        @if (CreatedAt is { } created)
-                        {
-                            <NewBadge CreatedAt="@created" />
                         }
                     </h3>
                     @CardSubtitle
@@ -86,9 +82,6 @@ else
 
     [Parameter]
     public string? Id { get; set; }
-
-    [Parameter]
-    public DateTimeOffset? CreatedAt { get; set; }
 
     private bool HasStatus => !string.IsNullOrWhiteSpace(StatusLabel);
 

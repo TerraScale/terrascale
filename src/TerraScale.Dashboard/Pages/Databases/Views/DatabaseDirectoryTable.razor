@@ -137,7 +137,6 @@
                     <span class="ts-db-name">
                         <span class="ts-row" style="gap: 6px">
                             <a class="row-link ts-db-row-link" href="@Model.OpenUrl(row)" data-on:click="@DashboardNav.Page"><strong class="mono">@row.Label</strong></a>
-                            <NewBadge CreatedAt="@row.Info.CreatedAt" />
                         </span>
                         @if (row.Binding is { } binding)
                         {

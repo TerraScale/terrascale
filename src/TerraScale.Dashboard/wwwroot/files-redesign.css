@@ -50,8 +50,8 @@
 
   #files-tab .files-create-trigger {
     width: auto;
-    height: 28px;
-    min-height: 28px;
+    height: 32px;
+    min-height: 32px;
     padding: 0 6px;
     gap: 5px;
     flex: none;

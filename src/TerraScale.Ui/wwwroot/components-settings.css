@@ -19,27 +19,6 @@
     min-width: 0;
   }
 
-  .ts-resource-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ts-s-3);
-    padding: 20px;
-    border: 1px solid var(--ts-line);
-    border-radius: var(--ts-r-lg);
-    background: var(--ts-surface);
-    color: inherit;
-    text-decoration: none;
-    transition: border-color var(--ts-m-in) var(--ts-ease), transform var(--ts-m-in) var(--ts-ease);
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    a.ts-resource-card:hover,
-    .ts-resource-card:has(> a):hover {
-      border-color: var(--ts-line-strong);
-      transform: translateY(-2px);
-    }
-  }
-
   .ts-domain-badge {
     display: inline-flex;
     align-items: center;
@@ -668,7 +647,7 @@
   @media (min-width: 769px) {
     .ts-page-name,
 
-    .ts-page-header-bar:not(:has(> .ts-page-header-meta:has(*), > .section-header-actions:has(*))) {
+    .ts-page-header-bar:not(:has(> .ts-page-header-meta > *, > .section-header-actions > *)) {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -681,7 +660,7 @@
       pointer-events: none;
     }
 
-    .ts-console-page > .ts-page-header-bar:not(:has(> .ts-page-header-meta:has(*), > .section-header-actions:has(*))) + * { margin-top: 0; }
+    .ts-console-page > .ts-page-header-bar:not(:has(> .ts-page-header-meta > *, > .section-header-actions > *)) + * { margin-top: 0; }
   }
 
   .ts-page-title-row {

@@ -124,7 +124,6 @@
                                         <div class="ts-row-between" style="gap: 8px">
                                             <span class="ts-row" style="gap: 6px; min-width: 0">
                                                 <span class="mono truncate" style="color: var(--ts-ink); font-weight: var(--ts-w-medium)" title="@webhook.Url">@host</span>
-                                                <NewBadge CreatedAt="@webhook.CreatedAt" />
                                             </span>
                                             <StatusPill Label="@(webhook.Enabled ? "Enabled" : "Disabled")" Tone="@(webhook.Enabled ? DashboardTones.Ok : DashboardTones.Muted)" />
                                         </div>

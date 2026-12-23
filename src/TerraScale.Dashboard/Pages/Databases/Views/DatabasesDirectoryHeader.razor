@@ -35,7 +35,7 @@
             <span>@tab.Label</span>
             @if (tab.View == DatabasesViews.Schemas)
             {
-                <NewBadge Feature="true" />
+                <NewBadge />
             }
             @if (tab.View == DatabasesViews.Tenants && Model.Tenancy.Readable && !Model.Tenancy.Enabled)
             {

@@ -146,7 +146,6 @@
                          data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
                         <ResourceCard Id="@($"project-card-{project.Id}")"
                                       Title="@project.Name"
-                                      CreatedAt="@project.CreatedAt"
                                       Subtitle="@($"{ProjectsModel.KindOf(project)} · Created {DashboardFormat.Date(project.CreatedAt)}")"
                                       Href="@DashboardTabs.PageUrl("databases", project.Id)"
                                       OnClickExpression="@DashboardNav.Page"

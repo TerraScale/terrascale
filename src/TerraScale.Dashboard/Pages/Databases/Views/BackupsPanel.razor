@@ -65,7 +65,6 @@ else
                                 }
                                 <span class="ts-row" style="gap: 6px">
                                     <CopyPill Value="@backup.Id" Display="@StorageText.ShortId(backup.Id)" Label="backup id" />
-                                    <NewBadge CreatedAt="@backup.CreatedAt" />
                                 </span>
                                 <time class="muted" datetime="@backup.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(backup.CreatedAt)</time>
                             </div>

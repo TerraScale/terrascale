@@ -224,54 +224,30 @@
     display: inline-flex;
     flex: none;
     align-items: center;
-    justify-content: center;
-    height: 18px;
-    padding: 0 6px;
-    border: 1px solid color-mix(in oklab, var(--ts-fill-accent) 34%, transparent);
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid color-mix(in oklab, var(--ts-accent) 32%, transparent);
     border-radius: var(--ts-r-pill);
     background: var(--ts-accent-soft);
     color: var(--ts-accent-hover);
     font-family: var(--ts-font-sans);
-    font-size: 0.6875rem;
-    font-weight: var(--ts-w-emphasis);
+    font-size: var(--ts-t-label);
+    font-weight: var(--ts-w-medium);
     line-height: 1;
-    letter-spacing: 0.01em;
     white-space: nowrap;
     vertical-align: middle;
-    box-shadow: none;
   }
 
   .ts-badge-new-feature {
-    border-color: color-mix(in oklab, var(--ts-fill-info) 34%, transparent);
+    border-color: color-mix(in oklab, var(--ts-info) 32%, transparent);
     background: var(--ts-info-soft);
     color: var(--ts-info);
-    box-shadow: none;
   }
 
   .ts-badge-alpha {
-    border-color: color-mix(in oklab, var(--ts-fill-slate) 40%, transparent);
-    background: color-mix(in oklab, var(--ts-fill-slate) 14%, transparent);
+    border-color: color-mix(in oklab, var(--ts-cat-slate) 38%, transparent);
+    background: color-mix(in oklab, var(--ts-cat-slate) 12%, transparent);
     color: var(--ts-ink);
-  }
-
-  :root[data-theme="light"] .ts-badge-new {
-    border-color: color-mix(in oklab, var(--ts-fill-accent) 30%, transparent);
-    background: var(--ts-accent-soft);
-    color: var(--ts-accent-hover);
-    box-shadow: none;
-  }
-
-  :root[data-theme="light"] .ts-badge-alpha {
-    border-color: color-mix(in oklab, var(--ts-fill-slate) 36%, transparent);
-    background: color-mix(in oklab, var(--ts-fill-slate) 10%, transparent);
-    color: var(--ts-ink);
-  }
-
-  :root[data-theme="light"] .ts-badge-new-feature {
-    border-color: color-mix(in oklab, var(--ts-fill-info) 30%, transparent);
-    background: var(--ts-info-soft);
-    color: var(--ts-info);
-    box-shadow: none;
   }
 
   @media (hover: none), (pointer: coarse), (max-width: 720px) {
@@ -415,7 +391,7 @@
 
   .ts-flat-section-plain,
 
-  .ts-page-header-bar:not(:has(> .ts-page-header-meta:has(*), > .section-header-actions:has(*))) + .ts-flat-section {
+  .ts-page-header-bar:not(:has(> .ts-page-header-meta > *, > .section-header-actions > *)) + .ts-flat-section {
     padding-top: 0;
     border-top: 0;
   }

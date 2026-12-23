@@ -64,7 +64,6 @@
                             <span class="ts-db-name">
                                 <span class="ts-row" style="gap: 6px">
                                     <a class="row-link ts-db-row-link" href="@Model.TenantUrl(tenant)" data-on:click="@DashboardNav.Page" title="@OpenTitle(tenant)"><strong>@tenant.DisplayName</strong></a>
-                                    <NewBadge CreatedAt="@tenant.CreatedAt" />
                                 </span>
                                 <span class="ts-db-name-meta mono muted" title="@tenant.Id">@StorageText.ShortId(tenant.Id)</span>
                             </span>
