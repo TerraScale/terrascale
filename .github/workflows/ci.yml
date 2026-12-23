@@ -165,43 +165,53 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Setup Node
+      - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+      - parallel:
+          - name: Set up Bun
+            uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+            with:
+              bun-version: '1.4.5'
+          - name: Set up Go
+            uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+            with:
+              go-version: '1.24'
+              cache: true
+              cache-dependency-path: sdk/go/go.mod
+          - name: Set up Rust
+            uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+            with:
+              toolchain: 1.99.1
+              components: clippy
+          - name: Restore Cargo
+            id: cargo
+            uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+            with:
+              path: |
+                ~/.cargo/registry/index/
+                ~/.cargo/registry/cache/
+                ~/.cargo/git/db/
+                sdk/rust/target/
+              key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml') }}
+              restore-keys: |
+                cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: '1.4.5'
+      - name: Verify TypeScript, Go and Rust SDKs
+        run: bash scripts/verify.sh --only-sdks
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: '1.24'
-          cache: true
-          cache-dependency-path: sdk/go/go.mod
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
-        with:
-          toolchain: 1.99.1
-          components: clippy
-
-      - name: Cache Cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Save Cargo
+        if: steps.cargo.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             sdk/rust/target/
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml') }}
-          restore-keys: |
-            cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-
-
-      - name: Verify TypeScript, Go and Rust SDKs
-        run: bash scripts/verify.sh --only-sdks
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   image:
     name: image (${{ matrix.arch }})
