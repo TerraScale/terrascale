@@ -1,6 +1,7 @@
 import type { CollectionHandle } from './collection.js';
 import type { DatabaseClient } from './database.js';
 import { abortedError } from './http-errors.js';
+import { isJsonValue } from './queues-record.js';
 import { fail, ok, type SdkResult } from './result.js';
 import type { UntypedShape } from './schema.js';
 import type { StoredDocument } from './types.js';
@@ -68,39 +69,6 @@ function resolveRetry(options: ScheduleJobOptions | undefined): SdkResult<Resolv
     return invalid("backoff must be 'fixed' or 'exponential'.");
   }
   return ok({ maxAttempts, retryDelayMs, backoff });
-}
-
-function isJsonValue(value: unknown, depth: number): boolean {
-  if (depth > 64) {
-    return false;
-  }
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
-    return true;
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value);
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (!isJsonValue(item, depth + 1)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  if (typeof value === 'object') {
-    const proto: unknown = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) {
-      return false;
-    }
-    for (const item of Object.values(value)) {
-      if (!isJsonValue(item, depth + 1)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
 }
 
 function pause(ms: number, signal?: AbortSignal): Promise<boolean> {

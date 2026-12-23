@@ -147,11 +147,3 @@ export function expectJson(response: HttpResponse, expected: number, label: stri
   expectStatus(response, expected, label);
   return obj(response.body, `${label} body`);
 }
-
-export function expectJsonAny(response: HttpResponse, expected: number, label: string): unknown {
-  expectStatus(response, expected, label);
-  if (response.body === undefined) {
-    fail(`${label}: expected JSON body but got content-type ${response.headers.get("content-type")} ${response.text.slice(0, 200)}`);
-  }
-  return response.body;
-}

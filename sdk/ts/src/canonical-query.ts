@@ -236,11 +236,6 @@ export function trySearchGetQuery(request: SearchRequest): string | null {
   return params === null ? null : encodeIfFits(params);
 }
 
-export function trySearchGetParams(request: SearchRequest): QueryParams | null {
-  const params = buildSearchParams(request);
-  return params !== null && encodeIfFits(params) !== null ? params : null;
-}
-
 export function tryCountGetQuery(where: FilterNode | undefined): string | null {
   if (where === undefined) {
     return '';
@@ -250,16 +245,4 @@ export function tryCountGetQuery(where: FilterNode | undefined): string | null {
     return null;
   }
   return encodeIfFits({ where: serialized });
-}
-
-export function tryCountGetParams(where: FilterNode | undefined): QueryParams | null {
-  if (where === undefined) {
-    return {};
-  }
-  const serialized = canonicalJson(where);
-  if (serialized === null) {
-    return null;
-  }
-  const params: QueryParams = { where: serialized };
-  return encodeIfFits(params) !== null ? params : null;
 }
