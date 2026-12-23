@@ -20,6 +20,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    env:
+      DcpDir: /unused
+      AspireDashboardDir: /unused
     timeout-minutes: 15
     concurrency:
       group: terrascale-verify-${{ github.ref }}-${{ inputs.verify_only || false }}
@@ -43,6 +46,9 @@ jobs:
 
   e2e:
     runs-on: ubuntu-24.04
+    env:
+      DcpDir: /unused
+      AspireDashboardDir: /unused
     timeout-minutes: 15
     concurrency:
       group: terrascale-e2e-${{ github.ref }}-${{ inputs.verify_only || false }}
