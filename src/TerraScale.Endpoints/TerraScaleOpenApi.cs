@@ -1,7 +1,5 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json.Nodes;
-using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
 namespace TerraScale.Endpoints;
@@ -243,7 +241,7 @@ internal static class TerraScaleOpenApi
         }
     }
 
-    private static Uri NormalizeOrigin(string? raw) =>
+    internal static Uri NormalizeOrigin(string? raw) =>
         Uri.TryCreate(raw?.Trim(), UriKind.Absolute, out var uri)
             ? new Uri(uri.GetLeftPart(UriPartial.Authority), UriKind.Absolute)
             : new Uri("https://terrascale.tech", UriKind.Absolute);
@@ -389,46 +387,5 @@ internal static class TerraScaleOpenApi
 
         ordered.AddRange(remaining.Values.OrderBy(static tag => tag.Name, StringComparer.Ordinal));
         document.Tags = new HashSet<OpenApiTag>(ordered);
-    }
-}
-
-internal sealed class OpenApiDocumentCache(EndpointOptions options)
-{
-    private readonly Lock gate = new();
-    private Task<byte[]>? cached;
-
-    public async ValueTask<byte[]> GetBytesAsync(IServiceProvider services, CancellationToken cancellationToken)
-    {
-        var provider = services.GetRequiredKeyedService<IOpenApiDocumentProvider>(options.Version.ToLowerInvariant());
-        Task<byte[]> pending;
-        lock (gate)
-        {
-            pending = cached ??= Task.Run(() => BuildAsync(provider), CancellationToken.None);
-        }
-
-        try
-        {
-            return await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch when (!cancellationToken.IsCancellationRequested)
-        {
-            lock (gate)
-            {
-                if (ReferenceEquals(cached, pending))
-                {
-                    cached = null;
-                }
-            }
-
-            throw;
-        }
-    }
-
-    private static async Task<byte[]> BuildAsync(IOpenApiDocumentProvider provider)
-    {
-        var document = await provider.GetOpenApiDocumentAsync(CancellationToken.None).ConfigureAwait(false);
-        using var text = new StringWriter(CultureInfo.InvariantCulture);
-        document.SerializeAs(OpenApiSpecVersion.OpenApi3_1, new OpenApiJsonWriter(text));
-        return Encoding.UTF8.GetBytes(text.ToString());
     }
 }

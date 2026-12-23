@@ -55,7 +55,7 @@ field() {
 
 start() {
   local name="$prefix-$1"
-  current=$(podman run -d --pull=never --name "$name" -p "$publish" -v "$volume:/data" -e TS_MASTER_KEY -e TS_LOCAL_DEV=true "$image")
+  current=$(podman run -d --pull=never --name "$name" -p "$publish" -v "$volume:/data" -e TS_MASTER_KEY -e TS_LOCAL_DEV=true "${@:2}" "$image")
   containers+=("$current")
   local mapping
   mapping=$(podman port "$current" 8080/tcp)
@@ -113,9 +113,16 @@ request POST "$db/collections/notes/documents" 201 "$key" "$(jq -cn --arg m "$ma
 request GET "$db/collections/notes/documents/n1" 200 "$key"
 field .data.marker
 [[ "$value" == "$marker" ]] || fail "read-back before restart returned $value, expected $marker"
+request GET /openapi.json 200
+field '.externalDocs.url | rtrimstr("/docs")'
+sed "s|$value|https://terrascale.tech|g" "$work/body" > "$work/openapi.json"
+[[ $(podman logs "$current" 2>&1) == *"The OpenAPI document was built in"* ]] || fail "the first start must build the OpenAPI document itself"
 stop
 
-start second
+start second -e TS_PUBLIC_URL=https://terrascale.tech -e "TS_EDGE_READ_SIGNING_KEY=$(openssl rand -hex 32)"
+request GET /openapi.json 200
+cmp "$work/body" "$work/openapi.json" || fail "the OpenAPI document in the image differs from the one the server builds"
+[[ $(podman logs "$current" 2>&1) == *"The OpenAPI document was read from"* ]] || fail "the image has no OpenAPI document for this server"
 request GET "$db/collections/notes/documents/n1" 200 "$key"
 field .data.marker
 [[ "$value" == "$marker" ]] || fail "read-back after restart returned $value, expected $marker"

@@ -65,7 +65,7 @@ runs:
         dependencies=$(content "${tools[@]}" TerraScale.slnx 'src/*.csproj' 'sdk/dotnet/*.csproj' 'sdk/ui/*.csproj' 'tools/TerraScale.Cli/*.csproj')
         recipe=$(content "${tools[@]}" .github/scripts/CompileCache.targets .editorconfig BannedSymbols.txt 'src/*.targets' 'src/*.props' 'sdk/dotnet/*.targets' 'sdk/dotnet/*.props')
         tree=$(content src sdk/apps sdk/dotnet sdk/ui tools/TerraScale.Cli)
-        publish=$(content src sdk/dotnet "${tools[@]}" TerraScale.slnx .github/scripts/CompileCache.targets .editorconfig BannedSymbols.txt)
+        publish=$(content src sdk/dotnet "${tools[@]}" .github/scripts/write-openapi.sh TerraScale.slnx .github/scripts/CompileCache.targets .editorconfig BannedSymbols.txt)
         {
           echo "packages-prefix=packages-$system-$PACKAGES-$sdk-"
           echo "dependencies=$dependencies"
