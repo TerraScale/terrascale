@@ -6,11 +6,13 @@ namespace TerraScale.Server.Features.Live;
 
 public sealed class LiveUsageMeter(TimeProvider timeProvider, MetricsAggregator? aggregator = null)
 {
+    private static readonly string UnmatchedRealtime = EndpointNames.UnknownPrefix + EndpointGroups.Realtime;
+
     public bool Enabled => aggregator is not null;
 
     public LiveUsageCounter? Start(HttpContext context, string projectId, string database) =>
         Enabled && context.Features.Get<CountingResponseBodyFeature>() is { } response
-            ? new(this, projectId, database, ParsedDatabaseRouteFeature.GetOrParse(context)?.EndpointKey ?? EndpointGroups.Realtime, response, context.Request.ContentLength ?? (context.Request.Body as CountingStream)?.BytesRead ?? 0)
+            ? new(this, projectId, database, ParsedDatabaseRouteFeature.GetOrParse(context)?.EndpointKey ?? UnmatchedRealtime, response, context.Request.ContentLength ?? (context.Request.Body as CountingStream)?.BytesRead ?? 0)
             : null;
 
     public void Record(string projectId, string database, string endpoint, long operations, long frames, long bytesIn, long bytesOut)
