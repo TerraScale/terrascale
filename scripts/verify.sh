@@ -60,19 +60,26 @@ code_comment_awk="$(cat <<'AWK'
 FNR == 1 {
   inside = 0
   delim = FILENAME ~ /\.cs$/ ? "\"\"\"" : "`"
+  code = FILENAME ~ /\.(cs|ts|tsx|js|mjs|go)$/
+  rust = FILENAME ~ /\.rs$/
+  config = FILENAME ~ /\.(yml|yaml)$|(^|\/)(Makefile|Dockerfile|\.dockerignore)$/
+  css = FILENAME ~ /\.css$/
+  razor = FILENAME ~ /\.razor$/
+  shell = FILENAME ~ /\.sh$|(^|\/)ts$/
 }
-FILENAME ~ /\.(cs|ts|tsx|js|mjs|go)$/ {
-  line = $0
-  gsub(/\\`/, "", line)
-  count = gsub(delim, "", line)
+code {
   hit = !inside && $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/
-  if (count % 2 == 1) inside = !inside
+  if (index($0, delim) || index($0, "\\`")) {
+    line = $0
+    gsub(/\\`/, "", line)
+    if (gsub(delim, "", line) % 2 == 1) inside = !inside
+  }
 }
-FILENAME ~ /\.rs$/ { hit = $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/ }
-FILENAME ~ /\.(yml|yaml)$|(^|\/)(Makefile|Dockerfile|\.dockerignore)$/ { hit = $0 ~ /^[[:space:]]*#/ }
-FILENAME ~ /\.css$/ { hit = index($0, "/*") != 0 }
-FILENAME ~ /\.razor$/ { hit = index($0, "@*") != 0 }
-FILENAME ~ /\.sh$|(^|\/)ts$/ { hit = FNR > 1 && $0 ~ /^[[:space:]]*#/ }
+rust { hit = $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/ }
+config { hit = $0 ~ /^[[:space:]]*#/ }
+css { hit = index($0, "/*") != 0 }
+razor { hit = index($0, "@*") != 0 }
+shell { hit = FNR > 1 && $0 ~ /^[[:space:]]*#/ }
 hit { print FILENAME ":" FNR ":" $0; hit = 0 }
 AWK
 )"
@@ -190,6 +197,12 @@ console_issues=""
 console_renderer=src/TerraScale.Dashboard/Runtime/WorkspaceTabRenderer.cs
 if [[ -f "$console_renderer" ]]; then
   mapfile -t console_views < <(grep -oE 'RenderAsync<[A-Za-z0-9_]+>' "$console_renderer" | sed -E 's/RenderAsync<(.*)>/\1/' | sort -u)
+  declare -A console_files=()
+  while IFS= read -r razor_file; do
+    razor_name="${razor_file##*/}"
+    razor_name="${razor_name%.razor}"
+    console_files["$razor_name"]="${console_files["$razor_name"]:-$razor_file}"
+  done < <(find src/TerraScale.Dashboard/Pages src/TerraScale.Dashboard/Components -name '*.razor')
   if ((${#console_views[@]} == 0)); then
     console_issues+="$console_renderer: no tab views found"$'\n'
   fi
@@ -208,7 +221,7 @@ if [[ -f "$console_renderer" ]]; then
     fi
     header_sources=("$view_file")
     while IFS= read -r child; do
-      child_file="$(find src/TerraScale.Dashboard/Pages src/TerraScale.Dashboard/Components -name "$child.razor" -print -quit)"
+      child_file="${console_files["$child"]:-}"
       if [[ -n "$child_file" ]]; then
         header_sources+=("$child_file")
       fi
