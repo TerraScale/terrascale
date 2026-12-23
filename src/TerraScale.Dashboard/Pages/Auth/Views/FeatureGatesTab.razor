@@ -142,12 +142,23 @@
 
     private string DefaultConfirm(FeatureGate item)
     {
-        var action = item.Enabled ? "Disable" : "Enable";
+        var action = item.Enabled ? "Turn off" : "Turn on";
+        var noun = Model.IsPlatform ? "owner" : "tenant";
+        var effect = item.Enabled ? "loses this feature" : "gets this feature";
+        var kept = item.Overrides.Count switch
+        {
+            0 => string.Empty,
+            1 => $" The 1 {noun} with an override keeps its setting.",
+            var count => $" The {DashboardFormat.Count(count)} {noun}s with an override keep their setting.",
+        };
         return ConsoleActions.ConfirmSubmit(
             Model.ChangeUrl,
-            $"{action} this feature for all tenants without an override.",
-            $"{action} {item.Key}?",
-            action,
-            danger: item.Enabled);
+            $"Every {noun} without an override {effect}.{kept}",
+            $"{action} this feature by default?",
+            $"{action} by default",
+            danger: item.Enabled,
+            target: item.Key,
+            targetKind: "Feature gate",
+            busyLabel: item.Enabled ? "Turning off…" : "Turning on…");
     }
 }

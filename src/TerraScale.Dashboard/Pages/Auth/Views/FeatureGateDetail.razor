@@ -8,7 +8,7 @@
             <CopyPill Value="@Gate.Key" Label="feature key" />
             @if (!Model.IsPlatform)
             {
-                <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, "This removes the gate and all tenant overrides. The feature will evaluate as disabled for everyone.", $"Delete {Gate.Key}?", "Delete gate")">
+                <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, DeleteEffect, "Delete this feature gate?", "Delete gate", target: Gate.Key, targetKind: "Feature gate", busyLabel: "Deleting gate…")">
                     <input type="hidden" name="operation" value="delete" />
                     <input type="hidden" name="key" value="@Gate.Key" />
                     <SubmitButton Busy="@Model.Busy("delete")" Variant="danger" Size="sm" Icon="Trash2">Delete gate</SubmitButton>
@@ -18,7 +18,7 @@
     </header>
     <div>
         <SettingsSectionRow Id="feature-default-section" Title="Project default">
-            <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("default")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, DefaultEffect, $"{DefaultAction} {Gate.Key}?", DefaultAction, danger: Gate.Enabled)">
+            <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("default")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, DefaultEffect, $"{DefaultAction} this feature by default?", $"{DefaultAction} by default", danger: Gate.Enabled, target: Gate.Key, targetKind: "Feature gate", busyLabel: Gate.Enabled ? "Turning off…" : "Turning on…")">
                 <input type="hidden" name="operation" value="default" />
                 <input type="hidden" name="key" value="@Gate.Key" />
                 <input type="hidden" name="enabled" value="@(Gate.Enabled ? "false" : "true")" />
@@ -97,7 +97,7 @@
                 </td>
                 <td data-label="Actions">
                     <div class="ts-row-actions">
-                        <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("inherit", item.TenantId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, $"Remove the override for {item.TenantId}? This tenant will follow the default, currently {(Gate.Enabled ? "enabled" : "disabled")}.", "Inherit the default?", "Inherit default", danger: false)">
+                        <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("inherit", item.TenantId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, $"The override is removed and this {Noun} follows the default again, which is {(Gate.Enabled ? "on" : "off")} for {Gate.Key}.", "Inherit the default?", "Inherit default", danger: false, target: item.TenantId, targetKind: Model.IsPlatform ? "Owner" : "Tenant", busyLabel: "Removing override…")">
                             <input type="hidden" name="operation" value="inherit" />
                             <input type="hidden" name="key" value="@Gate.Key" />
                             <input type="hidden" name="tenantId" value="@item.TenantId" />
@@ -119,9 +119,20 @@
     [Parameter, EditorRequired]
     public FeatureGate Gate { get; set; } = default!;
 
-    private string DefaultAction => ActionFor(Gate.Enabled);
+    private string Noun => Model.IsPlatform ? "owner" : "tenant";
 
-    private string DefaultEffect => $"{DefaultAction} this feature for all tenants without an override.";
+    private string DefaultAction => Gate.Enabled ? "Turn off" : "Turn on";
 
-    private static string ActionFor(bool enabled) => enabled ? "Disable" : "Enable";
+    private string DefaultEffect => $"Every {Noun} without an override {(Gate.Enabled ? "loses" : "gets")} this feature.{Kept}";
+
+    private string Kept => Gate.Overrides.Count switch
+    {
+        0 => string.Empty,
+        1 => $" The 1 {Noun} with an override keeps its setting.",
+        var count => $" The {DashboardFormat.Count(count)} {Noun}s with an override keep their setting.",
+    };
+
+    private string DeleteEffect => Gate.Overrides.Count == 0
+        ? "The feature then reads as off everywhere. This cannot be undone."
+        : $"Its {DashboardFormat.Count(Gate.Overrides.Count)} {(Gate.Overrides.Count == 1 ? "override is" : "overrides are")} removed too, and the feature then reads as off for every {Noun}. This cannot be undone.";
 }

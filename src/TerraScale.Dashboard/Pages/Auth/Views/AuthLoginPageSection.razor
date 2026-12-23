@@ -122,7 +122,7 @@
 {
     <section class="ts-flat-section" aria-labelledby="auth-reset-section">
         <SettingsSectionRow Id="auth-reset-section" Title="Reset to defaults" Description="Restore default branding and sign-in methods." Tone="@DashboardTones.Danger">
-            <form method="post" action="@ResetUrl" data-indicator="@Model.Busy("login-page-reset")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ResetUrl, "Your saved name, logo, colors, text and sign-in methods are removed.", "Reset the login page?", "Reset")">
+            <form method="post" action="@ResetUrl" data-indicator="@Model.Busy("login-page-reset")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ResetUrl, "Your saved name, logo, colors, text and sign-in method choices are removed, and people see the default sign-in page from now on. This cannot be undone.", "Reset the login page?", "Reset login page", busyLabel: "Resetting login page…")">
                 <SubmitButton Busy="@Model.Busy("login-page-reset")" Variant="danger" Size="sm">Reset login page</SubmitButton>
             </form>
         </SettingsSectionRow>
