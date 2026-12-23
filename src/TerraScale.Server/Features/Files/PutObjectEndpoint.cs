@@ -127,7 +127,7 @@ public sealed class PutObjectEndpoint(
                 declared is null,
                 new QuotaWindow(granted.Resource, granted.PlanSlug, granted.Limit, granted.Used),
                 cancellationToken),
-            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(billingStore.MarkAssignedPlan(target.Project.Id, exceeded)),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
@@ -211,7 +211,7 @@ public sealed class PutObjectEndpoint(
             {
                 FileObjectRecord rec => Uploaded(target, rec.ToObjectInfo()),
                 FileBlobTooLarge when !isChunked && cap < security.MaxObjectBytes =>
-                    PlanQuotaHttp.Exceeded(new PlanLimitExceeded(window.Resource, window.PlanSlug, window.Limit, window.Limit)),
+                    PlanQuotaHttp.Exceeded(billingStore.MarkAssignedPlan(target.Project.Id, new PlanLimitExceeded(window.Resource, window.PlanSlug, window.Limit, window.Limit))),
                 FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
                 FileCatalogConflict conflict => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
                 FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
@@ -222,7 +222,7 @@ public sealed class PutObjectEndpoint(
         }
         catch (StorageLimitExceededException ex)
         {
-            return PlanQuotaHttp.Exceeded(ex.Exceeded);
+            return PlanQuotaHttp.Exceeded(billingStore.MarkAssignedPlan(target.Project.Id, ex.Exceeded));
         }
         catch (StorageReservationErrorException ex)
         {

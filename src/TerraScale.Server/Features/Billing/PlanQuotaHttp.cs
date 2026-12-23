@@ -30,6 +30,9 @@ public static partial class PlanQuotaHttp
             "plan_limit_exceeded",
             exceeded switch
             {
+                { Resource: BillingStore.MonthlyRequestsResource, AssignedPlan: true } => string.Create(CultureInfo.InvariantCulture,
+                    $"This project has used the {exceeded.Limit:N0} database operations its assigned {PlanName(exceeded.PlanSlug)} plan includes this UTC month. The plan is assigned without billing, so no extra operations can be bought. Operations resume at the start of the next UTC month."),
+                { Resource: BillingStore.StorageResource } => StorageText(exceeded),
                 { Resource: BillingStore.ProjectsResource, PlanSlug: "free" } =>
                     "Free includes one owner-only Personal Project. Upgrade to a paid plan to create team projects and invite collaborators.",
                 { Resource: BillingStore.MonthlyRequestsResource, PlanSlug: "free" } =>
@@ -41,6 +44,32 @@ public static partial class PlanQuotaHttp
                 _ => string.Create(CultureInfo.InvariantCulture,
                     $"The '{exceeded.PlanSlug}' plan allows {exceeded.Limit} {exceeded.Resource}. {exceeded.Used} already in use. Upgrade your plan to continue."),
             }));
+
+    private static string StorageText(PlanLimitExceeded exceeded) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"This project has reached the {Size(exceeded.Limit)} storage limit of {(exceeded.AssignedPlan ? "its assigned" : "the")} {PlanName(exceeded.PlanSlug)} plan. Reads, deletes and bulk deletes still work. Delete files, documents or backups to free space")
+        + exceeded switch
+        {
+            { AssignedPlan: true } => ". The plan is assigned without billing, so more storage cannot be bought.",
+            { PlanSlug: "free" or "hobby" } => ", or upgrade the plan for more storage.",
+            { PlanSlug: "pro", Limit: < PlanInfo.ProMaxAuthorizedStorageBytes } => ", or, with a Stripe Pro subscription, authorize extra storage in Billing up to 500 GiB in total.",
+            _ => ".",
+        };
+
+    private static string Size(long bytes) =>
+        bytes >= 1_073_741_824L
+            ? string.Create(CultureInfo.InvariantCulture, $"{bytes / 1_073_741_824d:0.##} GiB")
+            : string.Create(CultureInfo.InvariantCulture, $"{bytes / 1_048_576d:0.##} MiB");
+
+    private static string PlanName(string slug) => slug switch
+    {
+        "free" => "Free",
+        "hobby" => "Hobby",
+        "pro" => "Pro",
+        "enterprise" => "Enterprise",
+        "scale" => "Scale",
+        _ => slug,
+    };
 
     private static AccessDenied? LogQuotaFailure(ILogger logger, string projectId, BillingStorageError failure)
     {

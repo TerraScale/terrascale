@@ -10,7 +10,10 @@ public readonly record struct QuotaAvailable(string Resource, string PlanSlug, l
     internal OperationAllowance? Operations { get; init; }
 }
 
-public readonly record struct PlanLimitExceeded(string Resource, string PlanSlug, long Limit, long Used);
+public readonly record struct PlanLimitExceeded(string Resource, string PlanSlug, long Limit, long Used)
+{
+    public bool AssignedPlan { get; init; }
+}
 
 public readonly union QuotaCheckOutcome(QuotaAvailable, PlanLimitExceeded, BillingStorageError);
 
@@ -226,6 +229,14 @@ public sealed partial class BillingStore
             (storage, reserved) => EvaluateStorage(account.Effective, limit, storage, reserved),
             cancellationToken);
     }
+
+    public QuotaCheckOutcome MarkAssignedPlan(string projectId, QuotaCheckOutcome outcome) =>
+        outcome is PlanLimitExceeded exceeded ? MarkAssignedPlan(projectId, exceeded) : outcome;
+
+    public PlanLimitExceeded MarkAssignedPlan(string projectId, PlanLimitExceeded exceeded) =>
+        _cache.TryGetCachedProjectPlanOverride(projectId, out var grant) && grant is { PlanSlug: not PlatformPlanSlug }
+            ? exceeded with { AssignedPlan = true }
+            : exceeded;
 
     private static QuotaAvailable PlatformExempt(string resource) =>
         new(resource, PlatformPlanSlug, long.MaxValue, 0);

@@ -472,7 +472,7 @@ public sealed class DatabaseAccess : IDisposable
 
         var quota = await OperationAllowance.ReserveSingleAsync(context, project.Id,
             await billing.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, cancellationToken));
-        if (PlanQuotaHttp.QuotaDenial(quota, project.Id, logger) is { } denied)
+        if (PlanQuotaHttp.QuotaDenial(billing.MarkAssignedPlan(project.Id, quota), project.Id, logger) is { } denied)
         {
             return DenyNoStore(context, denied);
         }
