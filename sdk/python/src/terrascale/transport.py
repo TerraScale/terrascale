@@ -73,6 +73,22 @@ def _is_mutating_call(method: str, path: str) -> bool:
     return not (method == "POST" and _is_read_only_post_path(path))
 
 
+def _redirect_error(path: str, response: httpx.Response) -> TerraScaleError | None:
+    if response.status_code not in (301, 302, 303, 307, 308):
+        return None
+    message = "This address redirects to another address. Use the final address as the base URL."
+    try:
+        target = response.url.join(response.headers["location"])
+        if target.host:
+            landing = target.raw_path.decode("ascii").split("?", 1)[0]
+            route = path.split("?", 1)[0]
+            prefix = landing[: -len(route)] if landing.endswith(route) else ""
+            message = f"This address redirects to {target.scheme}://{target.netloc.decode('ascii')}{prefix}. Use that as the base URL."
+    except (KeyError, ValueError, httpx.InvalidURL):
+        pass
+    return TerraScaleError("http", "redirected", message, status=response.status_code)
+
+
 @dataclass(frozen=True)
 class RequestOptions:
     timeout: float | None = None
@@ -338,6 +354,10 @@ class TransportState:
         used_edge_token: str | None,
         cached_entry: CachedETagEntry | None,
     ) -> tuple[Any, ReadCacheInfo]:
+        if _is_mutating_call(call.method, call.path):
+            redirected = _redirect_error(call.path, response)
+            if redirected is not None:
+                raise redirected
         if call.revision == self.session_revision:
             if _is_mutating_call(call.method, call.path):
                 self.etag_cache.clear()
@@ -539,6 +559,7 @@ class SyncTransport:
                     headers=req_headers,
                     content=call.body_bytes,
                     timeout=call.timeout,
+                    follow_redirects=False if _is_mutating_call(call.method, call.path) else httpx.USE_CLIENT_DEFAULT,
                 )
                 return self.state.observe_response(call, url, response, auth_epoch, used_edge_token, cached_entry)
             except httpx.HTTPError as exc:
@@ -679,6 +700,7 @@ class AsyncTransport:
                     headers=req_headers,
                     content=call.body_bytes,
                     timeout=call.timeout,
+                    follow_redirects=False if _is_mutating_call(call.method, call.path) else httpx.USE_CLIENT_DEFAULT,
                 )
                 return self.state.observe_response(call, url, response, auth_epoch, used_edge_token, cached_entry)
             except httpx.HTTPError as exc:
