@@ -195,6 +195,9 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     assertDialogContract(await page("/app/keys"), "keys-api-form", { kind: "form", size: "panel" });
     assertDialogContract(database, "databases-create-slideover", { kind: "form", size: "compact", busyLabel: "Creating database…" });
     assertSharedConfirm(database);
+    for (const path of ["/app/databases", "/app/webhooks", "/app/keys", "/app/projects", "/app/team", "/app/audit", "/app/files", "/app/auth"]) {
+      assertDialogsNamed(path === "/app/databases" ? database : await page(path), path);
+    }
   });
 
   await step("projects, team, audit and account dialogs name what they act on and refuse a wrong typed name", async () => {

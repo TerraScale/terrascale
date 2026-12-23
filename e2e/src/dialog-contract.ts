@@ -125,3 +125,17 @@ export function assertSharedConfirm(html: string): void {
   const acceptTag = find(all, (tag) => tag.attrs.get("id") === "ts-confirm-accept", "shared confirm accept");
   ok(has(acceptTag, "data-attr:disabled") && has(acceptTag, "data-attr:aria-busy"), "shared confirm accept locks while busy");
 }
+
+export function assertDialogsNamed(html: string, page: string): number {
+  const roots = tags(html).filter((tag) => tag.name === "dialog" || has(tag, "aria-modal") || /^(dialog|alertdialog)$/.test(tag.attrs.get("role") ?? ""));
+  ok(roots.length > 0, `${page} renders at least one dialog`);
+  for (const tag of roots) {
+    const label = `${page} dialog #${tag.attrs.get("id") ?? classes(tag).join(".")}`;
+    ok(/^(dialog|alertdialog)$/.test(tag.attrs.get("role") ?? ""), `${label} has role dialog or alertdialog`);
+    equal(tag.attrs.get("aria-modal"), "true", `${label} is aria-modal`);
+    const by = (tag.attrs.get("aria-labelledby") ?? "").split(/\s+/).filter((id) => id.length > 0);
+    const named = (tag.attrs.get("aria-label") ?? "").trim().length > 0 || by.length > 0 && by.every((id) => html.includes(`id="${id}"`));
+    ok(named, `${label} has a label that points at rendered text`);
+  }
+  return roots.length;
+}
