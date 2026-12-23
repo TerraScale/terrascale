@@ -73,6 +73,8 @@
                     </div>
                 </div>
 
+                <BillingPeriods Model="@Model" Id="billing-periods" />
+
                 <dl class="ts-bu-quick-stats" aria-label="Plan and current cycle summary">
                     @if (Model.Suspended || Model.Account is null)
                     {

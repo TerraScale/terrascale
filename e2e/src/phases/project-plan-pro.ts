@@ -81,6 +81,7 @@ export async function projectPlanProStep(ctx: Context, step: Step, token: string
     const usagePage = await http.get(`/app/_/tabs/usage?projectId=${pPro}`, { headers: tabHeaders });
     expectStatus(usagePage, 200, "usage tab for pPro");
     ok(usagePage.text.includes('id="usage-project-override"') && usagePage.text.includes("assigned Pro plan override without billing"), "console explains the Pro override");
+    ok(usagePage.text.includes(">owner_pro</a>") && usagePage.text.includes(">owner_pro</button>") && usagePage.text.includes("%22owner_pro%22"), "Usage names projects in the filter, the table and the export");
     ok(usagePage.text.includes("/ 100M"), "console shows the Pro operation cap");
     expectStatus(await http.get("/app/admin", { headers: { cookie: `ts_session=${token}` } }), 200, "owner keeps Admin");
 

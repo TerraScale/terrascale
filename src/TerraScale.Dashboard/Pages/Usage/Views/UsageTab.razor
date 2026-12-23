@@ -7,14 +7,13 @@
             {
                 <div class="ts-bu-scope-seg" role="group" aria-label="Usage scope">
                     <button type="button" class="@(!IsProjectScope ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")" data-bu-usage-scope="account" aria-pressed="@(!IsProjectScope ? "true" : "false")">All owned projects</button>
-                    <button type="button" class="@(IsProjectScope ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")" data-bu-usage-scope="project" aria-pressed="@(IsProjectScope ? "true" : "false")" title="@selectedProject.Usage.ProjectId">@ShortProjectLabel(selectedProject.Usage.ProjectId)</button>
+                    <button type="button" class="@(IsProjectScope ? "ts-bu-scope-btn is-active" : "ts-bu-scope-btn")" data-bu-usage-scope="project" aria-pressed="@(IsProjectScope ? "true" : "false")" title="@selectedProject.Usage.ProjectId">@Model.NameOf(selectedProject.Usage.ProjectId)</button>
                 </div>
             }
             else
             {
                 <span class="ts-bu-scope-label ts-label">All owned projects</span>
             }
-            <span class="muted tabular-nums">@CycleReadout</span>
         </div>
         <div class="ts-row">
             <Badge Tone="@PlanTone" Text="@Billing.EffectiveName" />
@@ -24,6 +23,8 @@
             </a>
         </div>
     </div>
+
+    <BillingPeriods Model="@Billing" Id="usage-periods" />
 
     <ErrorBanner Error="@Billing.AccountError" RetryUrl="@Model.PageUrl" Id="usage-account-error" />
 
@@ -39,7 +40,7 @@
         <div data-bu-usage-panel="account" hidden="@IsProjectScope">
             <MetricSummaryBar Id="usage-kpis-account" Class="ts-bu-kpis" AriaLabel="Account usage summary">
                 <div class="@KpiItemClass(opsRatio)" id="usage-kpi-ops">
-                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Operations this cycle</span></span>
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Gauge", 14)<span>Operations this month</span></span>
                     <strong class="stat-value ts-stat-value mono tabular-nums" title="@($"{account.MonthlyRequests:N0} database operations")">@Compact(account.MonthlyRequests)</strong>
                     <span class="stat-sub ts-stat-sub mono tabular-nums">@(opsLimitText is { Length: > 0 } opsCap ? $"/ {opsCap}" : Billing.IsPlatformOwnerAccount ? "/ Unlimited" : "Metered")</span>
                 </div>
@@ -54,7 +55,7 @@
                     <span class="stat-sub ts-stat-sub mono tabular-nums">@(storageLimit > 0 ? $"/ {Bytes(storageLimit)}" : "Unlimited")</span>
                 </div>
                 <div class="ts-metric-item" id="usage-kpi-billing">
-                    <span class="stat-label ts-stat-label">@UiIcons.Svg("CreditCard", 14)<span>Cycle billing</span></span>
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("CreditCard", 14)<span>Bill this period</span></span>
                     <strong class="stat-value ts-stat-value mono tabular-nums">@cycleBilling.Value</strong>
                     <span class="stat-sub ts-stat-sub tabular-nums">@cycleBilling.Sub</span>
                 </div>
@@ -73,7 +74,7 @@
             ? $"/ {Compact(scopedUsage.Limits.MaxMonthlyRequests)}"
             : scopedUsage.PlanOverride
                 ? "/ Unlimited"
-                : "This cycle";
+                : "This month";
         var scopedStorageCap = scopedUsage.PlanOverride
             ? scopedUsage.Limits.MaxStorageBytes
             : scopedProject.Owned && Billing.Account is { } ownerAccount
@@ -158,7 +159,7 @@
                 <div class="ts-bu-advisory-copy">
                     <p class="ts-bu-advisory-detail">@HealthyProjectionText(advisoryAccount, forecast)</p>
                 </div>
-                <span class="muted mono tabular-nums">@Billing.CycleProgress.Label</span>
+                <span class="muted mono tabular-nums">@Billing.LimitMonth.Label</span>
             </div>
         }
     }
@@ -176,6 +177,10 @@
                     <h2 class="ts-flat-title">Usage by project</h2>
                     <CountBadge Count="@CollectionCounts.Known(usageAccount.Items.Count, true)" Noun="@ProjectNoun" Id="usage-projects-count" />
                 </div>
+                @if (sortedProjects.Count > 0)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm" id="usage-export" href="@Model.ExportUrl(sortedProjects)" download="@Model.ExportFileName">@UiIcons.Svg("Download", 14) <span>Download CSV</span></a>
+                }
             </header>
             <div class="ts-bu-table-block">
                 <DataTable TItem="ProjectUsage"
@@ -200,7 +205,13 @@
                         <tr>
                             <td>
                                 <div class="ts-row">
-                                    <a class="mono" href="@ProjectScopeUrl(item.ProjectId)" data-on:click="@DashboardNav.Page">@item.ProjectId</a>
+                                    <span class="ts-usage-project">
+                                        <a href="@ProjectScopeUrl(item.ProjectId)" data-on:click="@DashboardNav.Page">@Model.NameOf(item.ProjectId)</a>
+                                        @if (Model.ProjectNames.ContainsKey(item.ProjectId))
+                                        {
+                                            <code class="mono muted">@item.ProjectId</code>
+                                        }
+                                    </span>
                                     @if (item.PlanOverride)
                                     {
                                         <Badge Tone="@DashboardTones.Info" Text="@($"{Billing.NameOf(item.EffectivePlanSlug ?? item.PlanSlug)} override")" />
@@ -276,17 +287,10 @@
 
     private string Period => PeriodLabel(Billing.Account?.Period ?? Billing.Project?.Usage.Period) ?? "This month";
 
-    private string? ResetDate => ResetLabel(Billing.Account?.Period ?? Billing.Project?.Usage.Period);
-
-    private string CycleReadout => ResetDate is { Length: > 0 } reset ? $"{Period} · Resets {reset}" : Period;
-
     private string PlanTone =>
         Billing.Suspended || Billing.IsPastDue ? DashboardTones.Danger
         : string.Equals(Billing.EffectiveSlug, BillingRoutes.FreeSlug, StringComparison.Ordinal) ? DashboardTones.Muted
         : DashboardTones.Info;
-
-    private static string ShortProjectLabel(string projectId) =>
-        projectId.Length > 24 ? string.Concat(projectId.AsSpan(0, 21), "…") : projectId;
 
     private static string ProjectScopeUrl(string projectId) =>
         $"{DashboardTabs.PageUrl(UsageRoutes.Key, projectId)}&scope=project";
@@ -322,18 +326,18 @@
             var hasCaps = activeOpsCapCents > 0 || activeStorageExtra > 0;
             if (account.EstimatedMonthlyCostCents is { } proEst)
             {
-                var sub = hasCaps ? $"Guardrails · max {DollarsCompact(worstCaseCents)}" : "Guardrails off · hard cap";
+                var sub = hasCaps ? $"Guardrails · max {DollarsCompact(worstCaseCents)}" : "No spending cap set";
                 return new CycleBillingDisplay($"Est. {Dollars(proEst)}", sub);
             }
 
             return hasCaps
                 ? new CycleBillingDisplay($"Max {DollarsCompact(worstCaseCents)}", "Guardrails active")
-                : new CycleBillingDisplay(DollarsCompact(proBaseCents), "Guardrails off · hard cap");
+                : new CycleBillingDisplay(DollarsCompact(proBaseCents), "No spending cap set");
         }
 
         if (string.Equals(account.EffectivePlanSlug, BillingRoutes.FreeSlug, StringComparison.Ordinal))
         {
-            return new CycleBillingDisplay("$0", "Hard cap · $0 overage");
+            return new CycleBillingDisplay("$0", "Use stops at the limit");
         }
 
         if (Billing.IsPrepaidPass)
@@ -343,22 +347,22 @@
 
         if (account.EstimatedMonthlyCostCents is { } estimate)
         {
-            return new CycleBillingDisplay($"Est. {Dollars(estimate)}", "Hard cap at limit");
+            return new CycleBillingDisplay($"Est. {Dollars(estimate)}", "Use stops at the limit");
         }
 
         if (Billing.PlanOf(account.EffectivePlanSlug) is { MonthlyPriceCents: > 0 } plan)
         {
-            return new CycleBillingDisplay(DollarsCompact(plan.MonthlyPriceCents), "Hard cap at limit");
+            return new CycleBillingDisplay(DollarsCompact(plan.MonthlyPriceCents), "Use stops at the limit");
         }
 
-        return new CycleBillingDisplay("$0", "Hard cap · $0 overage");
+        return new CycleBillingDisplay("$0", "Use stops at the limit");
     }
 
     private static string HealthyProjectionText(AccountUsage account, BillingForecast forecast)
     {
         var limitText = OperationLimitText(account);
         return limitText is { Length: > 0 }
-            ? $"On track for this cycle · Projected {Compact(forecast.ProjectedMonthEndOps)} of {limitText} ops"
+            ? $"On track for this month · Projected {Compact(forecast.ProjectedMonthEndOps)} of {limitText} ops"
             : $"{forecast.Headline} · {forecast.Detail}";
     }
 

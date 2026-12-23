@@ -1,0 +1,21 @@
+<dl class="ts-periods" id="@Id">
+    <div>
+        <dt>Limits: calendar month</dt>
+        <dd>@Model.LimitPeriodText</dd>
+    </div>
+    @if (Model.PaidPeriodText is { } paid)
+    {
+        <div>
+            <dt>Billing: paid period</dt>
+            <dd>@paid</dd>
+        </div>
+    }
+</dl>
+
+@code {
+    [Parameter, EditorRequired]
+    public BillingTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+}

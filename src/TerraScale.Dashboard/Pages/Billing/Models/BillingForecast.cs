@@ -64,6 +64,13 @@ public static class BillingForecastCalculator
             return new BillingCycleProgress(dayElapsed, totalDays, ratio, label, windowText, false, daysRemaining);
         }
 
+        return ComputeLimitMonth(model);
+    }
+
+    public static BillingCycleProgress ComputeLimitMonth(BillingTabModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var now = ResolveNowUtc(model);
         var periodStart = ResolvePeriodStartUtc(model, now);
         var monthDays = DateTime.DaysInMonth(periodStart.Year, periodStart.Month);
         var monthElapsed = Math.Clamp(now.Day, 1, monthDays);
@@ -72,6 +79,32 @@ public static class BillingForecastCalculator
         var periodLabel = periodStart.ToString("MMMM yyyy", CultureInfo.InvariantCulture) + " (UTC)";
         var resetDate = periodStart.AddMonths(1).ToString("d MMMM yyyy", CultureInfo.InvariantCulture);
         return new BillingCycleProgress(monthElapsed, monthDays, monthRatio, monthLabel, $"{periodLabel} · Resets {resetDate}", false, null);
+    }
+
+    public static string LimitPeriodText(BillingTabModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var start = ResolvePeriodStartUtc(model, ResolveNowUtc(model));
+        var next = start.AddMonths(1);
+        var last = next.AddDays(-1);
+        return string.Create(CultureInfo.InvariantCulture, $"Operations count from {start.Day} to {last:d MMMM yyyy} (UTC). The count starts again at zero on {next:d MMMM yyyy}.");
+    }
+
+    public static string? PaidPeriodText(BillingTabModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if (!model.HasLiveSubscription || model.IsPlatformOwnerAccount || model.Subscription is not { CurrentPeriodEnd: { } end } subscription)
+        {
+            return null;
+        }
+
+        var start = model.IsPrepaidPass ? end.AddDays(-30) : end.AddMonths(-1);
+        var ending = model.IsPrepaidPass
+            ? "It does not renew by itself."
+            : subscription.CancelAtPeriodEnd
+                ? "It ends on that day."
+                : "It renews on that day.";
+        return string.Create(CultureInfo.InvariantCulture, $"You have paid for {start:d MMMM yyyy} to {end:d MMMM yyyy}. {ending} This does not change when the operations count starts again.");
     }
 
     public static BillingForecast ComputeForecast(BillingTabModel model)
@@ -352,7 +385,7 @@ public static class BillingForecastCalculator
 
         var calmDetail = opsLimit > 0 && opsMetered
             ? $"Projected {DashboardFormat.Compact(projectedOps)} of {DashboardFormat.Compact(opsLimit)} ops · {DashboardFormat.Bytes(account.StorageBytes)} of {(storageLimit > 0 ? DashboardFormat.Bytes(storageLimit) : "Unlimited")} storage."
-            : $"{DashboardFormat.Compact(account.MonthlyRequests)} ops · {DashboardFormat.Bytes(account.StorageBytes)} storage this cycle.";
-        return ("On track for this cycle", calmDetail);
+            : $"{DashboardFormat.Compact(account.MonthlyRequests)} ops · {DashboardFormat.Bytes(account.StorageBytes)} storage this month.";
+        return ("On track for this month", calmDetail);
     }
 }

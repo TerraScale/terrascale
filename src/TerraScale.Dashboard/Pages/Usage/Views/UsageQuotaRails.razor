@@ -151,7 +151,7 @@
                 </div>
                 <div class="ts-bu-rail-stats" title="@($"{account.MonthlyFrames:N0} realtime frames")">
                     <strong>@Compact(account.MonthlyFrames)</strong>
-                    <span>This cycle</span>
+                    <span>This month</span>
                 </div>
             </div>
 
@@ -167,7 +167,7 @@
                 </div>
                 <div class="ts-bu-rail-stats">
                     <strong>@Bytes(account.MonthlyBytesIn + account.MonthlyBytesOut)</strong>
-                    <span>This cycle</span>
+                    <span>This month</span>
                 </div>
             </div>
         </div>
@@ -197,7 +197,7 @@
     <section class="ts-flat-section" id="usage-project-panel" data-bu-usage-panel="project" hidden="@(!isProjectScope)">
         <header class="ts-flat-head">
             <h2 class="ts-flat-title">Selected project quotas</h2>
-            <code class="mono muted">@usage.ProjectId</code>
+            <span class="ts-row"><span>@Model.NameOf(usage.ProjectId)</span><code class="mono muted">@usage.ProjectId</code></span>
         </header>
         <ErrorBanner Error="@Model.Billing.ProjectError" Id="usage-project-error" />
         @if (usage.PlanOverride)
@@ -256,7 +256,7 @@
                 }
                 <div class="ts-bu-rail-stats" title="@($"{usage.MonthlyRequests:N0} database operations")">
                     <strong>@(hasProjectOpsCap && usage.Limits.MaxMonthlyRequests > 0 ? $"{Compact(usage.MonthlyRequests)} / {Compact(usage.Limits.MaxMonthlyRequests)}" : Compact(usage.MonthlyRequests))</strong>
-                    <span class="@(projectOpsRatio is not null ? $"is-{projectOpsTone}" : null)">@(projectOpsRatio is { } pOpsPct ? PercentLabel(pOpsPct) : usage.PlanOverride ? "Unlimited" : "This cycle")</span>
+                    <span class="@(projectOpsRatio is not null ? $"is-{projectOpsTone}" : null)">@(projectOpsRatio is { } pOpsPct ? PercentLabel(pOpsPct) : usage.PlanOverride ? "Unlimited" : "This month")</span>
                 </div>
             </div>
 

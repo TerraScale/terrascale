@@ -55,6 +55,12 @@ public sealed record BillingTabModel(
 
     public BillingCycleProgress CycleProgress => BillingForecastCalculator.ComputeCycle(this);
 
+    public BillingCycleProgress LimitMonth => BillingForecastCalculator.ComputeLimitMonth(this);
+
+    public string LimitPeriodText => BillingForecastCalculator.LimitPeriodText(this);
+
+    public string? PaidPeriodText => BillingForecastCalculator.PaidPeriodText(this);
+
     public BillingForecast Forecast => BillingForecastCalculator.ComputeForecast(this);
 
     public string ActiveProvider => Subscription?.Provider is { Length: > 0 } provider ? provider : "stripe";

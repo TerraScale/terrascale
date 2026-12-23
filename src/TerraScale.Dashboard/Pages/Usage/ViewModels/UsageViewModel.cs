@@ -29,6 +29,7 @@ public sealed class UsageViewModel(BillingViewModel billingViewModel, TimeProvid
                 cancellationToken);
         }
 
+        var namesTask = scope.InitialShell is null ? PagedListing.ProjectsAsync(scope.Client, cancellationToken) : null;
         var billing = await billingTask;
         var ownedProjectIds = new List<string>(MaxOwnedAnalyticsProjects + 1);
         if (billing.Account is { Items.Count: > 0 } account)
@@ -98,8 +99,26 @@ public sealed class UsageViewModel(BillingViewModel billingViewModel, TimeProvid
             AccountTrendProjectCount = ownedProjectIds.Count,
             AccountTotalProjectCount = billing.Account?.Items.Count ?? 0,
             InitialScope = resolvedScope,
+            ProjectNames = NamesOf(scope.InitialShell?.Projects ?? (namesTask is null ? [] : ListedOrNone(await namesTask))),
         };
     }
+
+    private static Dictionary<string, string> NamesOf(IReadOnlyList<ProjectInfo> projects)
+    {
+        var names = new Dictionary<string, string>(projects.Count, StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            names[project.Id] = project.Name;
+        }
+
+        return names;
+    }
+
+    private static IReadOnlyList<ProjectInfo> ListedOrNone(PagedListingOutcome<ProjectInfo> outcome) => outcome switch
+    {
+        IReadOnlyList<ProjectInfo> projects => projects,
+        ApiFailure => [],
+    };
 
     private static ProjectAnalytics? AnalyticsOrNull(GetAnalyticsOutcome outcome) => outcome switch
     {

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using TerraScale.Dashboard.Pages.Billing.Models;
 
 namespace TerraScale.Dashboard.Pages.Usage.Models;
@@ -26,6 +28,35 @@ public sealed record UsageTabModel(
     public int AccountTotalProjectCount { get; init; }
 
     public string InitialScope { get; init; } = "account";
+
+    public IReadOnlyDictionary<string, string> ProjectNames { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    public string NameOf(string projectId) => ProjectNames.GetValueOrDefault(projectId) is { Length: > 0 } name ? name : projectId;
+
+    public string ExportFileName => $"terrascale-usage-{Billing.Account?.Period ?? "month"}.csv";
+
+    public string ExportUrl(IReadOnlyList<ProjectUsage> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        var csv = new StringBuilder("project_name,project_id,month_utc,operations,storage_bytes,databases,buckets,objects\r\n");
+        foreach (var item in items)
+        {
+            csv.Append(CsvText(NameOf(item.ProjectId))).Append(',')
+                .Append(CsvText(item.ProjectId)).Append(',')
+                .Append(CsvText(item.Period)).Append(',')
+                .Append(CultureInfo.InvariantCulture, $"{item.MonthlyRequests},{item.StorageBytes},{item.DatabasesCount},{item.BucketsCount},{item.ObjectsCount}")
+                .Append("\r\n");
+        }
+
+        return "data:text/csv;charset=utf-8," + Uri.EscapeDataString(csv.ToString());
+    }
+
+    private static string CsvText(string? value)
+    {
+        var text = value ?? string.Empty;
+        var safe = text.Length > 0 && text[0] is ('=' or '+' or '-' or '@' or '\t' or '\r') ? "'" + text : text;
+        return "\"" + safe.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
 
     public string PageUrl => UsageRoutes.PageUrl(ProjectId);
 

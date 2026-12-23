@@ -162,7 +162,7 @@
                 id: "usage-trend-project",
                 scope: "project",
                 hidden: !isProjectScope,
-                subtitle: $"{ShortProjectLabel(selectedProject.Usage.ProjectId)} · Last 30 days",
+                subtitle: $"{Model.NameOf(selectedProject.Usage.ProjectId)} · Last 30 days",
                 points: Model.ProjectDailyPoints,
                 total: Model.ProjectTrendTotal,
                 dailyAvg: Math.Max(0L, Model.ProjectTrendDailyAvg),
@@ -312,9 +312,6 @@
 
         return rawMax % 2L == 0L ? rawMax : rawMax + 1L;
     }
-
-    private static string ShortProjectLabel(string projectId) =>
-        projectId.Length > 24 ? string.Concat(projectId.AsSpan(0, 21), "…") : projectId;
 
     private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 }

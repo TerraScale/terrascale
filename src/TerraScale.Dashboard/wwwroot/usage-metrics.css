@@ -644,4 +644,10 @@
   .ts-bu-cdn-input {
     max-width: 260px;
   }
+
+  .ts-periods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px 32px; margin: 0; }
+  .ts-periods dt { color: var(--ts-ink); font-size: var(--ts-t-label); font-weight: var(--ts-w-emphasis); }
+  .ts-periods dd { margin: 2px 0 0; max-width: 62ch; color: var(--ts-muted); font-size: var(--ts-t-ui); }
+  .ts-usage-project { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .ts-usage-project code { font-size: var(--ts-t-label); overflow-wrap: anywhere; }
 }
