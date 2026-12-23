@@ -26,6 +26,8 @@ public abstract class CachedReadEndpoint<TRequest>(
 
     protected abstract IResult ReadTemplate(TemplateDatabaseRead snapshot, string collection, TRequest request);
 
+    protected virtual bool UsesClock(TRequest request) => false;
+
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
@@ -150,6 +152,7 @@ public abstract class CachedReadEndpoint<TRequest>(
     {
         using (bodyOutcome)
         {
+            canCache = canCache && !UsesClock(bodyOutcome.Request!);
             var buf = DirectJson.RentAsyncBuffer();
             var handedOff = false;
             try

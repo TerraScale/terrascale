@@ -26,6 +26,7 @@ public static class QueryLimits
     public const int MaxSearchQueryLength = 512;
     public const int MaxSearchTokens = 32;
     public const int MaxCursorLength = 4096;
+    public const int MaxComputedFields = 32;
 }
 
 public readonly record struct CompiledWhere(
@@ -111,7 +112,8 @@ internal static partial class QueryCompiler
         FilterNode? filter,
         IReadOnlyDictionary<string, CollectionDefinition> allCollections,
         string alias = "t0",
-        bool rowsKnown = false)
+        bool rowsKnown = false,
+        string parameterPrefix = "@p")
     {
         if (filter is null)
         {
@@ -119,7 +121,7 @@ internal static partial class QueryCompiler
         }
 
         var parameters = new List<(string Name, object? Value)>();
-        var counter = new Counter { RowsKnown = rowsKnown, OneRow = NamesOneRow(schema, filter) };
+        var counter = new Counter(parameterPrefix) { RowsKnown = rowsKnown, OneRow = NamesOneRow(schema, filter) };
         var sqlOutcome = CompileNode(schema, filter, allCollections, alias, parameters, counter, depth: 0);
         return sqlOutcome switch
         {
@@ -182,6 +184,16 @@ internal static partial class QueryCompiler
         if (!Enum.IsDefined(node.Op))
         {
             return new QueryCompileError("Filter operator is not supported.");
+        }
+
+        if (node.Args is not null)
+        {
+            return CompileArgsNode(schema, node, allCollections, alias, parameters, counter, depth);
+        }
+
+        if (node.Op is FilterOperator.Between or FilterOperator.IsEmpty)
+        {
+            return CompileShortFormExpression(schema, node, allCollections, alias, parameters, counter, depth);
         }
 
         if (node.Op is FilterOperator.And or FilterOperator.Or)
@@ -293,7 +305,7 @@ internal static partial class QueryCompiler
         return null;
     }
 
-    private sealed class Counter
+    private sealed class Counter(string prefix = "@p")
     {
         private static readonly string[] ParamNames = ["@p1", "@p2", "@p3", "@p4", "@p5", "@p6", "@p7", "@p8", "@p9", "@p10", "@p11", "@p12", "@p13", "@p14", "@p15", "@p16", "@p17", "@p18", "@p19", "@p20", "@p21", "@p22", "@p23", "@p24", "@p25", "@p26", "@p27", "@p28", "@p29", "@p30", "@p31", "@p32"];
 
@@ -308,11 +320,15 @@ internal static partial class QueryCompiler
 
         public bool OneRow { get; init; }
 
+        public bool UsesClock { get; set; }
+
+        public bool UsesZone { get; set; }
+
         public string NextParam()
         {
             var next = ++_param;
             var idx = next - 1;
-            return idx < ParamNames.Length ? ParamNames[idx] : $"@p{next}";
+            return prefix == "@p" && idx < ParamNames.Length ? ParamNames[idx] : $"{prefix}{next}";
         }
 
         public int NextAlias() => ++_alias;

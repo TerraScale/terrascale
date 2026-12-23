@@ -4,7 +4,7 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Query;
 
-internal static class FilterJson
+internal static partial class FilterJson
 {
     private const string SupportedFieldOperators =
         "eq, neq, gt, gte, lt, lte, in, notIn, contains, iContains, startsWith, endsWith, arrayContains, isNull, exists, relation";
@@ -12,7 +12,7 @@ internal static class FilterJson
     private const string SupportedLogicalOperators = "$and, $or, $not, $relation";
 
     private static readonly FrozenSet<string> CanonicalProperties =
-        new[] { "op", "field", "fields", "value", "children", "relationName", "relationFilter" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+        new[] { "op", "field", "fields", "value", "children", "relationName", "relationFilter", "args" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenDictionary<string, FilterOperator> CanonicalOperators =
         Enum.GetValues<FilterOperator>().ToFrozenDictionary(static op => op.ToString(), static op => op, StringComparer.OrdinalIgnoreCase);
@@ -118,6 +118,17 @@ internal static class FilterJson
             Write(writer, relationFilter);
         }
 
+        if (node.Args is { } args)
+        {
+            writer.WriteStartArray("args");
+            foreach (var arg in args)
+            {
+                WriteExpression(writer, arg);
+            }
+
+            writer.WriteEndArray();
+        }
+
         writer.WriteEndObject();
     }
 
@@ -138,6 +149,7 @@ internal static class FilterJson
         var hasField = false;
         var hasChildren = false;
         var hasRelationName = false;
+        var hasArgs = false;
         foreach (var property in element.EnumerateObject())
         {
             if (!CanonicalProperties.Contains(property.Name))
@@ -168,11 +180,20 @@ internal static class FilterJson
             {
                 hasRelationName = true;
             }
+            else if (Is(property.Name, "args"))
+            {
+                hasArgs = true;
+            }
         }
 
         if (!hasOp)
         {
             return false;
+        }
+
+        if (hasArgs)
+        {
+            return true;
         }
 
         return parsedOp switch
@@ -193,14 +214,25 @@ internal static class FilterJson
         string? relationName = null;
         FilterNode? relationFilter = null;
         List<string>? fields = null;
+        List<ExprNode>? args = null;
+        var hasShortForm = false;
         foreach (var property in element.EnumerateObject())
         {
             var item = property.Value;
             if (Is(property.Name, "op"))
             {
                 op = ParseCanonicalOperator(item);
+                continue;
             }
-            else if (Is(property.Name, "fields"))
+
+            if (Is(property.Name, "args"))
+            {
+                args = ParseArgs(item, depth + 1, ref budget);
+                continue;
+            }
+
+            hasShortForm = true;
+            if (Is(property.Name, "fields"))
             {
                 fields = ParseFieldList(item);
             }
@@ -226,7 +258,12 @@ internal static class FilterJson
             }
         }
 
-        return new FilterNode(op, field, value, children, relationName, relationFilter, fields);
+        if (args is not null && hasShortForm)
+        {
+            throw new RequestShapeException($"Filter '{op}' uses 'args' together with 'field', 'fields', 'value', 'children' or 'relationName'; use one form.");
+        }
+
+        return new FilterNode(op, field, value, children, relationName, relationFilter, fields, args);
     }
 
     private static List<string> ParseFieldList(JsonElement element)
@@ -463,7 +500,7 @@ internal static class FilterJson
 
     private static bool Is(string name, string expected) => string.Equals(name, expected, StringComparison.OrdinalIgnoreCase);
 
-    private struct Budget
+    internal struct Budget
     {
         private int _nodes;
 

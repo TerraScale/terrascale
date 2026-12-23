@@ -170,6 +170,14 @@ public static class LiveDependencyAnalyzer
                 }
             }
 
+            if (node.Args is { } args)
+            {
+                for (var i = 0; i < args.Count; i++)
+                {
+                    Expression(schema, args[i], depth + 1, ref budget);
+                }
+            }
+
             if (node.Children is not { } children)
             {
                 return;
@@ -178,6 +186,29 @@ public static class LiveDependencyAnalyzer
             for (var i = 0; i < children.Count; i++)
             {
                 Filter(schema, children[i], depth + 1, ref budget);
+            }
+        }
+
+        private void Expression(CollectionDefinition schema, ExprNode? node, int depth, ref int budget)
+        {
+            if (node is null || depth > MaxWalkDepth || --budget < 0)
+            {
+                return;
+            }
+
+            if (node.Predicate is { } predicate)
+            {
+                Filter(schema, predicate, depth + 1, ref budget);
+            }
+
+            if (node.Args is not { } args)
+            {
+                return;
+            }
+
+            for (var i = 0; i < args.Count; i++)
+            {
+                Expression(schema, args[i], depth + 1, ref budget);
             }
         }
 

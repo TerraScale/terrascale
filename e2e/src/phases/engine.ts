@@ -362,6 +362,46 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(field(arr(sxSum["rows"], "sx.rows")[0], "q", "sx sum"), sxExpected, "the indexed filter over groups sums the same documents");
   });
 
+  await step("expressions compare fields, compute select and sort values, fail on whole overflow and group by month in a time zone", async () => {
+    expectJson(await post("/collections", { name: "lines", mode: "Schema", fields: [textField("sku"), { name: "qty", type: "Whole", required: true }, { name: "cap", type: "Whole", required: true }, { name: "price", type: "Real", required: true }, { name: "sold_at", type: "DateTime", required: true }] }), 201, "POST lines");
+    const lines = Array.from({ length: 12 }, (_, i) => ({ id: `l${String(i).padStart(2, "0")}`, sku: `S${i % 3}`, qty: i, cap: 6, price: 1.5 + (i % 4), sold_at: i < 6 ? "2026-01-01T02:00:00Z" : "2026-02-10T12:00:00Z" }));
+    expectJson(await post("/collections/lines/bulk/insert", { documents: lines }), 201, "bulk insert lines");
+    const ids = (body: JsonObject, label: string): string[] => toItems(body, label).map((d) => d.id);
+    const over = { op: "Gt", args: [{ field: "qty" }, { field: "cap" }] };
+    equal(ids(expectJson(await post("/collections/lines/query", { where: over, sort: ["id"], limit: 50 }), 200, "field against field"), "over").sort(), lines.filter((l) => l.qty > l.cap).map((l) => l.id), "qty above cap");
+    const revenue = { op: "Mul", args: [{ field: "qty" }, { field: "price" }] };
+    const page = { select: ["sku", { as: "revenue", expr: revenue }], sort: [{ expr: revenue, direction: "Desc" }], limit: 5 };
+    const first = expectJson(await post("/collections/lines/query", page), 200, "computed select, sorted by expression");
+    const second = expectJson(await post("/collections/lines/query", { ...page, cursor: str(first["nextCursor"], "expression cursor") }), 200, "second expression page");
+    const byRevenue = [...lines].sort((a, b) => b.qty * b.price - a.qty * a.price || (a.id < b.id ? 1 : -1));
+    const firstDocs = toItems(first, "first");
+    equal([...firstDocs, ...toItems(second, "second")].map((d) => d.id), byRevenue.slice(0, 10).map((l) => l.id), "keyset pages follow the computed order");
+    equal(firstDocs.map((d) => [d.data["sku"], d.data["revenue"], d.data["qty"]]), byRevenue.slice(0, 5).map((l) => [l.sku, l.qty * l.price, undefined]), "select keeps the named field and adds the computed one");
+    const overflow = expectJson(await post("/collections/lines/query", { where: { op: "Gt", args: [{ op: "Mul", args: [{ field: "qty" }, { value: 4611686018427387904 }] }, { value: 0 }] } }), 422, "whole overflow");
+    equal(overflow["code"], "expression_overflow", "overflow code");
+    equal(expectJson(await post("/collections/lines/query", { where: { op: "Eq", field: "qty", args: [{ field: "cap" }] } }), 400, "mixed forms")["code"], "validation_error", "mixed short form and args");
+    equal(expectJson(await post("/collections/lines/query", { where: { op: "Eq", args: [{ field: "sku" }, { field: "qty" }] } }), 400, "text against whole")["code"], "validation_error", "type check names the mismatch");
+    const month = { op: "Month", args: [{ field: "sold_at" }, { value: "America/Sao_Paulo" }] };
+    const monthly = { groupBy: [{ as: "month", expr: month }, "sku"], metrics: [{ as: "revenue", function: "Sum", expr: revenue }, { as: "n", function: "Count" }], having: { op: "Gt", field: "n", value: 1 }, sort: [{ field: "revenue", direction: "Desc" }], limit: 2 };
+    const months = expectJson(await post("/collections/lines/aggregate", monthly), 200, "group by month in a zone");
+    const local = (l: (typeof lines)[number]): number => (l.sold_at.startsWith("2026-01-01T02") ? 12 : 2);
+    const expectedGroups = new Map<string, { month: number; sku: string; revenue: number; n: number }>();
+    for (const l of lines) {
+      const key = `${local(l)}|${l.sku}`;
+      const g = expectedGroups.get(key) ?? { month: local(l), sku: l.sku, revenue: 0, n: 0 };
+      expectedGroups.set(key, { ...g, revenue: g.revenue + l.qty * l.price, n: g.n + 1 });
+    }
+    const ranked = [...expectedGroups.values()].filter((g) => g.n > 1).sort((a, b) => b.revenue - a.revenue || a.month - b.month || (a.sku < b.sku ? -1 : 1));
+    const rest = expectJson(await post("/collections/lines/aggregate", { ...monthly, cursor: str(months["nextCursor"], "aggregate cursor"), limit: 100 }), 200, "aggregate next page");
+    equal([...arr(months["rows"], "months.rows"), ...arr(rest["rows"], "rest.rows")], ranked, "having, sort, limit and cursor over output names");
+    equal(rest["nextCursor"], undefined, "the last aggregate page has no cursor");
+    expectJson(await post("/collections/flags/bulk/insert", { documents: [{ id: "jn", v: null }, { id: "e1", v: [] }, { id: "e2", v: "" }, { id: "e3", v: {} }] }), 201, "insert empty flags");
+    const flagIds = async (where: JsonObject): Promise<string[]> => arr(expectJson(await post("/collections/flags/query", { where, limit: 50 }), 200, "query flags")["items"], "flags.items").map((item) => str(obj(item, "flag")["id"], "flag.id")).sort();
+    equal(await flagIds({ op: "IsEmpty", field: "v" }), ["e1", "e2", "e3"], "IsEmpty matches empty list, text and object only");
+    equal(await flagIds({ op: "Eq", args: [{ op: "TypeOf", args: [{ field: "v" }] }, { value: "null" }] }), ["jn"], "TypeOf tells JSON null apart from missing");
+    equal(await flagIds({ op: "Eq", args: [{ op: "TypeOf", args: [{ field: "w" }] }, { value: "missing" }] }).then((found) => found.length), 10, "TypeOf answers missing for an absent field");
+  });
+
   await step("racing job workers on two clients claim and run a due job exactly once", async () => {
     const dbName = base.split("/").at(-1) ?? "";
     const queueFor = () => createJobQueue<{ race: { n: number } }>(createClient({ url: http.baseUrl, apiKey: token }).db(dbName), { collection: "race_jobs" });

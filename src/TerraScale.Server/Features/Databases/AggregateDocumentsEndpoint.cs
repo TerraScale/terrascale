@@ -24,6 +24,8 @@ public sealed class AggregateDocumentsEndpoint(
         Produces<AggregateResponse>(StatusCodes.Status200OK);
     }
 
+    protected override bool UsesClock(AggregateRequest request) => ExpressionClasses.UsesClock(request);
+
     protected override ReadCacheKind CacheKind => ReadCacheKind.Aggregate;
 
     protected override ValueTask<DirectJsonReadOutcome> WriteAsync(

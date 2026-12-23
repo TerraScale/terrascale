@@ -24,6 +24,8 @@ public sealed class ListDocumentsEndpoint(
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 
+    protected override bool UsesClock(QueryRequest request) => ExpressionClasses.UsesClock(request);
+
     protected override ReadCacheKind CacheKind => ReadCacheKind.ListDocuments;
 
     protected override ValueTask<IResult> ReadAsync(AuthorizedDocumentRead db, ListDocumentsRequest request, CancellationToken cancellationToken) =>

@@ -767,7 +767,12 @@ public sealed partial class DocumentEngine
         return projected;
     }
 
-    private static string? ValidateSelect(IReadOnlyList<string>? select)
+    private static string? ValidateSelect(IReadOnlyList<string>? select) =>
+        SelectEntries.HasComputed(select)
+            ? "Computed select entries ({\"as\",\"expr\"}) are available in query only."
+            : ValidatePlainSelect(select);
+
+    private static string? ValidatePlainSelect(IReadOnlyList<string>? select)
     {
         if (select is null) { return null; }
         if (select.Count > MaxSelectFields) { return $"Select accepts at most {MaxSelectFields} fields."; }

@@ -24,6 +24,8 @@ public sealed class QueryDocumentsEndpoint(
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 
+    protected override bool UsesClock(QueryRequest request) => ExpressionClasses.UsesClock(request);
+
     protected override ReadCacheKind CacheKind => ReadCacheKind.QueryPost;
 
     protected override ValueTask<DirectJsonReadOutcome> WriteAsync(

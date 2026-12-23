@@ -381,8 +381,11 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     public static IResult MapEngineError(CollectionAlreadyExists exists) =>
         ErrorResult(StatusCodes.Status409Conflict, "collection_exists", $"Collection '{exists.Name}' already exists.");
 
-    public static IResult MapEngineError(EngineValidationFailure v) =>
-        ErrorResult(StatusCodes.Status400BadRequest, "validation_error", SanitizeValidationMessage(v.Message));
+    public static IResult MapEngineError(EngineValidationFailure v) => v.Kind switch
+    {
+        ExpressionOverflow => ErrorResult(StatusCodes.Status422UnprocessableEntity, "expression_overflow", v.Message),
+        InvalidRequest or ResponseBudgetExceeded => ErrorResult(StatusCodes.Status400BadRequest, "validation_error", SanitizeValidationMessage(v.Message)),
+    };
 
     public static IResult MapEngineError(UniqueConstraintFailure u) =>
         ErrorResult(StatusCodes.Status409Conflict, "unique_violation", "A document with this unique value already exists.");

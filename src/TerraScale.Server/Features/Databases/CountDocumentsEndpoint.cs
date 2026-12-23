@@ -25,6 +25,8 @@ public sealed class CountDocumentsEndpoint(
         Produces<CountDocumentsResponse>(StatusCodes.Status200OK);
     }
 
+    protected override bool UsesClock(QueryRequest request) => ExpressionClasses.UsesClock(request);
+
     protected override ReadCacheKind CacheKind => ReadCacheKind.Count;
 
     protected override ValueTask<IResult> ReadAsync(AuthorizedDocumentRead db, CountDocumentsRequest request, CancellationToken cancellationToken) =>

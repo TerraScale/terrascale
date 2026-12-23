@@ -114,6 +114,10 @@ public sealed partial class DocumentEngine
             writer.WritePropertyName("plan"u8);
             ReadPlan.Write(writer, plan);
         }
+        if (resp.NextCursor is { } cursor)
+        {
+            writer.WriteString("nextCursor"u8, cursor);
+        }
         writer.WriteEndObject();
         writer.Flush();
         return new DirectJsonWritten(resp.Rows?.Count ?? 0);

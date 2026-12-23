@@ -91,4 +91,5 @@ public static class LiveErrorCodes
     public const string CollectionNotFound = "collection_not_found";
     public const string LimitExceeded = "limit_exceeded";
     public const string StorageFailure = "storage_failure";
+    public const string ClockExpression = "live_clock_expression";
 }

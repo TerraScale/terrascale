@@ -69,7 +69,7 @@ public sealed partial class DocumentEngine
         {
             ArgumentNullException.ThrowIfNull(request);
             if (!_schemas.TryGetValue(name, out var schema)) { return new CollectionNotFound(name); }
-            if (PrepareAggregateSql(schema, request, _schemas, out _, out _, out _) is { } failure)
+            if (PrepareAggregateSql(schema, request, _schemas, out _, out _, out _, out _) is { } failure)
             {
                 return failure;
             }

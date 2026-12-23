@@ -7,7 +7,7 @@ using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine.Storage;
 
-internal readonly record struct SortKey(string Field, string Sql, bool Descending);
+internal readonly record struct SortKey(string Field, string Sql, bool Descending, IReadOnlyList<(string Name, object? Value)>? Parameters = null);
 
 internal readonly union BuildSortKeysOutcome(IReadOnlyList<SortKey>, QueryCompileError);
 
@@ -73,7 +73,11 @@ internal static partial class QueryCompiler
         return string.Join(", ", parts);
     }
 
-    public static BuildSortKeysOutcome BuildSortKeys(CollectionDefinition schema, IReadOnlyList<SortSpec>? sorts, string alias)
+    public static BuildSortKeysOutcome BuildSortKeys(
+        CollectionDefinition schema,
+        IReadOnlyList<SortSpec>? sorts,
+        string alias,
+        IReadOnlyDictionary<string, CollectionDefinition>? expressionCollections = null)
     {
         var count = sorts?.Count ?? 0;
         if (count > QueryLimits.MaxSortEntries)
@@ -92,6 +96,21 @@ internal static partial class QueryCompiler
             if (!Enum.IsDefined(sort.Direction))
             {
                 return new QueryCompileError($"Sort entry {i} has an unsupported direction.");
+            }
+
+            if (sort.Expr is { } sortExpr)
+            {
+                if (expressionCollections is null)
+                {
+                    return new QueryCompileError($"Sort entry {i} uses an expression; sorting by an expression is available in query only.");
+                }
+                var compiledKey = CompileSortExpression(schema, expressionCollections, sortExpr, sort, alias, i);
+                if (compiledKey is QueryCompileError keyError)
+                {
+                    return keyError;
+                }
+                keys.Add(compiledKey switch { SortKey key => key, QueryCompileError => default });
+                continue;
             }
 
             var resolved = SchemaCompiler.ResolveFieldExpression(schema, sort.Field, alias);

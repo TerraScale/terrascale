@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -301,7 +302,7 @@ internal static class DirectJsonReadRequest
         }
         catch (Exception ex) when (ex is JsonException or FormatException or OverflowException)
         {
-            error = RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "The JSON request body is invalid.");
+            error = RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", ex is RequestShapeException shape ? shape.Message : "The JSON request body is invalid.");
             return null;
         }
     }

@@ -7,7 +7,9 @@ public readonly record struct InvalidRequest;
 
 public readonly record struct ResponseBudgetExceeded(long MeasuredBytes, bool AtLeast, long LimitBytes);
 
-public readonly union ValidationFailureKind(InvalidRequest, ResponseBudgetExceeded);
+public readonly record struct ExpressionOverflow;
+
+public readonly union ValidationFailureKind(InvalidRequest, ResponseBudgetExceeded, ExpressionOverflow);
 
 public readonly record struct EngineValidationFailure(string Message, ValidationFailureKind Kind)
 {

@@ -259,6 +259,17 @@ public sealed partial class DocumentEngine
             return LiveError(LiveErrorCodes.InvalidSpec, "Live query spec may set only one of documentId, aggregate, search or query.");
         }
 
+        if (SelectEntries.HasComputed(spec.Query?.Select) || SelectEntries.HasComputed(spec.Select))
+        {
+            return LiveError(LiveErrorCodes.InvalidQuery, "Computed select entries are not available in live queries yet; select stored fields and compute on the client.");
+        }
+
+        if (ExpressionClasses.UsesClock(spec.Query) || ExpressionClasses.UsesClock(spec.Aggregate)
+            || ExpressionClasses.UsesClock(spec.Search?.Where) || ExpressionClasses.UsesClock(spec.Include))
+        {
+            return LiveError(LiveErrorCodes.ClockExpression, "A live query cannot use Now, because its answer would change without any write. Pass the time as a value instead, for example {\"value\":\"2026-01-01T00:00:00Z\",\"type\":\"DateTime\"}.");
+        }
+
         if (spec.DocumentId is { } documentId)
         {
             return await EvaluateLiveDocumentAsync(scope, spec, documentId, limits, schemas, cancellationToken).ConfigureAwait(false);
@@ -488,6 +499,7 @@ public sealed partial class DocumentEngine
     {
         InvalidRequest => LiveError(LiveErrorCodes.InvalidQuery, failure.Message),
         ResponseBudgetExceeded => new(LiveErrorCodes.LimitExceeded, $"{failure.Message} This live query is retried with backoff.", Retryable: true),
+        ExpressionOverflow => LiveError(LiveErrorCodes.InvalidQuery, failure.Message),
     };
 
     private static LiveQueryError LiveError(string code, string message) =>

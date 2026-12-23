@@ -190,6 +190,7 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, QueryRequest request, CancellationToken cancellationToken = default)
     {
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
+        if (request.Select is SelectEntries { Computed.Count: > 0 } entries) { return QueryComputedAsync(databaseKey, collectionName, request, entries, cancellationToken); }
 
         var singleStatement = !request.IncludeTotal && request.Include is not { Count: > 0 };
         if (request.Include is not { Count: > 0 } && !cancellationToken.IsCancellationRequested)
@@ -226,6 +227,7 @@ public sealed partial class DocumentEngine
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }
 
         if (request.Include is not { Count: > 0 }
+            && !SelectEntries.HasComputed(request.Select)
             && !cancellationToken.IsCancellationRequested
             && TryRentFastRawHandle(databaseKey, out var rawHot))
         {
@@ -384,7 +386,7 @@ public sealed partial class DocumentEngine
         if (request.Limit is < 1 or > MaxQueryLimit) { return $"Limit must be between 1 and {MaxQueryLimit}."; }
         if (request.Offset < 0) { return "Offset must be non-negative."; }
         if (request.Cursor is not null && request.Offset > 0) { return "Cursor and offset cannot be combined."; }
-        return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
+        return ValidatePlainSelect(request.Select) ?? ValidateIncludes(request.Include);
     }
 
     private async ValueTask<GetDocumentOutcome> LoadAndGetDocumentAsync(
@@ -593,7 +595,7 @@ public sealed partial class DocumentEngine
         try
         {
             var fetched = ExecutePagedQueryPlan(db, state, plan, request, schemas, out var projection);
-            if (fetched is StorageFailure fetchFailure) { return fetchFailure; }
+            if (fetched is StorageFailure fetchFailure) { return ExpressionFailureOr(fetchFailure); }
             var paged = fetched switch { PagedRows p => p, StorageFailure => new PagedRows([], null) };
 
             long total = -1;
@@ -625,7 +627,7 @@ public sealed partial class DocumentEngine
         CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas)
     {
         var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
-        var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0");
+        var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0", schemas);
         if (whereOutcome is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
         if (keysOutcome is QueryCompileError sortError) { return new EngineValidationFailure(sortError.Message); }
         var where = whereOutcome switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
@@ -681,7 +683,7 @@ public sealed partial class DocumentEngine
         cancellationToken.ThrowIfCancellationRequested();
         var db = SqliteRaw.GetHandle(scope.Conn);
         var fetched = ExecutePagedQueryPlan(db, SqliteAdapter.GetPooledHandleState(db), plan, request, schemas, out var projection);
-        if (fetched is StorageFailure fetchFailure) { return fetchFailure; }
+        if (fetched is StorageFailure fetchFailure) { return ExpressionFailureOr(fetchFailure); }
         var paged = fetched switch { PagedRows p => p, StorageFailure => new PagedRows([], null) };
 
         long total = -1;
@@ -721,6 +723,7 @@ public sealed partial class DocumentEngine
         queryParams.AddRange(plan.Where.Parameters);
         var predicate = plan.Where.Sql;
         if (plan.Cursor is { } cursor) { queryParams.AddRange(cursor.Parameters); predicate = $"({predicate}) AND {cursor.Sql}"; }
+        for (var k = 0; k < plan.Keys.Count; k++) { if (plan.Keys[k].Parameters is { } keyParams) { queryParams.AddRange(keyParams); } }
         queryParams.Add(("@_limit", request.Limit));
         queryParams.Add(("@_offset", request.Offset));
 

@@ -56,7 +56,15 @@ internal static class SortJson
     public static void Write(Utf8JsonWriter writer, SortSpec sort)
     {
         writer.WriteStartObject();
-        writer.WriteString("field", sort.Field);
+        if (sort.Expr is { } expr)
+        {
+            writer.WritePropertyName("expr");
+            FilterJson.WriteExpression(writer, expr);
+        }
+        else
+        {
+            writer.WriteString("field", sort.Field);
+        }
         writer.WriteString("direction", sort.Direction.ToString());
         writer.WriteEndObject();
     }
@@ -64,9 +72,16 @@ internal static class SortJson
     private static SortSpec ParseObject(JsonElement element)
     {
         string? field = null;
+        ExprNode? expr = null;
         var direction = SortDirection.Asc;
         foreach (var property in element.EnumerateObject())
         {
+            if (string.Equals(property.Name, "expr", StringComparison.OrdinalIgnoreCase))
+            {
+                expr = FilterJson.ParseExpression(property.Value);
+                continue;
+            }
+
             if (string.Equals(property.Name, "field", StringComparison.OrdinalIgnoreCase))
             {
                 field = property.Value.ValueKind == JsonValueKind.String
@@ -79,9 +94,26 @@ internal static class SortJson
             }
         }
 
+        if (expr is not null)
+        {
+            return field is not null
+                ? throw new JsonException("A sort entry takes 'field' or 'expr', not both.")
+                : new SortSpec(ExpressionKey(expr), direction, expr);
+        }
+
         return string.IsNullOrWhiteSpace(field)
-            ? throw new JsonException("Sort objects require a non-empty 'field'.")
+            ? throw new JsonException("Sort objects require a non-empty 'field' or an 'expr'.")
             : new SortSpec(field, direction);
+    }
+
+    public static string ExpressionKey(ExprNode expr)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            FilterJson.WriteExpression(writer, expr);
+        }
+        return "expr:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(buffer.ToArray()).AsSpan(0, 12));
     }
 
     private static SortDirection ParseDirection(JsonElement element)

@@ -27,6 +27,8 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
 
     protected abstract ValueTask<IResult> ReadAsync(AuthorizedDocumentRead db, TRequest request, CancellationToken cancellationToken);
 
+    protected virtual bool UsesClock(TQuery query) => false;
+
     protected virtual bool TryBuildQueryKey(TRequest request, out string? queryKey) =>
         ReadResponseCache.TryBuildQueryStringKey(HttpContext.Request.QueryString, out queryKey);
 
@@ -98,7 +100,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
     {
         var dbKey = read.Db.EngineKey;
         string? queryKey = null;
-        var canCache = readCache.IsEnabled && engine.IsLocalHot(dbKey) && TryBuildQueryKey(read.Request, out queryKey);
+        var canCache = readCache.IsEnabled && engine.IsLocalHot(dbKey) && !UsesClock(read.Query) && TryBuildQueryKey(read.Request, out queryKey);
         var cacheKey = canCache ? new ReadCacheKey(CacheKind, dbKey, read.Collection, read.Id, queryKey) : default;
         var writeEpoch = canCache ? engine.GetDatabaseWriteEpoch(dbKey) : 0L;
         if (canCache && readCache.TryGet(in cacheKey, writeEpoch, out var hit))
@@ -228,7 +230,7 @@ public abstract class EdgeCachedReadEndpoint<TRequest, TQuery>(
         string[]? tags;
         try
         {
-            tags = await TagsAsync(in read, cancellationToken);
+            tags = UsesClock(read.Query) ? null : await TagsAsync(in read, cancellationToken);
         }
         catch
         {
