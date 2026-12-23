@@ -225,7 +225,7 @@
     <tr><td><code>metrics[].function</code></td><td><code>Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> or <code>Max</code></td></tr>
     <tr><td><code>metrics[].field</code></td><td>Required for everything except <code>Count</code>. <code>Count</code> without a field counts rows</td></tr>
     <tr><td><code>explain</code></td><td>Optional <code>true</code>. Adds a <code>plan</code> object to the answer that says how the aggregate reads the collection</td></tr>
-    <tr><td><code>numbers</code></td><td><code>Json</code> (default) or <code>Text</code>. With <code>Text</code>, metrics with a whole-number result (<code>Count</code>, and <code>Sum</code>, <code>Min</code> and <code>Max</code> of whole numbers) are returned as strings, so values above 2<sup>53</sup> stay exact in JavaScript. <code>Avg</code> and results over <code>Real</code> fields stay numbers, and <code>groupBy</code> keys keep their type. The answer then holds <code>"numbers": "Text"</code>; the SDKs refuse an answer without it, which comes from a server that does not support the option yet</td></tr>
+    <tr><td><code>numbers</code></td><td><code>Json</code> (default) or <code>Text</code>. With <code>Text</code>, metrics with a whole-number result (<code>Count</code>, and <code>Sum</code>, <code>Min</code> and <code>Max</code> of whole numbers) are returned as strings, so values above 2<sup>53</sup> stay exact in JavaScript. <code>Avg</code> and results over <code>Real</code> fields stay numbers, and <code>groupBy</code> keys keep their type. The answer then holds <code>"numbers": "Text"</code></td></tr>
 </ApiParameterTable>
 <DocsHeadingAnchor Level="3" Id="fast-aggregates" Text="Fast aggregates" />
 <p>An aggregate reads every matching document unless an index holds all the fields it needs. Declare one index whose fields come in this order:</p>
@@ -246,7 +246,7 @@
     <tr><td><code>warning</code></td><td><code>aggregate_reads_documents</code>, <code>aggregate_scans_collection</code> or <code>null</code></td></tr>
     <tr><td><code>summary</code></td><td>One sentence that says how the aggregate reads, and with a warning, which index fixes it</td></tr>
 </ApiParameterTable>
-<p>Without <code>explain</code>, the answer holds only <code>rows</code>. The SDKs refuse an answer without <code>plan</code> when they asked for one, because it comes from a server that does not support <code>explain</code> yet. An aggregate computes its result from the documents at the moment it runs; it does not keep a stored total.</p>
+<p>Without <code>explain</code>, the answer holds only <code>rows</code>. An aggregate computes its result from the documents at the moment it runs; it does not keep a stored total.</p>
 <p>For a plain count, <code>GET .../count</code> is shorter. To keep an aggregate up to date, run it as a <DocsLink Href="/docs/realtime#query-kinds">Live aggregate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="full-text-search" Text="Full-text search" />
