@@ -4,7 +4,10 @@
         <BrandMark Href="#top" Class="brand" />
         <button id="toggle" type="button" aria-expanded="false" aria-controls="menu" aria-label="Open menu"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 6h18M2 11h18M2 16h18" /></svg></button>
         <nav id="menu" class="row" aria-label="Main">
-            <a class="link" href="#regions">Regions</a><a class="link" href="#data">Database</a><a class="link" href="#auth">Auth</a><a class="link" href="#sdks">SDKs</a><a class="link" href="#pricing">Plans</a><a class="link" href="@DashboardUrls.Docs">Docs</a>
+            @foreach (var link in SiteNavigation.Header)
+            {
+                <a class="link" href="@SiteNavigation.OnLanding(link.Href)">@link.Label</a>
+            }
             <div class="mobile">
                 @if (!Model.SignedIn)
                 {

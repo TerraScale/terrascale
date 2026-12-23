@@ -14,10 +14,7 @@
         <script type="module" src="@StaticAssets["article-nav.js"]"></script>
     </HeadContent>
     <ChildContent>
-        <SiteHeader CtaHref="@CtaHref"
-                    CtaLabel="@CtaLabel"
-                    SecondaryHref="@SecondaryHref"
-                    SecondaryLabel="@SecondaryLabel" />
+        <SiteHeader SignedIn="@SignedIn" />
 
         <main id="main" class="ts-legal-main" tabindex="-1">
             <div class="ts-wrap">
@@ -230,14 +227,6 @@
     private string ImageUrl => StaticAssets.AbsoluteStableUrl(DashboardAssets.OgCard, Options.PublicUri);
 
     private string CanonicalHref => new Uri(Options.PublicUri, Path).AbsoluteUri;
-
-    private string CtaHref => SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register;
-
-    private string CtaLabel => SignedIn ? "Open console" : "Start free";
-
-    private string? SecondaryHref => SignedIn ? null : DashboardUrls.Login;
-
-    private string? SecondaryLabel => SignedIn ? null : "Sign in";
 
     private string DocNavClass(string href) =>
         string.Equals(href, Path, StringComparison.Ordinal) ? "ts-legal-doc-link is-active" : "ts-legal-doc-link";

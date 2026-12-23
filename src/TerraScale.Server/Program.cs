@@ -8,6 +8,7 @@ using TerraScale.Server;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Components;
+using TerraScale.Ui.Runtime;
 
 if (args is ["platform-migration" or "platform-maintenance", .. var command])
 {
@@ -83,7 +84,9 @@ app.MapFallback(static (HttpContext context) =>
     var accept = context.Request.Headers.Accept.ToString();
     if (accept.Contains("text/html", StringComparison.OrdinalIgnoreCase))
     {
-        return RazorResults.Page<NotFoundPage>(statusCode: StatusCodes.Status404NotFound);
+        return RazorResults.Page<NotFoundPage>(
+            DashboardResponses.Parameters((nameof(NotFoundPage.SignedIn), DashboardCookies.Read(context, DashboardCookies.Session) is not null)),
+            StatusCodes.Status404NotFound);
     }
 
     return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "not_found", "The requested resource was not found.");

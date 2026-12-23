@@ -4,47 +4,24 @@
         <div class="ts-site-footer-grid">
             <div class="ts-site-footer-brand">
                 <BrandMark Href="/" Size="md" />
-                <p class="ts-site-footer-summary">Multi-region document database with schema-full collections, live queries, files, and auth.</p>
+                <p class="ts-site-footer-summary">Multi-region document database with built-in auth.</p>
                 <a class="ts-status-pill is-muted" href="@DashboardUrls.Status" rel="noopener noreferrer">
                     @UiIcons.Svg("Activity", 14)
                     <span>System status</span>
                 </a>
             </div>
-            <div class="ts-site-footer-col">
-                <h3 class="ts-site-footer-heading">Product</h3>
-                <ul class="ts-site-footer-list">
-                    <li><a href="/#data">Features</a></li>
-                    <li><a href="/#regions">Regions</a></li>
-                    <li><a href="/#pricing">Pricing</a></li>
-                    <li><a href="@DashboardUrls.RegionHealth" aria-current="@AriaCurrent(DashboardUrls.RegionHealth)">Region health</a></li>
-                </ul>
-            </div>
-            <div class="ts-site-footer-col">
-                <h3 class="ts-site-footer-heading">Developers</h3>
-                <ul class="ts-site-footer-list">
-                    <li><a href="@DashboardUrls.Docs" aria-current="@AriaCurrent(DashboardUrls.Docs)">Documentation</a></li>
-                    <li><a href="@DashboardUrls.ApiDocs" aria-current="@AriaCurrent(DashboardUrls.ApiDocs)">API reference</a></li>
-                    <li><a href="@DashboardUrls.OpenApi">OpenAPI schema</a></li>
-                    <li><a href="@DashboardUrls.Status" rel="noopener noreferrer">Status page</a></li>
-                </ul>
-            </div>
-            <div class="ts-site-footer-col">
-                <h3 class="ts-site-footer-heading">Account</h3>
-                <ul class="ts-site-footer-list">
-                    <li><a href="@DashboardUrls.AppHome">Open console</a></li>
-                    <li><a href="@DashboardUrls.Login">Sign in</a></li>
-                    <li><a href="@DashboardUrls.Register">Create free account</a></li>
-                    <li><a href="@DashboardUrls.Support">Support</a></li>
-                </ul>
-            </div>
-            <div class="ts-site-footer-col">
-                <h3 class="ts-site-footer-heading">Legal</h3>
-                <ul class="ts-site-footer-list">
-                    <li><a href="@DashboardUrls.Privacy" aria-current="@AriaCurrent(DashboardUrls.Privacy)">Privacy</a></li>
-                    <li><a href="@DashboardUrls.Terms" aria-current="@AriaCurrent(DashboardUrls.Terms)">Terms</a></li>
-                    <li><a href="@DashboardUrls.Security" aria-current="@AriaCurrent(DashboardUrls.Security)">Security</a></li>
-                </ul>
-            </div>
+            @foreach (var group in SiteNavigation.Footer)
+            {
+                <div class="ts-site-footer-col">
+                    <h3 class="ts-site-footer-heading">@group.Heading</h3>
+                    <ul class="ts-site-footer-list">
+                        @foreach (var link in group.Links)
+                        {
+                            <li><a href="@link.Href" aria-current="@AriaCurrent(link.Href)">@link.Label</a></li>
+                        }
+                    </ul>
+                </div>
+            }
         </div>
         <div class="ts-site-footer-bottom">
             <p class="ts-site-footer-copy">&copy; @Clock.GetUtcNow().Year TerraScale</p>

@@ -3,22 +3,18 @@
     <div class="ts-wrap ts-site-header-inner">
         <BrandMark Href="/" Size="md" />
         <nav class="ts-site-nav" aria-label="Primary navigation">
-            <a class="ts-site-nav-link" href="/#data">Features</a>
-            <a class="ts-site-nav-link" href="/#regions">Regions</a>
-            <a class="ts-site-nav-link" href="/#pricing">Pricing</a>
-            <a class="ts-site-nav-link" href="@DashboardUrls.Docs">Docs</a>
-            <a class="ts-site-nav-link" href="@DashboardUrls.ApiDocs">API reference</a>
+            @foreach (var link in SiteNavigation.Header)
+            {
+                <a class="ts-site-nav-link" href="@link.Href">@link.Label</a>
+            }
         </nav>
         <div class="ts-site-header-actions">
             <ThemeToggle Variant="icon" Compact="true" />
-            @if (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 })
+            @if (!SignedIn)
             {
-                <a class="ts-site-nav-link ts-site-signin" href="@SecondaryHref">@SecondaryLabel</a>
+                <a class="ts-btn ts-btn-secondary ts-site-signin" href="@DashboardUrls.Login">Sign in</a>
             }
-            @if (CtaHref is { Length: > 0 } && CtaLabel is { Length: > 0 })
-            {
-                <a class="ts-btn ts-btn-primary btn btn-primary" href="@CtaHref">@CtaLabel</a>
-            }
+            <a class="ts-btn ts-btn-primary btn btn-primary" href="@CtaHref">@CtaLabel</a>
             <button type="button"
                     class="ts-btn ts-btn-secondary ts-btn-icon ts-site-menu-toggle"
                     aria-controls="ts-site-mobile-nav"
@@ -33,22 +29,18 @@
     </div>
     <div id="ts-site-mobile-nav" class="ts-site-mobile-nav" data-show="$_siteMenu" style="display: none">
         <nav class="ts-site-mobile-links" aria-label="Mobile navigation">
-            <a class="ts-site-mobile-link" href="/#data" data-on:click="$_siteMenu = false">Features</a>
-            <a class="ts-site-mobile-link" href="/#regions" data-on:click="$_siteMenu = false">Regions</a>
-            <a class="ts-site-mobile-link" href="/#pricing" data-on:click="$_siteMenu = false">Pricing</a>
-            <a class="ts-site-mobile-link" href="@DashboardUrls.Docs" data-on:click="$_siteMenu = false">Docs</a>
-            <a class="ts-site-mobile-link" href="@DashboardUrls.ApiDocs" data-on:click="$_siteMenu = false">API reference</a>
+            @foreach (var link in SiteNavigation.Header)
+            {
+                <a class="ts-site-mobile-link" href="@link.Href" data-on:click="$_siteMenu = false">@link.Label</a>
+            }
         </nav>
         <div class="ts-site-mobile-actions">
             <ThemeToggle Variant="segmented" Compact="false" />
-            @if (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 })
+            @if (!SignedIn)
             {
-                <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@SecondaryHref" data-on:click="$_siteMenu = false">@SecondaryLabel</a>
+                <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@DashboardUrls.Login" data-on:click="$_siteMenu = false">Sign in</a>
             }
-            @if (CtaHref is { Length: > 0 } && CtaLabel is { Length: > 0 })
-            {
-                <a class="ts-btn ts-btn-primary ts-btn-block btn btn-primary btn-block" href="@CtaHref" data-on:click="$_siteMenu = false">@CtaLabel</a>
-            }
+            <a class="ts-btn ts-btn-primary ts-btn-block btn btn-primary btn-block" href="@CtaHref" data-on:click="$_siteMenu = false">@CtaLabel</a>
         </div>
     </div>
 </header>
@@ -57,14 +49,9 @@
     private static readonly string InitialSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { ["_siteMenu"] = false });
 
     [Parameter]
-    public string? CtaHref { get; set; } = DashboardUrls.Register;
+    public bool SignedIn { get; set; }
 
-    [Parameter]
-    public string? CtaLabel { get; set; } = "Create free account";
+    private string CtaHref => SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register;
 
-    [Parameter]
-    public string? SecondaryHref { get; set; } = DashboardUrls.Login;
-
-    [Parameter]
-    public string? SecondaryLabel { get; set; } = "Sign in";
+    private string CtaLabel => SignedIn ? "Open console" : "Create free account";
 }

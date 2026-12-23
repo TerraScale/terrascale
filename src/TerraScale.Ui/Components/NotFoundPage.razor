@@ -1,19 +1,32 @@
 @namespace TerraScale.Ui.Components
+@inject DashboardAssets StaticAssets
 
 <DocumentShell Title="Page not found — TerraScale" NoIndex="true">
-    <main class="ts-status-page">
-        <section class="ts-status-page-card" aria-labelledby="not-found-title">
-            <span class="ts-status-pill is-muted">
-                <span class="ts-status-dot is-muted" aria-hidden="true"></span>
-                <span>Error 404</span>
-            </span>
-            <h1 id="not-found-title">Page not found</h1>
-            <p class="muted ts-measure">The page you requested does not exist or has moved.</p>
-            <div class="ts-row">
-                <a class="ts-btn ts-btn-primary" href="/">Go to home</a>
-                <a class="ts-btn ts-btn-secondary" href="/docs">Read docs</a>
-                <a class="ts-btn ts-btn-ghost" href="/app">Open console</a>
-            </div>
-        </section>
-    </main>
+    <HeadContent>
+        <link rel="stylesheet" href="@StaticAssets["site.css"]" />
+    </HeadContent>
+    <ChildContent>
+        <SiteHeader SignedIn="@SignedIn" />
+        <main id="main" class="ts-status-page ts-site-message" tabindex="-1">
+            <section class="ts-status-page-card" aria-labelledby="not-found-title">
+                <span class="ts-status-pill is-muted">
+                    <span class="ts-status-dot is-muted" aria-hidden="true"></span>
+                    <span>Error 404</span>
+                </span>
+                <h1 id="not-found-title">Page not found</h1>
+                <p class="muted ts-measure">The page you requested does not exist or has moved.</p>
+                <div class="ts-row">
+                    <a class="ts-btn ts-btn-primary" href="/">Go to home</a>
+                    <a class="ts-btn ts-btn-secondary" href="@DashboardUrls.Docs">Read docs</a>
+                    <a class="ts-btn ts-btn-ghost" href="@DashboardUrls.AppHome">Open console</a>
+                </div>
+            </section>
+        </main>
+        <SiteFooter />
+    </ChildContent>
 </DocumentShell>
+
+@code {
+    [Parameter]
+    public bool SignedIn { get; set; }
+}

@@ -67,7 +67,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
 
         if (!user.Products.Allows(tab.Key) || (tab.Key is DashboardTabs.AdminKey or DashboardTabs.ConsoleSignInKey) && !state.PlatformOwner)
         {
-            return RazorResults.Page<NotFoundPage>(DashboardResponses.Parameters(), StatusCodes.Status404NotFound);
+            return RazorResults.Page<NotFoundPage>(DashboardResponses.Parameters((nameof(NotFoundPage.SignedIn), true)), StatusCodes.Status404NotFound);
         }
 
         if (requested.Length > 0 && state.ActiveProject is null)

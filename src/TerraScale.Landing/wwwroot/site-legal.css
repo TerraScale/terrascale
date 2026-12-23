@@ -10,7 +10,7 @@
   .ts-legal-main {
     padding: clamp(32px, 4vw, 56px) 0 clamp(56px, 6vw, 88px);
     background: var(--ts-bg);
-    scroll-margin-top: 76px;
+    scroll-margin-top: 84px;
   }
 
   .ts-legal-grid {
@@ -23,12 +23,12 @@
   .ts-legal-rail {
     grid-column: 1;
     position: sticky;
-    top: 92px;
+    top: 100px;
     display: flex;
     flex-direction: column;
     gap: 24px;
     min-width: 0;
-    max-height: calc(100svh - 112px);
+    max-height: calc(100svh - 120px);
     overflow-y: auto;
     padding-right: 4px;
   }
@@ -396,7 +396,7 @@
     font-weight: var(--ts-w-medium);
     line-height: 1.25;
     letter-spacing: -0.02em;
-    scroll-margin-top: 92px;
+    scroll-margin-top: 100px;
   }
 
   .ts-legal-heading-num {

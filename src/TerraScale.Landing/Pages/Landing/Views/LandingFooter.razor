@@ -25,10 +25,16 @@
                     <li><img src="@StaticAssets["assets/flags/de.svg"]" alt="" /><code>fra</code><span>Frankfurt</span></li>
                 </ul>
             </div>
-            <nav class="foot-col" aria-labelledby="f-product"><h3 id="f-product">Product</h3><a class="link" href="#regions">Regions</a><a class="link" href="#data">Database</a><a class="link" href="#auth">Auth</a><a class="link" href="#live">Live queries</a><a class="link" href="#sdks">SDKs</a><a class="link" href="#pricing">Plans</a></nav>
-            <nav class="foot-col" aria-labelledby="f-dev"><h3 id="f-dev">Developers</h3><a class="link" href="@DashboardUrls.Docs">Documentation</a><a class="link" href="/docs/quickstart">Quickstart</a><a class="link" href="@DashboardUrls.ApiDocs">API reference</a><a class="link" href="@DashboardUrls.OpenApi">OpenAPI schema</a><a class="link" href="@DashboardUrls.RegionHealth">Region health</a></nav>
-            <nav class="foot-col" aria-labelledby="f-account"><h3 id="f-account">Account</h3><a class="link" href="@DashboardUrls.AppHome">Open console</a><a class="link" href="@DashboardUrls.Login">Sign in</a><a class="link" href="@DashboardUrls.Register">Create free account</a></nav>
-            <nav class="foot-col" aria-labelledby="f-company"><h3 id="f-company">Company</h3><a class="link" href="@DashboardUrls.Status">Status page</a><a class="link" href="@DashboardUrls.Security">Security</a><a class="link" href="@DashboardUrls.Privacy">Privacy</a><a class="link" href="@DashboardUrls.Terms">Terms</a></nav>
+            @foreach (var (group, index) in SiteNavigation.Footer.Select(static (group, index) => (group, index)))
+            {
+                <nav class="foot-col" aria-labelledby="@($"foot-{index}")">
+                    <h3 id="@($"foot-{index}")">@group.Heading</h3>
+                    @foreach (var link in group.Links)
+                    {
+                        <a class="link" href="@SiteNavigation.OnLanding(link.Href)">@link.Label</a>
+                    }
+                </nav>
+            }
         </div>
         <div class="legal"><span>&copy; @Clock.GetUtcNow().Year TerraScale</span><ThemeToggle Variant="segmented" /><span>Product names and logos are trademarks of their owners.</span></div>
     </div>

@@ -1,9 +1,13 @@
 @layer surface {
+  :root {
+    --ts-gutter: clamp(24px, 5.55vw, 80px);
+  }
+
   .ts-site-header {
     position: sticky;
     top: 0;
     z-index: 60;
-    min-height: 64px;
+    min-height: 72px;
     border-bottom: 1px solid var(--ts-line);
     background: var(--ts-bg);
   }
@@ -13,22 +17,42 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--ts-s-4);
-    min-height: 64px;
+    min-height: 72px;
     max-width: var(--ts-wrap-max);
     margin-inline: auto;
     padding-inline: var(--ts-gutter);
+  }
+
+  .ts-site-nav {
+    display: flex;
+    align-items: center;
+    gap: clamp(4px, 1vw, 16px);
+    min-width: 0;
+    margin-left: auto;
+  }
+
+  .ts-site-header .ts-brand-mark {
+    font-size: 21px;
+    letter-spacing: -0.04em;
+  }
+
+  .ts-site-message {
+    min-height: calc(100svh - 72px);
+  }
+
+  .ts-site-message .ts-row {
+    justify-content: center;
   }
 
   .ts-site-nav-link {
     position: relative;
     display: inline-flex;
     align-items: center;
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 10px;
     border-radius: var(--ts-r-md);
-    color: var(--ts-muted);
-    font-size: var(--ts-t-ui);
-    font-weight: var(--ts-w-medium);
+    color: var(--ts-ink-body);
+    font-size: 0.9375rem;
     line-height: 1;
     white-space: nowrap;
     text-decoration: none;
@@ -47,8 +71,14 @@
     flex: none;
   }
 
+  .ts-site-header-actions .ts-btn,
+  .ts-site-header-actions .ts-theme-toggle-icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .ts-site-header-actions .ts-btn {
-    min-height: 40px;
+    font-size: 0.9375rem;
   }
 
   .ts-site-header-actions .ts-site-menu-toggle {
@@ -61,7 +91,7 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
-    max-height: calc(100dvh - 64px);
+    max-height: calc(100dvh - 72px);
     overflow-y: auto;
     border-top: 1px solid var(--ts-line);
     background: var(--ts-bg);
@@ -211,8 +241,7 @@
   @media (max-width: 959px) {
     .ts-site-nav,
     .ts-site-signin,
-    .ts-site-header-actions > .ts-btn-primary,
-    .ts-site-header-actions > .ts-theme-toggle {
+    .ts-site-header-actions > .ts-btn-primary {
       display: none;
     }
 
@@ -234,7 +263,7 @@
   @media (max-width: 639px) {
     .ts-site-header,
     .ts-site-header-inner {
-      min-height: 56px;
+      min-height: 60px;
     }
   }
 

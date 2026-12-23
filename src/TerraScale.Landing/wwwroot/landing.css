@@ -689,7 +689,7 @@ a.ts-status-pill:hover{border-color:var(--edge);color:var(--ink)}
   .nav .wrap{display:flex;gap:20px}.nav .brand{margin-right:auto}
   .nav .wrap>.row:last-child .btn,.nav .wrap>.row:last-child .link{display:none}
   .mobile{display:grid;gap:10px;margin-top:20px}.mobile .btn{width:100%}
-  #toggle{display:grid;place-items:center;height:44px;width:44px;border:1px solid var(--line);border-radius:var(--ts-r-md)}
+  #toggle{display:grid;order:1;place-items:center;height:44px;width:44px;border:1px solid var(--line);border-radius:var(--ts-r-md)}
   #menu{display:none;position:fixed;inset:var(--nav) 0 0;background:var(--bg);padding:24px var(--gut);overflow:auto}
   #menu.open{display:block}#menu .link{width:100%;min-height:56px;border-bottom:1px solid var(--line);font-size:20px}
   .hero{height:auto;padding-bottom:56px}.desk{height:auto;align-items:center;padding-top:40px;gap:24px}
