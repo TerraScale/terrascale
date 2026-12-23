@@ -18,7 +18,7 @@ public readonly record struct SubscriptionEndedNotice;
 
 public readonly union BillingEmailKind(PlanActivatedNotice, PaymentFailedNotice, SubscriptionSuspendedNotice, CancellationScheduledNotice, SubscriptionEndedNotice);
 
-public readonly record struct UsageNotice(string? ProjectId, bool Storage, string Period, PlanInfo Plan, int Percent, long Used, long Limit);
+public readonly record struct UsageNotice(string? ProjectId, string? ProjectName, bool PlatformOwned, bool Storage, string Period, PlanInfo Plan, int Percent, long Used, long Limit);
 
 public readonly record struct BillingEmailsQueued(int Count);
 

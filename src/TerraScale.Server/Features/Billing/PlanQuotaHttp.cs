@@ -31,7 +31,7 @@ public static partial class PlanQuotaHttp
             exceeded switch
             {
                 { Resource: BillingStore.MonthlyRequestsResource, AssignedPlan: true } => string.Create(CultureInfo.InvariantCulture,
-                    $"This project has used the {exceeded.Limit:N0} database operations its assigned {PlanName(exceeded.PlanSlug)} plan includes this UTC month. The plan is assigned without billing, so no extra operations can be bought. Operations resume at the start of the next UTC month."),
+                    $"This project has used the {exceeded.Limit:N0} database operations its assigned {PlanName(exceeded.PlanSlug)} plan includes this UTC month. The plan is assigned without billing, so no extra operations can be bought. Operations resume at the start of the next UTC month. ") + ChangeHint(exceeded),
                 { Resource: BillingStore.StorageResource } => StorageText(exceeded),
                 { AssignedPlan: true } => AssignedText(exceeded),
                 { Resource: BillingStore.ProjectsResource, PlanSlug: "free" } =>
@@ -47,15 +47,25 @@ public static partial class PlanQuotaHttp
             }));
 
     private static string StorageText(PlanLimitExceeded exceeded) =>
-        string.Create(CultureInfo.InvariantCulture,
-            $"This project has reached the {Size(exceeded.Limit)} storage limit of {(exceeded.AssignedPlan ? "its assigned" : "the")} {PlanName(exceeded.PlanSlug)} plan. Reads, deletes and bulk deletes still work. Delete files, documents or backups to free space")
+        (exceeded.AssignedPlan
+            ? $"This project has reached the {Size(exceeded.Limit)} storage limit of its assigned {PlanName(exceeded.PlanSlug)} plan."
+            : $"Your projects together have reached the {Size(exceeded.Limit)} storage limit of the {PlanName(exceeded.PlanSlug)} plan.")
+        + " Reads, deletes and bulk deletes still work. Delete files, documents or backups to free space"
         + exceeded switch
         {
-            { AssignedPlan: true } => ". The plan is assigned without billing, so more storage cannot be bought.",
+            { AssignedPlan: true } => ". The plan is assigned without billing, so more storage cannot be bought. " + ChangeHint(exceeded),
             { PlanSlug: "free" or "hobby" } => ", or upgrade the plan for more storage.",
             { PlanSlug: "pro", Limit: < PlanInfo.ProMaxAuthorizedStorageBytes } => ", or, with a Stripe Pro subscription, authorize extra storage in Billing up to 500 GiB in total.",
+            { Limit: >= PlanInfo.ProMaxAuthorizedStorageBytes } => ". This is the most storage the plan can hold, so no more can be added. To talk about your needs, write to " + SupportEmail + ".",
             _ => ".",
         };
+
+    internal const string SupportEmail = "support@terrascale.tech";
+
+    private static string ChangeHint(PlanLimitExceeded exceeded) =>
+        exceeded.PlatformOwned
+            ? "Only the platform owner can change the assigned plan, in Admin."
+            : "To change the assigned plan, contact TerraScale support at " + SupportEmail + ".";
 
     private static string AssignedText(PlanLimitExceeded exceeded) =>
         exceeded.Resource switch
@@ -70,7 +80,7 @@ public static partial class PlanQuotaHttp
                 string.Create(CultureInfo.InvariantCulture, $"The assigned {PlanName(exceeded.PlanSlug)} plan of this project allows {exceeded.Limit} regions per database and {exceeded.Used} were requested. Choose {exceeded.Limit} or fewer regions."),
             _ =>
                 string.Create(CultureInfo.InvariantCulture, $"This project has reached the {exceeded.Limit} {exceeded.Resource} limit of its assigned {PlanName(exceeded.PlanSlug)} plan."),
-        } + " The plan is assigned without billing, so nothing can be bought for it. Only the platform owner can change the assigned plan, in Admin.";
+        } + " The plan is assigned without billing, so nothing can be bought for it. " + ChangeHint(exceeded);
 
     private static string Size(long bytes) =>
         bytes >= 1_073_741_824L

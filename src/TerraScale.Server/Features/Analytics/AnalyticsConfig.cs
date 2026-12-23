@@ -33,6 +33,8 @@ public sealed record AnalyticsConfig(
 
     public TimeSpan PublishGrace => FlushInterval + FlushInterval + TimeSpan.FromSeconds(30);
 
+    public TimeSpan UsageAlertInterval { get; init; } = TimeSpan.FromMinutes(2);
+
     public static AnalyticsConfig FromEnvironment(ServerConfig server)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -47,7 +49,10 @@ public sealed record AnalyticsConfig(
             TimeSpan.FromSeconds(flush),
             TimeSpan.FromHours(minuteHours),
             TimeSpan.FromDays(hourDays),
-            maxBuckets);
+            maxBuckets)
+        {
+            UsageAlertInterval = TimeSpan.FromSeconds(ParseInt(Read("TS_USAGE_ALERT_INTERVAL_SECONDS"), 120, 1)),
+        };
     }
 
     private static string Read(string name) =>

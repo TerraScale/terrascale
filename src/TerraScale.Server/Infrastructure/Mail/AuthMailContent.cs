@@ -49,6 +49,8 @@ public sealed class AuthMailContent(ServerConfig config, IMailRenderer renderer)
             new RequestThresholdMail(user.Email, user.Name, notice.Plan.Name, notice.Period, notice.Percent, notice.Used, notice.Limit, BillingUrl)
             {
                 ProjectId = notice.ProjectId,
+                ProjectName = notice.ProjectName,
+                PlatformOwned = notice.PlatformOwned,
                 Storage = notice.Storage,
                 PlanSlug = notice.Plan.Slug,
             },

@@ -13,6 +13,8 @@ public readonly record struct QuotaAvailable(string Resource, string PlanSlug, l
 public readonly record struct PlanLimitExceeded(string Resource, string PlanSlug, long Limit, long Used)
 {
     public bool AssignedPlan { get; init; }
+
+    public bool PlatformOwned { get; init; }
 }
 
 public readonly union QuotaCheckOutcome(QuotaAvailable, PlanLimitExceeded, BillingStorageError);
@@ -120,7 +122,7 @@ public sealed partial class BillingStore
         {
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(DatabasesResource),
             EffectiveProjectPlan { Plan: { Limits.MaxDatabasesPerProject: < 0 } info } => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
-            EffectiveProjectPlan resolved => Assigned(resolved, Evaluate(
+            EffectiveProjectPlan resolved => Assigned(ownerId, resolved, Evaluate(
                 DatabasesResource,
                 resolved.Plan,
                 resolved.Plan.Limits.MaxDatabasesPerProject,
@@ -156,7 +158,7 @@ public sealed partial class BillingStore
         {
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(DatabasesResource),
             EffectiveProjectPlan { Plan: { Limits.MaxDatabasesPerProject: < 0 } info } => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
-            EffectiveProjectPlan resolved => Assigned(resolved, EvaluateAdding(
+            EffectiveProjectPlan resolved => Assigned(ownerId, resolved, EvaluateAdding(
                 DatabasesResource,
                 resolved.Plan.Slug,
                 resolved.Plan.Limits.MaxDatabasesPerProject,
@@ -177,7 +179,7 @@ public sealed partial class BillingStore
         {
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(BucketsResource),
             EffectiveProjectPlan { Plan: { Limits.MaxBucketsPerProject: < 0 } info } => new QuotaAvailable(BucketsResource, info.Slug, long.MaxValue, 0),
-            EffectiveProjectPlan resolved => Assigned(resolved, Evaluate(
+            EffectiveProjectPlan resolved => Assigned(ownerId, resolved, Evaluate(
                 BucketsResource,
                 resolved.Plan,
                 resolved.Plan.Limits.MaxBucketsPerProject,
@@ -192,7 +194,7 @@ public sealed partial class BillingStore
             EffectiveProjectPlan { IsPlatformExempt: true } => PlatformExempt(ProjectsResource),
             EffectiveProjectPlan { Plan: { Limits.MaxProjects: < 0 } info } => new QuotaAvailable(ProjectsResource, info.Slug, long.MaxValue, 0),
             EffectiveProjectPlan { Plan: { Limits.MaxProjects: > 1 } info } => new QuotaAvailable(ProjectsResource, info.Slug, info.Limits.MaxProjects, 0),
-            EffectiveProjectPlan resolved => new PlanLimitExceeded(ProjectsResource, resolved.Plan.Slug, resolved.Plan.Limits.MaxProjects, 1) { AssignedPlan = resolved.IsProjectOverride },
+            EffectiveProjectPlan resolved => Assigned(ownerId, resolved, new PlanLimitExceeded(ProjectsResource, resolved.Plan.Slug, resolved.Plan.Limits.MaxProjects, 1)),
             BillingStorageError s => s,
         };
 
@@ -216,10 +218,10 @@ public sealed partial class BillingStore
 
         if (resolved.IsProjectOverride)
         {
-            return await WithMeasuredProjectStorageAsync(
+            return Assigned(ownerId, resolved, await WithMeasuredProjectStorageAsync(
                 projectId,
                 (storage, reserved) => EvaluateStorage(resolved.Plan, resolved.Plan.Limits.MaxStorageBytes, storage, reserved),
-                cancellationToken);
+                cancellationToken));
         }
 
         var account = resolved.OwnerBilling!;
@@ -230,12 +232,12 @@ public sealed partial class BillingStore
             cancellationToken);
     }
 
-    public QuotaCheckOutcome MarkAssignedPlan(string projectId, QuotaCheckOutcome outcome) =>
-        outcome is PlanLimitExceeded exceeded ? MarkAssignedPlan(projectId, exceeded) : outcome;
+    public QuotaCheckOutcome MarkAssignedPlan(string ownerId, string projectId, QuotaCheckOutcome outcome) =>
+        outcome is PlanLimitExceeded exceeded ? MarkAssignedPlan(ownerId, projectId, exceeded) : outcome;
 
-    public PlanLimitExceeded MarkAssignedPlan(string projectId, PlanLimitExceeded exceeded) =>
-        _cache.TryGetCachedProjectPlanOverride(projectId, out var grant) && grant is { PlanSlug: not PlatformPlanSlug }
-            ? exceeded with { AssignedPlan = true }
+    public PlanLimitExceeded MarkAssignedPlan(string ownerId, string projectId, PlanLimitExceeded exceeded) =>
+        exceeded.AssignedPlan || (_cache.TryGetCachedProjectPlanOverride(projectId, out var grant) && grant is { PlanSlug: not PlatformPlanSlug })
+            ? exceeded with { AssignedPlan = true, PlatformOwned = systemStore.TryIsKnownPlatformOwner(ownerId) }
             : exceeded;
 
     private static QuotaAvailable PlatformExempt(string resource) =>
@@ -311,8 +313,10 @@ public sealed partial class BillingStore
             BillingStorageError s => s,
         };
 
-    private static QuotaCheckOutcome Assigned(EffectiveProjectPlan resolved, QuotaCheckOutcome outcome) =>
-        resolved.IsProjectOverride && outcome is PlanLimitExceeded exceeded ? exceeded with { AssignedPlan = true } : outcome;
+    private QuotaCheckOutcome Assigned(string ownerId, EffectiveProjectPlan resolved, QuotaCheckOutcome outcome) =>
+        resolved.IsProjectOverride && outcome is PlanLimitExceeded exceeded
+            ? exceeded with { AssignedPlan = true, PlatformOwned = systemStore.TryIsKnownPlatformOwner(ownerId) }
+            : outcome;
 
     private static QuotaCheckOutcome EvaluateAdding(string resource, string planSlug, long limit, CountOutcome used, int adding) =>
         used switch

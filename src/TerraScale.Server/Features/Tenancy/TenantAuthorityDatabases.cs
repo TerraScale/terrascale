@@ -86,7 +86,7 @@ public sealed class TenantAuthorityDatabases(
         return quota switch
         {
             QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit && !useDefault =>
-                billingStore.MarkAssignedPlan(project.Id, new PlanLimitExceeded(RegionsResource, plan.PlanSlug, limit, regions.Count)),
+                billingStore.MarkAssignedPlan(project.OwnerId, project.Id, new PlanLimitExceeded(RegionsResource, plan.PlanSlug, limit, regions.Count)),
             QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit =>
                 await CreateAsync(
                     project.Id,

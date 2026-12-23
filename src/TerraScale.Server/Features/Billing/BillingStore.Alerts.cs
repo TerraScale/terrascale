@@ -9,17 +9,21 @@ public sealed partial class BillingStore
 {
     internal const string OperationsAlertResource = "operations";
     internal const string StorageAlertResource = "storage";
+    private const int AlertRearmPoints = 5;
 
     private readonly record struct UsageAlert(
         string UserId,
         string? ProjectId,
-        string ClaimBase,
+        string StateId,
         string Resource,
         string Period,
         PlanInfo Plan,
         long Used,
-        long Limit,
-        int Threshold);
+        long Limit);
+
+    private readonly record struct AlertState(string Period, string PlanSlug, int Level, long Sent);
+
+    private static readonly AlertState UnreadableAlertState = new(string.Empty, string.Empty, -1, -1);
 
     internal async ValueTask CheckRequestAlertAsync(
         string userId, string period, BillingEmailService notices, CancellationToken cancellationToken)
@@ -30,36 +34,39 @@ public sealed partial class BillingStore
             return;
         }
 
-        if (await ReadAccountPlanAsync(userId, cancellationToken) is AccountPlan { Effective: { Slug: not PlatformPlanSlug } plan })
+        if (await ReadAccountPlanAsync(userId, cancellationToken) is AccountPlan { Effective: { Slug: not PlatformPlanSlug } plan } account)
         {
-            var used = await SumAccountRequestsAsync(userId, period, cancellationToken) switch
+            if (OperationAlertLimit(plan) is { } requestLimit
+                && await SumAccountRequestsAsync(userId, period, cancellationToken) is long used)
             {
-                long total => total,
-                BillingStorageError => 0L,
-            };
-            if (AlertPercent(plan, used) is { } threshold)
-            {
-                await ClaimUsageAlertsAsync(
-                    new UsageAlert(userId, null, $"{userId}_{period}_{plan.Slug}", OperationsAlertResource, period, plan, used, plan.Limits.MaxMonthlyRequests, threshold),
+                await EvaluateAlertAsync(
+                    new UsageAlert(userId, null, $"usage_ops_{userId}", OperationsAlertResource, period, plan, used, requestLimit),
                     notices,
                     cancellationToken);
             }
 
-            if (await ListUnoverriddenCustomerProjectIdsAsync(userId, cancellationToken) is string[] { Length: > 0 } projects)
+            if (await StorageLimitAsync(userId, plan, account.Subscription, account.UsageEligible, cancellationToken) is long cap and > 0 and < long.MaxValue
+                && await SumOwnerStorageBreakdownAsync(userId, cancellationToken) is StorageBreakdownBytes stored)
             {
-                await CheckStorageAlertAsync(userId, null, projects[0], period, plan, notices, cancellationToken);
+                await EvaluateAlertAsync(
+                    new UsageAlert(userId, null, $"usage_storage_{userId}", StorageAlertResource, period, plan, stored.Total, cap),
+                    notices,
+                    cancellationToken);
             }
         }
 
         await CheckProjectPlanAlertsAsync(userId, period, notices, cancellationToken);
     }
 
+    private static long? OperationAlertLimit(PlanInfo plan) =>
+        plan is { Slug: "free" or "hobby" or "pro", Limits.MaxMonthlyRequests: > 0 and var limit } ? limit : null;
+
     private async ValueTask CheckProjectPlanAlertsAsync(
         string userId, string period, BillingEmailService notices, CancellationToken cancellationToken)
     {
         if (await LoadProjectPlanOverridesAsync(cancellationToken) is not FrozenDictionary<string, ProjectPlanOverrideRecord> { Count: > 0 } overrides
             || await LoadCachedPlansAsync(cancellationToken) is not CachedPlans plans
-            || await ListCustomerProjectIdsAsync(userId, cancellationToken) is not string[] projectIds)
+            || await OwnedOverrideProjectsAsync(userId, overrides, cancellationToken) is not string[] { Length: > 0 } projectIds)
         {
             return;
         }
@@ -72,120 +79,156 @@ public sealed partial class BillingStore
                 continue;
             }
 
-            var used = await SumProjectTotalsAsync([projectId], period, cancellationToken) switch
+            if (OperationAlertLimit(plan) is { } requestLimit
+                && await SumProjectTotalsAsync([projectId], period, cancellationToken) is RequestTotals totals)
             {
-                RequestTotals totals => totals.Total,
-                BillingStorageError => 0L,
-            };
-            if (AlertPercent(plan, used) is { } threshold)
-            {
-                await ClaimUsageAlertsAsync(
-                    new UsageAlert(userId, projectId, $"{projectId}_{period}_{plan.Slug}", OperationsAlertResource, period, plan, used, plan.Limits.MaxMonthlyRequests, threshold),
+                await EvaluateAlertAsync(
+                    new UsageAlert(userId, projectId, $"usage_ops_{projectId}", OperationsAlertResource, period, plan, totals.Total, requestLimit),
                     notices,
                     cancellationToken);
             }
 
-            await CheckStorageAlertAsync(userId, projectId, projectId, period, plan, notices, cancellationToken);
+            if (plan.Limits.MaxStorageBytes is > 0 and < long.MaxValue
+                && await MeasureSingleProjectStorageAsync(projectId, cancellationToken) is StorageBreakdownBytes stored)
+            {
+                await EvaluateAlertAsync(
+                    new UsageAlert(userId, projectId, $"usage_storage_{projectId}", StorageAlertResource, period, plan, stored.Total, plan.Limits.MaxStorageBytes),
+                    notices,
+                    cancellationToken);
+            }
         }
     }
 
-    private async ValueTask CheckStorageAlertAsync(
-        string userId,
-        string? scopeProjectId,
-        string probeProjectId,
-        string period,
-        PlanInfo plan,
-        BillingEmailService notices,
-        CancellationToken cancellationToken)
+    private async ValueTask<IdListOutcome> OwnedOverrideProjectsAsync(
+        string userId, FrozenDictionary<string, ProjectPlanOverrideRecord> overrides, CancellationToken cancellationToken)
     {
-        var measured = await CheckStorageQuotaAsync(userId, probeProjectId, cancellationToken);
-        var used = measured switch
+        List<string> owned = [];
+        foreach (var projectId in overrides.Keys)
         {
-            QuotaAvailable available => available.Used,
-            PlanLimitExceeded exceeded => exceeded.Used,
-            BillingStorageError => 0L,
-        };
-        var limit = measured switch
+            if (!systemStore.TryGetCachedProject(projectId, out var project))
+            {
+                return await ListCustomerProjectIdsAsync(userId, cancellationToken) switch
+                {
+                    string[] ids => ids.Where(overrides.ContainsKey).ToArray(),
+                    BillingStorageError error => error,
+                };
+            }
+
+            if (string.Equals(project.OwnerId, userId, StringComparison.Ordinal))
+            {
+                owned.Add(projectId);
+            }
+        }
+
+        return owned.ToArray();
+    }
+
+    private async ValueTask EvaluateAlertAsync(UsageAlert alert, BillingEmailService notices, CancellationToken cancellationToken)
+    {
+        var level = ThresholdPercent(alert.Used, alert.Limit) ?? 0;
+        await using var lease = await _budgetGates.AcquireAsync("alert:" + alert.StateId, cancellationToken);
+        var state = await engine.GetDocumentAsync(Db, RequestAlerts, alert.StateId, cancellationToken: cancellationToken) switch
         {
-            QuotaAvailable available => available.Limit,
-            PlanLimitExceeded exceeded => exceeded.Limit,
-            BillingStorageError => 0L,
+            StoredDocument doc => new AlertState(
+                OptionalString(doc.Data, "period") ?? string.Empty,
+                OptionalString(doc.Data, "plan_slug") ?? string.Empty,
+                (int)(OptionalLong(doc.Data, "threshold") ?? 0),
+                OptionalLong(doc.Data, "sent") ?? 0),
+            CollectionNotFound or DocumentNotFound => (AlertState?)null,
+            EngineValidationFailure or StorageFailure => UnreadableAlertState,
         };
-        if (limit is <= 0 or long.MaxValue || ThresholdPercent(used, limit) is not { } threshold)
+        if (state == UnreadableAlertState)
+        {
+            LogAlertWriteFailure(logger);
+            return;
+        }
+
+        if (state is not { } current)
+        {
+            await SaveAlertStateAsync(alert, level, 0, cancellationToken);
+            return;
+        }
+
+        var prior = current.PlanSlug == alert.Plan.Slug && (alert.Resource == StorageAlertResource || current.Period == alert.Period)
+            ? current.Level
+            : 0;
+        if (level > prior)
+        {
+            await SendAlertAsync(alert, level, current.Sent + 1, notices, cancellationToken);
+        }
+        else if (level < prior && alert.Used * 100m < (prior - AlertRearmPoints) * (decimal)alert.Limit)
+        {
+            await SaveAlertStateAsync(alert, level, current.Sent, cancellationToken);
+        }
+    }
+
+    private async ValueTask SendAlertAsync(UsageAlert alert, int level, long sent, BillingEmailService notices, CancellationToken cancellationToken)
+    {
+        if (notices.IsConfigured)
+        {
+            var projectName = alert.ProjectId is { } projectId && systemStore.TryGetCachedProject(projectId, out var project) ? project.Name : null;
+            var notice = new UsageNotice(
+                alert.ProjectId,
+                projectName,
+                systemStore.TryIsKnownPlatformOwner(alert.UserId),
+                alert.Resource == StorageAlertResource,
+                alert.Period,
+                alert.Plan,
+                level,
+                alert.Used,
+                alert.Limit);
+            switch (await notices.NotifyUsageAsync(alert.UserId, FormattableString.Invariant($"{alert.StateId}_{sent}"), notice, cancellationToken))
+            {
+                case BillingEmailsQueued or BillingEmailsSkipped:
+                    break;
+                case SystemStorageError:
+                    LogAlertQueueFailure(logger);
+                    return;
+            }
+        }
+
+        if (!await SaveAlertStateAsync(alert, level, sent, cancellationToken))
         {
             return;
         }
 
-        await ClaimUsageAlertsAsync(
-            new UsageAlert(userId, scopeProjectId, $"storage_{scopeProjectId ?? userId}_{period}_{plan.Slug}", StorageAlertResource, period, plan, used, limit, threshold),
-            notices,
-            cancellationToken);
+        string[] targets = alert.ProjectId is { } scoped
+            ? [scoped]
+            : await ListUnoverriddenCustomerProjectIdsAsync(alert.UserId, cancellationToken) switch
+            {
+                string[] ids => ids,
+                BillingStorageError => [],
+            };
+
+        events.Publish(new UsageThresholdEvent(
+            alert.UserId,
+            alert.ProjectId,
+            alert.Resource,
+            alert.Plan.Slug,
+            level,
+            alert.Used,
+            alert.Limit,
+            alert.Period,
+            alert.ProjectId is not null,
+            timeProvider.GetUtcNow(),
+            targets));
     }
 
-    private async ValueTask ClaimUsageAlertsAsync(UsageAlert alert, BillingEmailService notices, CancellationToken cancellationToken)
-    {
-        await using var lease = await _budgetGates.AcquireAsync("alert:" + alert.ClaimBase, cancellationToken);
-        var prior = await engine.GetDocumentAsync(Db, RequestAlerts, alert.ClaimBase, cancellationToken: cancellationToken) switch
-        {
-            StoredDocument doc => RequiredLong(doc.Data, "threshold"),
-            DocumentNotFound => 0L,
-            CollectionNotFound or EngineValidationFailure or StorageFailure => long.MaxValue,
-        };
-        for (var percent = 80; percent <= alert.Threshold; percent += 10)
-        {
-            if (percent <= prior)
-            {
-                continue;
-            }
-
-            var claim = FormattableString.Invariant($"{alert.ClaimBase}_{percent}");
-            if (await ClaimAlertAsync(alert, claim + "_hook", percent, cancellationToken))
-            {
-                events.Publish(new UsageThresholdEvent(
-                    alert.UserId,
-                    alert.ProjectId,
-                    alert.Resource,
-                    alert.Plan.Slug,
-                    percent,
-                    alert.Used,
-                    alert.Limit,
-                    alert.Period,
-                    alert.ProjectId is not null,
-                    timeProvider.GetUtcNow()));
-            }
-
-            if (!notices.IsConfigured || !await ClaimAlertAsync(alert, claim, percent, cancellationToken))
-            {
-                continue;
-            }
-
-            var notice = new UsageNotice(alert.ProjectId, alert.Resource == StorageAlertResource, alert.Period, alert.Plan, percent, alert.Used, alert.Limit);
-            switch (await notices.NotifyUsageAsync(alert.UserId, $"requests_{claim}", notice, cancellationToken))
-            {
-                case BillingEmailsQueued:
-                    break;
-                case BillingEmailsSkipped or SystemStorageError:
-                    LogAlertQueueFailure(logger);
-                    await engine.DeleteDocumentAsync(Db, RequestAlerts, claim, cancellationToken: cancellationToken);
-                    break;
-            }
-        }
-    }
-
-    private async ValueTask<bool> ClaimAlertAsync(UsageAlert alert, string claim, int percent, CancellationToken cancellationToken)
+    private async ValueTask<bool> SaveAlertStateAsync(UsageAlert alert, int level, long sent, CancellationToken cancellationToken)
     {
         var data = BuildObject(writer =>
         {
             writer.WriteString("user_id", alert.UserId);
+            writer.WriteString("resource", alert.Resource);
             writer.WriteString("period", alert.Period);
             writer.WriteString("plan_slug", alert.Plan.Slug);
-            writer.WriteNumber("threshold", percent);
+            writer.WriteNumber("threshold", level);
+            writer.WriteNumber("sent", sent);
         });
-        return await engine.InsertDocumentAsync(Db, RequestAlerts, data, claim, cancellationToken) switch
+        return await engine.UpsertDocumentAsync(Db, RequestAlerts, alert.StateId, data, cancellationToken) switch
         {
             StoredDocument => true,
-            UniqueConstraintFailure => false,
-            ForeignKeyFailure or CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => AlertWriteFailed(),
+            CollectionNotFound or DocumentNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure or StorageFailure => AlertWriteFailed(),
         };
     }
 
@@ -195,7 +238,7 @@ public sealed partial class BillingStore
         return false;
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not claim a usage alert threshold.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not read or save a usage alert state.")]
     private static partial void LogAlertWriteFailure(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not queue a usage alert email.")]

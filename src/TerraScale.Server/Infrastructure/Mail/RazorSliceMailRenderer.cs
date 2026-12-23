@@ -26,7 +26,7 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         usage.Storage
             ? $"You've reached {usage.Percent}% of your TerraScale storage allowance"
             : $"You've reached {usage.Percent}% of your TerraScale database operation allowance",
-        $"Review your {usage.PlanName} usage for {usage.Period} UTC.",
+        usage.Storage ? $"Review your {usage.PlanName} storage." : $"Review your {usage.PlanName} usage for {usage.Period} UTC.",
         $"{usage.Percent}% reached",
         MailBannerTone.Warning,
         ResolveRecipientName(usage.RecipientName, usage.To),
@@ -40,9 +40,10 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             : "The allowance resets on the first day of each month at midnight UTC. Reads served from the CDN cache are free.");
 
     private static string OperationUsageText(RequestThresholdMail usage) =>
-        usage.ProjectId is { } projectId
-            ? $"Project {projectId} has used {usage.Used:N0} of the {usage.Limit:N0} database operations its assigned {usage.PlanName} plan includes this month. " +
-                "The plan is assigned without billing, so nothing extra is charged: operations in this project stop at the limit until the next UTC month or until the assigned plan changes in Admin."
+        usage.ProjectId is not null
+            ? $"Project {ProjectLabel(usage)} has used {usage.Used:N0} of the {usage.Limit:N0} database operations its assigned {usage.PlanName} plan includes this month. " +
+                "The plan is assigned without billing, so nothing extra is charged and no extra operations can be bought: operations in this project stop at the limit until the next UTC month. " +
+                AssignedPlanChange(usage)
             : $"Your projects have used {usage.Used:N0} of {usage.Limit:N0} included database operations this month. " +
                 (usage.PlanName switch
                 {
@@ -52,18 +53,26 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
                 });
 
     private static string StorageUsageText(RequestThresholdMail usage) =>
-        (usage.ProjectId is { } projectId
-            ? $"Project {projectId} stores {Gib(usage.Used)} of the {Gib(usage.Limit)} its assigned {usage.PlanName} plan allows. "
-            : $"Your projects store {Gib(usage.Used)} of the {Gib(usage.Limit)} your {usage.PlanName} plan allows. ")
+        (usage.ProjectId is not null
+            ? $"Project {ProjectLabel(usage)} stores {Gib(usage.Used)} of the {Gib(usage.Limit)} its assigned {usage.PlanName} plan allows. "
+            : $"Your projects together store {Gib(usage.Used)} of the {Gib(usage.Limit)} your {usage.PlanName} plan allows. ")
         + "At the limit, writes that add data are refused; reads and deletes keep working. "
-        + (usage.ProjectId is not null
-            ? "Delete files, documents or backups to free space. The plan is assigned without billing, so more storage cannot be bought."
-            : usage.PlanSlug switch
+        + (usage switch
             {
-                "free" or "hobby" => "Delete files, documents or backups, or upgrade the plan for more storage.",
-                "pro" => "Delete files, documents or backups, or, with a Stripe Pro subscription, authorize extra storage in Billing up to 500 GiB in total.",
+                { ProjectId: not null } => "Delete files, documents or backups to free space. The plan is assigned without billing, so more storage cannot be bought. " + AssignedPlanChange(usage),
+                { Limit: >= Features.Billing.PlanInfo.ProMaxAuthorizedStorageBytes } => "Delete files, documents or backups to free space. This is the most storage the plan can hold, so no more can be added. To talk about your needs, write to support@terrascale.tech.",
+                { PlanSlug: "free" or "hobby" } => "Delete files, documents or backups, or upgrade the plan for more storage.",
+                { PlanSlug: "pro" } => "Delete files, documents or backups, or, with a Stripe Pro subscription, authorize extra storage in Billing up to 500 GiB in total.",
                 _ => "Delete files, documents or backups to free space.",
             });
+
+    private static string ProjectLabel(RequestThresholdMail usage) =>
+        usage.ProjectName is { Length: > 0 } name ? name : usage.ProjectId ?? string.Empty;
+
+    private static string AssignedPlanChange(RequestThresholdMail usage) =>
+        usage.PlatformOwned
+            ? "You can change the assigned plan in Admin."
+            : "To change the assigned plan, contact TerraScale support at support@terrascale.tech.";
 
     private static string Gib(long bytes) =>
         bytes >= 1_073_741_824L

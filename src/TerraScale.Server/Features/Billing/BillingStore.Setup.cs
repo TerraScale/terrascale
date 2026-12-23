@@ -169,6 +169,8 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("plan_slug", FieldType.Text, Required: true),
                 new FieldDefinition("threshold", FieldType.Whole, Required: true),
             ]), cancellationToken);
+        await EnsureFieldAsync(RequestAlerts, new FieldDefinition("resource", FieldType.Text), cancellationToken);
+        await EnsureFieldAsync(RequestAlerts, new FieldDefinition("sent", FieldType.Whole, Min: 0), cancellationToken);
         FieldDefinition[] rowFields =
         [
             new(EventCreatedField, FieldType.Whole),

@@ -76,7 +76,7 @@ public sealed partial class MetricsFlushWorker(
         await MeterBillingAsync(cancellationToken);
         await publisher.PublishAsync(cancellationToken);
         var remote = aggregator.TakeRemoteRollups();
-        if (remote.Count > 0 && notices is { IsConfigured: true })
+        if (remote.Count > 0 && notices is not null)
         {
             var period = timeProvider.GetUtcNow().ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
             foreach (var projectId in remote.Take(10_000 - _alertProjects.Count))
@@ -279,7 +279,7 @@ public sealed partial class MetricsFlushWorker(
 
     private async ValueTask<AnalyticsFlushOutcome> CompleteAsync(PendingBillingDelta delta, CancellationToken cancellationToken)
     {
-        if (notices is { IsConfigured: true } && delta.Requests > 0 && _alertProjects.Count < 10_000)
+        if (notices is not null && delta.Requests > 0 && _alertProjects.Count < 10_000)
         {
             _alertProjects[delta.ProjectId] = delta.Period;
         }
@@ -311,7 +311,7 @@ public sealed partial class MetricsFlushWorker(
             }
         }
 
-        _nextAlertCheck = _alertProjects.Count == 0 ? now.AddMinutes(2) : now;
+        _nextAlertCheck = _alertProjects.Count == 0 ? now.Add(config.UsageAlertInterval) : now;
     }
 
     private async ValueTask<AnalyticsFlushOutcome> DropAsync(PendingBillingDelta delta, CancellationToken cancellationToken)

@@ -89,6 +89,10 @@ public sealed record RequestThresholdMail(string To, string RecipientName, strin
 {
     public string? ProjectId { get; init; }
 
+    public string? ProjectName { get; init; }
+
+    public bool PlatformOwned { get; init; }
+
     public bool Storage { get; init; }
 
     public string PlanSlug { get; init; } = string.Empty;

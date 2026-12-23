@@ -198,7 +198,7 @@ public sealed partial class WebhookEventBridge(
             BackupRestoredEvent restored => MayDeliver(restored.ProjectId, WebhookEventTypes.BackupRestored),
             BackupDeletedEvent removed => MayDeliver(removed.ProjectId, WebhookEventTypes.BackupDeleted),
             BillingUpdatedEvent => true,
-            UsageThresholdEvent usage => usage.ProjectId is not { } usageProject || MayDeliver(usageProject, WebhookEventTypes.UsageThreshold),
+            UsageThresholdEvent usage => usage.TargetProjects.Any(target => MayDeliver(target, WebhookEventTypes.UsageThreshold)),
             DatabaseDeletedEvent deleted => MayDeliver(deleted.ProjectId, WebhookEventTypes.DatabaseDeleted),
             ProjectDeletedEvent project => Forget(project.ProjectId),
         };
@@ -336,21 +336,10 @@ public sealed partial class WebhookEventBridge(
             usage.Limit,
             usage.Period,
             usage.AssignedPlan);
-        if (usage.ProjectId is { } projectId)
-        {
-            return await QueueForProjectAsync(projectId, null, WebhookEventTypes.UsageThreshold, data, usage.OccurredAt, cancellationToken);
-        }
-
-        var listed = await systemStore.ListOwnedProjectIdsAsync(usage.OwnerId, cancellationToken);
-        var projects = listed switch
-        {
-            string[] ids => ids,
-            SystemStorageError error => SkipBilling(error),
-        };
         var queued = 0;
-        foreach (var owned in projects)
+        foreach (var target in usage.TargetProjects)
         {
-            queued += await QueueForProjectAsync(owned, null, WebhookEventTypes.UsageThreshold, data, usage.OccurredAt, cancellationToken);
+            queued += await QueueForProjectAsync(target, null, WebhookEventTypes.UsageThreshold, data, usage.OccurredAt, cancellationToken);
         }
 
         return queued;

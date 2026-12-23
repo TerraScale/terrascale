@@ -79,12 +79,12 @@ public sealed class RequestQuotaGuard(
 
     private Task ContinueAfterQuota(HttpContext context, ParsedDatabaseRouteFeature route, ProjectInfo project, QuotaCheckOutcome quota)
     {
-        var rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.Id, quota), project.Id, logger);
+        var rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.OwnerId, project.Id, quota), project.Id, logger);
         if (rejection is null && IsStorageWriteRequest(context.Request, route))
         {
             if (store.TryGetCachedStorageQuota(project.OwnerId, project.Id, out var cachedStorage))
             {
-                rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.Id, cachedStorage), project.Id, logger);
+                rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.OwnerId, project.Id, cachedStorage), project.Id, logger);
             }
             else
             {
@@ -94,7 +94,7 @@ public sealed class RequestQuotaGuard(
                     return EnforceQuotaAfterStorageAsync(context, route, project, quota, storageTask);
                 }
 
-                rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.Id, storageTask.Result), project.Id, logger);
+                rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.OwnerId, project.Id, storageTask.Result), project.Id, logger);
             }
         }
 
@@ -109,7 +109,7 @@ public sealed class RequestQuotaGuard(
         ValueTask<QuotaCheckOutcome> pendingStorage)
     {
         var storage = await pendingStorage;
-        var rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.Id, storage), project.Id, logger);
+        var rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.OwnerId, project.Id, storage), project.Id, logger);
         await FinalizeQuotaDecision(context, route, project, quota, rejection);
     }
 
@@ -184,7 +184,7 @@ public sealed class RequestQuotaGuard(
 
     private async Task FinalizeSingleQuotaSlowAsync(HttpContext context, ProjectInfo project, QuotaCheckOutcome quota)
     {
-        var rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.Id, await OperationAllowance.ReserveSingleAsync(context, project.Id, quota)), project.Id, logger);
+        var rejection = PlanQuotaHttp.QuotaDenial(store.MarkAssignedPlan(project.OwnerId, project.Id, await OperationAllowance.ReserveSingleAsync(context, project.Id, quota)), project.Id, logger);
         await CompleteQuotaDecision(context, rejection);
     }
 

@@ -369,7 +369,7 @@ public sealed partial class BillingStore
             MonthlyBytesIn = bytesIn,
             MonthlyBytesOut = bytesOut,
             RequestAlertPercent = AlertPercent(account.Effective, effectiveRequests),
-            StorageAlertPercent = isPlatformAccount ? null : ThresholdPercent(accountStored + reserved, storage.Limit),
+            StorageAlertPercent = isPlatformAccount ? null : ThresholdPercent(accountStored, storage.Limit),
             RequestBudget = state.Estimate(effectiveRequests),
             StorageBudget = storage.Rate > 0 ? BuildStorageBudget(account.Effective, storage, accountStored, reserved, billedHours, month) : null,
             EstimatedMonthlyCostCents = isPlatformAccount

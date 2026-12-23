@@ -109,7 +109,7 @@ public sealed class CreateDatabaseEndpoint(
         return quota switch
         {
             QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit && !useDefault =>
-                PlanQuotaHttp.Exceeded(billingStore.MarkAssignedPlan(project.Id, new PlanLimitExceeded("regions_per_database", plan.PlanSlug, limit, regions.Count))),
+                PlanQuotaHttp.Exceeded(billingStore.MarkAssignedPlan(project.OwnerId, project.Id, new PlanLimitExceeded("regions_per_database", plan.PlanSlug, limit, regions.Count))),
             QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit =>
                 await CreateAsync(project.Id, name, regions.OrderByDescending(region => string.Equals(region, config.Region, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray(), firstRun, cancellationToken),
             QuotaAvailable => await CreateAsync(project.Id, name, regions, firstRun, cancellationToken),
