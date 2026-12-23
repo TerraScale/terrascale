@@ -8,6 +8,7 @@ import { SseStream, type SseEvent } from "../sse.ts";
 import { serverFeatures } from "../server.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 import { concurrentReadsStep } from "./concurrent-reads.ts";
+import { listenerFaultsStep } from "./listener-faults.ts";
 
 const db = "realtimedb";
 
@@ -345,4 +346,5 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     ok(exact.event === "live" && exact.bytes === size, `a first event of exactly maxEventBytes must be delivered: ${exact.event} of ${exact.bytes} bytes, expected ${size}`);
   });
   await concurrentReadsStep(http, step);
+  await listenerFaultsStep(step);
 }

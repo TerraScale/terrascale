@@ -11,6 +11,8 @@ public sealed record DatabaseDeletedEvent(string DatabaseKey, long Hlc, bool Rem
 
 public sealed record DatabaseRestoredEvent(string DatabaseKey, long RestoreEpoch, long LastSeq);
 
+public sealed record ListenerFault(Delegate Listener, string DatabaseKey, Exception Exception);
+
 public sealed partial class DocumentEngine
 {
     private const string RestoreEpochMetaKey = "restore_epoch";
@@ -21,9 +23,8 @@ public sealed partial class DocumentEngine
     private Action<DatabaseOpenedEvent>[] _openedListeners = [];
     private Action<DatabaseDeletedEvent>[] _deletedListeners = [];
     private Action<DatabaseRestoredEvent>[] _restoredListeners = [];
-    private long _listenerFaults;
 
-    public long ListenerFaults => Interlocked.Read(ref _listenerFaults);
+    public Action<ListenerFault>? ListenerFaulted { get; set; }
 
     internal bool HasLocalCommitListeners => Volatile.Read(ref _localCommitListeners).Length > 0;
 
@@ -136,7 +137,7 @@ public sealed partial class DocumentEngine
     {
         if (entries.Count > 0)
         {
-            Raise(Volatile.Read(ref _localCommitListeners), new CommittedOpBatch(databaseKey, entries) { RestoreEpoch = restoreEpoch });
+            Raise(Volatile.Read(ref _localCommitListeners), databaseKey, new CommittedOpBatch(databaseKey, entries) { RestoreEpoch = restoreEpoch });
         }
 
         return rows;
@@ -146,29 +147,29 @@ public sealed partial class DocumentEngine
     {
         if (applied.Count > 0)
         {
-            Raise(Volatile.Read(ref _remoteApplyListeners), new CommittedOpBatch(databaseKey, applied) { SeqsChangingOtherRows = seqsChangingOtherRows });
+            Raise(Volatile.Read(ref _remoteApplyListeners), databaseKey, new CommittedOpBatch(databaseKey, applied) { SeqsChangingOtherRows = seqsChangingOtherRows });
         }
     }
 
     private void RaiseDatabaseOpened(DatabaseOpenedEvent opened)
     {
         BumpDatabaseWriteEpoch(opened.DatabaseKey);
-        Raise(Volatile.Read(ref _openedListeners), opened);
+        Raise(Volatile.Read(ref _openedListeners), opened.DatabaseKey, opened);
     }
 
     private void RaiseDatabaseDeleted(DatabaseDeletedEvent deleted)
     {
         BumpDatabaseWriteEpoch(deleted.DatabaseKey);
-        Raise(Volatile.Read(ref _deletedListeners), deleted);
+        Raise(Volatile.Read(ref _deletedListeners), deleted.DatabaseKey, deleted);
     }
 
     private void RaiseDatabaseRestored(DatabaseRestoredEvent restored)
     {
         BumpDatabaseWriteEpoch(restored.DatabaseKey);
-        Raise(Volatile.Read(ref _restoredListeners), restored);
+        Raise(Volatile.Read(ref _restoredListeners), restored.DatabaseKey, restored);
     }
 
-    private void Raise<T>(Action<T>[] listeners, T value)
+    private void Raise<T>(Action<T>[] listeners, string databaseKey, T value)
     {
         for (var i = 0; i < listeners.Length; i++)
         {
@@ -178,8 +179,20 @@ public sealed partial class DocumentEngine
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                Interlocked.Increment(ref _listenerFaults);
+                ReportFault(new ListenerFault(listeners[i], databaseKey, ex));
             }
+        }
+    }
+
+    private void ReportFault(ListenerFault fault)
+    {
+        try
+        {
+            ListenerFaulted?.Invoke(fault);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Console.Error.WriteLine($"A listener fault could not be reported: {ex.GetType().Name}.");
         }
     }
 

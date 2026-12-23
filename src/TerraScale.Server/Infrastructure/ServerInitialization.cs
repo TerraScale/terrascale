@@ -33,6 +33,7 @@ public sealed class TerraScaleStartupService(
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         var engine = services.GetRequiredService<DocumentEngine>();
+        engine.ListenerFaulted = new ListenerFaultLog(services.GetRequiredService<TimeProvider>(), loggerFactory.CreateLogger<ListenerFaultLog>()).Report;
         EngineTieringWiring.GuardUntilWired(engine);
         var startupLogger = loggerFactory.CreateLogger("TerraScale.Startup");
         StartupLog.SecurityPosture(startupLogger, services.GetRequiredService<ServerConfig>().IsProduction ? "production" : "local development");
