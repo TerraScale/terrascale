@@ -1,0 +1,84 @@
+package tech.terrascale.sdk
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+enum class AggregateFunction(val wireValue: String) {
+    COUNT("Count"),
+    SUM("Sum"),
+    AVG("Avg"),
+    MIN("Min"),
+    MAX("Max"),
+}
+
+enum class AggregateNumbers(val wireValue: String) {
+    JSON("Json"),
+    TEXT("Text"),
+}
+
+data class AggregateMetric(
+    val alias: String,
+    val function: AggregateFunction,
+    val field: String? = null,
+)
+
+data class AggregateOptions(
+    val where: FilterNode? = null,
+    val groupBy: List<String>? = null,
+    val metrics: List<AggregateMetric>? = null,
+    val explain: Boolean = false,
+    val numbers: AggregateNumbers? = null,
+    val request: RequestOptions? = null,
+)
+
+@Serializable
+data class AggregateExplain(
+    val access: String,
+    val index: String? = null,
+    val covering: Boolean = false,
+    val sortsGroups: Boolean = false,
+    val warning: String? = null,
+    val warningMessage: String? = null,
+)
+
+@Serializable
+data class AggregateResponse(
+    val rows: List<JsonObject>,
+    val explain: AggregateExplain? = null,
+)
+
+internal fun buildAggregateBody(options: AggregateOptions?): JsonObject {
+    val entries = LinkedHashMap<String, JsonElement>()
+    if (options == null) {
+        return JsonObject(entries)
+    }
+    if (options.where != null) {
+        entries["where"] = options.where.toJsonObject()
+    }
+    if (options.groupBy != null) {
+        entries["groupBy"] = JsonArray(options.groupBy.map(::JsonPrimitive))
+    }
+    if (options.metrics != null) {
+        entries["metrics"] = JsonArray(options.metrics.map(::metricJson))
+    }
+    if (options.explain) {
+        entries["explain"] = JsonPrimitive(true)
+    }
+    if (options.numbers != null) {
+        entries["numbers"] = JsonPrimitive(options.numbers.wireValue)
+    }
+    return JsonObject(entries)
+}
+
+private fun metricJson(metric: AggregateMetric): JsonObject {
+    val entries = LinkedHashMap<String, JsonElement>()
+    entries["as"] = JsonPrimitive(metric.alias)
+    entries["function"] = JsonPrimitive(metric.function.wireValue)
+    if (metric.field != null) {
+        entries["field"] = JsonPrimitive(metric.field)
+    }
+    return JsonObject(entries)
+}

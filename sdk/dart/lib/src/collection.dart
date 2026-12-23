@@ -1,3 +1,4 @@
+import 'aggregate.dart';
 import 'errors.dart';
 import 'filter.dart';
 import 'live.dart';
@@ -155,6 +156,17 @@ final class CollectionHandle<T> {
       options: options?.request,
     );
     return VectorSearchResponse.fromJson(json);
+  }
+
+  Future<AggregateResponse> aggregate({AggregateOptions? options}) async {
+    final json = await _transport.requestJsonObject(
+      method: 'POST',
+      path: buildScopedPath(projectId, <String>['databases', database, 'collections', name, 'aggregate']),
+      jsonBody: buildAggregateBody(options),
+      idempotent: true,
+      options: options?.request,
+    );
+    return AggregateResponse.fromJson(json);
   }
 
   QueryBuilder<T> query() => QueryBuilder<T>(

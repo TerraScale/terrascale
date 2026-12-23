@@ -154,6 +154,21 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
         return try await runQuery(request, options: options?.request)
     }
 
+    public func aggregate(options: AggregateOptions? = nil) async throws -> AggregateResponse {
+        let body = try encodeJSON(AggregateRequest(options: options), label: "Aggregate request")
+        return try await transport.sendJSON(
+            method: "POST",
+            path: try buildScopedPath(
+                projectId: projectId,
+                segments: ["databases", database, "collections", name, "aggregate"]
+            ),
+            bodyData: body,
+            idempotent: true,
+            options: options?.request,
+            as: AggregateResponse.self
+        )
+    }
+
     public func vectorSearch(
         field: String,
         vector: [Double],
