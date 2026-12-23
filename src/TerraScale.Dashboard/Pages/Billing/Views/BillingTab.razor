@@ -159,6 +159,9 @@
                                                     <button type="button"
                                                             class="@(isRecommended ? "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm")"
                                                             data-bu-open-upgrade
+                                                            aria-haspopup="dialog"
+                                                            aria-controls="@BillingUpgradeDialog.DialogId"
+                                                            aria-label="@($"Upgrade to {plan.Name}")"
                                                             data-plan="@plan.Slug">Upgrade</button>
                                                 }
                                                 else

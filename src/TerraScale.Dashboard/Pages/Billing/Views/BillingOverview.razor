@@ -142,6 +142,8 @@
                                     <button type="button"
                                             class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                             data-bu-open-upgrade
+                                            aria-haspopup="dialog"
+                                            aria-controls="@BillingUpgradeDialog.DialogId"
                                             data-plan="@(Model.UpgradePlan?.Slug ?? "pro")"
                                             id="billing-overview-upgrade">Upgrade plan</button>
                                 }
@@ -195,7 +197,7 @@
                     }
                     else if (recommendedPlan is not null && recommendedCard is { Action: BillingPlanAction.Checkout, Hint: null } && Model.ProvidersFor(recommendedPlan.Slug).Count > 0)
                     {
-                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-bu-open-upgrade data-plan="@recommendedPlan.Slug" id="billing-forecast-upgrade">Upgrade to @recommendedPlan.Name</button>
+                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-bu-open-upgrade aria-haspopup="dialog" aria-controls="@BillingUpgradeDialog.DialogId" data-plan="@recommendedPlan.Slug" id="billing-forecast-upgrade">Upgrade to @recommendedPlan.Name</button>
                     }
                     else if (Model.CanOpenPortal)
                     {
