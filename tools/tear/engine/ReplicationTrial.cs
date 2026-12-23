@@ -467,17 +467,24 @@ public sealed class ReplicationTrial : ITearTest
             entries = entries.Where(static e => e.Kind != OpLogKinds.DocumentDelete).ToList();
         }
 
-        return await ApplyBatchAsync(to, entries, from.RestoreEpoch, from.Name).ConfigureAwait(false);
+        var upto = entries.Count == 0 ? 0 : entries.Max(static e => e.Seq);
+        var skipped = await from.Engine.ReadForeignOpsAsync(EngineHelpers.DatabaseKey, 0, upto, 4096).ConfigureAwait(false) switch
+        {
+            IReadOnlyList<OpLogSkip> found => found,
+            StorageFailure failure => throw new DefectException("read foreign ops: " + failure.Detail),
+        };
+        return await ApplyBatchAsync(to, entries, from.RestoreEpoch, from.Name, skipped).ConfigureAwait(false);
     }
 
     private static async Task<ApplyRemoteBatchResult> ApplyBatchAsync(
         DocumentEngine target,
         IReadOnlyList<OpLogEntry> entries,
         long restoreEpoch,
-        string sourcePeer)
+        string sourcePeer,
+        IReadOnlyList<OpLogSkip>? skipped = null)
     {
         var outcome = await target.ApplyRemoteBatchAsync(
-            EngineHelpers.DatabaseKey, entries, restoreEpoch, sourcePeer, PeerCursorAdvance.WhenContiguous).ConfigureAwait(false);
+            EngineHelpers.DatabaseKey, entries, restoreEpoch, sourcePeer, PeerCursorAdvance.WhenContiguous, skipped).ConfigureAwait(false);
         var result = outcome switch
         {
             ApplyRemoteBatchResult batch => batch,
@@ -594,7 +601,12 @@ public sealed class ReplicationTrial : ITearTest
         var replay = peer.Delivered.FirstOrDefault(e => removed.Any(old => old.OpId == e.OpId));
         if (replay is not null)
         {
-            await AssertBookmarkAsync(node, replay, reached: true).ConfigureAwait(false);
+            if (!peer.Pending.Any(e => e.Seq < replay.Seq))
+            {
+                await PullDeliveredPrefixAsync(peer, node).ConfigureAwait(false);
+                await AssertBookmarkAsync(node, replay, reached: true).ConfigureAwait(false);
+            }
+
             await DeliverAsync(peer, node, replay).ConfigureAwait(false);
         }
 
@@ -606,6 +618,28 @@ public sealed class ReplicationTrial : ITearTest
             ["compactedThrough"] = pass.CompactedThrough,
             ["replayed"] = replay?.Seq,
         };
+    }
+
+    private static async Task PullDeliveredPrefixAsync(NodeState from, NodeState to)
+    {
+        var upto = from.Pending.Count == 0 ? long.MaxValue : from.Pending.Min(static e => e.Seq) - 1;
+        var prefix = from.Delivered.Where(e => e.Seq <= upto).OrderBy(static e => e.Seq).ToList();
+        if (prefix.Count == 0)
+        {
+            return;
+        }
+
+        var outcome = await to.Engine.ApplyRemoteBatchAsync(
+            EngineHelpers.DatabaseKey, prefix, from.RestoreEpoch, from.Name, PeerCursorAdvance.ToLastProcessed).ConfigureAwait(false);
+        switch (outcome)
+        {
+            case ApplyRemoteBatchResult:
+                break;
+            case ApplyRemoteBatchPartial partial:
+                throw new DefectException("pull delivered prefix: " + partial.Failure.Detail);
+            case StorageFailure failure:
+                throw new DefectException("pull delivered prefix: " + failure.Detail);
+        }
     }
 
     private static bool Dominates(OpLogEntry newer, OpLogEntry older) =>
