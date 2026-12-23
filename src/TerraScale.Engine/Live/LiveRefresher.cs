@@ -75,6 +75,14 @@ internal sealed class LiveRefresher
 
     public LiveSchemaState? Schema => _schema;
 
+    public void ReadChanges(string collection)
+    {
+        if (_oldest.ContainsKey(collection))
+        {
+            _ = ChangesIn(collection);
+        }
+    }
+
     public bool StillCurrent(LiveQuerySpec spec, LiveBasis basis, CancellationToken cancellationToken)
     {
         var (root, query, aggregate, search, _, _, _, _) = spec;

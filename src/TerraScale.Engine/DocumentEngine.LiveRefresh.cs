@@ -99,7 +99,7 @@ public sealed partial class DocumentEngine
 
             cancellationToken.ThrowIfCancellationRequested();
             var begun = timeProvider.GetTimestamp();
-            if (bases.TryGetValue(key, out var basis) && await StillCurrentAsync(scope, refresher, spec, basis, cancellationToken).ConfigureAwait(false))
+            if (bases.TryGetValue(key, out var basis) && StillCurrent(scope, refresher, spec, basis, cancellationToken))
             {
                 results[key] = basis.Snapshot;
             }
@@ -118,13 +118,13 @@ public sealed partial class DocumentEngine
         return new LiveBatchResult(watermark, results, costs, evaluations) { Schema = refresher.Schema };
     }
 
-    private ValueTask<bool> StillCurrentAsync(ReadScope scope, LiveRefresher refresher, LiveQuerySpec spec, LiveBasis basis, CancellationToken cancellationToken) =>
-        WithinDeadlineAsync(
-            scope.Conn,
-            basis.Evaluation > ShortestLiveCheck ? basis.Evaluation : ShortestLiveCheck,
-            token => ValueTask.FromResult(refresher.StillCurrent(spec, basis, token)),
-            static _ => false,
-            cancellationToken);
+    private bool StillCurrent(ReadScope scope, LiveRefresher refresher, LiveQuerySpec spec, LiveBasis basis, CancellationToken cancellationToken)
+    {
+        var limit = basis.Evaluation > ShortestLiveCheck ? basis.Evaluation : ShortestLiveCheck;
+        refresher.ReadChanges(spec.Collection);
+        using var deadline = new CommandDeadline(scope.Conn, limit, timeProvider, cancellationToken);
+        return refresher.StillCurrent(spec, basis, deadline.Token);
+    }
 
     private static LiveBatchResult EmptyLiveBatch(LiveWatermark watermark) => new(
         watermark,
