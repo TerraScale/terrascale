@@ -13,7 +13,8 @@
     <Deterministic>true</Deterministic>
     <Authors>TerraScale</Authors>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
-    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <TS_SINGLE_FILE_ANALYSIS Condition="'$(TS_SINGLE_FILE_ANALYSIS)' == '' and '$(CI)' == 'true'">true</TS_SINGLE_FILE_ANALYSIS>
+    <EnableSingleFileAnalyzer Condition="'$(TS_SINGLE_FILE_ANALYSIS)' == 'true' or !$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)src/'))">true</EnableSingleFileAnalyzer>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
   <ItemGroup>

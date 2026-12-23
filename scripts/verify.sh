@@ -8,10 +8,11 @@ run_dotnet=1
 run_sdks=1
 run_packages=1
 only_packages=0
-usage="usage: scripts/verify.sh [--e2e] [--skip-sdks | --only-sdks] [--skip-packages | --only-packages]"
+usage="usage: scripts/verify.sh [--e2e] [--single-file] [--skip-sdks | --only-sdks] [--skip-packages | --only-packages]"
 for arg in "$@"; do
   case "$arg" in
     --e2e) run_e2e=1 ;;
+    --single-file) export TS_SINGLE_FILE_ANALYSIS=true ;;
     --skip-sdks) run_sdks=0 ;;
     --only-sdks) run_dotnet=0 ;;
     --skip-packages) run_packages=0 ;;
@@ -19,6 +20,7 @@ for arg in "$@"; do
     -h|--help)
       echo "$usage"
       echo "  --e2e            also run the minimal critical e2e suite"
+      echo "  --single-file    also run the single-file analyzer (IL3000 to IL3005) on src/, as CI does before every deploy"
       echo "  --skip-sdks      skip the TypeScript, Go and Rust SDK checks"
       echo "  --only-sdks      run only the policy checks and the TypeScript, Go and Rust SDK checks"
       echo "  --skip-packages  skip the .NET SDK and CLI pack checks and the samples outside the solution"
