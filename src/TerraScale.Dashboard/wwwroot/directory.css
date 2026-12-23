@@ -552,14 +552,9 @@
     color: var(--ts-link);
   }
 
-  .ts-db-create-regions .ts-db-regions-fieldset {
+  .ts-db-regions-fieldset {
     min-width: 0;
     margin: 0;
     border: 0;
-  }
-
-  .ts-db-create-regions .ts-disclosure-summary {
-    min-height: 44px;
-    padding: 10px 14px;
   }
 }

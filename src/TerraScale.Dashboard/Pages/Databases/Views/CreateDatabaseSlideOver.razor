@@ -19,13 +19,9 @@
     </FormField>
     @if (Model.Regions.Count > 1)
     {
-        <details class="ts-disclosure ts-db-create-regions">
-            <summary class="ts-disclosure-summary">
-                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
-                <span>Regions</span>
-                <span class="ts-meta-text muted" data-text="@SelectionExpression">Plan default</span>
-            </summary>
-            <fieldset class="ts-disclosure-body ts-db-regions-fieldset" id="databases-create-regions" data-region-picker="databases-create-regions" aria-describedby="databases-create-regions-hint" data-signals="@RegionSignals" data-on:ts-regions-change="@RegionChangeExpression">
+        <details class="ts-dialog-more">
+            <summary>Regions<span class="ts-dialog-more-value" data-text="@SelectionExpression">Plan default</span></summary>
+            <fieldset class="ts-dialog-more-body ts-db-regions-fieldset" id="databases-create-regions" data-region-picker="databases-create-regions" aria-describedby="databases-create-regions-hint" data-signals="@RegionSignals" data-on:ts-regions-change="@RegionChangeExpression">
                 <legend class="sr-only">Regions</legend>
                 <p class="ts-hint" id="databases-create-regions-hint">Leave all unselected for your plan default: one region on Free and Hobby, every region on Pro. Backups are kept in São Paulo (GRU).</p>
                 <div class="ts-db-hex-grid">
