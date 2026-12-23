@@ -677,13 +677,8 @@
   function resolveCopyValue(button) {
     if (button.hasAttribute('data-copy-value')) return button.dataset.copyValue || '';
     if (button.hasAttribute('data-copy') && button.dataset.copy) return button.dataset.copy;
-    var targetSelector = button.getAttribute('data-copy-target');
-    if (targetSelector) {
-      var target = targetSelector.startsWith('.')
-        ? document.querySelector(targetSelector)
-        : document.getElementById(targetSelector.replace(/^#/, ''));
-      if (target) return 'value' in target ? target.value : (target.textContent || '');
-    }
+    var target = copyTarget(button);
+    if (target) return 'value' in target ? target.value : (target.textContent || '');
     var block = button.closest('.code-snippet, .ts-code-block, .code-block, .ts-snippet');
     if (block) {
       var code = block.querySelector('pre code, pre');
@@ -692,31 +687,78 @@
     return '';
   }
 
+  function copyTarget(button) {
+    var targetSelector = button.getAttribute('data-copy-target');
+    if (!targetSelector) return null;
+    return targetSelector.startsWith('.')
+      ? document.querySelector(targetSelector)
+      : document.getElementById(targetSelector.replace(/^#/, ''));
+  }
+
+  function copySource(button) {
+    var named = button.getAttribute('data-copy-source');
+    if (named) return (button.closest('dialog, [role="dialog"]') || document).querySelector(named);
+    var target = copyTarget(button);
+    if (target) return target;
+    for (var node = button.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
+      var found = node.querySelector('textarea, input[readonly], pre code, code, pre');
+      if (found && !button.contains(found)) return found;
+    }
+    return null;
+  }
+
+  function selectForCopy(button, value) {
+    var source = copySource(button);
+    if (!source) return false;
+    if ('select' in source && 'value' in source) {
+      source.focus({ preventScroll: true });
+      source.select();
+      return source.value === value;
+    }
+    if ((source.textContent || '').trim() !== value.trim()) source.textContent = value;
+    var range = document.createRange();
+    range.selectNodeContents(source);
+    var selection = document.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  }
+
+  var copyFeedback = new WeakMap();
+
+  async function copyFrom(button, value) {
+    if (!button || !value) return false;
+    var success = await copyText(value, button);
+    var selected = !success && selectForCopy(button, value);
+    var keys = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘C' : 'Ctrl+C';
+    var text = success ? 'Copied' : selected ? 'Selected, press ' + keys : 'Copy blocked by the browser';
+    var label = button.querySelector('[data-copy-label]') || button;
+    var original = copyFeedback.get(button) || { text: label.textContent, aria: button.getAttribute('aria-label') };
+    clearTimeout(original.timer);
+    label.textContent = text;
+    button.setAttribute('aria-label', text);
+    button.setAttribute('data-copied', String(success));
+    button.classList.toggle('is-copied', success);
+    announce(success ? 'Copied to clipboard' : selected ? 'The browser blocked copying. The text is selected, press ' + keys + ' to copy it.' : 'The browser blocked copying.');
+    if (success) button.dispatchEvent(new CustomEvent('ts-copied'));
+    original.timer = setTimeout(function () {
+      label.textContent = original.text;
+      if (original.aria === null) button.removeAttribute('aria-label');
+      else button.setAttribute('aria-label', original.aria);
+      button.removeAttribute('data-copied');
+      button.classList.remove('is-copied');
+      copyFeedback.delete(button);
+    }, success ? 1800 : 6000);
+    copyFeedback.set(button, original);
+    return success;
+  }
+
   function initCopyButtons() {
-    var feedback = new WeakMap();
-    document.addEventListener('click', async function (e) {
-      var button = e.target && e.target.closest ? e.target.closest('[data-copy-value], [data-copy], [data-copy-target], .copy-btn') : null;
-      if (!button || button.hasAttribute('data-on:click')) return;
-      var value = resolveCopyValue(button);
-      if (!value) return;
-      var success = await copyText(value, button);
-      var label = button.querySelector('[data-copy-label]') || button;
-      var original = feedback.get(button) || { text: label.textContent, aria: button.getAttribute('aria-label') };
-      clearTimeout(original.timer);
-      label.textContent = success ? 'Copied' : 'Copy failed';
-      button.setAttribute('aria-label', label.textContent);
-      button.setAttribute('data-copied', String(success));
-      button.classList.toggle('is-copied', success);
-      announce(success ? 'Copied to clipboard' : 'Copy failed');
-      original.timer = setTimeout(function () {
-        label.textContent = original.text;
-        if (original.aria === null) button.removeAttribute('aria-label');
-        else button.setAttribute('aria-label', original.aria);
-        button.removeAttribute('data-copied');
-        button.classList.remove('is-copied');
-        feedback.delete(button);
-      }, success ? 1800 : 2400);
-      feedback.set(button, original);
+    window.tsCopy = copyFrom;
+    document.addEventListener('click', function (e) {
+      var button = e.target && e.target.closest ? e.target.closest('[data-copy-value], [data-copy], [data-copy-target]') : null;
+      if (!button || button.disabled) return;
+      copyFrom(button, resolveCopyValue(button));
     });
   }
 

@@ -47,7 +47,7 @@ public static class DashboardResponses
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(valueExpression);
         var restore = DashboardJson.JsString(label);
-        return $"(navigator.clipboard ? navigator.clipboard.writeText({valueExpression}) : Promise.reject(new Error('clipboard unavailable')))"
+        return $"window.tsCopy ? window.tsCopy(el, {valueExpression}) : (navigator.clipboard ?navigator.clipboard.writeText({valueExpression}) : Promise.reject(new Error('clipboard unavailable')))"
             + $".then(() => {{ const target = el.querySelector('[data-copy-label]') || el; target.textContent = 'Copied'; el.classList.add('is-copied'); setTimeout(() => {{ target.textContent = {restore}; el.classList.remove('is-copied'); }}, 1800); }})"
             + $".catch(() => {{ const target = el.querySelector('[data-copy-label]') || el; target.textContent = 'Copy failed'; setTimeout(() => target.textContent = {restore}, 2400); }})";
     }
