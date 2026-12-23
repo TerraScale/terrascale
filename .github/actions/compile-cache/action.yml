@@ -1,61 +1,82 @@
-name: Restore compiler outputs
-description: Seed one build mode with the last successful per-project compilation manifests
+name: Select the .NET SDK and name the caches
+description: Use the installed SDK when global.json accepts it, and compute the keys of the package, compile and publish caches
+inputs:
+  packages:
+    description: Name of the project set whose packages the job restores
+    required: true
+  compile:
+    description: Name of the compile cache, shared only by jobs that compile with the same settings
+    required: true
 outputs:
-  published:
-    description: Exact native publish cache hit
-    value: ${{ steps.published.outputs.cache-hit }}
+  packages-path:
+    description: Extracted packages, the restore results of every project and the ReadyToRun cache tool
+    value: ${{ steps.keys.outputs.packages-path }}
+  packages-key:
+    description: Exact key of the package cache
+    value: ${{ steps.keys.outputs.packages-prefix }}${{ steps.keys.outputs.dependencies }}
+  packages-prefix:
+    description: Key prefix of older package caches for the same SDK
+    value: ${{ steps.keys.outputs.packages-prefix }}
+  compile-key:
+    description: Exact key of the compile cache
+    value: ${{ steps.keys.outputs.compile-prefix }}${{ steps.keys.outputs.tree }}
+  compile-prefix:
+    description: Key prefix of older compile caches with the same recipe
+    value: ${{ steps.keys.outputs.compile-prefix }}
+  publish-key:
+    description: Exact key of the published server
+    value: ${{ steps.keys.outputs.publish }}
 runs:
   using: composite
   steps:
     - shell: bash
-      if: github.job == 'image'
       id: sdk
       run: |
         set -euo pipefail
-        if version=$(dotnet --version 2>/dev/null) && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          echo "Using installed SDK $version selected by global.json"
-          echo "installed=true" >> "$GITHUB_OUTPUT"
+        root=/usr/share/dotnet
+        if version=$("$root/dotnet" --version 2>/dev/null) && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "Using installed SDK $version selected by global.json on $(lscpu | sed -n 's/^Model name: *//p' | paste -sd ' ')"
+          echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
+          echo "$root" >> "$GITHUB_PATH"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
         fi
     - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-      if: steps.sdk.outputs.installed != 'true'
+      if: steps.sdk.outputs.version == ''
       with:
         global-json-file: global.json
     - shell: bash
-      id: inputs
+      id: keys
       env:
-        PACKAGE_KEY: nuget-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'NuGet.config', 'Directory.*.props', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'sdk/ui/Directory.*.props', 'sdk/ui/TerraScale.Apps.UIKit/*.csproj', 'tools/TerraScale.Cli/*.csproj') }}
-        RECIPE: ${{ hashFiles('.github/scripts/CompileCache.targets', '.github/scripts/ReadyToRunCache.cs', '.github/scripts/publish-native.sh', 'global.json', 'Directory.*.props', 'Directory.*.targets', 'NuGet.config', 'TerraScale.slnx', '.editorconfig', 'BannedSymbols.txt', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'sdk/ui/Directory.*.props', 'sdk/ui/TerraScale.Apps.UIKit/*.csproj', 'tools/TerraScale.Cli/*.csproj', 'src/**/*.targets', 'src/**/*.props', 'sdk/dotnet/**/*.targets', 'sdk/dotnet/**/*.props') }}
+        PACKAGES: ${{ inputs.packages }}
+        COMPILE: ${{ inputs.compile }}
+        SDK: ${{ steps.sdk.outputs.version }}
       run: |
         set -euo pipefail
-        sdk=$(dotnet --version)
-        publish=$(git ls-tree HEAD -- src sdk/dotnet Directory.Build.props Directory.Build.targets Directory.Packages.props global.json NuGet.config TerraScale.slnx BannedSymbols.txt .editorconfig .github/scripts/CompileCache.targets .github/scripts/ReadyToRunCache.cs .github/scripts/publish-native.sh | sha256sum | cut -d ' ' -f 1)
-        tree=$(git ls-tree HEAD -- src sdk/dotnet sdk/ui tools/TerraScale.Cli | sha256sum | cut -d ' ' -f 1)
-        echo "publish=terrascale-linux-${RUNNER_ARCH,,}-$sdk-$publish" >> "$GITHUB_OUTPUT"
-        echo "tree=$tree" >> "$GITHUB_OUTPUT"
-        if [[ "$GITHUB_JOB" == image ]]; then PACKAGE_KEY+=-publish; fi
-        echo "packages=$PACKAGE_KEY" >> "$GITHUB_OUTPUT"
-        echo "prefix=compile-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_JOB-$sdk-${RECIPE:?}-" >> "$GITHUB_OUTPUT"
+        content() {
+          local files
+          files=$(git ls-files -s -- "$@")
+          [[ -n $files ]] || { echo "::error::No tracked file matches the cache key: $*" >&2; exit 1; }
+          sha256sum <<< "$files" | cut -d ' ' -f 1
+        }
+        sdk=${SDK:-$(dotnet --version)}
+        system=$RUNNER_OS-$RUNNER_ARCH
+        tools=(.github/scripts/ReadyToRunCache.cs .github/scripts/publish-native.sh global.json NuGet.config 'Directory.*.props' 'Directory.*.targets' 'sdk/ui/Directory.*.props')
+        dependencies=$(content "${tools[@]}" TerraScale.slnx 'src/*.csproj' 'sdk/dotnet/*.csproj' 'sdk/ui/*.csproj' 'tools/TerraScale.Cli/*.csproj')
+        recipe=$(content "${tools[@]}" .github/scripts/CompileCache.targets .editorconfig BannedSymbols.txt 'src/*.targets' 'src/*.props' 'sdk/dotnet/*.targets' 'sdk/dotnet/*.props')
+        tree=$(content src sdk/apps sdk/dotnet sdk/ui tools/TerraScale.Cli)
+        publish=$(content src sdk/dotnet "${tools[@]}" TerraScale.slnx .github/scripts/CompileCache.targets .editorconfig BannedSymbols.txt)
+        {
+          echo "packages-prefix=packages-$system-$PACKAGES-$sdk-"
+          echo "dependencies=$dependencies"
+          echo "compile-prefix=compile-$system-$COMPILE-$sdk-$recipe-"
+          echo "tree=$tree"
+          echo "publish=terrascale-linux-${RUNNER_ARCH,,}-$sdk-$publish"
+          echo 'packages-path<<PATHS'
+          echo "$HOME/.nuget/packages"
+          echo "$RUNNER_TEMP/native-cache-tool"
+          printf '%s\n' src sdk/dotnet sdk/ui tools/TerraScale.Cli | while read -r root; do
+            printf '%s\n' "$root/**/obj/project.assets.json" "$root/**/obj/project.nuget.cache" "$root/**/obj/*.nuget.dgspec.json" "$root/**/obj/*.nuget.g.props" "$root/**/obj/*.nuget.g.targets"
+          done
+          echo PATHS
+        } >> "$GITHUB_OUTPUT"
         echo "TS_COMPILE_CACHE=$RUNNER_TEMP/compile" >> "$GITHUB_ENV"
-        echo "NUGET_HTTP_CACHE_PATH=$RUNNER_TEMP/nuget-http" >> "$GITHUB_ENV"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      if: github.job == 'image'
-      id: published
-      with:
-        key: ${{ steps.inputs.outputs.publish }}
-        path: ${{ runner.temp }}/publish
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      if: github.job == 'e2e'
-      with:
-        path: ${{ runner.temp }}/nuget-http/*/nupkg_*.dat
-        key: ${{ steps.inputs.outputs.packages }}
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      if: github.job != 'e2e' && steps.published.outputs.cache-hit != 'true'
-      with:
-        path: ${{ runner.temp }}/nuget-http/*/nupkg_*.dat
-        key: ${{ steps.inputs.outputs.packages }}
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      if: steps.published.outputs.cache-hit != 'true'
-      with:
-        path: ${{ runner.temp }}/compile
-        key: ${{ steps.inputs.outputs.prefix }}${{ steps.inputs.outputs.tree }}
-        restore-keys: ${{ steps.inputs.outputs.prefix }}
