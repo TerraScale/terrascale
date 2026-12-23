@@ -247,6 +247,8 @@
     <tr><td><code>summary</code></td><td>One sentence that says how the aggregate reads, and with a warning, which index fixes it</td></tr>
 </ApiParameterTable>
 <p>Without <code>explain</code>, the answer holds only <code>rows</code>. An aggregate computes its result from the documents at the moment it runs; it does not keep a stored total.</p>
+<p>In the Python, Kotlin, Swift and Dart SDKs, the same aggregate is one call. Each SDK refuses the answer with <code>aggregate_option_ignored</code> when a server ignored <code>explain</code> or <code>numbers</code>:</p>
+<AggregateSdkTabs />
 <p>For a plain count, <code>GET .../count</code> is shorter. To keep an aggregate up to date, run it as a <DocsLink Href="/docs/realtime#query-kinds">Live aggregate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="full-text-search" Text="Full-text search" />
