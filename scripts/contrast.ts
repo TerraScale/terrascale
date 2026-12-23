@@ -261,6 +261,7 @@ const check = (scope: string, theme: Theme, tokens: ReadonlyMap<string, string>,
 
 const merge = (...maps: ReadonlyMap<string, string>[]): Map<string, string> => new Map(maps.flatMap(map => [...map]));
 const isLight = (selector: string): boolean => selector.includes('[data-theme="light"]');
+const followsBrowser = (selector: string): boolean => selector.includes('[data-theme="system"]');
 const withoutTheme = (selector: string): string => selector.replace(/:root(\[data-theme="(light|dark)"\])?/g, "").trim();
 const rootSelector = (selector: string): boolean => selector.split(",").every(part => withoutTheme(part) === "" && part.includes(":root"));
 const define = (blocks: readonly Block[], names: ReadonlySet<string>): Block[] => blocks.filter(block => [...block.tokens.keys()].some(name => names.has(name)));
@@ -275,8 +276,13 @@ for (const theme of themes) check("shared tokens", theme, siteTokens[theme], sit
 
 const siteNames = new Set([...site.grounds, ...site.text, ...site.fills, ...Object.keys(site.tints), ...site.onFill.flat()]);
 const scoped = define(siteBlocks.filter(block => !rootSelector(block.selector)), siteNames);
+const browserLightRoot = merge(lightRoot, ...scoped.filter(block => block.selector === ':root[data-theme="system"]').map(block => block.tokens));
 for (const block of scoped.filter(candidate => !isLight(candidate.selector))) {
   const scope = `${relative(root, block.file)} ${block.selector}`;
+  if (followsBrowser(block.selector)) {
+    check(scope, "light", merge(browserLightRoot, block.tokens), site);
+    continue;
+  }
   const light = scoped.filter(candidate => isLight(candidate.selector) && withoutTheme(candidate.selector) === withoutTheme(block.selector));
   check(scope, "dark", merge(darkRoot, block.tokens), site);
   check(scope, "light", merge(lightRoot, block.tokens, ...light.map(candidate => candidate.tokens)), site);
