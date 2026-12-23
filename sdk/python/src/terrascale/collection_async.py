@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from .canonical import (
+    check_aggregate_answer,
     to_aggregate_request,
     to_include_spec,
     try_count_get_params,
@@ -489,7 +490,7 @@ class AsyncCollectionHandle:
             idempotent=True,
             options=options,
         )
-        return AggregateResponse.from_dict(raw)
+        return AggregateResponse.from_dict(check_aggregate_answer(body, raw))
 
     async def vector_search(
         self,

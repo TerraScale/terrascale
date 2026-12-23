@@ -13,10 +13,11 @@ import type { LiveSessionOptions } from './live/options.js';
 import type { LiveSession } from './live/session.js';
 import type { LiveQueryHandle, LiveSnapshot } from './live/store.js';
 import { streamCursorPages } from './pagination.js';
-import { ok, type SdkResult } from './result.js';
+import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import type { CollectionShape } from './schema.js';
 import type {
   AggregateRequest,
+  AggregateResponse,
   FilterNode,
   IncludeSpec,
   QueryRequest,
@@ -615,4 +616,17 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
     forkParent = this as unknown as QueryBuilder<CollectionShape, object>;
     return new QueryBuilder<TShape, TIncluded>(this.#execute);
   }
+}
+
+const AGGREGATE_NUMBERS_IGNORED = 'The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.';
+const AGGREGATE_EXPLAIN_IGNORED = 'The server ignored explain: true. Every server must run a version that supports it.';
+
+export function checkAggregateAnswer<T extends AggregateResponse<string>>(request: AggregateRequest, answer: T): SdkResult<T> {
+  if (request.numbers === 'Text' && answer.numbers !== 'Text') {
+    return fail(createSdkError('parse', 'aggregate_option_ignored', AGGREGATE_NUMBERS_IGNORED, null, answer));
+  }
+  if (request.explain === true && answer.plan === undefined) {
+    return fail(createSdkError('parse', 'aggregate_option_ignored', AGGREGATE_EXPLAIN_IGNORED, null, answer));
+  }
+  return ok(answer);
 }

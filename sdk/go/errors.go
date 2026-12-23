@@ -141,6 +141,7 @@ const (
 	CodeTimeout                  = "timeout"
 	CodeAborted                  = "aborted"
 	CodeParseError               = "parse_error"
+	CodeAggregateOptionIgnored   = "aggregate_option_ignored"
 	CodeInvalidRequest           = "invalid_request"
 	CodeInvalidDocument          = "invalid_document"
 	CodeInvalidJSON              = "invalid_json"

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::enums::{AggregateFunction, CollectionMode, FieldType, OnDeleteAction, SortDirection, TransactionOpKind};
-use crate::error::{SdkError, SdkResult};
+use crate::error::{ErrorKind, SdkError, SdkResult};
 use crate::filter::{FieldName, FilterNode};
 
 pub type JsonObject = Map<String, Value>;
@@ -298,13 +298,13 @@ pub(crate) struct AggregateBody<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
-pub struct AggregateExplain {
+pub struct QueryPlan {
     pub access: String,
     pub index: Option<String>,
     pub covering: bool,
-    pub sorts_groups: bool,
+    pub sorted: bool,
     pub warning: Option<String>,
-    pub warning_message: Option<String>,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -313,7 +313,24 @@ pub struct AggregateExplain {
 pub struct AggregateAnswer {
     pub rows: Vec<JsonObject>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub explain: Option<AggregateExplain>,
+    pub numbers: Option<AggregateNumbers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<QueryPlan>,
+}
+
+const AGGREGATE_NUMBERS_IGNORED: &str = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.";
+const AGGREGATE_EXPLAIN_IGNORED: &str = "The server ignored explain: true. Every server must run a version that supports it.";
+
+impl AggregateOptions {
+    pub(crate) fn check(&self, answer: AggregateAnswer) -> SdkResult<AggregateAnswer> {
+        if self.numbers == Some(AggregateNumbers::Text) && answer.numbers != Some(AggregateNumbers::Text) {
+            return Err(SdkError::new(ErrorKind::Parse, "aggregate_option_ignored", AGGREGATE_NUMBERS_IGNORED, None));
+        }
+        if self.explain && answer.plan.is_none() {
+            return Err(SdkError::new(ErrorKind::Parse, "aggregate_option_ignored", AGGREGATE_EXPLAIN_IGNORED, None));
+        }
+        Ok(answer)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

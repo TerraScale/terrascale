@@ -457,7 +457,26 @@ func (c *Collection[T]) Aggregate(ctx context.Context, req AggregateRequest) (*A
 		return nil, err
 	}
 	normalized := normalizeAggregate(req)
-	return fetchJSON[AggregateResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: &normalized, idem: true})
+	answer, err := fetchJSON[AggregateResponse](ctx, c.ref.t, &call{method: http.MethodPost, path: path, json: &normalized, idem: true})
+	if err != nil {
+		return nil, err
+	}
+	return checkAggregateAnswer(req, answer)
+}
+
+const (
+	aggregateNumbersIgnored = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
+	aggregateExplainIgnored = "The server ignored explain: true. Every server must run a version that supports it."
+)
+
+func checkAggregateAnswer(req AggregateRequest, answer *AggregateResponse) (*AggregateResponse, error) {
+	if req.Numbers == AggregateNumbersText && answer.Numbers != AggregateNumbersText {
+		return nil, NewSdkError(KindParse, CodeAggregateOptionIgnored, aggregateNumbersIgnored, 0, nil)
+	}
+	if req.Explain && answer.Plan == nil {
+		return nil, NewSdkError(KindParse, CodeAggregateOptionIgnored, aggregateExplainIgnored, 0, nil)
+	}
+	return answer, nil
 }
 
 func (c *Collection[T]) Search(ctx context.Context, query string, opts *SearchOptions) (*QueryResponse[T], error) {

@@ -164,19 +164,19 @@ class DeletedResponse:
 @dataclass(frozen=True)
 class AggregateResponse:
     rows: list[dict[str, Any]]
-    explain: dict[str, Any] | None = None
+    plan: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AggregateResponse:
         raw_rows = raw.get("rows")
         rows = [dict(row) for row in raw_rows if isinstance(row, dict)] if isinstance(raw_rows, list) else []
-        raw_explain = raw.get("explain")
-        return cls(rows=rows, explain=dict(raw_explain) if isinstance(raw_explain, dict) else None)
+        raw_plan = raw.get("plan")
+        return cls(rows=rows, plan=dict(raw_plan) if isinstance(raw_plan, dict) else None)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"rows": list(self.rows)}
-        if self.explain is not None:
-            out["explain"] = dict(self.explain)
+        if self.plan is not None:
+            out["plan"] = dict(self.plan)
         return out
 
 

@@ -214,8 +214,24 @@ public sealed partial class CollectionClient
             request,
             SdkWireJsonContext.Default.AggregateRequest,
             SdkWireJsonContext.Default.AggregateResponse,
-            static body => body,
+            body => CheckAggregateAnswer(request, body),
             cancellationToken);
+    }
+
+    private const string AggregateNumbersIgnored = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.";
+    private const string AggregateExplainIgnored = "The server ignored explain: true. Every server must run a version that supports it.";
+
+    private static AggregateDocumentsOutcome CheckAggregateAnswer(AggregateRequest request, AggregateResponse answer)
+    {
+        if (request.Numbers == AggregateNumbers.Text && answer.Numbers != AggregateNumbers.Text)
+        {
+            return (ApiFailure)new UnexpectedResponse(200, "aggregate_option_ignored", AggregateNumbersIgnored);
+        }
+        if (request.Explain && answer.Plan is null)
+        {
+            return (ApiFailure)new UnexpectedResponse(200, "aggregate_option_ignored", AggregateExplainIgnored);
+        }
+        return answer;
     }
 
     public Task<SearchDocumentsOutcome> SearchAsync(

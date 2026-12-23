@@ -131,18 +131,19 @@ const (
 	AggregateNumbersText AggregateNumbers = "Text"
 )
 
-type AggregateExplain struct {
-	Access         string  `json:"access"`
-	Index          *string `json:"index"`
-	Covering       bool    `json:"covering"`
-	SortsGroups    bool    `json:"sortsGroups"`
-	Warning        *string `json:"warning"`
-	WarningMessage *string `json:"warningMessage"`
+type QueryPlan struct {
+	Access   string  `json:"access"`
+	Index    *string `json:"index"`
+	Covering bool    `json:"covering"`
+	Sorted   bool    `json:"sorted"`
+	Warning  *string `json:"warning"`
+	Summary  string  `json:"summary"`
 }
 
 type AggregateResponse struct {
-	Rows    []map[string]any  `json:"rows"`
-	Explain *AggregateExplain `json:"explain,omitempty"`
+	Rows    []map[string]any `json:"rows"`
+	Numbers AggregateNumbers `json:"numbers,omitempty"`
+	Plan    *QueryPlan       `json:"plan,omitempty"`
 }
 
 type SearchRequest struct {

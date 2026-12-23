@@ -338,7 +338,8 @@ impl<T> Collection<T> {
         options: Option<&RequestOptions>,
     ) -> SdkResult<AggregateAnswer> {
         let body = AggregateBody { request, options: aggregate };
-        self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).idempotent(true).json(&body)?).await
+        let answer = self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).idempotent(true).json(&body)?).await?;
+        aggregate.check(answer)
     }
 
     pub async fn vector_search(&self, field: &str, vector: &[f64], options: Option<&VectorSearchOptions>) -> SdkResult<VectorSearchResponse> {

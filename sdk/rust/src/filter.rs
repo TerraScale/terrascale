@@ -7,6 +7,7 @@ use crate::enums::FilterOp;
 pub type FieldName = Cow<'static, str>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 #[serde(rename_all = "camelCase")]
 pub struct FilterNode {
     pub op: FilterOp,
@@ -25,6 +26,40 @@ pub struct FilterNode {
 }
 
 impl FilterNode {
+    pub fn new(op: FilterOp) -> Self {
+        Self { op, field: None, fields: None, value: None, children: None, relation_name: None, relation_filter: None }
+    }
+
+    pub fn with_field(mut self, field: impl Into<FieldName>) -> Self {
+        self.field = Some(field.into());
+        self
+    }
+
+    pub fn with_fields<F>(mut self, fields: F) -> Self
+    where
+        F: IntoIterator,
+        F::Item: Into<FieldName>,
+    {
+        self.fields = Some(fields.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn with_value(mut self, value: impl Into<Value>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    pub fn with_children(mut self, children: impl IntoIterator<Item = FilterNode>) -> Self {
+        self.children = Some(children.into_iter().collect());
+        self
+    }
+
+    pub fn with_relation(mut self, name: impl Into<String>, filter: Option<FilterNode>) -> Self {
+        self.relation_name = Some(name.into());
+        self.relation_filter = filter.map(Box::new);
+        self
+    }
+
     fn leaf(op: FilterOp, field: impl Into<FieldName>, value: Option<Value>) -> Self {
         Self {
             op,

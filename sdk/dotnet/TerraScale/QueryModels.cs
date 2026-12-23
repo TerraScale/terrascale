@@ -112,13 +112,13 @@ public enum AggregateNumbers
     Text,
 }
 
-public sealed record AggregateExplain(
+public sealed record QueryPlan(
     string Access,
     string? Index,
     bool Covering,
-    bool SortsGroups,
+    bool Sorted,
     string? Warning,
-    string? WarningMessage);
+    string Summary);
 
 public sealed record SearchRequest(
     string Query,
@@ -184,7 +184,9 @@ public sealed record QueryResponse(
 
 public sealed record AggregateResponse(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows)
 {
-    public AggregateExplain? Explain { get; init; }
+    public AggregateNumbers? Numbers { get; init; }
+
+    public QueryPlan? Plan { get; init; }
 }
 
 internal sealed record CountDocumentsResponse(long Count);

@@ -117,7 +117,16 @@ fn group_filters_and_aggregate_options_serialize_wire_shape() {
     assert_eq!(encoded["explain"], true);
     assert_eq!(encoded["numbers"], "Text");
     assert_eq!(encoded["groupBy"], json!(["location"]));
-    let answer: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [{"quantity": "9007199254740995"}], "explain": {"access": "indexSearch", "index": "by_group", "covering": true, "sortsGroups": false, "warning": null, "warningMessage": null}})).unwrap();
+    let answer: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [{"quantity": "9007199254740995"}], "plan": {"access": "indexSearch", "index": "by_group", "covering": true, "sorted": true, "warning": null, "summary": "This aggregate reads only the index, which holds every field it uses."}})).unwrap();
     assert_eq!(answer.rows[0]["quantity"], "9007199254740995");
-    assert!(answer.explain.unwrap().covering);
+    assert!(answer.plan.unwrap().covering);
+}
+
+#[test]
+fn aggregate_options_refuse_an_answer_that_ignored_them() {
+    let asked = crate::models::AggregateOptions::new().explain().numbers(crate::models::AggregateNumbers::Text);
+    let ignored: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [{"quantity": 9007199254740995_u64}]})).unwrap();
+    assert_eq!(asked.check(ignored).unwrap_err().code, "aggregate_option_ignored");
+    let honoured: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [], "numbers": "Text", "plan": {"access": "scan"}})).unwrap();
+    assert!(asked.check(honoured).is_ok());
 }

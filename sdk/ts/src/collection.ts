@@ -25,6 +25,7 @@ import type { LiveQueryHandle } from './live/store.js';
 import { createWatchSource } from './live/watch.js';
 import {
   QueryBuilder,
+  checkAggregateAnswer,
   toAggregateRequest,
   toIncludeSpec,
   toSortShorthand,
@@ -722,13 +723,16 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     input: AggregateInput<TShape['field'], TGroup, TAs>,
     options?: RequestOptions,
   ): Promise<SdkResult<AggregateResponse<TGroup | TAs>>> {
-    return this.#ctx.transport.json<AggregateResponse<TGroup | TAs>>({
-      method: 'POST',
-      path: this.#aggregatePath,
-      idempotent: true,
-      json: this.toAggregateRequest(input),
-      options,
-    });
+    const request = this.toAggregateRequest(input);
+    return this.#ctx.transport
+      .json<AggregateResponse<TGroup | TAs>>({
+        method: 'POST',
+        path: this.#aggregatePath,
+        idempotent: true,
+        json: request,
+        options,
+      })
+      .then((result) => (result.ok ? checkAggregateAnswer(request, result.data) : result));
   }
 
   search(

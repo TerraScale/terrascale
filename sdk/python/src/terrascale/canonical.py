@@ -5,6 +5,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .errors import TerraScaleError
 from .filter import (
     AGGREGATE_FUNCTION_TO_WIRE,
     SORT_DIRECTION_TO_WIRE,
@@ -234,6 +235,19 @@ def to_include_spec(include: str | Mapping[str, Any]) -> dict[str, Any]:
     if include.get("include") is not None:
         out["include"] = [to_include_spec(child) for child in include["include"]]
     return out
+
+
+AGGREGATE_NUMBERS_IGNORED = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
+AGGREGATE_EXPLAIN_IGNORED = "The server ignored explain: true. Every server must run a version that supports it."
+
+
+def check_aggregate_answer(request: Mapping[str, Any], raw: Any) -> Any:
+    answer = raw if isinstance(raw, Mapping) else {}
+    if request.get("numbers") == "Text" and answer.get("numbers") != "Text":
+        raise TerraScaleError("parse", "aggregate_option_ignored", AGGREGATE_NUMBERS_IGNORED)
+    if request.get("explain") is True and not isinstance(answer.get("plan"), Mapping):
+        raise TerraScaleError("parse", "aggregate_option_ignored", AGGREGATE_EXPLAIN_IGNORED)
+    return raw
 
 
 def to_aggregate_request(

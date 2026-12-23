@@ -358,13 +358,13 @@ export interface AggregateRequest {
   readonly numbers?: 'Json' | 'Text';
 }
 
-export interface AggregateExplain {
+export interface QueryPlan {
   readonly access: 'scan' | 'indexScan' | 'indexSearch' | 'id';
   readonly index: string | null;
   readonly covering: boolean;
-  readonly sortsGroups: boolean;
+  readonly sorted: boolean;
   readonly warning: string | null;
-  readonly warningMessage: string | null;
+  readonly summary: string;
 }
 
 export interface SearchRequest {
@@ -418,7 +418,8 @@ export type AggregateRow<K extends string = string> = string extends K
 
 export interface AggregateResponse<K extends string = string> {
   readonly rows: readonly AggregateRow<K>[];
-  readonly explain?: AggregateExplain;
+  readonly numbers?: 'Text';
+  readonly plan?: QueryPlan;
 }
 
 export interface TransactionResultItem {
