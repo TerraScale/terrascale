@@ -67,8 +67,10 @@ public sealed record DatabaseDirectoryEntry(
     string? Tier = null,
     string? TenantDisplayName = null,
     string? TenantType = null,
-    string? StorageState = null,
-    long? ServerErrors = null);
+    string? StorageState = null)
+{
+    public long? ServerErrors { get; init; }
+}
 
 public sealed record DatabaseDirectoryPage(
     IReadOnlyList<DatabaseDirectoryEntry> Items,
