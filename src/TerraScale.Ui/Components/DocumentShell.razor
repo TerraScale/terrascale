@@ -9,16 +9,21 @@
         : (OgType is { Length: > 0 } && !isNoIndex && IconUrl is not { Length: > 0 }
             ? StaticAssets.AbsoluteStableUrl(DashboardAssets.OgCard, canonicalOrigin)
             : null);
+    var followsBrowser = !Scripts && Theme == AuthBranding.BrowserTheme;
     var isOgCardDimensions = resolvedOgImage is { Length: > 0 }
         && resolvedOgImage.EndsWith("/" + DashboardAssets.OgCard, StringComparison.OrdinalIgnoreCase);
 }
 <!DOCTYPE html>
-<html lang="@Lang" data-theme="@Theme" data-default-theme="@Theme" data-radius="sharp">
+<html lang="@Lang" data-theme="@(Scripts && Theme == AuthBranding.BrowserTheme ? "dark" : Theme)" data-default-theme="@Theme" data-radius="sharp">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
     <meta name="ts-assets" content="@StaticAssets.Version" />
+    @if (followsBrowser)
+    {
+        <meta name="theme-color" content="#f5f5f4" media="(prefers-color-scheme: light)" />
+    }
     <meta name="theme-color" content="@(Theme == "light" ? "#f5f5f4" : "#090a0c")" />
     <title>@Title</title>
     <meta name="description" content="@Description" />
@@ -84,6 +89,10 @@
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
     }
+    @if (followsBrowser)
+    {
+        <link rel="stylesheet" href="@StaticAssets[DashboardAssets.BrowserLight]" media="(prefers-color-scheme: light)" />
+    }
     @if (Scripts)
     {
     <script>
@@ -93,7 +102,8 @@
       function savedTheme() {
         let saved;
         try { saved = localStorage.getItem(key); } catch {}
-        const fallback = document.documentElement.dataset.defaultTheme === 'light' ? 'light' : 'dark';
+        const initial = document.documentElement.dataset.defaultTheme;
+        const fallback = initial === 'light' || initial === 'system' ? initial : 'dark';
         return saved === 'light' || saved === 'system' || saved === 'dark' ? saved : fallback;
       }
       let choice = savedTheme();

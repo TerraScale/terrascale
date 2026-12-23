@@ -16,6 +16,7 @@ public sealed record AuthBranding(
     string TermsUrl,
     string PrivacyUrl)
 {
+    public const string BrowserTheme = "system";
     public const string SplitLayout = "split";
     public const string CenteredLayout = "centered";
     public const int MaxBrandName = 60;
@@ -29,7 +30,7 @@ public sealed record AuthBranding(
 
     private static readonly IReadOnlyList<string> LegacyAccents = ["indigo", "amber", "rose"];
 
-    public static IReadOnlyList<string> Themes { get; } = ["dark", "light"];
+    public static IReadOnlyList<string> Themes { get; } = [BrowserTheme, "dark", "light"];
 
     public static IReadOnlyList<string> Layouts { get; } = [SplitLayout, CenteredLayout];
 
@@ -50,7 +51,7 @@ public sealed record AuthBranding(
         string.Empty,
         string.Empty,
         "blue",
-        "dark",
+        BrowserTheme,
         CenteredLayout,
         string.Empty,
         string.Empty,

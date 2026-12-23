@@ -34,6 +34,7 @@ public sealed partial class AppWeb(
 
         var path = request.Path.Value;
         return path is "/apps.css" or "/apps-workspace.css" or "/apps.js" or "/fonts/Geist-Variable.woff2" or "/fonts/GeistMono-Variable.woff2" or "/vendor/datastar/datastar.js"
+            || string.Equals(path, assets.Url(DashboardAssets.BrowserLight), StringComparison.Ordinal)
             || DashboardAssets.CoreStylesheets.Any(sheet => string.Equals(path, assets.Url(sheet), StringComparison.Ordinal));
     }
 

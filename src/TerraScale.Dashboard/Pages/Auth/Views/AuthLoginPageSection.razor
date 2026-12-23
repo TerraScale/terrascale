@@ -40,7 +40,7 @@
                             <select id="auth-theme" class="ts-select select" name="theme">
                                 @foreach (var theme in AuthBranding.Themes)
                                 {
-                                    <option value="@theme" selected="@(theme == brand.Theme)">@Title(theme)</option>
+                                    <option value="@theme" selected="@(theme == brand.Theme)">@(theme == AuthBranding.BrowserTheme ? "Same as the browser" : Title(theme))</option>
                                 }
                             </select>
                         </FormField>

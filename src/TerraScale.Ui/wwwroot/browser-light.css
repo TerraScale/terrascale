@@ -1,0 +1,111 @@
+@layer tokens {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --ts-bg: #f5f5f4;
+    --ts-bg-alt: #ecece8;
+    --ts-surface: #ffffff;
+    --ts-surface-raised: #fafaf9;
+    --ts-surface-hover: #f0f0ec;
+    --ts-ink: #121418;
+    --ts-ink-body: rgb(18 20 24 / 0.88);
+    --ts-muted: #4c5360;
+    --ts-subtle: #59606e;
+    --ts-line: rgb(18 20 24 / 0.10);
+    --ts-line-strong: rgb(18 20 24 / 0.22);
+    --ts-control-line: rgb(18 20 24 / 0.30);
+    --ts-control-line-hover: rgb(18 20 24 / 0.48);
+    --ts-hover: rgb(18 20 24 / 0.045);
+    --ts-selected: rgb(18 20 24 / 0.08);
+    --ts-scrim: rgb(18 20 24 / 0.44);
+    --ts-accent: #1a4fd6;
+    --ts-accent-hover: #1747bd;
+    --ts-accent-fill: #2158e8;
+    --ts-accent-fill-hover: #1947c7;
+    --ts-accent-ink: #ffffff;
+    --ts-accent-soft: rgb(33 88 232 / 0.10);
+    --ts-link: #2158e8;
+    --ts-ok: #066c43;
+    --ts-ok-soft: rgb(5 150 105 / 0.10);
+    --ts-warn: #944b05;
+    --ts-warn-soft: rgb(201 113 3 / 0.10);
+    --ts-danger: #b50714;
+    --ts-danger-solid: #9c0410;
+    --ts-danger-soft: rgb(200 30 30 / 0.10);
+    --ts-info: #046396;
+    --ts-info-soft: rgb(2 132 199 / 0.10);
+    --ts-cat-cobalt: #1a4fd6;
+    --ts-cat-sky: #046396;
+    --ts-cat-teal: #0b6a5b;
+    --ts-cat-emerald: #066c43;
+    --ts-cat-slate: #475569;
+    --ts-tone-blue: #1a4fd6;
+    --ts-tone-teal: #0b6a5b;
+    --ts-tone-amber: #944b05;
+    --ts-tone-rose: #b50714;
+    --ts-tone-emerald: #066c43;
+    --ts-tone-sky: #046396;
+    --ts-tone-slate: #475569;
+    --ts-fill-accent: #2158e8;
+    --ts-fill-ok: #059468;
+    --ts-fill-warn: #c16d03;
+    --ts-fill-danger: #c41a1e;
+    --ts-fill-info: #0284c7;
+    --ts-fill-cobalt: #2158e8;
+    --ts-fill-sky: #0284c7;
+    --ts-fill-teal: #0d9186;
+    --ts-fill-emerald: #059468;
+    --ts-fill-slate: #64748b;
+    --ts-tok-kw: #1a4fd6;
+    --ts-tok-str: #066c43;
+    --ts-tok-num: #944b05;
+    --ts-tok-type: #046396;
+    --ts-tok-fn: #0b6a5b;
+    --ts-tok-com: #59606e;
+    --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 12px 28px -12px rgb(18 20 24 / 0.14);
+    --ts-shadow-hover: none;
+    --ts-shadow-bevel: inset 0 1px 0 rgb(255 255 255 / 0.22);
+    --shadow: 0 0 0 1px var(--ts-line);
+  }
+}
+
+@layer components {
+  :root[data-theme="system"] body[data-accent="indigo"] {
+    --ts-accent: #1a4fd6;
+    --ts-fill-accent: #2158e8;
+    --ts-accent-hover: #1747bd;
+    --ts-accent-fill: #2158e8;
+    --ts-accent-fill-hover: #1947c7;
+    --ts-accent-soft: rgb(33 88 232 / 0.10);
+    --ts-link: #2158e8;
+  }
+
+  :root[data-theme="system"] body[data-accent="teal"] {
+    --ts-accent: #0b6a5b;
+    --ts-fill-accent: #0d9186;
+    --ts-accent-hover: #095447;
+    --ts-accent-fill: #0f766e;
+    --ts-accent-fill-hover: #115e59;
+    --ts-accent-soft: rgb(13 148 136 / 0.10);
+    --ts-link: #0b6a5b;
+  }
+
+  :root[data-theme="system"] body[data-accent="amber"] {
+    --ts-accent: #944b05;
+    --ts-fill-accent: #c16d03;
+    --ts-accent-hover: #7a3d03;
+    --ts-accent-fill: #b45309;
+    --ts-accent-fill-hover: #92400e;
+    --ts-accent-soft: rgb(201 113 3 / 0.10);
+    --ts-link: #944b05;
+  }
+
+  :root[data-theme="system"] body[data-accent="rose"] {
+    --ts-accent: #b80f3c;
+    --ts-fill-accent: #e11d48;
+    --ts-accent-hover: #970a30;
+    --ts-accent-fill: #e11d48;
+    --ts-accent-fill-hover: #be123c;
+    --ts-accent-soft: rgb(225 29 72 / 0.10);
+    --ts-link: #b80f3c;
+  }
+}

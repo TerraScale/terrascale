@@ -17,6 +17,7 @@ public sealed partial class DashboardAssets(IServiceProvider services)
     ]);
 
     public const string Datastar = "vendor/datastar/datastar.js";
+    public const string BrowserLight = "browser-light.css";
     public const string FaviconIco = "favicon.ico";
     public const string AppleTouchIcon = "apple-touch-icon.png";
     public const string WebManifest = "site.webmanifest";
