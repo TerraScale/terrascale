@@ -54,16 +54,31 @@ const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["ret
 
 const isIsolated = (name: PhaseName): boolean => isolatedLanes.some((lane) => lane.includes(name));
 
+function namedPhases(option: string, value: string): PhaseName[] {
+  const requested = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  if (requested.length === 0 || !requested.every(isPhase)) {
+    throw new Error(`${option} accepts a comma-separated subset of: ${allPhases.join(", ")} (got ${value})`);
+  }
+  return requested;
+}
+
 function selectPhases(): PhaseName[] {
-  const { values } = parseArgs({ options: { filter: { type: "string" } }, strict: true });
+  const { values } = parseArgs({ options: { filter: { type: "string" }, except: { type: "string" } }, strict: true });
+  if (values.filter !== undefined && values.except !== undefined) {
+    throw new Error("--filter and --except cannot be combined");
+  }
+  if (values.except !== undefined) {
+    const excluded = namedPhases("--except", values.except);
+    const remaining = allPhases.filter((name) => !excluded.includes(name));
+    if (remaining.length === 0) {
+      throw new Error("--except names every phase, so nothing would run");
+    }
+    return remaining;
+  }
   if (values.filter === undefined) {
     return allPhases;
   }
-  const requested = values.filter.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
-  const unknown = requested.filter((name) => !isPhase(name));
-  if (unknown.length > 0 || requested.length === 0) {
-    throw new Error(`--filter accepts a comma-separated subset of: ${allPhases.join(", ")} (got ${values.filter})`);
-  }
+  const requested = namedPhases("--filter", values.filter);
   return allPhases.filter((name) => requested.includes(name));
 }
 
