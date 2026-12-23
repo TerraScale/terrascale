@@ -134,7 +134,7 @@
                 </RightContent>
             </ActionToolbar>
 
-            <div class="grid-2" id="projects-grid">
+            <div class="grid-2" id="projects-grid" data-list>
                 @foreach (var project in Model.Projects)
                 {
                     var isActive = Model.IsActive(project);

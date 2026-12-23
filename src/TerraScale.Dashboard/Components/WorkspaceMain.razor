@@ -87,6 +87,9 @@ else
                         <h3 class="ts-shortcuts-group-title" id="ts-shortcuts-page">On a page</h3>
                         <ul class="ts-shortcuts-list">
                             <li data-shortcut-help="n"><span>Create on this page</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">N</kbd></span></li>
+                            <li><span>Go to the list, then to the next one</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">L</kbd></span></li>
+                            <li><span>Move between the rows of a list</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">↑</kbd><kbd class="ts-kbd">↓</kbd></span></li>
+                            <li><span>First or last row of a list</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">Home</kbd><kbd class="ts-kbd">End</kbd></span></li>
                             <li><span>Search or filter the list</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">/</kbd></span></li>
                             <li data-shortcut-help="u"><span>Upload a file (Files)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">U</kbd></span></li>
                             <li data-shortcut-help="i"><span>Invite a teammate (Team)</span><span class="ts-shortcuts-keys"><kbd class="ts-kbd">I</kbd></span></li>
@@ -134,7 +137,7 @@ else
 }
 
 @code {
-    private RenderFragment Body => @<div id="ts-workspace-body" class="workspace-body" hidden="@BodyOnly" data-effect="@(BodyOnly ? RevealBody : null)" data-attr:inert="@DashboardNav.Inert" data-attr:aria-busy="@($"${DashboardTabs.LoadingSignal} ? 'true' : 'false'")">
+    private RenderFragment Body => @<div id="ts-workspace-body" class="workspace-body" tabindex="-1" hidden="@BodyOnly" data-effect="@(BodyOnly ? RevealBody : null)" data-attr:inert="@DashboardNav.Inert" data-attr:aria-busy="@($"${DashboardTabs.LoadingSignal} ? 'true' : 'false'")">
         <div class="@($"ts-page-container {PageWidthClass}")">
             <div id="ts-alerts" class="workspace-alerts">
                 <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />

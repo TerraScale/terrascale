@@ -216,7 +216,7 @@
                         <ScrollHint Text="Swipe to see every field" />
                         <div class="ts-explorer-split">
                         <div class="ts-table-wrap table-wrap ts-table-scroll" role="region" tabindex="0" aria-label="@($"Documents in {definition.Name}")">
-                            <table class="ts-table table" id="explorer-grid-table" tabindex="-1">
+                            <table class="ts-table table" id="explorer-grid-table" tabindex="-1" data-list-main>
                                 <caption class="sr-only">Documents in @definition.Name</caption>
                                 <thead>
                                     <LiveGridRowView ProjectId="@Model.ProjectId" Columns="@columns" State="@Model.State" Header="true" />

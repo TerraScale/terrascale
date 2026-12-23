@@ -33,7 +33,7 @@
                     </div>
                     @CreateBucket
                 </div>
-                <nav id="buckets-list" aria-label="Project buckets">
+                <nav id="buckets-list" data-list aria-label="Project buckets">
                     @foreach (var bucket in Model.Buckets)
                     {
                         var selected = Model.IsSelected(bucket);

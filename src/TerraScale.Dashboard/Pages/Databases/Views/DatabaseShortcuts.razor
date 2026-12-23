@@ -5,7 +5,7 @@
         {
             <div class="ts-db-shortcut-row">
                 <span class="ts-db-shortcut-label">@UiIcons.Svg("Bookmark", 14) Pinned</span>
-                <ul class="ts-db-shortcut-list" role="list">
+                <ul class="ts-db-shortcut-list" data-list role="list">
                     @foreach (var pin in Pins)
                     {
                         <li>@Chip(pin)</li>
@@ -17,7 +17,7 @@
         {
             <div class="ts-db-shortcut-row">
                 <span class="ts-db-shortcut-label">@UiIcons.Svg("Clock", 14) Recent</span>
-                <ul class="ts-db-shortcut-list" role="list">
+                <ul class="ts-db-shortcut-list" data-list role="list">
                     @foreach (var recent in Recents)
                     {
                         <li>@Chip(recent)</li>

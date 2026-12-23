@@ -37,7 +37,8 @@
         <script src="@StaticAssets["billing-usage.js"]" defer></script>
     </HeadContent>
     <ChildContent>
-    <a class="skip-link" href="#@DashboardTabs.MainId">Skip to content</a>
+    <a class="skip-link" href="#ts-workspace-body">Skip to content</a>
+    <a class="skip-link" href="#ts-workspace-body" data-skip-list aria-keyshortcuts="l">Skip to list</a>
     <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState" data-on:focusin__window="@DashboardDialog.TrackFocus">
         <div class="ts-sidebar-backdrop" data-class:is-open="@($"${DashboardTabs.NavSignal}")" data-on:click="@($"${DashboardTabs.NavSignal} = false")" aria-hidden="true"></div>
         <aside class="sidebar" id="ts-sidebar" data-class:is-open="@($"${DashboardTabs.NavSignal}")" data-attr:data-modal-inert="@WorkspaceMain.InertExpression" data-attr:inert="@($"{WorkspaceMain.InertExpression} || (window.matchMedia('(max-width: 1023px)').matches && !${DashboardTabs.NavSignal})")">

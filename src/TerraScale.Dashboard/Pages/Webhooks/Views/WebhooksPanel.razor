@@ -105,7 +105,7 @@
                                 </label>
                             </div>
                         }
-                        <nav aria-label="Configured webhook endpoints" id="webhooks-list-nav">
+                        <nav aria-label="Configured webhook endpoints" id="webhooks-list-nav" data-list>
                             @foreach (var webhook in Model.Webhooks)
                             {
                                 var host = WebhooksRoutes.HostLabel(webhook.Url);

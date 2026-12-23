@@ -108,7 +108,7 @@
             }
             else
             {
-                <ul class="ts-overview-feed">
+                <ul class="ts-overview-feed" data-list>
                     @foreach (var entry in Model.Activity)
                     {
                         var target = Model.ActivityNames.TargetOf(entry);

@@ -19,7 +19,7 @@
     </div>
     @if (Model.Collections.Count > 0)
     {
-        <nav class="ts-studio-tree" aria-label="Collections">
+        <nav class="ts-studio-tree" data-list=".ts-studio-node" aria-label="Collections">
             @foreach (var collection in Model.Collections)
             {
                 var isSelected = string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal);

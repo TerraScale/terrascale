@@ -1,4 +1,4 @@
-<section class="stack" id="@ExplorerRoutes.DocumentsId" data-collection="@State.Collection" data-live-gone-note="@ExplorerRoutes.HeldNote" data-init="@(Items is { Count: > 0 } ? OpenPendingEditor : null)">
+<section class="stack" id="@ExplorerRoutes.DocumentsId" data-list=":scope > [id^='doc-']" data-list-main data-collection="@State.Collection" data-live-gone-note="@ExplorerRoutes.HeldNote" data-init="@(Items is { Count: > 0 } ? OpenPendingEditor : null)">
     <div data-live-empty hidden="@(Items is { Count: > 0 })">
         <ExplorerEmptyResults State="@State" ProjectId="@ProjectId" Id="explorer-documents-empty" />
     </div>

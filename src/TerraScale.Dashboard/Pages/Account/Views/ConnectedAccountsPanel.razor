@@ -16,7 +16,7 @@
     }
     else
     {
-        <ul class="ts-account-list" id="account-social-list">
+        <ul class="ts-account-list" data-list id="account-social-list">
             @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
             {
                 var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
