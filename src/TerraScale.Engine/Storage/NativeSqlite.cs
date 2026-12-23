@@ -16,20 +16,19 @@ internal static unsafe class NativeSqlite
     private const nint SqliteTransient = -1;
 
     private static readonly delegate* unmanaged[Cdecl]<nint, int> _step;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _stepFast;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _reset;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _clearBindings;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int> _reset;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int> _clearBindings;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int> _colType;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, long> _colInt64;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, double> _colDouble;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*> _colBlob;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*> _colText;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int, byte*> _colText;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int> _colBytes;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int> _bindNull;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, long, int> _bindInt64;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, double, int> _bindDouble;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*, int, nint, int> _bindText;
-    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*, int, nint, int> _bindBlob;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int, int> _bindNull;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int, long, int> _bindInt64;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int, double, int> _bindDouble;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, int> _bindText;
+    private static readonly delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, int> _bindBlob;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, long> _lastInsertRowid;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _getAutocommit;
 
@@ -77,20 +76,19 @@ internal static unsafe class NativeSqlite
             && NativeLibrary.TryGetExport(lib, "sqlite3_get_autocommit", out var pGetAutocommit))
         {
             _step = (delegate* unmanaged[Cdecl]<nint, int>)pStep;
-            _stepFast = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pStep;
-            _reset = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pReset;
-            _clearBindings = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pClearBindings;
+            _reset = (delegate* unmanaged[Cdecl]<nint, int>)pReset;
+            _clearBindings = (delegate* unmanaged[Cdecl]<nint, int>)pClearBindings;
             _colType = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int>)pColType;
             _colInt64 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, long>)pColInt64;
             _colDouble = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, double>)pColDouble;
             _colBlob = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*>)pColBlob;
-            _colText = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*>)pColText;
+            _colText = (delegate* unmanaged[Cdecl]<nint, int, byte*>)pColText;
             _colBytes = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int>)pColBytes;
-            _bindNull = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int>)pBindNull;
-            _bindInt64 = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, long, int>)pBindInt64;
-            _bindDouble = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, double, int>)pBindDouble;
-            _bindText = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*, int, nint, int>)pBindText;
-            _bindBlob = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, byte*, int, nint, int>)pBindBlob;
+            _bindNull = (delegate* unmanaged[Cdecl]<nint, int, int>)pBindNull;
+            _bindInt64 = (delegate* unmanaged[Cdecl]<nint, int, long, int>)pBindInt64;
+            _bindDouble = (delegate* unmanaged[Cdecl]<nint, int, double, int>)pBindDouble;
+            _bindText = (delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, int>)pBindText;
+            _bindBlob = (delegate* unmanaged[Cdecl]<nint, int, byte*, int, nint, int>)pBindBlob;
             _lastInsertRowid = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, long>)pLastInsertRowid;
             _getAutocommit = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pGetAutocommit;
             IsAvailable = true;
@@ -105,7 +103,7 @@ internal static unsafe class NativeSqlite
     public static int Step(nint pStmt) => _step(pStmt);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int StepFast(nint pStmt) => _stepFast(pStmt);
+    public static int StepFast(nint pStmt) => _step(pStmt);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Reset(nint pStmt) => _reset(pStmt);
