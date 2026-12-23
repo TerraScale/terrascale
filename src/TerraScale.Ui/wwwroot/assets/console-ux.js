@@ -69,94 +69,19 @@
       });
   }
 
-  function initCommandPalette() {
-    function select(input, active) {
-      const dialog = input.closest('dialog');
-      const previous = dialog.querySelector('[aria-selected="true"]');
-      if (previous) previous.setAttribute('aria-selected', 'false');
-      if (!active) {
-        input.removeAttribute('aria-activedescendant');
+  function initEscapeKey() {
+    window.addEventListener('keydown', e => {
+      if (e.isComposing || e.defaultPrevented || e.key !== 'Escape' || modalOpen()) return;
+      const menu = document.querySelector('details.ts-quick-create[open]');
+      if (menu) {
+        menu.open = false;
+        menu.querySelector('summary').focus();
         return;
       }
-      active.setAttribute('aria-selected', 'true');
-      input.setAttribute('aria-activedescendant', active.id);
-      active.scrollIntoView({ block: 'nearest' });
-    }
-
-    function filter(input) {
-      const dialog = input.closest('dialog');
-      const terms = input.value.trim().toLowerCase().split(/\s+/);
-      let first;
-      let best = 0;
-      for (const item of dialog.querySelectorAll('[data-cmdk-item]')) {
-        item.hidden = !terms.every(term => item.dataset.cmdkSearch.includes(term));
-        if (item.hidden) continue;
-        const label = item.querySelector('.ts-cmdk-item-label').textContent.toLowerCase();
-        const score = !terms[0] ? 1 : label === terms.join(' ') ? 4
-          : terms.every(term => label.includes(term)) ? 3
-          : terms.includes('create') && item.id.includes('-create-') ? 2 : 1;
-        if (score > best) {
-          first = item;
-          best = score;
-        }
-      }
-      dialog.querySelector('[data-cmdk-empty]').hidden = !!first;
-      dialog.querySelector('[data-cmdk-list]').scrollTop = 0;
-      select(input, first);
-    }
-
-    function open() {
-      const dialog = document.getElementById('ts-cmdk');
-      if (!dialog || modalOpen()) return;
-      const menu = document.querySelector('.ts-quick-create[open]');
-      if (menu) menu.open = false;
-      const input = dialog.querySelector('[data-cmdk-input]');
-      input.value = '';
-      dialog.showModal();
-      input.focus({ preventScroll: true });
-      filter(input);
-    }
-
-    document.addEventListener('click', e => {
-      if (e.target.closest('[data-cmdk-open]')) open();
-      const dialog = e.target.closest('dialog.ts-cmdk-dialog');
-      if (dialog && (e.target === dialog || e.target.closest('[data-cmdk-item], [data-cmdk-close]'))) dialog.close();
-    });
-    document.addEventListener('input', e => {
-      if (e.target.matches('[data-cmdk-input]')) filter(e.target);
-    });
-    window.addEventListener('keydown', e => {
-      if (e.isComposing || e.defaultPrevented || !document.getElementById('ts-cmdk')) return;
-      const dialog = document.querySelector('dialog.ts-cmdk-dialog[open]');
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !e.altKey) {
-        e.preventDefault();
-        if (!e.repeat) dialog ? dialog.close() : open();
-      } else if (dialog && e.key === 'Escape') {
-        e.preventDefault();
-        dialog.close();
-      } else if (dialog && e.target.matches('[data-cmdk-input]') && ['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) {
-        e.preventDefault();
-        const items = [...dialog.querySelectorAll('[data-cmdk-item]:not([hidden])')];
-        if (!items.length) return;
-        const index = items.findIndex(item => item.getAttribute('aria-selected') === 'true');
-        if (e.key === 'Enter') {
-          if (!e.repeat) items[Math.max(index, 0)].click();
-        } else {
-          const step = e.key === 'ArrowDown' ? 1 : -1;
-          select(e.target, items[(index + step + items.length) % items.length]);
-        }
-      } else if (e.key === 'Escape' && !modalOpen()) {
-        const menu = document.querySelector('details.ts-quick-create[open]');
-        if (menu) {
-          menu.open = false;
-          menu.querySelector('summary').focus();
-          return;
-        }
-        const toggle = document.querySelector('.sidebar-toggle[aria-expanded="true"]');
-        if (toggle?.getClientRects().length) {
-          toggle.click();
-          toggle.focus();
-        }
+      const toggle = document.querySelector('.sidebar-toggle[aria-expanded="true"]');
+      if (toggle?.getClientRects().length) {
+        toggle.click();
+        toggle.focus();
       }
     });
   }
@@ -1179,7 +1104,8 @@
 
   function boot() {
     initThemeFallback();
-    initCommandPalette();
+    initEscapeKey();
+    window.tsModalOpen = modalOpen;
     initSlideOvers();
     initSidebarCollapse();
     initKeyboardShortcuts();

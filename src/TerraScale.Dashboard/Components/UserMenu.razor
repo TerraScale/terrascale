@@ -88,7 +88,7 @@
     [Parameter]
     public bool PlatformOwner { get; set; }
 
-    private static readonly IReadOnlyDictionary<string, string> Anchors = new Dictionary<string, string>(StringComparer.Ordinal)
+    internal static readonly IReadOnlyDictionary<string, string> Anchors = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["profile"] = "#account-profile",
         ["security"] = "#account-security-overview",
@@ -98,9 +98,9 @@
 
     private string AccountUrl(string section) => DashboardTabs.PageUrl("account", ActiveProjectId) + Anchors[section];
 
-    private static string AccountHref(string section) => $"{DashboardNav.NavHref("account")} + {DashboardJson.JsString(Anchors[section])}";
+    internal static string AccountHref(string section) => $"{DashboardNav.NavHref("account")} + {DashboardJson.JsString(Anchors[section])}";
 
-    private static string AccountClick(string section) => $"{PanelTabs.Open("account", section)}; {DashboardNav.Page}";
+    internal static string AccountClick(string section) => $"{PanelTabs.Open("account", section)}; {DashboardNav.Page}";
 
     private static string Projects(AccountSummary summary)
     {

@@ -1,4 +1,4 @@
-<dialog id="@Id" class="ts-dialog ts-cmdk-dialog" role="dialog" aria-label="@AriaLabel" aria-modal="true" data-dialog>
+<dialog id="@Id" class="ts-dialog ts-cmdk-dialog" role="dialog" aria-label="@AriaLabel" aria-modal="true" data-dialog data-cmdk-source="@SourceUrl" data-cmdk-docs="@DocsUrl">
     <div class="ts-cmdk-shell">
         <div class="ts-cmdk-search">
             <span class="ts-cmdk-search-icon" aria-hidden="true">@UiIcons.Svg("Search", 16)</span>
@@ -72,8 +72,44 @@
                     }
                 </div>
             }
+            <div class="ts-cmdk-group" data-cmdk-group data-cmdk-found="database" role="group" aria-label="Databases">
+                <div class="ts-cmdk-group-label">Databases</div>
+            </div>
+            <div class="ts-cmdk-group" data-cmdk-group data-cmdk-found="collection" role="group" aria-label="Collections">
+                <div class="ts-cmdk-group-label">Collections</div>
+            </div>
+            <div class="ts-cmdk-group" data-cmdk-group data-cmdk-found="docs" role="group" aria-label="Docs">
+                <div class="ts-cmdk-group-label">Docs</div>
+            </div>
         </div>
-        <div class="ts-cmdk-empty" id="@EmptyId" data-cmdk-empty role="status" hidden>@EmptyMessage</div>
+        <template data-cmdk-template="database">
+            <a class="ts-cmdk-item" role="option" tabindex="-1" aria-selected="false" data-cmdk-item data-on:click="@SourceClick">
+                <span class="ts-cmdk-item-icon" aria-hidden="true">@UiIcons.Svg("Database", 16)</span>
+                <span class="ts-cmdk-item-copy">
+                    <span class="ts-cmdk-item-label"></span>
+                    <span class="ts-cmdk-item-desc"></span>
+                </span>
+            </a>
+        </template>
+        <template data-cmdk-template="collection">
+            <a class="ts-cmdk-item" role="option" tabindex="-1" aria-selected="false" data-cmdk-item data-on:click="@SourceClick">
+                <span class="ts-cmdk-item-icon" aria-hidden="true">@UiIcons.Svg("Layers", 16)</span>
+                <span class="ts-cmdk-item-copy">
+                    <span class="ts-cmdk-item-label"></span>
+                    <span class="ts-cmdk-item-desc"></span>
+                </span>
+            </a>
+        </template>
+        <template data-cmdk-template="docs">
+            <a class="ts-cmdk-item" role="option" tabindex="-1" aria-selected="false" data-cmdk-item>
+                <span class="ts-cmdk-item-icon" aria-hidden="true">@UiIcons.Svg("BookOpen", 16)</span>
+                <span class="ts-cmdk-item-copy">
+                    <span class="ts-cmdk-item-label"></span>
+                    <span class="ts-cmdk-item-desc"></span>
+                </span>
+            </a>
+        </template>
+        <div class="ts-cmdk-empty" id="@EmptyId" data-cmdk-empty role="status" hidden>@EmptyMessage <a href="@DashboardUrls.Docs">Open the documentation</a></div>
         <div class="ts-cmdk-help" aria-hidden="true">
             <span><kbd class="ts-kbd">↑</kbd> <kbd class="ts-kbd">↓</kbd> Navigate</span>
             <span><kbd class="ts-kbd">Enter</kbd> Select</span>
@@ -89,13 +125,22 @@
     public string Id { get; set; } = "ts-cmdk";
 
     [Parameter]
-    public string Placeholder { get; set; } = "Search pages and projects";
+    public string Placeholder { get; set; } = "Search pages, data and docs";
 
     [Parameter]
-    public string EmptyMessage { get; set; } = "No matching commands.";
+    public string EmptyMessage { get; set; } = "Nothing matches. Try another word.";
 
     [Parameter]
     public string AriaLabel { get; set; } = "Command palette";
+
+    [Parameter]
+    public string? SourceUrl { get; set; }
+
+    [Parameter]
+    public string? SourceClick { get; set; }
+
+    [Parameter]
+    public string? DocsUrl { get; set; }
 
     private sealed record PaletteGroup(string? Name, List<CommandPaletteItem> Items);
 

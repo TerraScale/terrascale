@@ -59,7 +59,7 @@ else
         </header>
         @Body
         <WorkspaceNavigationState />
-        <CommandPalette Items="@CommandItems" />
+        <CommandPalette Items="@CommandItems" SourceUrl="@Pages.Shell.Endpoints.PaletteEndpoint.Path" SourceClick="@DashboardNav.Page" DocsUrl="/_/docs/find" />
         <dialog id="ts-shortcuts-dialog" class="ts-dialog ts-dialog-panel ts-shortcuts-dialog" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="ts-shortcuts-title" aria-describedby="ts-shortcuts-desc" data-dialog>
             <div class="ts-dialog-frame">
                 <DialogHeader TitleId="ts-shortcuts-title"
@@ -342,18 +342,19 @@ else
                     Stage: section.Stage));
             }
 
-            foreach (var project in Projects.Where(project => project.Id != ActiveProjectId))
+            foreach (var project in Projects)
             {
+                var active = project.Id == ActiveProjectId;
                 items.Add(new CommandPaletteItem(
                     Id: $"project-{project.Id}",
                     Label: project.Name,
-                    Href: DashboardTabs.PageUrl(Tab.Key, project.Id),
-                    Group: "Switch project",
-                    Description: project.IsPersonal ? $"{ProjectPicker.RoleLabel(project)} · personal" : ProjectPicker.RoleLabel(project),
+                    Href: DashboardTabs.PageUrl(active ? DashboardTabs.DefaultKey : Tab.Key, project.Id),
+                    Group: "Projects",
+                    Description: $"{(active ? "Open now" : "Switch to this project")} · {ProjectPicker.RoleLabel(project)}{(project.IsPersonal ? " · personal" : "")}",
                     Icon: "FolderKanban",
                     Keywords: $"project switch {project.Id} {project.Role}",
                     OnClick: DashboardNav.Page,
-                    HrefExpression: $"'/app/' + ${DashboardTabs.TabSignal} + '?projectId=' + encodeURIComponent({DashboardJson.JsString(project.Id)})"));
+                    HrefExpression: active ? null : $"'/app/' + ${DashboardTabs.TabSignal} + '?projectId=' + encodeURIComponent({DashboardJson.JsString(project.Id)})"));
             }
 
             var activeProject = ActiveProject;
@@ -415,6 +416,31 @@ else
                 Keywords: "theme system auto appearance color",
                 OnClick: "window.__tsTheme && window.__tsTheme.set('system')"));
 
+            foreach (var (key, label, icon, keywords) in AccountItems)
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: $"account-{key}",
+                    Label: label,
+                    Href: DashboardTabs.PageUrl("account", ActiveProjectId) + UserMenu.Anchors[key],
+                    Group: "Your account",
+                    Icon: icon,
+                    Keywords: keywords,
+                    OnClick: UserMenu.AccountClick(key),
+                    HrefExpression: UserMenu.AccountHref(key)));
+            }
+
+            if (User is not null)
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: "account-sign-out",
+                    Label: "Sign out",
+                    Group: "Your account",
+                    Description: "End this session in this browser",
+                    Icon: "LogOut",
+                    Keywords: "log out logout signout leave exit",
+                    OnClick: "document.querySelector('form.ts-user-logout')?.requestSubmit()"));
+            }
+
             items.Add(new CommandPaletteItem(
                 Id: "dev-docs",
                 Label: "Documentation",
@@ -458,6 +484,14 @@ else
             return items;
         }
     }
+
+    private static readonly (string Key, string Label, string Icon, string Keywords)[] AccountItems =
+    [
+        ("profile", "Profile", "UserRound", "account name email address"),
+        ("security", "Account security", "ShieldCheck", "password two factor 2fa passkey authenticator recovery codes"),
+        ("sessions", "Sessions", "Monitor", "signed in devices browsers"),
+        ("data", "Export or delete account", "Download", "download my data close account"),
+    ];
 
     internal static string? GoKey(string tabKey) => tabKey switch
     {

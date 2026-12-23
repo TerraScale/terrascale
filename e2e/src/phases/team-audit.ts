@@ -113,6 +113,9 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     expectJson(await http.post(`${base}/keys`, { name: "viewer-key" }, { token: viewer.token }), 403, "viewer create key");
     expectJson(await http.post(`${base}/databases/teamdb/collections`, { name: "probe", mode: "Schemaless" }, { token: owner.key }), 201, "owner creates probe collection");
     expectJson(await http.post(`${base}/databases/teamdb/collections/probe/documents`, { id: "p1" }, { token: owner.key }), 201, "owner inserts probe row");
+    const palette = await http.get(`/app/_/palette?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${viewer.token}` } });
+    expectStatus(palette, 200, "member palette");
+    ok(palette.text.includes('"teamdb"') && palette.text.includes('"probe"'), "command palette finds the databases and collections a member may see");
     const [hook, fileHook, backup, readKey] = await Promise.all([
       http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["document.created"], enabled: false, database: "teamdb" }, { token: owner.key }),
       http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["file.uploaded"], enabled: false, database: "teamdb" }, { token: owner.key }),
@@ -312,6 +315,9 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     ok(arr(removed["revoked"], "removed.revoked").some((entry) => isObject(entry) && entry["kind"] === "api_key" && entry["id"] === adminKeyId), "revoked list names the admin's key");
     equal(removed["kept"], [], "nothing kept unless listed");
     expectJson(await http.get(`${base}/databases`, { token: viewer.token }), 403, "removed member denied");
+    const palette = await http.get(`/app/_/palette?projectId=${owner.projectId}`, { headers: { cookie: `ts_session=${viewer.token}` } });
+    ok(!palette.text.includes("teamdb") && !palette.text.includes("probe"), "command palette hides the databases from a removed member");
+    expectStatus(await http.get(`/app/_/palette?projectId=${owner.projectId}`), 401, "command palette needs a session");
     expectStatus(await http.get(`${base}/databases`, { token: adminSecret }), 401, "removed admin's key revoked");
 
     const audit = actions(expectJson(await http.get(`${base}/audit?limit=200`, { token: owner.userToken }), 200, "owner GET audit after removal"), "audit");
