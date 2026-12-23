@@ -212,6 +212,7 @@
   @media (max-width: 640px), (pointer: coarse) {
     .ts-cmdk-close { min-width: 44px; min-height: 44px; margin-right: -8px; }
     .ts-cmdk-close-key, .ts-cmdk-help { display: none; }
+    .ts-cmdk-item-key { display: none; }
     .ts-cmdk-close-text { display: inline; }
     .ts-cmdk-item { min-height: 44px; }
   }

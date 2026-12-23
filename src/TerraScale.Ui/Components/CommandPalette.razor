@@ -40,7 +40,7 @@
                                 }
                                 @if (item.Shortcut is { Length: > 0 })
                                 {
-                                    <kbd class="ts-kbd">@item.Shortcut</kbd>
+                                    <kbd class="ts-kbd ts-cmdk-item-key">@item.Shortcut</kbd>
                                 }
                             </a>
                         }
@@ -65,7 +65,7 @@
                                 }
                                 @if (item.Shortcut is { Length: > 0 })
                                 {
-                                    <kbd class="ts-kbd">@item.Shortcut</kbd>
+                                    <kbd class="ts-kbd ts-cmdk-item-key">@item.Shortcut</kbd>
                                 }
                             </button>
                         }
@@ -89,7 +89,7 @@
     public string Id { get; set; } = "ts-cmdk";
 
     [Parameter]
-    public string Placeholder { get; set; } = "Jump to a page, project, or action…";
+    public string Placeholder { get; set; } = "Search pages and projects";
 
     [Parameter]
     public string EmptyMessage { get; set; } = "No matching commands.";
