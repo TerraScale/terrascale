@@ -48,13 +48,17 @@ public sealed class LiveSharedQuery
 
     public LiveWatermark? CurrentThrough { get; set; }
 
-    public double CostMs { get; set; }
+    public LiveBasis? Basis { get; set; }
 
-    public double LastCostMs { get; private set; }
+    public double CostMs { get; private set; }
 
-    public double PriorCostMs { get; private set; }
+    public double EvaluationMs { get; private set; }
 
-    public double SteadyMs => Math.Min(CostMs, Math.Min(LastCostMs, PriorCostMs));
+    public double LastEvaluationMs { get; private set; }
+
+    public double PriorEvaluationMs { get; private set; }
+
+    public double SteadyMs => Math.Min(EvaluationMs, Math.Min(LastEvaluationMs, PriorEvaluationMs));
 
     public long NextDue { get; set; }
 
@@ -78,12 +82,21 @@ public sealed class LiveSharedQuery
 
     public LiveQueryState? Latest { get; private set; }
 
-    public void Sample(double cost, double weight)
+    public void Sample(double cost, double weight, bool evaluated)
     {
-        CostMs = CostMs == 0 ? cost : (weight * cost) + ((1 - weight) * CostMs);
-        PriorCostMs = LastCostMs;
-        LastCostMs = cost;
+        CostMs = Average(CostMs, cost, weight);
+        if (!evaluated)
+        {
+            return;
+        }
+
+        EvaluationMs = Average(EvaluationMs, cost, weight);
+        PriorEvaluationMs = LastEvaluationMs;
+        LastEvaluationMs = cost;
     }
+
+    private static double Average(double current, double sample, double weight) =>
+        current == 0 ? sample : (weight * sample) + ((1 - weight) * current);
 
     public bool Matches(LiveQueryItemOutcome outcome) => Latest is { } current && SameOutcome(current.Outcome, outcome);
 
@@ -154,7 +167,7 @@ public sealed class LiveSharedQuery
         for (var i = 0; i < snapshot.Rows.Count; i++)
         {
             var row = snapshot.Rows[i];
-            bytes += RowOverheadBytes + row.Id.Length + row.Hash.Length + FieldsBytes(row.Data);
+            bytes += RowOverheadBytes + row.Id.Length + row.Hash.Length + (row.DataBytes ?? FieldsBytes(row.Data));
         }
 
         if (snapshot.AggregateRows is { } aggregates)

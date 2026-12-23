@@ -21,6 +21,36 @@ public static class LiveDependencyAnalyzer
         return new LiveDependencies(collected, CloseOverReplicatedSideEffects(collected, schemas));
     }
 
+    internal static bool ReadsRootOnce(LiveQuerySpec spec, IReadOnlyDictionary<string, CollectionDefinition> schemas)
+    {
+        var reached = new HashSet<string>(StringComparer.Ordinal);
+        return schemas.TryGetValue(spec.Collection, out var root)
+            && Visit(spec, root, schemas, reached)
+            && !reached.Contains(spec.Collection);
+    }
+
+    internal static bool DeletesReachBack(string collection, IReadOnlySet<string> collections, IReadOnlyDictionary<string, CollectionDefinition> schemas)
+    {
+        foreach (var name in collections)
+        {
+            if (!schemas.TryGetValue(name, out var schema))
+            {
+                continue;
+            }
+
+            for (var i = 0; i < schema.Fields.Count; i++)
+            {
+                if (schema.Fields[i] is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull } field
+                    && string.Equals(field.RefCollection, collection, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static void Collect(LiveQuerySpec? spec, IReadOnlyDictionary<string, CollectionDefinition> schemas, HashSet<string> collected)
     {
         if (spec is null || string.IsNullOrWhiteSpace(spec.Collection))
@@ -29,11 +59,14 @@ public static class LiveDependencyAnalyzer
         }
 
         collected.Add(spec.Collection);
-        if (!schemas.TryGetValue(spec.Collection, out var root))
+        if (schemas.TryGetValue(spec.Collection, out var root))
         {
-            return;
+            Visit(spec, root, schemas, collected);
         }
+    }
 
+    private static bool Visit(LiveQuerySpec spec, CollectionDefinition root, IReadOnlyDictionary<string, CollectionDefinition> schemas, HashSet<string> collected)
+    {
         var budget = MaxWalkNodes;
         var walk = new Walk(schemas, collected);
         walk.Filter(root, spec.Query?.Where, 0, ref budget);
@@ -42,6 +75,7 @@ public static class LiveDependencyAnalyzer
         walk.Includes(root, spec.Query?.Include, 0, ref budget);
         walk.Includes(root, spec.Search?.Include, 0, ref budget);
         walk.Includes(root, spec.Include, 0, ref budget);
+        return budget >= 0;
     }
 
     private static void CloseOverDeleteActions(HashSet<string> collected, IReadOnlyDictionary<string, CollectionDefinition> schemas)

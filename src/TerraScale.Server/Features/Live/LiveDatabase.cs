@@ -393,6 +393,11 @@ public sealed partial class LiveDatabase : IDisposable
             query.Backoff = TimeSpan.Zero;
         }
 
+        if (force || seq == 0)
+        {
+            query.Basis = null;
+        }
+
         if (seq > query.DirtySeq)
         {
             query.DirtySeq = seq;

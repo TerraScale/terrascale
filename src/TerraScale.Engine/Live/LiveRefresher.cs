@@ -1,0 +1,189 @@
+using SQLitePCL;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine.Live;
+
+public sealed record LiveBasis(LiveWatermark Through, LiveQuerySnapshot Snapshot);
+
+internal sealed record LiveRefreshSource(sqlite3 Db, RawHandleState? State, byte[] NodeId, bool UniquesSettled);
+
+internal sealed class LiveRefresher
+{
+    private const string CompactedThroughSql =
+        $"SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = '{DocumentEngine.CompactedThroughMetaKey}'), 0);";
+
+    private const string CollectionHeadSql = "SELECT COALESCE(MAX(seq), 0) FROM _ts_oplog WHERE collection = ?1;";
+
+    private readonly LiveRefreshSource _source;
+    private readonly LiveWatermark _watermark;
+    private readonly CompiledSchemaCatalog _catalog;
+    private readonly LiveLimits _limits;
+    private readonly long _compactedThrough;
+    private readonly Dictionary<string, long> _oldest = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LiveCollectionChanges> _changes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _heads = new(StringComparer.Ordinal);
+
+    public LiveRefresher(
+        LiveRefreshSource source,
+        LiveWatermark watermark,
+        CompiledSchemaCatalog catalog,
+        LiveLimits limits,
+        IReadOnlyDictionary<string, LiveQuerySpec> specs,
+        IReadOnlyDictionary<string, LiveBasis> bases)
+    {
+        _source = source;
+        _watermark = watermark;
+        _catalog = catalog;
+        _limits = limits;
+        _compactedThrough = bases.Count == 0 ? long.MaxValue : Scalar(CompactedThroughSql, null);
+        foreach (var (key, basis) in bases)
+        {
+            if (specs.TryGetValue(key, out var spec) && Comparable(basis))
+            {
+                var since = basis.Through.Seq;
+                _oldest[spec.Collection] = _oldest.TryGetValue(spec.Collection, out var oldest) ? Math.Min(oldest, since) : since;
+            }
+        }
+    }
+
+    public bool StillCurrent(LiveQuerySpec spec, LiveBasis basis)
+    {
+        if (!Comparable(basis)
+            || spec.Aggregate is not null
+            || spec.Search is not null
+            || !_catalog.TryGetCollection(spec.Collection, out var compiled)
+            || !LiveDependencyAnalyzer.ReadsRootOnce(spec, _catalog.Schemas))
+        {
+            return false;
+        }
+
+        var since = basis.Through.Seq;
+        var window = ChangesIn(spec.Collection).Since(since);
+        if (window.Opaque || (compiled.HasUniqueGroups && !_source.UniquesSettled))
+        {
+            return false;
+        }
+
+        var dependencies = LiveDependencyAnalyzer.AnalyzeBatch([spec], _catalog.Schemas);
+        if ((window.Foreign && (compiled.HasUniqueGroups || dependencies.ReplicatedCollections.Count > 1))
+            || (window.Deletes && LiveDependencyAnalyzer.DeletesReachBack(spec.Collection, dependencies.ReplicatedCollections, _catalog.Schemas)))
+        {
+            return false;
+        }
+
+        foreach (var collection in dependencies.ReplicatedCollections)
+        {
+            if (!string.Equals(collection, spec.Collection, StringComparison.Ordinal) && HeadOf(collection) > since)
+            {
+                return false;
+            }
+        }
+
+        return window.Documents.Count == 0 || Untouched(spec, basis.Snapshot, compiled, window.Documents);
+    }
+
+    private bool Comparable(LiveBasis basis) =>
+        basis.Through.RestoreEpoch == _watermark.RestoreEpoch
+        && basis.Through.Seq <= _watermark.Seq
+        && basis.Through.Seq >= _compactedThrough
+        && string.Equals(basis.Through.NodeId, _watermark.NodeId, StringComparison.Ordinal);
+
+    private bool Untouched(LiveQuerySpec spec, LiveQuerySnapshot snapshot, CompiledCollection compiled, HashSet<string> changed)
+    {
+        if (spec.DocumentId is { } documentId)
+        {
+            return !changed.Contains(documentId);
+        }
+
+        var query = spec.Query ?? new QueryRequest();
+        if (spec.IncludeTotal && snapshot.Rows.Count >= Math.Min(query.Limit, _limits.MaxRowsPerQuery))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < snapshot.Rows.Count; i++)
+        {
+            if (changed.Contains(snapshot.Rows[i].Id))
+            {
+                return false;
+            }
+        }
+
+        return QueryCompiler.CompileWhere(compiled.Schema, query.Where, _catalog.Schemas) switch
+        {
+            CompiledWhere where => NoneMatch(compiled, where, changed),
+            QueryCompileError => false,
+        };
+    }
+
+    private bool NoneMatch(CompiledCollection compiled, CompiledWhere where, HashSet<string> changed)
+    {
+        var opened = RawStatement.Open(
+            _source.Db,
+            _source.State,
+            $"SELECT 1 FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 AND ({where.Sql});");
+        if (opened is not RawStatement statement)
+        {
+            return false;
+        }
+
+        using (statement)
+        {
+            statement.Bind(where.Parameters);
+            foreach (var id in changed)
+            {
+                statement.Bind(1, id);
+                if (statement.Step() != raw.SQLITE_DONE)
+                {
+                    return false;
+                }
+
+                statement.Reset();
+            }
+        }
+
+        return true;
+    }
+
+    private LiveCollectionChanges ChangesIn(string collection)
+    {
+        if (!_changes.TryGetValue(collection, out var changes))
+        {
+            changes = LiveCollectionChanges.Read(_source, collection, _oldest[collection]);
+            _changes[collection] = changes;
+        }
+
+        return changes;
+    }
+
+    private long HeadOf(string collection)
+    {
+        if (!_heads.TryGetValue(collection, out var head))
+        {
+            head = Scalar(CollectionHeadSql, collection);
+            _heads[collection] = head;
+        }
+
+        return head;
+    }
+
+    private long Scalar(string sql, string? argument)
+    {
+        if (RawStatement.Open(_source.Db, _source.State, sql) is not RawStatement statement)
+        {
+            return long.MaxValue;
+        }
+
+        using (statement)
+        {
+            if (argument is not null)
+            {
+                statement.Bind(1, argument);
+            }
+
+            return statement.Step() == raw.SQLITE_ROW ? statement.Int64(0) : long.MaxValue;
+        }
+    }
+}

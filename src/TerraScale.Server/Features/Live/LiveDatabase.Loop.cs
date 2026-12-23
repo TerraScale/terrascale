@@ -31,6 +31,8 @@ public sealed partial class LiveDatabase
     {
         public Dictionary<string, LiveQuerySpec> Batch { get; } = new(StringComparer.Ordinal);
 
+        public Dictionary<string, LiveBasis> Bases { get; } = new(StringComparer.Ordinal);
+
         public List<LiveSharedQuery> Members { get; } = [];
 
         public List<LiveSharedQuery> Unresolved { get; } = [];
@@ -158,9 +160,10 @@ public sealed partial class LiveDatabase
             }
 
             var current = tick;
-            var outcome = await _engine.ExecuteLiveBatchAsync(
+            var outcome = await _engine.RefreshLiveBatchAsync(
                 DatabaseKey,
                 current.Batch,
+                current.Bases,
                 current.Expanded ? _config.Limits with { TickSlice = _config.UnitBound } : _config.Limits,
                 (seq, token) => WaitForNotifiedSeqAsync(current, seq, token),
                 cancellationToken);
@@ -293,6 +296,11 @@ public sealed partial class LiveDatabase
     private static void Add(LiveTick tick, LiveSharedQuery query)
     {
         tick.Batch[query.Key] = query.Spec;
+        if (query.Basis is { } basis)
+        {
+            tick.Bases[query.Key] = basis;
+        }
+
         tick.Members.Add(query);
     }
 
@@ -395,9 +403,9 @@ public sealed partial class LiveDatabase
         var now = _timeProvider.GetTimestamp();
         foreach (var query in _queries.Values)
         {
-            if (query.Dirty && query.DependenciesResolved && !Heavy(query) && query.RetryAt <= now && tick.Batch.TryAdd(query.Key, query.Spec))
+            if (query.Dirty && query.DependenciesResolved && !Heavy(query) && query.RetryAt <= now && !tick.Batch.ContainsKey(query.Key))
             {
-                tick.Members.Add(query);
+                Add(tick, query);
             }
         }
     }
@@ -445,7 +453,8 @@ public sealed partial class LiveDatabase
 
                 var cost = result.Costs.TryGetValue(query.Key, out var elapsed) ? elapsed.TotalMilliseconds : 0;
                 spent += cost;
-                query.Sample(cost, EwmaWeight);
+                var unchanged = result.Unchanged?.Contains(query.Key) == true;
+                query.Sample(cost, EwmaWeight, evaluated: !unchanged);
                 query.NextDue = now + Ticks(Pace(query.CostMs));
                 if (query.DirtySeq <= watermark.Seq)
                 {
@@ -462,6 +471,7 @@ public sealed partial class LiveDatabase
                     notify = SubscribersOf(query, notify);
                 }
 
+                query.Basis = query.Latest is { Outcome: LiveQuerySnapshot held } ? new LiveBasis(result.Watermark, held) : null;
                 notify = Unhold(query, notify);
                 Settle(query, now, watermark.Seq + 1);
                 query.Failing = false;
@@ -636,6 +646,7 @@ public sealed partial class LiveDatabase
                 }
 
                 ClearDirty(query);
+                query.Basis = null;
                 if (Store(query, EmptySnapshot(query.Spec)))
                 {
                     query.ChangedSeq = 0;

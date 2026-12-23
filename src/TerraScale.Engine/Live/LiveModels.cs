@@ -32,7 +32,10 @@ public sealed record LiveRowSnapshot(
     string Hash,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyDictionary<string, JsonElement> Data);
+    IReadOnlyDictionary<string, JsonElement> Data)
+{
+    public int? DataBytes { get; init; }
+}
 
 public sealed record LiveQuerySnapshot(
     string Digest,
@@ -47,7 +50,8 @@ public readonly union LiveQueryItemOutcome(LiveQuerySnapshot, LiveQueryError);
 public sealed record LiveBatchResult(
     LiveWatermark Watermark,
     IReadOnlyDictionary<string, LiveQueryItemOutcome> Results,
-    IReadOnlyDictionary<string, TimeSpan> Costs);
+    IReadOnlyDictionary<string, TimeSpan> Costs,
+    IReadOnlySet<string>? Unchanged = null);
 
 public readonly union LiveBatchOutcome(LiveBatchResult, DatabaseAbsent, StorageFailure);
 

@@ -14,28 +14,44 @@ public static class LiveCanonical
     private const int InitialBufferCapacity = 1024;
     private const int MaxRetainedBufferCapacity = 65536;
 
-    private const byte RowTag = (byte)'r';
+    internal const byte RowTag = (byte)'r';
     private const byte DigestTag = (byte)'q';
     private const byte AggregateTag = (byte)'g';
     private const byte SpecTag = (byte)'k';
-    private const byte ObjectTag = (byte)'o';
-    private const byte ArrayTag = (byte)'a';
-    private const byte StringTag = (byte)'s';
-    private const byte NumberTag = (byte)'n';
-    private const byte TrueTag = (byte)'t';
-    private const byte FalseTag = (byte)'f';
-    private const byte NullTag = (byte)'z';
+    internal const byte ObjectTag = (byte)'o';
+    internal const byte ArrayTag = (byte)'a';
+    internal const byte StringTag = (byte)'s';
+    internal const byte NumberTag = (byte)'n';
+    internal const byte TrueTag = (byte)'t';
+    internal const byte FalseTag = (byte)'f';
+    internal const byte NullTag = (byte)'z';
     private const byte UndefinedTag = (byte)'u';
     private const byte AbsentTag = 0;
-    private const byte PresentTag = 1;
+    internal const byte PresentTag = 1;
 
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? _hashBuffer;
 
-    public static LiveRowSnapshot ToLiveRow(StoredDocument doc) =>
-        new(doc.Id, RowHash(doc), doc.CreatedAt, doc.UpdatedAt, doc.Data);
+    public static LiveRowSnapshot ToLiveRow(StoredDocument doc) => LiveRowHasher.Hash(doc) switch
+    {
+        LiveRowDigest digest => new(doc.Id, digest.Hash, doc.CreatedAt, doc.UpdatedAt, doc.Data) { DataBytes = digest.DataBytes },
+        LiveRowUndecided => new(doc.Id, HashFields(doc), doc.CreatedAt, doc.UpdatedAt, doc.Data),
+    };
 
-    public static string RowHash(StoredDocument doc)
+    public static string RowHash(StoredDocument doc) => LiveRowHasher.Hash(doc) switch
+    {
+        LiveRowDigest digest => digest.Hash,
+        LiveRowUndecided => HashFields(doc),
+    };
+
+    internal static string ShortHash(ReadOnlySpan<byte> canonical)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(canonical, hash);
+        return Base64Url.EncodeToString(hash[..ShortHashBytes]);
+    }
+
+    internal static string HashFields(StoredDocument doc)
     {
         using var hasher = new CanonicalHasher();
         hasher.Tag(RowTag);
@@ -232,12 +248,7 @@ public static class LiveCanonical
             _buffer.Advance(1 + sizeof(long) + written);
         }
 
-        public string FinishShort()
-        {
-            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData(_buffer!.WrittenSpan, hash);
-            return Base64Url.EncodeToString(hash[..ShortHashBytes]);
-        }
+        public string FinishShort() => ShortHash(_buffer!.WrittenSpan);
 
         public string FinishFull()
         {
