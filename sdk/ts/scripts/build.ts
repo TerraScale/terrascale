@@ -11,6 +11,7 @@ const src = path.join(root, 'src');
 const dist = path.join(root, 'dist');
 const tsc = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc');
 const directive = "'use client';";
+const withTypes = !process.argv.includes('--without-types');
 
 async function sources(dir: string, prefix = ''): Promise<string[]> {
   const found: string[] = [];
@@ -63,7 +64,7 @@ async function verify(files: readonly string[]): Promise<void> {
     if (!isClientModule(file) && code.includes('use client')) {
       problems.push(`${output} must not contain a use client directive`);
     }
-    if (!(await readFile(path.join(dist, output.replace(/\.js$/, '.d.ts')), 'utf8').catch(() => null))) {
+    if (withTypes && !(await readFile(path.join(dist, output.replace(/\.js$/, '.d.ts')), 'utf8').catch(() => null))) {
       problems.push(`${output.replace(/\.js$/, '.d.ts')} is missing`);
     }
   }
@@ -80,10 +81,10 @@ async function main(): Promise<void> {
   if (bun === undefined) {
     await run(process.execPath, [tsc, '-p', 'tsconfig.json']);
   } else {
-    await Promise.all([run(process.execPath, [tsc, '-p', 'tsconfig.json', '--emitDeclarationOnly']), transpile(bun, files)]);
+    await Promise.all([withTypes ? run(process.execPath, [tsc, '-p', 'tsconfig.json', '--emitDeclarationOnly']) : undefined, transpile(bun, files)]);
   }
   await verify(files);
-  const mode = bun === undefined ? 'tsc' : 'bun transpile + tsc declarations';
+  const mode = bun === undefined ? 'tsc' : `bun transpile${withTypes ? ' + tsc declarations' : ''}`;
   console.log(`built ${files.length} modules into dist/ with ${mode} in ${Math.round(performance.now() - started)}ms`);
 }
 

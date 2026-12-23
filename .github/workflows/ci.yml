@@ -193,7 +193,7 @@ jobs:
     concurrency:
       group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
-    steps:
+    steps: &e2e-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Select the SDK and name the caches
@@ -270,6 +270,22 @@ jobs:
           key: ${{ steps.keys.outputs.compile-key }}
       - name: Wait for the app compiler
         wait: compiler
+      - name: Restore the newest server that went live
+        id: live
+        if: matrix.part == 'upgrade'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/live-server
+          key: live-server-linux-x64-newest
+          restore-keys: live-server-linux-x64-
+      - name: Build the server of main because no live one is in the cache
+        if: matrix.part == 'upgrade' && steps.live.outputs.cache-matched-key == ''
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth 1 origin main
+          git worktree add --quiet --detach "$RUNNER_TEMP/main" FETCH_HEAD
+          cd "$RUNNER_TEMP/main"
+          env -u TS_COMPILE_CACHE dotnet build src/TerraScale.Server/TerraScale.Server.csproj -c Release -m:1 -p:RunAnalyzers=false -o "$RUNNER_TEMP/live-server"
       - name: Run critical E2E
         working-directory: e2e
         env:
@@ -278,12 +294,16 @@ jobs:
           APPS: apps,app_payments
           REPLICATION: replication
           RETIREMENT: retirement,tiering_backups
+          UPGRADE: beside_live
+          LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
         run: |
+          [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
           case "$PART" in
-            main) bun run e2e --except "$APPS,$REPLICATION,$RETIREMENT" ;;
+            main) bun run e2e --except "$APPS,$REPLICATION,$RETIREMENT,$UPGRADE" ;;
             apps) bun run e2e --filter "$APPS" ;;
             replication) bun run e2e --filter "$REPLICATION" ;;
             retirement) bun run e2e --filter "$RETIREMENT" ;;
+            upgrade) bun run e2e --filter "$UPGRADE" ;;
             *) exit 2 ;;
           esac
       - name: Drop the archives of the app compiler
@@ -296,6 +316,22 @@ jobs:
         with:
           path: ${{ runner.temp }}/app-packages
           key: ${{ steps.compiler.outputs.cache-primary-key }}
+
+  e2e-upgrade:
+    name: e2e (${{ matrix.part }})
+    strategy:
+      matrix:
+        part: [upgrade]
+    runs-on: ubuntu-24.04
+    env:
+      TS_SINGLE_FILE_ANALYSIS: 'false'
+    timeout-minutes: 12
+    concurrency:
+      group: terrascale-e2e-${{ matrix.part }}-${{ github.ref }}-${{ inputs.verify_only || false }}
+      cancel-in-progress: true
+    outputs:
+      beside: ${{ steps.live.outputs.cache-matched-key }}
+    steps: *e2e-steps
 
   sdks:
     runs-on: ubuntu-24.04
@@ -510,14 +546,15 @@ jobs:
         run: bash .github/scripts/publish-ocir.sh stage "$ARCH" "$PROVEN" "$RUNNER_TEMP/terrascale-oci"
 
   deploy-server:
-    needs: [verify, packages, single-file, e2e, sdks, image]
+    needs: [verify, packages, single-file, e2e, e2e-upgrade, sdks, image]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && !inputs.verify_only &&
       needs.verify.result == 'success' && needs.packages.result == 'success' && needs.single-file.result == 'success' &&
-      needs.e2e.result == 'success' && needs.sdks.result == 'success' && needs.image.result == 'success' &&
+      needs.e2e.result == 'success' && (needs.e2e-upgrade.result == 'success' || needs.e2e-upgrade.result == 'failure' && !inputs.publish_only) &&
+      needs.sdks.result == 'success' && needs.image.result == 'success' &&
       needs.image.outputs.arm64 != '' && needs.image.outputs.amd64 != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     concurrency:
       group: terrascale-cd-server
       cancel-in-progress: false
@@ -526,7 +563,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.index.outputs.digest }}
-      newest: ${{ steps.newest.outputs.newest }}
+      newest: ${{ steps.deploy.outputs.newest || steps.newest.outputs.newest }}
       rollback: ${{ steps.deploy.outputs.previous }}
     steps:
       - name: Require OCIR deploy configuration
@@ -550,6 +587,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
+      - name: Set up Bun, in case the upgrade steps have to run again
+        id: bun
+        background: true
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.5'
       - parallel:
           - name: Set up ORAS
             uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
@@ -577,12 +620,18 @@ jobs:
           ON_PURPOSE: ${{ inputs.deploy_older || false }}
         run: bash .github/scripts/newest-on-main.sh deploy
 
+      - name: Wait for Bun
+        wait: bun
+
       - name: Deploy through ts-orch
         id: deploy
         if: ${{ steps.newest.outputs.newest == 'true' && (github.event_name != 'workflow_dispatch' || !inputs.publish_only) }}
         env:
           OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
           INDEX: ${{ steps.index.outputs.digest }}
+          ON_PURPOSE: ${{ inputs.deploy_older || false }}
+          UPGRADE_RESULT: ${{ needs.e2e-upgrade.result }}
+          UPGRADE_BESIDE: ${{ needs.e2e-upgrade.outputs.beside }}
         run: bash .github/scripts/deploy-ts-orch.sh terrascale "sa-saopaulo-1.ocir.io/${OCIR_NAMESPACE}/terrascale/terrascale@${INDEX}"
 
   prune-ocir:
@@ -638,3 +687,20 @@ jobs:
           REPLACED: ${{ steps.tag.outputs.previous }}
           ROLLBACK: ${{ needs.deploy-server.outputs.rollback }}
         run: bash .github/scripts/prune-ocir.sh "$LIVE" "$REPLACED" "$ROLLBACK"
+
+      - name: Take the server that is live now out of its image
+        id: server
+        if: steps.newest.outputs.newest == 'true' && !inputs.publish_only
+        continue-on-error: true
+        env:
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          LIVE: ${{ needs.deploy-server.outputs.digest }}
+        run: bash .github/scripts/fetch-server.sh "$LIVE" "$RUNNER_TEMP/live-server"
+
+      - name: Save it for the next run and for checks of branches
+        if: steps.server.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/live-server
+          key: live-server-linux-x64-${{ needs.deploy-server.outputs.digest }}

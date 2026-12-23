@@ -15,6 +15,7 @@ import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
 import { responseSizesPhase } from "./src/phases/response-sizes.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
+import { rollingUpgradePhase } from "./src/phases/rolling-upgrade.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
@@ -42,6 +43,7 @@ const phases = {
   retirement: retirementPhase,
   upload_budget: uploadBudgetPhase,
   app_payments: appPaymentsPhase,
+  rolling_upgrade: rollingUpgradePhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
 type PhaseName = keyof typeof phases;
@@ -50,14 +52,16 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "app_payments"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "app_payments"], ["rolling_upgrade"]];
+
+const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 
 const isIsolated = (name: PhaseName): boolean => isolatedLanes.some((lane) => lane.includes(name));
 
 function namedPhases(option: string, value: string): PhaseName[] {
-  const requested = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+  const requested = value.split(",").map((s) => s.trim()).filter((s) => s.length > 0).flatMap((s): readonly string[] => (s === "beside_live" ? phasesBesideTheLiveServer : [s]));
   if (requested.length === 0 || !requested.every(isPhase)) {
-    throw new Error(`${option} accepts a comma-separated subset of: ${allPhases.join(", ")} (got ${value})`);
+    throw new Error(`${option} accepts a comma-separated subset of: ${allPhases.join(", ")}, or beside_live for those that need the server that is live (got ${value})`);
   }
   return requested;
 }
@@ -102,8 +106,9 @@ async function main(): Promise<number> {
   process.once("SIGTERM", shutdown);
   console.log(`server  ${binary}\nruntime ${server.dotnetRoot ?? process.env["DOTNET_ROOT"] ?? "default"}\nurl     ${server.baseUrl}\ndata    ${server.dataDir}\ns3      ${server.s3Dir}\nmail    ${server.mailDir}\nphases  ${selected.join(", ")}`);
   const started = Date.now();
+  const needsServer = !selected.every(isIsolated);
   try {
-    server.start();
+    if (needsServer) server.start();
     const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir, server.paymentProviders);
     const runner = new Runner(server);
     isolatedChecks = Promise.all(isolatedLanes.map(async (lane) => {
@@ -114,7 +119,7 @@ async function main(): Promise<number> {
       }
     }));
     try {
-      await server.waitUntilReady(20_000);
+      if (needsServer) await server.waitUntilReady(20_000);
     } catch (error) {
       console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
       return 1;
