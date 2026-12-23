@@ -545,6 +545,15 @@ jobs:
           PROVEN: ${{ steps.prove.outputs.digest }}
         run: bash .github/scripts/publish-ocir.sh stage "$ARCH" "$PROVEN" "$RUNNER_TEMP/terrascale-oci"
 
+      - name: Write the index when the other image is there too
+        if: github.ref == 'refs/heads/main' && !inputs.verify_only
+        continue-on-error: true
+        env:
+          OCIR_NAMESPACE: ${{ vars.OCIR_NAMESPACE }}
+          ARCH: ${{ matrix.arch }}
+          PROVEN: ${{ steps.prove.outputs.digest }}
+        run: bash .github/scripts/publish-ocir.sh index-early "$ARCH" "$PROVEN"
+
   deploy-server:
     needs: [verify, packages, single-file, e2e, e2e-upgrade, sdks, image]
     if: >-
