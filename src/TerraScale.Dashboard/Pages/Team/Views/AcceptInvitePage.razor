@@ -39,18 +39,19 @@
 else
 {
     <AuthLayout PageTitle="Project invitation · TerraScale" Heading="@Unusable.Title" Subtitle="@Unusable.Message">
-        <HeaderAction>
-            @if (Model.User is { } signedIn)
-            {
-                <form class="auth-switch" method="post" action="@DashboardUrls.Logout">
-                    <input type="hidden" name="next" value="@TeamRoutes.AcceptInviteReturnPath(Model.Token)" />
-                    Signed in as <bdi>@signedIn.Email</bdi>. <button type="submit" class="auth-link">Switch account</button>
-                </form>
-            }
-        </HeaderAction>
-        <ChildContent>
-            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block" href="@DashboardUrls.AppHome">Go to the console</a>
-        </ChildContent>
+        @if (Model.User is { } signedIn && Model.Error is { Code: ApiErrorCodes.InviteEmailMismatch })
+        {
+            <p class="ts-hint auth-center">You are signed in as <bdi>@signedIn.Email</bdi>.</p>
+            <form method="post" action="@DashboardUrls.Logout">
+                <input type="hidden" name="next" value="@TeamRoutes.AcceptInviteReturnPath(Model.Token)" />
+                <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block">Switch account</button>
+            </form>
+            <a class="ts-btn ts-btn-ghost ts-btn-block btn btn-ghost btn-block" href="@DashboardUrls.AppHome">Go to the console</a>
+        }
+        else
+        {
+            <a class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" href="@DashboardUrls.AppHome">Go to the console</a>
+        }
     </AuthLayout>
 }
 

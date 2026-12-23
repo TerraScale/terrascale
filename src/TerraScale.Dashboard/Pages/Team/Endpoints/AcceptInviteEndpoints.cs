@@ -38,7 +38,9 @@ internal static class AcceptInviteRenderer
         Page(new AcceptInviteModel(user, token, null, error), error.StatusCode);
 
     private static DashboardError PreviewError(ApiFailure failure) =>
-        failure.Code == ApiErrorCodes.InviteNotFound
+        failure.Code == ApiErrorCodes.InviteEmailMismatch
+            ? new DashboardError("This invitation is for another address", "Sign in with the email address that received it.", StatusCodes.Status403Forbidden, DashboardTones.Warn, failure.Code)
+            : failure.Code == ApiErrorCodes.InviteNotFound
             ? new DashboardError("This invitation no longer works", "It was already used, withdrawn or has ended. Ask the person who invited you to send a new one.", StatusCodes.Status404NotFound, DashboardTones.Warn, failure.Code)
             : DashboardErrorMapper.Map(failure);
 }
