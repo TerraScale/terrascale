@@ -15,6 +15,7 @@ export type Result = {
   readonly allocated: number;
   readonly diskBytes: number;
   readonly gen0: number;
+  readonly pauseMsPerSecond: number;
   readonly contention: number;
   readonly jitted: number;
   readonly digest: string;
@@ -65,6 +66,7 @@ export function summarize(name: string, concurrency: number, latencies: number[]
     allocated: perOperation((snapshot) => snapshot.allocated),
     diskBytes: total((snapshot) => snapshot.writtenBytes) / operations,
     gen0: total((snapshot) => snapshot.gen0),
+    pauseMsPerSecond: (total((snapshot) => snapshot.pauseMs) / samples.reduce((all, sample) => all + sample.wallMs, 0)) * 1_000,
     contention: total((snapshot) => snapshot.contention),
     jitted: total((snapshot) => snapshot.jitted),
     digest,

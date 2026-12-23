@@ -150,7 +150,7 @@ async function round(label: string, binary: string, seedDirectory: string): Prom
   const node = current.nodes[0] as ServerNode;
   const report = (result: Result): void => {
     results.push(result);
-    console.log(`  ${label.padEnd(10)} ${result.name.padEnd(30)} p50 ${result.p50Ms.toFixed(3).padStart(9)}ms  p99 ${result.p99Ms.toFixed(3).padStart(9)}ms  ${result.instructions.toFixed(0).padStart(12)} instr  ${result.cpuUs.toFixed(0).padStart(8)}us cpu  ${(result.allocated / 1_024).toFixed(1).padStart(9)}KB  jit ${result.jitted}  ${result.digest}`);
+    console.log(`  ${label.padEnd(10)} ${result.name.padEnd(30)} p50 ${result.p50Ms.toFixed(3).padStart(9)}ms  p99 ${result.p99Ms.toFixed(3).padStart(9)}ms  ${result.instructions.toFixed(0).padStart(12)} instr  ${result.cpuUs.toFixed(0).padStart(8)}us cpu  ${(result.allocated / 1_024).toFixed(1).padStart(9)}KB  gc ${result.pauseMsPerSecond.toFixed(1)}ms/s  jit ${result.jitted}  ${result.digest}`);
   };
   try {
     const [startMs] = await startAll(current);
@@ -215,6 +215,7 @@ function printTable(all: readonly Round[], labels: readonly string[]): void {
     ["k instr/op", (result) => result.instructions / 1_000, 1],
     ["KB alloc/op", (result) => result.allocated / 1_024, 1],
     ["KB disk/op", (result) => result.diskBytes / 1_024, 1],
+    ["gc ms/s", (result) => result.pauseMsPerSecond, 1],
   ];
   for (const name of scenarios) {
     console.log(`\n${name}`);
