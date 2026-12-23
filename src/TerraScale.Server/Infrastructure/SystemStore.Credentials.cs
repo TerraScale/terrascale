@@ -1,5 +1,6 @@
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -19,12 +20,12 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<UserSessionIssueOutcome> IssueSessionForUserAsync(string userId, string sessionId, CancellationToken cancellationToken)
+    public async ValueTask<UserSessionIssueOutcome> IssueSessionForUserAsync(string userId, string sessionId, SignInClient client, CancellationToken cancellationToken)
     {
         var user = await LoadUserDocAsync(userId, cancellationToken);
         return user switch
         {
-            StoredDocument doc => await IssueSessionDocAsync(ToUserInfo(doc), GetOptionalString(doc, "password_hash"), sessionId, cancellationToken) switch
+            StoredDocument doc => await IssueSessionDocAsync(ToUserInfo(doc), GetOptionalString(doc, "password_hash"), sessionId, client, cancellationToken) switch
             {
                 AuthResponse auth => auth,
                 SystemStorageError s => s,

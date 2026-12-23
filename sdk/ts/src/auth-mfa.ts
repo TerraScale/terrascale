@@ -77,6 +77,9 @@ export interface AccountExportSession {
   readonly id: string;
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly browser?: string | null;
+  readonly system?: string | null;
+  readonly country?: string | null;
 }
 
 export interface AccountExportOAuthClient {

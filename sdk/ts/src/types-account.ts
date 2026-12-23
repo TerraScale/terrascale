@@ -56,6 +56,9 @@ export interface SessionInfo {
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly current: boolean;
+  readonly browser?: string | null;
+  readonly system?: string | null;
+  readonly country?: string | null;
 }
 
 export interface SessionsRevokedResponse {

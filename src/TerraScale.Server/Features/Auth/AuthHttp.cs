@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -29,6 +30,15 @@ public static class AuthHttp
         return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && header["Bearer ".Length..].Trim() is { Length: > 0 } token
             ? token
             : null;
+    }
+
+    public static SignInClient SignInClientOf(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var fromConsole = context.RequestServices.GetService<DashboardOptions>()?.IsConsoleInternal(context) == true
+            ? SignInClient.Decode(context.Request.Headers[SignInClient.Header].ToString())
+            : null;
+        return fromConsole ?? SignInClient.FromBrowser(context);
     }
 
     public static bool IsSafeReturnUrl(string url) =>

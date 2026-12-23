@@ -4,6 +4,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -14,6 +15,8 @@ public sealed partial class SystemStore
     private const int MaxSessionPages = 200;
     private const string IssuedHlcField = "issued_hlc";
     private const string CredentialFingerprintField = "cred_fp";
+    private const string SealedClientField = "sealed_client";
+    private const int SealedClientWidth = 40;
 
     private readonly union DocumentPageOutcome(IReadOnlyList<StoredDocument>, SystemStorageError);
 
@@ -198,7 +201,8 @@ public sealed partial class SystemStore
                     if (!revoked.Contains(doc.Id) && expires is { } expiry)
                     {
                         var current = GetOptionalString(doc, "token_hash") is { } hash && currentHashes.Contains(hash, StringComparer.Ordinal);
-                        sessions.Add(new SessionInfo(doc.Id, doc.CreatedAt, expiry, current));
+                        var client = ClientOf(doc);
+                        sessions.Add(new SessionInfo(doc.Id, doc.CreatedAt, expiry, current, client?.Browser, client?.System, client?.Country));
                     }
                 }
 
@@ -206,6 +210,15 @@ public sealed partial class SystemStore
             }
         }
     }
+
+    private SignInClient? ClientOf(StoredDocument sessionDoc) =>
+        GetOptionalString(sessionDoc, SealedClientField) is { Length: > 0 } value
+            ? crypto.DecryptSecret(value) switch
+            {
+                string text => SignInClient.Decode(text.TrimEnd()),
+                SecretDecryptFailed => null,
+            }
+            : null;
 
     private string[] SessionHashes(string token) => [crypto.HashToken(token), crypto.LegacyHashToken(token)];
 
@@ -317,7 +330,7 @@ public sealed partial class SystemStore
 
     private readonly union KeptSessionOutcome(string, NoKeptSession, SystemStorageError);
 
-    private async ValueTask<SessionIssueOutcome> IssueSessionDocAsync(UserInfo user, string? passwordHash, string? sessionId, CancellationToken cancellationToken)
+    private async ValueTask<SessionIssueOutcome> IssueSessionDocAsync(UserInfo user, string? passwordHash, string? sessionId, SignInClient client, CancellationToken cancellationToken)
     {
         var rawToken = crypto.GenerateSecretToken("ts_sess");
         var fields = new Dictionary<string, object?>
@@ -326,6 +339,7 @@ public sealed partial class SystemStore
             ["token_hash"] = crypto.HashToken(rawToken),
             ["expires_at"] = timeProvider.GetUtcNow().Add(SessionLifetime).ToString("O", CultureInfo.InvariantCulture),
             [IssuedHlcField] = authLedger.NextHlc(),
+            [SealedClientField] = crypto.EncryptSecret(client.Encode().PadRight(SealedClientWidth)),
         };
         if (authLedger.CredentialFingerprint(passwordHash) is { } fingerprint)
         {
@@ -354,7 +368,7 @@ public sealed partial class SystemStore
             CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
             StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
         };
-        FieldDefinition[] fields = [new(IssuedHlcField, FieldType.Whole), new(CredentialFingerprintField, FieldType.Text)];
+        FieldDefinition[] fields = [new(IssuedHlcField, FieldType.Whole), new(CredentialFingerprintField, FieldType.Text), new(SealedClientField, FieldType.Text)];
         foreach (var field in fields.Where(field => !present.Contains(field.Name)))
         {
             var added = await engine.AddFieldAsync(AuthDb, SessionsCol, field, cancellationToken);

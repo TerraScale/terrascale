@@ -13,7 +13,14 @@ public sealed record PasswordChangedResponse(bool Changed, int RevokedSessions);
 
 public sealed record UpdateProfileRequest(string Name);
 
-public sealed record AccountSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current);
+public sealed record AccountSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current)
+{
+    public string? Browser { get; init; }
+
+    public string? System { get; init; }
+
+    public string? Country { get; init; }
+}
 
 public sealed record SessionsRevokedResponse(int Revoked);
 

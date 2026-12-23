@@ -28,7 +28,7 @@ public sealed record AccountExportProfile(
     bool EmailVerified,
     bool MfaEnabled);
 
-public sealed record AccountExportSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt);
+public sealed record AccountExportSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, string? Browser, string? System, string? Country);
 
 public sealed record AccountExportOAuthClient(
     string Id,

@@ -209,14 +209,19 @@
                         <Row Context="session">
                             <tr>
                                 <td data-label="Session">
-                                    @if (session.Current)
-                                    {
-                                        <StatusPill Label="This browser" Tone="@DashboardTones.Info" />
-                                    }
-                                    else
-                                    {
-                                        <span>Another browser or device</span>
-                                    }
+                                    <span class="stack-xs">
+                                        <span class="row">
+                                            <span>@AccountTabModel.ClientLabel(session)</span>
+                                            @if (session.Current)
+                                            {
+                                                <StatusPill Label="This browser" Tone="@DashboardTones.Info" />
+                                            }
+                                        </span>
+                                        @if (session.Country is { } country)
+                                        {
+                                            <span class="muted">Country: @country</span>
+                                        }
+                                    </span>
                                 </td>
                                 <td class="ts-nowrap" data-label="Signed in"><span class="stack-xs"><span>@Tab.Since(session.CreatedAt)</span><span class="muted">@DashboardFormat.Date(session.CreatedAt)</span></span></td>
                                 <td class="ts-nowrap" data-label="Ends"><span class="stack-xs"><span>@Tab.Until(session.ExpiresAt)</span><span class="muted">@DashboardFormat.Date(session.ExpiresAt)</span></span></td>
@@ -224,7 +229,7 @@
                                     @if (!session.Current)
                                     {
                                         <div class="ts-row-actions">
-                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The browser or device using this session is signed out at once. API keys keep working.", "Sign out this session?", "Sign out session", target: $"Signed in {Tab.Since(session.CreatedAt)}", targetKind: "Session", busyLabel: "Signing out…")">
+                                            <form action="@Tab.RevokeSessionUrl" method="post" data-indicator="@Tab.Busy("revoke", session.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeSessionUrl, "The browser or device using this session is signed out at once. API keys keep working.", "Sign out this session?", "Sign out session", target: $"{AccountTabModel.ClientLabel(session)}, signed in {Tab.Since(session.CreatedAt)}", targetKind: "Session", busyLabel: "Signing out…")">
                                                 <input type="hidden" name="sessionId" value="@session.Id" />
                                                 <SubmitButton Busy="@Tab.Busy("revoke", session.Id)" Variant="danger" Size="sm" AriaLabel="@($"Sign out the session that started {DashboardFormat.Date(session.CreatedAt)}")">Sign out</SubmitButton>
                                             </form>
@@ -234,7 +239,7 @@
                             </tr>
                         </Row>
                     </DataTable>
-                    <p class="ts-hint" id="account-sessions-note">We do not record the browser, device or place of a session. If you do not recognize a start time, sign out that session and change your password.</p>
+                    <p class="ts-hint" id="account-sessions-note">For each sign-in we store the name of the browser, the name of the system and the country, and delete them with the session. We do not store an IP address with a session. If you do not recognize a session, sign it out and change your password.</p>
                 }
             </div>
         </SettingsSectionRow>

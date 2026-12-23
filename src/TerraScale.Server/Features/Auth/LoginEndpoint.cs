@@ -63,7 +63,7 @@ public sealed class LoginEndpoint(
     private async ValueTask<IResult> SignInAsync(UserInfo user, CancellationToken cancellationToken)
     {
         await platformBootstrap.EnsureForUserIfOwnerAsync(user, cancellationToken);
-        var issued = await systemStore.IssueSessionAsync(user, cancellationToken);
+        var issued = await systemStore.IssueSessionAsync(user, AuthHttp.SignInClientOf(HttpContext), cancellationToken);
         return issued switch
         {
             AuthResponse auth => await AuthHttp.SignedInAsync(HttpContext, systemStore, auth, cancellationToken),

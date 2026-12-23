@@ -54,7 +54,7 @@ internal static class PasswordlessSignInFlow
         CancellationToken cancellationToken)
     {
         await platformBootstrap.EnsureForUserIfOwnerAsync(user, cancellationToken);
-        var issued = await systemStore.IssueSessionAsync(user, cancellationToken);
+        var issued = await systemStore.IssueSessionAsync(user, AuthHttp.SignInClientOf(context), cancellationToken);
         return issued switch
         {
             AuthResponse auth => await AuthHttp.SignedInAsync(context, systemStore, auth, cancellationToken),

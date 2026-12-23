@@ -211,7 +211,7 @@ public sealed class SocialCallbackEndpoint(
 
     private async ValueTask<IResult> IssueSessionAsync(string userId, string sessionId, string? returnUrl, CancellationToken cancellationToken)
     {
-        var issued = await systemStore.IssueSessionForUserAsync(userId, sessionId, cancellationToken);
+        var issued = await systemStore.IssueSessionForUserAsync(userId, sessionId, AuthHttp.SignInClientOf(HttpContext), cancellationToken);
         return issued switch
         {
             AuthResponse auth => await CompleteAsync(auth, returnUrl, cancellationToken),

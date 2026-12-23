@@ -148,6 +148,19 @@ public sealed record AccountTabModel(
 
     public string DeleteUrl => AccountRoutes.ActionUrl(AccountRoutes.DeleteAction, ProjectId);
 
+    public static string ClientLabel(AccountSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return (session.Browser, session.System) switch
+        {
+            (null, _) => "Unknown browser",
+            (SignInClient.Other, null or SignInClient.Other) => "Other browser",
+            (SignInClient.Other, { } system) => $"Other browser on {system}",
+            ({ } browser, null or SignInClient.Other) => browser,
+            ({ } browser, { } system) => $"{browser} on {system}",
+        };
+    }
+
     public int OtherSessions => Sessions.Count(static session => !session.Current);
 
     public string DeleteGuard =>

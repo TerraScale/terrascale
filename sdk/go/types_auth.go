@@ -177,6 +177,9 @@ type SessionInfo struct {
 	CreatedAt string `json:"createdAt"`
 	ExpiresAt string `json:"expiresAt"`
 	Current   bool   `json:"current"`
+	Browser   string `json:"browser,omitempty"`
+	System    string `json:"system,omitempty"`
+	Country   string `json:"country,omitempty"`
 }
 
 type SessionsRevokedResponse struct {
@@ -257,6 +260,9 @@ type AccountExportSession struct {
 	ID        string `json:"id"`
 	CreatedAt string `json:"createdAt"`
 	ExpiresAt string `json:"expiresAt"`
+	Browser   string `json:"browser,omitempty"`
+	System    string `json:"system,omitempty"`
+	Country   string `json:"country,omitempty"`
 }
 
 type AccountExportOAuthClient struct {

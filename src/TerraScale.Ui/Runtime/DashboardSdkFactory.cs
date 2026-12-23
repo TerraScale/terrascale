@@ -73,6 +73,11 @@ public sealed class DashboardSdkFactory(
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         headers[DashboardOptions.ConsoleHeader] = options.ConsoleSecret;
+        if (token is null)
+        {
+            headers[SignInClient.Header] = SignInClient.FromBrowser(context).Encode();
+        }
+
         if (magicLinkFlow is { } flow)
         {
             headers[EmailFlowHeader] = flow.ToString("N");

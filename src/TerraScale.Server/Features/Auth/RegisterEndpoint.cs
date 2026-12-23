@@ -34,7 +34,7 @@ public sealed partial class RegisterEndpoint(
 
     private async ValueTask<IResult> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
-        var outcome = await systemStore.RegisterAsync(request, cancellationToken);
+        var outcome = await systemStore.RegisterAsync(request, AuthHttp.SignInClientOf(HttpContext), cancellationToken);
         return outcome switch
         {
             AuthResponse auth => await SignedInAsync(auth, cancellationToken),
@@ -58,7 +58,7 @@ public sealed partial class RegisterEndpoint(
 
     private async ValueTask<IResult> RegisterAgainAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
-        var outcome = await systemStore.RegisterAsync(request, cancellationToken);
+        var outcome = await systemStore.RegisterAsync(request, AuthHttp.SignInClientOf(HttpContext), cancellationToken);
         return outcome switch
         {
             AuthResponse auth => await SignedInAsync(auth, cancellationToken),

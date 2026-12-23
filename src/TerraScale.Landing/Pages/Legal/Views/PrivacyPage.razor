@@ -19,6 +19,7 @@
         <ul>
             <li><strong>Account data:</strong> your email address, name, and password hash. Passwords are hashed with Argon2id and are never stored in plain text.</li>
             <li><strong>OAuth profile:</strong> when you sign in with Google or GitHub, we receive your provider account id, email address, verification status, and display name. We do not receive your provider password.</li>
+            <li><strong>Sign-in data:</strong> for each sign-in to TerraScale, the name of your browser, the name of your operating system and your two-letter country code, so that you can recognize your sessions on the <a href="/app/account">Account page</a>. We do not store your IP address or the full browser identification with a session.</li>
             <li><strong>Usage and billing metadata:</strong> projects, databases, and storage you create, request counts per project, plan, subscription status, spending authorizations, and hourly storage measurements for Pro and Enterprise. We send Stripe the billing period, metered quantities, and amounts needed to invoice your subscription. Stripe collects billing names, addresses, and any tax identifiers you provide for invoicing. Card details are collected and stored by Stripe, never by TerraScale.</li>
             <li><strong>Request telemetry:</strong> request ids, routes, status codes, latency, and region, used for analytics, debugging, and abuse prevention. Error reports are scrubbed of secrets, API keys, cookies, and personal data before they leave our servers.</li>
             <li><strong>Customer Data:</strong> the content you store in your projects. We process it only to provide the Service, as described in the <a href="@($"{DashboardUrls.Terms}#customer-data")">Terms of Service</a>.</li>
@@ -124,6 +125,10 @@
                             <td>We permanently retain a deletion marker with your internal user ID to prevent a delayed update from restoring a deleted account.</td>
                         </tr>
                         <tr>
+                            <td><strong>Sign-in data (browser, system and country)</strong></td>
+                            <td>Deleted with the session: when you sign out, when you end the session, or after about 30 days. An encrypted copy stays in our internal change log and backups until they expire.</td>
+                        </tr>
+                        <tr>
                             <td><strong>Files in projects you own</strong></td>
                             <td>After account deletion, we remove stored files in the background. Cleanup can finish after you lose access.</td>
                         </tr>
@@ -181,7 +186,7 @@
 
 @code {
     private static readonly LegalDate Effective = new("2026-12-06", "December 6, 2026");
-    private static readonly LegalDate Updated = new("2026-12-19", LegalLayout.LastUpdated);
+    private static readonly LegalDate Updated = new("2026-12-23", "December 23, 2026");
 
     private static readonly IReadOnlyList<LegalSectionItem> Sections =
     [

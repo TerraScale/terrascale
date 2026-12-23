@@ -64,7 +64,7 @@ public sealed class PasskeyLoginVerifyEndpoint(
         }
 
         await platformBootstrap.EnsureForUserIfOwnerAsync(verified.User, cancellationToken);
-        var issued = await systemStore.IssueSessionAsync(verified.User, cancellationToken);
+        var issued = await systemStore.IssueSessionAsync(verified.User, AuthHttp.SignInClientOf(HttpContext), cancellationToken);
         return issued switch
         {
             AuthResponse auth => await AuthHttp.SignedInAsync(HttpContext, systemStore, auth, cancellationToken),

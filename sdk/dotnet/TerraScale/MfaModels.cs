@@ -73,7 +73,14 @@ public sealed record AccountExportMembership(string ProjectId, string ProjectNam
 
 public sealed record AccountExportProfile(string Id, string Email, string Name, DateTimeOffset CreatedAt, bool EmailVerified, bool MfaEnabled);
 
-public sealed record AccountExportSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt);
+public sealed record AccountExportSession(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt)
+{
+    public string? Browser { get; init; }
+
+    public string? System { get; init; }
+
+    public string? Country { get; init; }
+}
 
 public sealed record AccountExportOAuthClient(
     string Id,

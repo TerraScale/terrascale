@@ -202,6 +202,9 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
   });
 
   await step("full read, write and schema lifecycle on terrascale/system", async () => {
+    const sessions = await http.post(`${system}/collections/sessions/query`, { limit: 100 }, { token });
+    expectStatus(sessions, 200, "query sessions");
+    ok(sessions.text.includes('"sealed_client"') && !/"(browser|system|country)"|Firefox/.test(sessions.text), "the platform owner cannot read the browser, system or country of a sign-in");
     const users = items(expectJson(await http.post(`${system}/collections/users/query`, eq("email", PLATFORM_OWNER_EMAIL), { token }), 200, "query users"), "users");
     equal(users.length, 1, "platform owner present in users");
     const col = `${system}/collections/dogfood_notes`;

@@ -137,7 +137,7 @@ public sealed class AccountExportBuilder(
         return new AccountExport(
             timeProvider.GetUtcNow(),
             new AccountExportProfile(userId, user.Email, user.Name, user.CreatedAt, user.EmailVerified, mfaEnabled),
-            [.. (sessions is IReadOnlyList<SessionInfo> list ? list : []).Select(static s => new AccountExportSession(s.Id, s.CreatedAt, s.ExpiresAt))],
+            [.. (sessions is IReadOnlyList<SessionInfo> list ? list : []).Select(static s => new AccountExportSession(s.Id, s.CreatedAt, s.ExpiresAt, s.Browser, s.System, s.Country))],
             oauthClients,
             exportedProjects,
             subscription is SubscriptionInfo info

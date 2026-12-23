@@ -7,6 +7,7 @@ using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -161,7 +162,7 @@ public sealed partial class SystemStore(
             ? new FieldDefinition("owner_id", FieldType.Text, Required: true)
             : new FieldDefinition("owner_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade);
 
-    public async ValueTask<AccountRegisterOutcome> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
+    public async ValueTask<AccountRegisterOutcome> RegisterAsync(RegisterRequest request, SignInClient client, CancellationToken cancellationToken)
     {
         if (AccountRules.NormalizeEmail(request.Email) is not { } email)
         {
@@ -192,7 +193,7 @@ public sealed partial class SystemStore(
         var hashed = await crypto.HashPasswordAsync(password, cancellationToken);
         return hashed switch
         {
-            string hash => await InsertUserAsync(email, name, hash, cancellationToken),
+            string hash => await InsertUserAsync(email, name, hash, client, cancellationToken),
             PasswordWorkBusy busy => new AuthBusy(busy.RetryAfter),
         };
     }
@@ -239,7 +240,7 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<AccountRegisterOutcome> InsertUserAsync(string email, string name, string hash, CancellationToken cancellationToken)
+    private async ValueTask<AccountRegisterOutcome> InsertUserAsync(string email, string name, string hash, SignInClient client, CancellationToken cancellationToken)
     {
         var payload = BuildJson(new Dictionary<string, object?>
         {
@@ -252,7 +253,7 @@ public sealed partial class SystemStore(
         var inserted = await engine.InsertDocumentAsync(AuthDb, UsersCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => FromSession(await IssueSessionDocAsync(ToUserInfo(doc), hash, null, cancellationToken)),
+            StoredDocument doc => FromSession(await IssueSessionDocAsync(ToUserInfo(doc), hash, null, client, cancellationToken)),
             UniqueConstraintFailure => new SystemConflict("An account with this email already exists."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -631,13 +632,13 @@ public sealed partial class SystemStore(
         };
     }
 
-    public async ValueTask<SessionIssueOutcome> IssueSessionAsync(UserInfo user, CancellationToken cancellationToken)
+    public async ValueTask<SessionIssueOutcome> IssueSessionAsync(UserInfo user, SignInClient client, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
         var userDoc = await LoadUserDocAsync(user.Id, cancellationToken);
         return userDoc switch
         {
-            StoredDocument doc => await IssueSessionDocAsync(user, GetOptionalString(doc, "password_hash"), null, cancellationToken),
+            StoredDocument doc => await IssueSessionDocAsync(user, GetOptionalString(doc, "password_hash"), null, client, cancellationToken),
             UserNotFound => new SystemStorageError($"User '{user.Id}' no longer exists."),
             SystemStorageError s => s,
         };

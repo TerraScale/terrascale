@@ -132,6 +132,9 @@ pub struct SessionInfo {
     pub created_at: String,
     pub expires_at: String,
     pub current: bool,
+    pub browser: Option<String>,
+    pub system: Option<String>,
+    pub country: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

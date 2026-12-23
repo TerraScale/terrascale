@@ -92,7 +92,7 @@ public sealed class MfaChallengeEndpoint(
 
     private async ValueTask<IResult> IssueAsync(string userId, string sessionId, CancellationToken cancellationToken)
     {
-        var issued = await systemStore.IssueSessionForUserAsync(userId, sessionId, cancellationToken);
+        var issued = await systemStore.IssueSessionForUserAsync(userId, sessionId, AuthHttp.SignInClientOf(HttpContext), cancellationToken);
         return issued switch
         {
             AuthResponse auth => await CompleteSignInAsync(auth, cancellationToken),

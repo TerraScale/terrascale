@@ -29,7 +29,7 @@ public sealed record UpdateProfileRequest(string Name);
 
 public sealed record PasswordChangedResponse(bool Changed, int RevokedSessions);
 
-public sealed record SessionInfo(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current);
+public sealed record SessionInfo(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, bool Current, string? Browser, string? System, string? Country);
 
 public sealed record SessionListResponse(IReadOnlyList<SessionInfo> Items);
 

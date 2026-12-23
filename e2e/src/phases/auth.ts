@@ -105,6 +105,21 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     ctx.session = next;
   });
 
+  await step("a session names its browser, system and country, and nothing else about the person", async () => {
+    const person = { email: `client-${randomUUID().slice(0, 8)}@example.com`, password: account.password };
+    const registered = str(expectJson(await http.post("/auth/register", { ...person, name: "Client Names" }, { headers: { "user-agent": "curl/8.7.1", "cf-ipcountry": "XX" } }), 201, "register from a tool")["token"], "tool session");
+    const agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0";
+    const signedIn = await http.form("/login", person, { redirect: "manual", headers: { origin: http.baseUrl, "user-agent": agent, "cf-ipcountry": "BR" } });
+    ok([302, 303].includes(signedIn.status), `console sign-in redirects (got ${signedIn.status})`);
+    const listed = await http.get("/auth/sessions", { token: registered });
+    const items = arr(expectJson(listed, 200, "GET /auth/sessions")["items"], "sessions").map((item) => obj(item, "session"));
+    const shown = items.map((item) => [item["browser"], item["system"], item["country"] ?? null]).sort();
+    equal(shown, [["Firefox", "Windows", "BR"], ["Other", "Other", null]], "browser and system come from fixed lists and an unknown country stays empty");
+    ok(!listed.text.includes("146.0") && !listed.text.includes("curl"), "the browser text itself is not kept");
+    const page = await http.get("/app/account", { headers: { cookie: `ts_session=${registered}` } });
+    ok(page.text.includes("Firefox on Windows") && page.text.includes("Country: BR"), "Account names the browser, system and country");
+  });
+
   await step("email verification, forgot and reset password via captured mail", async () => {
     const seen = new Set<string>();
     const email = `mail-${randomUUID().slice(0, 8)}@example.com`;
