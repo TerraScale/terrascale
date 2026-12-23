@@ -1,4 +1,8 @@
 @inject DashboardAssets StaticAssets
+@if (Items.Count > 0 && Placed.Count == 0 && !ShowCards)
+{
+    return;
+}
 <div class="@MapClass" data-bleed="@(Bleed ? "true" : null)" data-region-picker="@PickerTarget" aria-label="@AriaLabel" role="group">
     @if (Items.Count == 0)
     {

@@ -137,7 +137,7 @@ public sealed record SetupModel(
         new(SetupStep.Plan, 1, "Choose a plan", PlanDone ? (SubscriptionStalled ? EffectivePlanName : SelectedPlanName) : null, PlanDone, true, UrlFor(SetupStep.Plan)),
         new(SetupStep.Project, 2, "Create your project", Project?.Name, ProjectDone, PlanDone, UrlFor(SetupStep.Project)),
         new(SetupStep.Database, 3, "Create a database", Database is { } database ? $"{database.Name} · {RegionCodes(database.Regions)}" : null, DatabaseDone, ProjectDone, UrlFor(SetupStep.Database)),
-        new(SetupStep.Review, 4, "Review and start", null, DatabaseDone && Step == SetupStep.Review, DatabaseDone, UrlFor(SetupStep.Review)),
+        new(SetupStep.Review, 4, "Summary and next steps", null, DatabaseDone && Step == SetupStep.Review, DatabaseDone, UrlFor(SetupStep.Review)),
     ];
 
     public string UrlFor(SetupStep step) =>
@@ -170,8 +170,6 @@ public sealed record SetupModel(
     public string ConnectUrl => DashboardTabs.PageUrl(DashboardTabs.DefaultKey, ProjectId) + DashboardTabs.ConnectAnchor;
 
     public string BillingUrl => DashboardTabs.PageUrl("billing", ProjectId);
-
-    public string AccountUrl => DashboardTabs.PageUrl("account", ProjectId);
 
     public string NameOf(string slug) => PlanOf(slug)?.Name ?? BillingRoutes.Title(slug);
 
@@ -241,7 +239,7 @@ public sealed record SetupModel(
 
         if (!EmailVerified || Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified)
         {
-            return new(plan, SetupPlanAction.Unavailable, $"Choose {plan.Name}", null, DashboardTones.Muted, "Verify your email before checkout so receipts and payment alerts reach you.", selected, AccountUrl, "Open Account");
+            return new(plan, SetupPlanAction.Unavailable, $"Choose {plan.Name}", null, DashboardTones.Muted, "Verify your email address first, so that receipts and payment alerts reach you.", selected);
         }
 
         return new(plan, SetupPlanAction.Checkout, $"Continue to checkout", selected && AwaitingPayment ? "Confirming payment" : null, DashboardTones.Info, null, selected);

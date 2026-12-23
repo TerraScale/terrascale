@@ -178,8 +178,8 @@
 
     private static string Projects(BillingPlan plan) => plan.Limits.MaxProjects switch
     {
-        < 0 => "Personal Project + unlimited team projects",
-        <= 1 => "1 owner-only Personal Project",
-        var max => $"Personal Project + {DashboardFormat.Count(max - 1)} team projects",
+        < 0 => "One project for you, unlimited team projects",
+        <= 1 => "One project, only for you",
+        var max => $"One project for you, {DashboardFormat.Count(max - 1)} team projects",
     };
 }

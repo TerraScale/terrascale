@@ -16,7 +16,7 @@
             </div>
             <div>
                 <dt>Type</dt>
-                <dd>@(project.IsPersonal ? "Personal Project · owner-only" : "Team project")</dd>
+                <dd>@(project.IsPersonal ? "Personal, only for you" : "Team project")</dd>
             </div>
             <div>
                 <dt>Project ID</dt>
@@ -30,20 +30,20 @@
     }
     else
     {
-        <form class="ts-setup-form" id="@SetupRoutes.FormId" method="post" action="@SetupModel.ProjectActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(SetupModel.ProjectActionUrl)">
+        <form class="ts-setup-form" id="@SetupRoutes.FormId" novalidate data-field-errors method="post" action="@SetupModel.ProjectActionUrl" data-indicator="@BusySignal" data-on:submit__prevent="@ConsoleActions.Submit(SetupModel.ProjectActionUrl)">
             <input type="hidden" name="plan" value="@Model.ChosenPlan" />
             <input type="hidden" name="checkout" value="@Model.Checkout" />
-            <FormField Label="Project name" For="setup-project-name" Required="true" Hint="Lowercase letters, numbers, or _ (up to 63 chars).">
+            <FormField Label="Project name" For="setup-project-name" Required="true" Hint="@SetupRoutes.NameRule">
                 <input class="ts-input input mono" id="setup-project-name" name="name" type="text" value="@SetupRoutes.DefaultProjectName" required
                        pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" autofocus
-                       title="Start with a lowercase letter and use only a-z, 0-9 or _ (up to 63 characters)." />
+                       aria-describedby="setup-project-name-hint" data-error-required="Enter a name for your project." data-error-message="@SetupRoutes.NameError" />
             </FormField>
             <ul class="ts-setup-notes">
-                <li>@UiIcons.Svg("UserRound", 15)<span>Created as your owner-only <strong>Personal Project</strong>.</span></li>
-                <li>@UiIcons.Svg("Users", 15)<span>@(Model.SelectedIsPaid ? $"{Model.SelectedPlanName} includes team projects for collaborators." : "Upgrade anytime to add team projects.")</span></li>
+                <li>@UiIcons.Svg("UserRound", 15)<span>Only you can use this project.</span></li>
+                <li>@UiIcons.Svg("Users", 15)<span>@(Model.SelectedIsPaid ? $"To work with others, create a team project later. {Model.SelectedPlanName} includes them." : "To work with others, upgrade later and create a team project.")</span></li>
                 @if (Model.SharedProjects > 0)
                 {
-                    <li>@UiIcons.Svg("FolderKanban", 15)<span class="tabular-nums">Shared projects (@Model.SharedProjects) stay in the project switcher.</span></li>
+                    <li>@UiIcons.Svg("FolderKanban", 15)<span class="tabular-nums">You also have access to @Model.SharedProjects @(Model.SharedProjects == 1 ? "project" : "projects") of other people. Find @(Model.SharedProjects == 1 ? "it" : "them") in the project menu.</span></li>
                 }
             </ul>
             <div class="ts-setup-actions">

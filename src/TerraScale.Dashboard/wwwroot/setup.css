@@ -17,6 +17,7 @@
   }
   .ts-setup-progress-label { color: var(--ts-ink); font-weight: var(--ts-w-medium); }
   .ts-setup-progress-count { color: var(--ts-muted); }
+  .ts-setup-progress-current { display: none; }
   .ts-setup-meter {
     height: 4px; overflow: hidden; border-radius: var(--ts-r-pill);
     background: color-mix(in oklab, var(--ts-ink) 8%, transparent);
@@ -58,7 +59,7 @@
   .ts-setup-enterprise p { max-width: 66ch; margin: 0; }
 
   .ts-setup-form { display: flex; flex-direction: column; gap: var(--ts-s-5); max-width: 760px; }
-  .ts-setup-form .ts-field:first-of-type { max-width: 440px; }
+  .ts-setup-form div.ts-field { max-width: 440px; }
   .ts-setup-regions { margin: 0; padding: 0; border: 0; min-width: 0; }
   .ts-setup-notes {
     display: flex; flex-direction: column; gap: var(--ts-s-2); margin: 0; padding: var(--ts-s-3) 0;
@@ -129,7 +130,8 @@
   }
 
   @media (max-width: 520px) {
-    .ts-setup-step:not(.is-current) .ts-setup-step-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .ts-setup-progress-current { display: inline; }
+    .ts-setup-step-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .ts-setup-actions { flex-direction: column-reverse; align-items: stretch; }
     .ts-setup-actions > * { width: 100%; justify-content: center; }
     .ts-setup-actions > :only-child:not(#setup-back) { margin-left: 0; }

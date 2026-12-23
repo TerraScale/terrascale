@@ -1,6 +1,6 @@
 <nav class="ts-setup-progress" aria-label="Setup progress">
     <div class="ts-setup-progress-head">
-        <span class="ts-setup-progress-label">Get started</span>
+        <span class="ts-setup-progress-label">Step @((int)Model.Step + 1) of @SetupModel.StepCount<span class="ts-setup-progress-current">: @Model.Steps[(int)Model.Step].Title</span></span>
         <span class="ts-setup-progress-count tabular-nums">@Done of @SetupModel.StepCount done</span>
     </div>
     <div class="ts-setup-meter" role="progressbar" aria-label="Steps completed" aria-valuemin="0" aria-valuemax="@SetupModel.StepCount" aria-valuenow="@Done">

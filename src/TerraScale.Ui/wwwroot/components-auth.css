@@ -73,7 +73,9 @@
 
   .ts-region-card:has(button:is(:hover, :focus-visible, [aria-pressed="true"])),
 
-  .ts-region-card.is-selected,
+  .ts-region-card.is-selected:not(:has(input)),
+
+  .ts-region-card:has(input:checked),
 
   .ts-region-card.active { border-color: var(--ts-accent); background: color-mix(in oklab, var(--ts-accent) 12%, var(--ts-surface)); }
 
@@ -97,6 +99,18 @@
     background: var(--ts-surface-raised);
     transition: border-color var(--ts-m-in) var(--ts-ease), background-color var(--ts-m-in) var(--ts-ease);
   }
+
+  label.ts-region-card { flex-direction: row; align-items: center; gap: 10px; }
+
+  label.ts-region-card:not(.is-disabled) { cursor: pointer; }
+
+  .ts-region-card-input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--ts-accent); }
+
+  .ts-region-card-copy { display: grid; flex: 1; gap: 2px; min-width: 0; }
+
+  .ts-region-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+  .ts-region-detail { color: var(--ts-muted); font-size: var(--ts-t-label); }
 
   .ts-region-card-top {
     display: flex;

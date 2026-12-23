@@ -25,6 +25,8 @@ public static class SetupRoutes
     public const string FormId = "setup-form";
     public const string DefaultDatabaseName = "main";
     public const string DefaultProjectName = "my_project";
+    public const string NameRule = "Lowercase letters, numbers and underscores, starting with a letter. Up to 63 characters.";
+    public const string NameError = "Start with a lowercase letter, then use only lowercase letters, numbers and underscores.";
 
     private static readonly string[] StepNames = ["plan", "project", "database", "review"];
 
