@@ -34,8 +34,5 @@ public static class FunctionsRegistration
         where TCheck : class, IFunctionArtifactCheck =>
         services.AddSingleton<IFunctionArtifactCheck, TCheck>();
 
-    public static RunnerPoolHealth Health(IServiceProvider services) =>
-        services.GetService<IRunnerPool>() is { } pool
-            ? pool.Health
-            : new RunnerPoolHealth(false, false, "functions are switched off on this server", 0, 0, 0, null, null);
+    public static RunnerPoolHealth? Health(IServiceProvider services) => services.GetService<IRunnerPool>()?.Health;
 }
