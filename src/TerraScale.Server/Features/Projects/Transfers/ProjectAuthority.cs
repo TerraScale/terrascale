@@ -37,7 +37,9 @@ public sealed record ProjectAuthorityNodeReply(string? Authority, string Capabil
 
 public sealed record FenceRequest(string TransferId, long Version, bool Confirm);
 
-public sealed record FenceReply(bool Holds, bool Fencing, string Capability, long LocalVersion, string? LocalState);
+public sealed record FenceReply(bool Holds, bool Fencing, string Capability, long LocalVersion, string? LocalState, bool CancelSaved = false);
+
+public sealed record FenceAcks(string? Missing, bool CancelSaved);
 
 public sealed record ProjectAuthorityCapability(string Value)
 {

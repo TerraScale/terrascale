@@ -73,6 +73,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
   const sharedEnv: Record<string, string> = {
     TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
     TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+    TS_STRIPE_PRICE_ENTERPRISE: serverLimits.stripeEnterprisePriceId,
     TS_MASTER_KEY_FILE: writeSecret("master_key", `xfer-master-${randomBytes(24).toString("hex")}`),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", `xfer-peer-${randomBytes(24).toString("hex")}`),
     TS_REPLICATION_INTERVAL_MS: "250",
@@ -97,11 +98,16 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     nodes.push(node);
     return node;
   };
-  const n1 = makeNode("gru-1", "gru", p1, i1);
+  let n1 = makeNode("gru-1", "gru", p1, i1);
   let n2 = makeNode("fra-1", "fra", p2, i2);
   const h1 = new HttpClient(n1.url);
   const h2 = new HttpClient(n2.url);
   const seen = new Set<string>();
+  const startGru = async (extra: Record<string, string>): Promise<void> => {
+    n1 = makeNode("gru-1", "gru", p1, i1, extra);
+    n1.start();
+    await n1.waitReady(30_000);
+  };
   const restartFra = async (extra: Record<string, string>): Promise<void> => {
     await n2.stop();
     n2 = makeNode("fra-1", "fra", p2, i2, extra);
@@ -141,7 +147,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     accomplice = await register(h1, "accomplice");
     for (const account of [sender, receiver]) {
       expectJson(await h1.post("/projects", { name: "personal" }, { token: account.token }), 201, "personal project");
-      await upgradeToPro(h1, account.id);
+      await upgradeToPro(h1, account.id, account === sender ? serverLimits.stripeEnterprisePriceId : serverLimits.stripeProPriceId);
     }
 
     const created = expectJson(await h2.post("/projects", { name: "shop" }, { token: sender.token }), 201, "create on fra-1 goes to gru-1");
@@ -276,6 +282,10 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const audit = expectJson(await h1.get(`/projects/${projectId}/audit?action=transfer.completed`, { token: to.token }), 200, "audit");
     ok(JSON.stringify(audit).includes("transfer.completed"), "switch is in the audit log");
     expectStatus(await h1.post("/projects/invites/accept", { token: accompliceInvite }, { token: (accomplice ?? fail("accomplice")).token }), 404, "the sender's invite is gone after the switch");
+    const inherited = expectJson(await h1.get(`/ownership-transfers/${transferId}/inherited-access`, { token: to.token }), 200, "inherited access");
+    const workerKey = arr(inherited["items"], "inherited items").map((item) => obj(item, "item")).find((item) => item["kind"] === "api_key" && item["name"] === "worker");
+    equal(obj(workerKey, "the sender's key is listed")["fromPreviousOwner"], true, "the sender's key is marked as known to the previous owner");
+    expectStatus(await h1.get(`/ownership-transfers/${transferId}/inherited-access`, { token: from.token }), 404, "the previous owner cannot list inherited access");
     const personal = expectJson(await h1.get("/projects", { token: from.token }), 200, "sender projects");
     ok(JSON.stringify(personal).includes("personal"), "sender keeps the Personal Project");
   });
@@ -372,6 +382,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     ok(ownerMail.text.includes(reason) && !ownerMail.text.includes("/transfers/cancel"), "the owner sees the reason and gets no cancel link");
     ok(!ownerMail.text.includes("case-4711"), "the proof stays out of the mail");
     const transferId = str(started["id"], "transfer id");
+    const marks = expectJson(await h1.get("/projects/00000000000000000000000001/audit?action=transfer.invoice_review", { token: admin }), 200, "platform audit");
+    ok(JSON.stringify(marks).includes(projectId), "the Enterprise sender's usage up to the switch is marked for invoice review");
     const ownerCancel = await h1.post(`/ownership-transfers/${transferId}/cancel`, {}, { token: owner.token });
     expectStatus(ownerCancel, 403, "the current owner cannot cancel a support transfer");
     equal(str(obj(ownerCancel.body, "error body")["code"], "code"), "admin_transfer", "owner cancel code");
@@ -404,5 +416,73 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     }
     ok(notice.subject.includes("store"), "the sender learns why the transfer ended");
     expectStatus(await h1.get(`/projects/${projectId}`, { token: owner.token }), 200, "the project stays with the sender");
+  });
+
+  await step("a cancellation saved while gru-1 is down wins over the switch", async () => {
+    const owner = receiver ?? fail("receiver");
+    const target = sender ?? fail("sender");
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: target.email, confirmName: "store", password }, { token: owner.token }), 201, "offer back");
+    const id = str(offer["id"], "id");
+    await waitForMail(mailDir, owner.email, "You offered", seen, 10_000);
+    const accepted = await eventually("accept", 15_000, async () => expectJson(await h2.post(`/ownership-transfers/${id}/accept`, { confirmName: "store", password }, { token: target.token }), 200, "accept"));
+    const switchAt = Date.parse(str(accepted["switchAt"], "switchAt"));
+    await n1.stop();
+    const saved = expectJson(await h2.post(`/ownership-transfers/${id}/cancel`, {}, { token: owner.token }), 202, "cancel while gru-1 is down");
+    equal(saved["state"], "cancel_saved", "the cancellation is saved on fra-1");
+    await delay(Math.max(0, switchAt - Date.now() + 2_000));
+    await startGru({});
+    await eventually("saved cancellation applied", 60_000, async () => equal(expectJson(await h1.get(`/ownership-transfers/${id}`, { token: owner.token }), 200, "transfer")["state"], "cancelled", "cancelled"));
+    equal(expectJson(await h1.get(`/projects/${projectId}`, { token: owner.token }), 200, "project")["role"], "owner", "the project stays with the sender");
+  });
+
+  await step("a switch more than a minute late moves ahead and mails the sender the cancel link again", async () => {
+    const owner = receiver ?? fail("receiver");
+    const target = sender ?? fail("sender");
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: target.email, confirmName: "store", password }, { token: owner.token }), 201, "offer back");
+    const id = str(offer["id"], "id");
+    await waitForMail(mailDir, owner.email, "You offered", seen, 10_000);
+    const accepted = await eventually("accept", 15_000, async () => expectJson(await h2.post(`/ownership-transfers/${id}/accept`, { confirmName: "store", password }, { token: target.token }), 200, "accept"));
+    const switchAt = Date.parse(str(accepted["switchAt"], "switchAt"));
+    await n1.stop();
+    await delay(Math.max(0, switchAt - Date.now() + 65_000));
+    await startGru({});
+    let late = await waitForMail(mailDir, owner.email, "moves on", seen, 60_000);
+    while (!late.text.includes("did not happen at the planned time")) {
+      late = await waitForMail(mailDir, owner.email, "moves on", seen, 60_000);
+    }
+    ok(late.text.includes("/transfers/cancel"), "the late notice carries the cancel link");
+    const done = await eventually("late switch completes", 60_000, async () => {
+      const view = expectJson(await h1.get(`/ownership-transfers/${id}`, { token: owner.token }), 200, "transfer");
+      equal(view["state"], "completed", "completed");
+      return view;
+    });
+    equal(done["rescheduleReason"], "authority_was_down", "the switch was moved because it was late");
+  });
+
+  await step("a project that grew during the hold goes back to the receiver to accept again", async () => {
+    const from = sender ?? fail("sender");
+    const to = receiver ?? fail("receiver");
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: to.email, confirmName: "store", password }, { token: from.token }), 201, "offer");
+    const id = str(offer["id"], "id");
+    const review = await eventually("review", 15_000, async () => expectJson(await h1.get(`/ownership-transfers/${id}/review`, { token: to.token }), 200, "review"));
+    const storage = arr(obj(review["fit"], "fit")["rows"], "rows").map((row) => obj(row, "row")).find((row) => row["resource"] === "storage_bytes");
+    const after = num(obj(storage, "storage row")["after"], "storage after");
+    await n1.stop();
+    await startGru({ TS_TRANSFER_TEST_STORAGE_LIMIT_BYTES: String(after + 1_000_000) });
+    const accepted = await eventually("accept", 30_000, async () => expectJson(await h1.post(`/ownership-transfers/${id}/accept`, { confirmName: "store", password }, { token: to.token }), 200, "accept"));
+    ok(!JSON.stringify(obj(accepted, "accepted")).includes("storage_overage"), "no extra storage when accepting");
+    const filler = "x".repeat(40_000);
+    for (let i = 0; i < 60; i++) {
+      expectStatus(await h2.post(`/projects/${projectId}/databases/main/collections/orders/documents`, { filler, i }, { token: senderKey }), 201, `grow ${i}`);
+    }
+    await eventually("asked again", 90_000, async () => {
+      const view = expectJson(await h1.get(`/ownership-transfers/${id}`, { token: to.token }), 200, "transfer");
+      equal(view["state"], "pending", "pending again");
+      ok(str(view["rescheduleReason"], "rescheduleReason").startsWith("grew:"), "reason says the project grew");
+    });
+    const asked = await waitForMail(mailDir, to.email, "accept again", seen, 10_000);
+    ok(asked.text.includes("costs more"), "the receiver learns what changed");
+    equal(expectJson(await h1.get(`/projects/${projectId}`, { token: from.token }), 200, "project")["role"], "owner", "the project stays with the sender");
+    expectJson(await h1.post(`/ownership-transfers/${id}/cancel`, {}, { token: from.token }), 200, "cancel");
   });
 }

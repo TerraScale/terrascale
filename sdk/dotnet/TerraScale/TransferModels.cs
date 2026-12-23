@@ -118,6 +118,8 @@ public static class InheritedAccessKinds
     public const string Webhook = "webhook";
     public const string Member = "member";
     public const string Invite = "invite";
+    public const string SignInClient = "app_auth_client";
+    public const string CustomDomain = "custom_domain";
 }
 
 public static class InheritedAccessDecisions

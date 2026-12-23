@@ -10,10 +10,18 @@
                     <div class="ts-callout-body"><p class="ts-callout-text">@notice</p></div>
                 </div>
             }
-            <p class="ts-hint" id="transfer-access-revoke-hint">A revoked key stops working at once on every server that has the new owner. A server that was unreachable at the moment of the switch gets the revocation when it is back, so revoke keys you do not trust right away.</p>
+            <p class="ts-hint" id="transfer-access-revoke-hint">A revoked key stops working at once on every server that has the new owner. A server that was unreachable at the moment of the switch gets the revocation when it is back; until then the key can still read and write data there, but cannot change the project. Revoke keys you do not trust right away.</p>
             @if (access.Items.Count == 0)
             {
-                <p>Nothing to review. The project has no keys, sign-in clients, webhooks, members or invites.</p>
+                <p>Nothing to review. The project has no keys, OAuth clients, app sign-in clients, custom domains, webhooks, members or invites.</p>
+            }
+            @if (access.Items.Any(static item => item.Kind == InheritedAccessKinds.CustomDomain))
+            {
+                <p class="ts-hint" id="transfer-access-domain-hint">The DNS of a custom domain is managed outside TerraScale. If the previous owner still controls it, they can point the domain somewhere else; move the domain to a DNS account you control.</p>
+            }
+            @if (access.Items.Any(static item => item.Kind == InheritedAccessKinds.SignInClient))
+            {
+                <p class="ts-hint" id="transfer-access-signin-hint">The previous owner knows the secrets of app sign-in clients, and a logout URI sends sign-out events to the address shown. Rotate the secret and check the logout URI on the Apps page.</p>
             }
             <ul class="ts-stack" id="transfer-access-items" style="list-style: none; padding: 0;">
                 @foreach (var item in access.Items)
@@ -91,7 +99,9 @@ else
     private static string KindLabel(string kind) => kind switch
     {
         InheritedAccessKinds.ApiKey => "API key",
-        InheritedAccessKinds.OAuthClient => "Sign-in client",
+        InheritedAccessKinds.OAuthClient => "OAuth client",
+        InheritedAccessKinds.SignInClient => "App sign-in client",
+        InheritedAccessKinds.CustomDomain => "Custom domain",
         InheritedAccessKinds.Webhook => "Webhook",
         InheritedAccessKinds.Member => "Member",
         InheritedAccessKinds.Invite => "Pending invite",
@@ -110,6 +120,7 @@ else
     {
         InheritedAccessKinds.Webhook => DashboardTabs.PageUrl("webhooks", projectId),
         InheritedAccessKinds.OAuthClient => DashboardTabs.PageUrl("keys", projectId),
+        InheritedAccessKinds.SignInClient or InheritedAccessKinds.CustomDomain => DashboardTabs.PageUrl("apps", projectId),
         string => DashboardTabs.PageUrl("team", projectId),
     };
 }

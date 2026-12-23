@@ -24,6 +24,7 @@ public sealed class TransferFit
     private readonly AppDomainStore? domains;
     private readonly AppAuthClients? signIn;
     private readonly ContainerRegistry? registry;
+    private readonly long? testStorageLimit;
 
     internal TransferFit(
         BillingStore billing,
@@ -35,8 +36,10 @@ public sealed class TransferFit
         ContainerAllowlist? containers,
         AppDomainStore? domains = null,
         AppAuthClients? signIn = null,
-        ContainerRegistry? registry = null)
+        ContainerRegistry? registry = null,
+        long? testStorageLimit = null)
     {
+        this.testStorageLimit = testStorageLimit;
         this.domains = domains;
         this.signIn = signIn;
         this.registry = registry;
@@ -223,7 +226,7 @@ public sealed class TransferFit
         var capped = receiver.Plan.PerMillionRequestsCents is null;
         var warnings = new List<TransferWarning>();
         var storageAfter = receiverUsage.StorageBytes + projectUsage.StorageBytes;
-        var storageLimit = receiver.Plan.Limits.MaxStorageBytes;
+        var storageLimit = !capped && testStorageLimit is { } testLimit ? testLimit : receiver.Plan.Limits.MaxStorageBytes;
         rows.Add(new TransferLimitRow(BillingStore.StorageResource, "Storage on your account", receiverUsage.StorageBytes, storageAfter, storageLimit < 0 ? null : storageLimit));
         if (storageLimit >= 0 && storageAfter > storageLimit)
         {
@@ -323,6 +326,46 @@ public sealed class TransferFit
                 used,
                 used));
         }
+    }
+
+    public static readonly IReadOnlyList<string> CostCodes = ["storage_overage", "usage_overage"];
+
+    public static string Costs(TransferFitReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        return string.Join(',', report.Warnings.Select(static warning => warning.Code).Where(static code => CostCodes.Contains(code, StringComparer.Ordinal)).Order(StringComparer.Ordinal).DefaultIfEmpty("none"));
+    }
+
+    public static TransferWarning? NewCost(TransferFitReport report, ProjectTransfer transfer)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(transfer);
+        if (transfer.AcceptedCosts is null)
+        {
+            return null;
+        }
+
+        var seen = transfer.AcceptedCosts.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        return report.Warnings.FirstOrDefault(warning => CostCodes.Contains(warning.Code, StringComparer.Ordinal) && !seen.Contains(warning.Code, StringComparer.Ordinal));
+    }
+
+    internal async ValueTask<InvoiceMarkOutcome> SenderInvoiceMarkAsync(string projectId, string senderId, CancellationToken cancellationToken)
+    {
+        switch (await AccountAsync(senderId, cancellationToken))
+        {
+            case Account { Plan.Slug: "enterprise" }:
+                break;
+            case Account:
+                return new NoInvoiceMark();
+            case SystemStorageError s:
+                return s;
+        }
+
+        return await billing.GetProjectUsageAsync(projectId, senderId, cancellationToken) switch
+        {
+            ProjectUsageResponse usage => new InvoiceMark(usage.MonthlyRequests, usage.StorageBytes),
+            BillingStorageError s => new SystemStorageError(s.Message),
+        };
     }
 
     private async ValueTask<AccountOutcome> AccountAsync(string userId, CancellationToken cancellationToken) =>
@@ -473,6 +516,49 @@ public sealed class TransferFit
         return total;
     }
 
+    internal async ValueTask<IReadOnlyList<InheritedItemSource>?> SignInClientItemsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (signIn is null)
+        {
+            return [];
+        }
+
+        if (await HostedAppNamesAsync(projectId, cancellationToken) is not IReadOnlyList<string> names)
+        {
+            return null;
+        }
+
+        var items = new List<InheritedItemSource>();
+        foreach (var name in names)
+        {
+            switch (await signIn.ListAsync(new AppKey(projectId, name), cancellationToken))
+            {
+                case AppAuthClientList list:
+                    items.AddRange(list.Items.Select(client => new InheritedItemSource(
+                        $"{name}/{client.Id}",
+                        $"{name}: {client.Name}",
+                        client.BackchannelLogoutUri is { Length: > 0 } logout
+                            ? $"{string.Join(", ", client.RedirectUris)} · logout {logout}"
+                            : string.Join(", ", client.RedirectUris),
+                        client.CreatedAt)));
+                    break;
+                case HostingError:
+                    return null;
+            }
+        }
+
+        return items;
+    }
+
+    internal async ValueTask<IReadOnlyList<InheritedItemSource>?> CustomDomainItemsAsync(string projectId, CancellationToken cancellationToken) =>
+        domains is null
+            ? []
+            : await domains.ListProjectAsync(projectId, cancellationToken, includeClaims: false) switch
+            {
+                AppDomainSet set => [.. set.Records.Select(static record => new InheritedItemSource(record.Id, record.Host + record.Path, $"app {record.App}", record.CreatedAt))],
+                AppDomainError => null,
+            };
+
     internal async ValueTask<int?> CustomDomainCountAsync(string projectId, CancellationToken cancellationToken) =>
         domains is null
             ? 0
@@ -508,6 +594,14 @@ public sealed class TransferFit
 public readonly union HostedAppNamesOutcome(IReadOnlyList<string>, SystemStorageError);
 
 public readonly record struct ProjectContainerUse(bool Containers, bool Registry);
+
+public readonly record struct InvoiceMark(long MonthlyRequests, long StorageBytes);
+
+public readonly record struct NoInvoiceMark;
+
+public readonly union InvoiceMarkOutcome(InvoiceMark, NoInvoiceMark, SystemStorageError);
+
+public sealed record InheritedItemSource(string Id, string Name, string Detail, DateTimeOffset CreatedAt);
 
 public readonly union ContainerUseOutcome(ProjectContainerUse, SystemStorageError);
 

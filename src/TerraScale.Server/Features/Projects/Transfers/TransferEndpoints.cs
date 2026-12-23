@@ -327,8 +327,9 @@ public sealed class CancelTransferEndpoint(RequestAuth auth, ProjectRouter route
         AuthenticateInHandler();
         Tags(TransferHttp.Tag);
         Summary("Cancel a project transfer");
-        Description("Cancels a transfer the signed-in user started, at any time before the switch. Requires a user session; no second factor is needed to cancel.");
+        Description("Cancels a transfer the signed-in user started, at any time before the switch. Requires a user session; no second factor is needed to cancel. When the server that decides ownership is unreachable, the cancellation is saved on the server that got it and answers 202 with state cancel_saved; it reaches the deciding server before any switch.");
         Produces<TransferCancelled>(StatusCodes.Status200OK);
+        Produces<TransferCancelSaved>(StatusCodes.Status202Accepted);
         Produces<ApiError>(StatusCodes.Status404NotFound);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
@@ -353,6 +354,7 @@ public sealed class CancelTransferByLinkEndpoint(ProjectRouter router) : Endpoin
         Summary("Cancel a project transfer from the mail link");
         Description("Cancels the transfer named by the token in the sender's mail, without signing in, at any time before the switch.");
         Produces<TransferCancelled>(StatusCodes.Status200OK);
+        Produces<TransferCancelSaved>(StatusCodes.Status202Accepted);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status404NotFound);
     }

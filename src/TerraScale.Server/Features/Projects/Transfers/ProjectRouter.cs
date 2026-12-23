@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
 
-public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityClient client, ProjectCommands commands)
+public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityClient client, ProjectCommands commands, TransferCancelWishes wishes)
 {
     public static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(5);
 
@@ -12,7 +12,19 @@ public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityCl
     {
         ArgumentNullException.ThrowIfNull(command);
         var stamped = command with { AuthorityNode = authority.AuthorityNodeName };
-        return authority.Resolve() switch
+        var reply = await RouteAsync(stamped, cancellationToken);
+        if (reply is { Status: StatusCodes.Status503ServiceUnavailable, Code: ProjectAuthority.UnavailableCode or ProjectAuthority.SyncingCode or ProjectAuthority.DisagreementCode }
+            && command.Kind is ProjectAuthorityKinds.CancelTransfer or ProjectAuthorityKinds.CancelByToken
+            && await wishes.SaveAsync(stamped, cancellationToken) is { } saved)
+        {
+            return saved;
+        }
+
+        return reply;
+    }
+
+    private async ValueTask<ProjectAuthorityReply> RouteAsync(ProjectAuthorityCommand stamped, CancellationToken cancellationToken) =>
+        authority.Resolve() switch
         {
             ProjectAuthorityLocal => await authority.GuardAsync(client, cancellationToken) switch
             {
@@ -22,7 +34,6 @@ public sealed class ProjectRouter(ProjectAuthority authority, ProjectAuthorityCl
             ProjectAuthorityRemote remote => await client.SendAsync(remote.Peer, stamped, cancellationToken),
             ProjectAuthorityUnavailable unavailable => Unavailable(unavailable),
         };
-    }
 
     public static ProjectAuthorityReply Unavailable(ProjectAuthorityUnavailable unavailable) =>
         new(unavailable.Retryable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status501NotImplemented, unavailable.Code, unavailable.Message, unavailable.Retryable);

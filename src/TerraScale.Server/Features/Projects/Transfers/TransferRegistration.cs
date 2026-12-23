@@ -34,7 +34,9 @@ internal static class TransferRegistration
             sp.GetService<ContainerAllowlist>(),
             sp.GetService<AppDomainStore>(),
             sp.GetService<AppAuthClients>(),
-            sp.GetService<ContainerRegistry>()));
+            sp.GetService<ContainerRegistry>(),
+            sp.GetRequiredService<TransferTiming>().TestStorageLimit));
+        services.AddSingleton<TransferCancelWishes>();
         services.AddSingleton<TransferGate>();
         services.AddSingleton<TransferService>();
         services.AddSingleton<TransferSwitch>();

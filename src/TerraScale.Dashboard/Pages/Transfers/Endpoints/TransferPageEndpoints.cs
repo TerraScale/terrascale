@@ -141,9 +141,14 @@ public sealed class TransferReviewSubmitEndpoint(DashboardSession session, Dashb
     private static async ValueTask<IResult> Ended(TerraScaleClient client, DashboardUser user, string transferId, EndProjectTransferOutcome outcome, string notice, CancellationToken cancellationToken) =>
         outcome switch
         {
+            ProjectTransferEnded { State: CancelSavedState } => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, notice: CancelSavedNotice),
             ProjectTransferEnded => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, notice: notice),
             ApiFailure failure => await TransferPages.LoadAsync(client, user, transferId, cancellationToken, DashboardErrorMapper.Map(failure)),
         };
+
+    public const string CancelSavedState = "cancel_saved";
+
+    public const string CancelSavedNotice = "Your cancellation is saved. The server that decides project ownership is unreachable right now; the cancellation reaches it before any switch, and the project stays yours.";
 
     private static string Accepted(ProjectTransferInfo accepted) =>
         accepted.SwitchAt is { } at
@@ -297,6 +302,7 @@ public abstract class TransferLinkSubmitEndpoint(DashboardSdkFactory sdk) : Endp
             }
             : await projects.CancelTransferByLinkAsync(token, cancellationToken) switch
             {
+                ProjectTransferEnded { State: TransferReviewSubmitEndpoint.CancelSavedState } => TransferPages.Link(new TransferLinkModel(kind, token, true, TransferReviewSubmitEndpoint.CancelSavedNotice, null)),
                 ProjectTransferEnded { Cancelled: true } => TransferPages.Link(new TransferLinkModel(kind, token, true, "The transfer is cancelled. The project stays in your account. If you did not start it, change your password now.", null)),
                 ProjectTransferEnded ended => TransferPages.Link(new TransferLinkModel(kind, token, true, $"This transfer had already ended ({ended.State}). Nothing changed.", null)),
                 ApiFailure failure => TransferPages.Link(new TransferLinkModel(kind, token, false, null, Expired(failure)), StatusCodes.Status404NotFound),

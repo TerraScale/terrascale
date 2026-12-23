@@ -63,10 +63,13 @@ public sealed partial class TransferSwitch(
     public const int QuietReschedules = 6;
     public const string PersonalName = "personal";
     public const string NoRoomPrefix = "no_room:";
+    public const string AskAgainPrefix = "grew:";
+    public static readonly TimeSpan AskAgainWindow = TimeSpan.FromDays(2);
     public const string LateReason = "authority_was_down";
     public static readonly TimeSpan LateAfter = TimeSpan.FromMinutes(1);
 
     private const string FollowupMail = "mail";
+    private const string FollowupInvoice = "invoice";
 
     public async ValueTask<SwitchOutcome> SwitchAsync(ProjectTransfer due, CancellationToken cancellationToken)
     {
@@ -120,6 +123,8 @@ public sealed partial class TransferSwitch(
         {
             case TransferFitReport { Fits: false } report:
                 return await RescheduleAsync(transfer, NoRoomPrefix + report.Blockers[0].Code, cancellationToken, report.Blockers[0]);
+            case TransferFitReport report when TransferFit.NewCost(report, transfer) is { } cost:
+                return await AskAgainAsync(transfer, cost, cancellationToken);
             case TransferFitReport:
                 break;
             case SystemStorageError s:
@@ -133,7 +138,16 @@ public sealed partial class TransferSwitch(
 
         await fence.ReloadAsync(cancellationToken);
         fence.Probe(new FenceRequest(transfer.Id, transfer.Version, Confirm: true), authority.Capability.Value);
-        if (await transfers.MissingAcksAsync(transfer, cancellationToken, confirm: true) is { } missing)
+        var acks = await transfers.FenceAcksAsync(transfer, cancellationToken, confirm: true);
+        if (acks.CancelSaved)
+        {
+            var cancelled = await transfers.CancelSavedAsync(transfer.Id, cancellationToken);
+            return cancelled.Status < StatusCodes.Status300MultipleChoices
+                ? new SwitchCancelled(TransferStates.Cancelled)
+                : new SwitchRescheduled(transfer, cancelled.Code ?? "cancel_pending");
+        }
+
+        if (acks.Missing is { } missing)
         {
             LogUnconfirmed(logger, transfer.Id, missing);
             return await RescheduleAsync(transfer, "fence_unconfirmed", cancellationToken);
@@ -257,6 +271,28 @@ public sealed partial class TransferSwitch(
     public async ValueTask FollowUpAsync(ProjectTransfer transfer, CancellationToken cancellationToken)
     {
         var done = (transfer.Followups ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
+        if (!done.Contains(FollowupInvoice, StringComparer.Ordinal))
+        {
+            switch (await fit.SenderInvoiceMarkAsync(transfer.ProjectId, transfer.FromUserId, cancellationToken))
+            {
+                case InvoiceMark mark:
+                    await audit.InvoiceReviewAsync(transfer, mark, cancellationToken);
+                    break;
+                case NoInvoiceMark:
+                    break;
+                case SystemStorageError:
+                    return;
+            }
+
+            done = [.. done, FollowupInvoice];
+            if (await store.UpdateAsync(transfer, new Dictionary<string, object?> { ["followups"] = string.Join(',', done) }, cancellationToken) is not ProjectTransfer marked)
+            {
+                return;
+            }
+
+            transfer = marked;
+        }
+
         if (done.Contains(FollowupMail, StringComparer.Ordinal))
         {
             if (transfer is { LaggingNodes.Length: > 0, CaughtUpAt: null })
@@ -278,6 +314,39 @@ public sealed partial class TransferSwitch(
 
         await mail.CompletedAsync(transfer, emails, cancellationToken);
         await store.UpdateAsync(transfer, new Dictionary<string, object?> { ["followups"] = string.Join(',', done.Append(FollowupMail)) }, cancellationToken);
+    }
+
+    private async ValueTask<SwitchOutcome> AskAgainAsync(ProjectTransfer transfer, TransferWarning cost, CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var updated = await store.UpdateAsync(transfer, new Dictionary<string, object?>
+        {
+            ["state"] = TransferStates.Pending,
+            ["to_user"] = null,
+            ["accepted_at"] = null,
+            ["switch_at"] = null,
+            ["fence_start"] = null,
+            ["new_name"] = null,
+            ["accepted_costs"] = null,
+            ["reschedule_reason"] = AskAgainPrefix + cost.Code,
+            ["expires_at"] = TransferStore.Stamp(Max(transfer.ExpiresAt, now + AskAgainWindow)),
+        }, cancellationToken);
+        if (updated is not ProjectTransfer reopened)
+        {
+            return updated switch
+            {
+                TransferNotFound => new SwitchCancelled("gone"),
+                TransferConflict c => new SwitchRescheduled(transfer, c.Code),
+                SystemStorageError s => s,
+                ProjectTransfer other => new SwitchRescheduled(other, cost.Code),
+            };
+        }
+
+        await fence.ReloadAsync(cancellationToken);
+        await audit.RescheduledAsync(reopened, AskAgainPrefix + cost.Code, cancellationToken);
+        await mail.AskAgainAsync(reopened, cost, cancellationToken);
+        LogAskAgain(logger, reopened.Id, cost.Code);
+        return new SwitchRescheduled(reopened, AskAgainPrefix + cost.Code);
     }
 
     public static DateTimeOffset SwitchDeadline(ProjectTransfer transfer)
@@ -515,6 +584,9 @@ public sealed partial class TransferSwitch(
 
     [LoggerMessage(EventId = 8364, Level = LogLevel.Warning, Message = "Transfer {TransferId} switch commit failed: {Failure}")]
     private static partial void LogCommitFailed(ILogger logger, string transferId, string failure);
+
+    [LoggerMessage(EventId = 8366, Level = LogLevel.Information, Message = "Transfer {TransferId} goes back to the receiver because the project grew ({Code})")]
+    private static partial void LogAskAgain(ILogger logger, string transferId, string code);
 
     [LoggerMessage(EventId = 8365, Level = LogLevel.Warning, Message = "Transfer {TransferId} fence not confirmed by {Nodes}")]
     private static partial void LogUnconfirmed(ILogger logger, string transferId, string nodes);

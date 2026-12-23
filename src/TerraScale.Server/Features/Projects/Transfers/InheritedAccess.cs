@@ -16,6 +16,8 @@ public static class InheritedKinds
     public const string Webhook = "webhook";
     public const string Member = "member";
     public const string Invite = "invite";
+    public const string SignInClient = "app_auth_client";
+    public const string CustomDomain = "custom_domain";
 }
 
 public static class InheritedDecisions
@@ -48,6 +50,7 @@ public sealed partial class InheritedAccess(
     ProjectTeamStore team,
     AuthStore authStore,
     WebhookService webhooks,
+    TransferFit fit,
     TransferAudit audit,
     TimeProvider time)
 {
@@ -105,6 +108,15 @@ public sealed partial class InheritedAccess(
                 return new SystemStorageError(failure.Message);
         }
 
+        if (await fit.SignInClientItemsAsync(found.Id, cancellationToken) is not { } signInClients
+            || await fit.CustomDomainItemsAsync(found.Id, cancellationToken) is not { } domainItems)
+        {
+            return new SystemStorageError("Could not read the project's sign-in clients and domains.");
+        }
+
+        items.AddRange(signInClients.Where(client => client.CreatedAt <= switched).Select(client => Item(reviews, InheritedKinds.SignInClient, client.Id, client.Name, client.Detail, client.CreatedAt, true)));
+        items.AddRange(domainItems.Where(domain => domain.CreatedAt <= switched).Select(domain => Item(reviews, InheritedKinds.CustomDomain, domain.Id, domain.Name, domain.Detail, domain.CreatedAt, true)));
+
         switch (await team.ListMembersAsync(found, cancellationToken))
         {
             case IReadOnlyList<ProjectMemberInfo> members:
@@ -116,10 +128,12 @@ public sealed partial class InheritedAccess(
                 return s;
         }
 
+        var senderEmail = await authStore.GetUserByIdAsync(transfer.FromUserId, cancellationToken) is UserInfo sender ? sender.Email : null;
         switch (await team.ListPendingInvitesAsync(found.Id, cancellationToken))
         {
             case IReadOnlyList<ProjectInviteInfo> invites:
-                items.AddRange(invites.Select(invite => Item(reviews, InheritedKinds.Invite, invite.Id, invite.Email, invite.Role, invite.CreatedAt, invite.InvitedBy == transfer.FromUserId)));
+                items.AddRange(invites.Select(invite => Item(reviews, InheritedKinds.Invite, invite.Id, invite.Email, invite.Role, invite.CreatedAt,
+                    senderEmail is { } email && string.Equals(invite.InvitedBy, email, StringComparison.OrdinalIgnoreCase))));
                 break;
             case SystemStorageError s:
                 return s;
@@ -360,7 +374,7 @@ public sealed class ListInheritedAccessEndpoint(RequestAuth auth, InheritedAcces
         AuthenticateInHandler();
         Tags(TransferHttp.Tag);
         Summary("List access inherited with a project");
-        Description("After a transfer, lists the keys, sign-in clients, webhooks, members and invites that came with the project, and whether the new owner reviewed each. Only the new owner can see it. Requires a user session.");
+        Description("After a transfer, lists the keys, OAuth clients, app sign-in clients with their logout URIs, custom domains, webhooks, members and invites that came with the project, and whether the new owner reviewed each. Only the new owner can see it. Requires a user session.");
         Produces<InheritedAccessResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status404NotFound);
     }

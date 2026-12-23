@@ -18,6 +18,7 @@ public static class TransferAuditActions
     public const string Completed = "transfer.completed";
     public const string LateWriteReverted = "transfer.late_write_reverted";
     public const string InheritedAccessReviewed = "inherited_access.reviewed";
+    public const string InvoiceReview = "transfer.invoice_review";
     public const string Target = "ownership_transfer";
 }
 
@@ -64,6 +65,18 @@ public sealed partial class TransferAudit(DocumentEngine engine, TimeProvider ti
         InsertAsync(SystemEntry(transfer, TransferAuditActions.Rescheduled, AuditStore.Details(
             ("switch_at", transfer.SwitchAt?.ToString("O")),
             ("reason", reason))), cancellationToken);
+
+    public ValueTask InvoiceReviewAsync(ProjectTransfer transfer, InvoiceMark mark, CancellationToken cancellationToken)
+    {
+        var platform = SystemEntry(transfer, TransferAuditActions.InvoiceReview, AuditStore.Details(
+            ("project", transfer.ProjectId),
+            ("from_user", transfer.FromUserId),
+            ("switched_at", transfer.SwitchedAt?.ToString("O")),
+            ("requests_this_month", mark.MonthlyRequests.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ("storage_bytes", mark.StorageBytes.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+        platform["project_id"] = PlatformIdentity.ProjectId;
+        return InsertAsync(platform, cancellationToken);
+    }
 
     public ValueTask LateWriteRevertedAsync(ProjectTransfer transfer, string collection, string documentId, string node, CancellationToken cancellationToken) =>
         InsertAsync(SystemEntry(transfer, TransferAuditActions.LateWriteReverted, AuditStore.Details(

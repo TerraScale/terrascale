@@ -76,6 +76,8 @@ public sealed record ProjectTransfer(
 
     public string? LaggingNodes { get; init; }
 
+    public string? AcceptedCosts { get; init; }
+
     public DateTimeOffset? CaughtUpAt { get; init; }
 
     public IReadOnlyList<string> LaggingRegions => CaughtUpAt is null ? TransferLag.Regions(LaggingNodes) : [];

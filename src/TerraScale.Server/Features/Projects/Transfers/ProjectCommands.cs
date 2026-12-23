@@ -195,7 +195,7 @@ public sealed class ProjectCommands(
             OwnershipFence.SwitchingCode,
             "This project is moving to a new owner. Its name and settings cannot change until the switch is done or the transfer is cancelled.");
 
-    private static T? Parse<T>(ProjectAuthorityCommand command)
+    internal static T? Parse<T>(ProjectAuthorityCommand command)
         where T : class
     {
         if (command.Payload is not { ValueKind: JsonValueKind.Object } payload)

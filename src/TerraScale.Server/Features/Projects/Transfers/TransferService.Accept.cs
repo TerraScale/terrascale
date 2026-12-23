@@ -89,7 +89,7 @@ public sealed partial class TransferService
         }
 
         var hold = transfer.HoldHours == 0 ? await HoldHoursAsync(transfer.FromUserId, secondFactor: true, cancellationToken) : transfer.HoldHours;
-        return await ScheduleAsync(transfer with { HoldHours = hold }, accepting, role, naming.Name, command, cancellationToken);
+        return await ScheduleAsync(transfer with { HoldHours = hold, AcceptedCosts = TransferFit.Costs(fitted) }, accepting, role, naming.Name, command, cancellationToken);
     }
 
     private readonly record struct NamingResult(string? Name, ProjectAuthorityReply? Error);
@@ -147,6 +147,7 @@ public sealed partial class TransferService
             ["accepted_at"] = TransferStore.Stamp(now),
             ["previous_owner_role"] = role,
             ["new_name"] = newName,
+            ["accepted_costs"] = transfer.AcceptedCosts ?? string.Empty,
             ["switch_at"] = TransferStore.Stamp(switchAt),
             ["fence_start"] = TransferStore.Stamp(switchAt - timing.Lead),
         }, cancellationToken);
@@ -156,7 +157,18 @@ public sealed partial class TransferService
         }
 
         await fence.ReloadAsync(cancellationToken);
-        if (await MissingAcksAsync(accepting, cancellationToken) is { Length: > 0 } missing)
+        var acks = await FenceAcksAsync(accepting, cancellationToken);
+        if (acks.CancelSaved)
+        {
+            await RevertAcceptAsync(accepting, cancellationToken);
+            return await CancelSavedAsync(accepting.Id, cancellationToken) switch
+            {
+                { Status: < StatusCodes.Status300MultipleChoices } => ProjectRouter.Error(StatusCodes.Status409Conflict, "transfer_closed", "The sender cancelled this transfer."),
+                { } failed => failed,
+            };
+        }
+
+        if (acks.Missing is { Length: > 0 } missing)
         {
             await RevertAcceptAsync(accepting, cancellationToken);
             return ProjectRouter.Error(
@@ -180,14 +192,16 @@ public sealed partial class TransferService
         return ProjectRouter.Ok(ToView(ready, receiver.Id, outgoing: false));
     }
 
-    internal async ValueTask<string?> MissingAcksAsync(ProjectTransfer transfer, CancellationToken cancellationToken, bool confirm = false)
+    internal async ValueTask<FenceAcks> FenceAcksAsync(ProjectTransfer transfer, CancellationToken cancellationToken, bool confirm = false)
     {
         var missing = new List<string>();
+        var cancelSaved = wishes.Has(transfer.Id);
         var peers = authority.Peers;
         var replies = await Task.WhenAll(peers.Select(async peer =>
             (peer.Node, Reply: await client.FenceAsync(peer, new FenceRequest(transfer.Id, transfer.Version, confirm), cancellationToken))));
         foreach (var (node, reply) in replies)
         {
+            cancelSaved |= reply is { CancelSaved: true };
             var good = reply is { Holds: true, Capability: ProjectAuthorityCapability.Current } && (!confirm || reply.Fencing);
             if (!good)
             {
@@ -195,7 +209,26 @@ public sealed partial class TransferService
             }
         }
 
-        return missing.Count == 0 ? null : string.Join(", ", missing);
+        return new FenceAcks(missing.Count == 0 ? null : string.Join(", ", missing), cancelSaved);
+    }
+
+    internal async ValueTask<ProjectAuthorityReply> CancelSavedAsync(string transferId, CancellationToken cancellationToken)
+    {
+        if (await LoadAsync(transferId, cancellationToken) is not ProjectTransfer transfer)
+        {
+            return ProjectRouter.Error(StatusCodes.Status404NotFound, "transfer_not_found", "Transfer not found.");
+        }
+
+        var command = new ProjectAuthorityCommand(ProjectAuthorityKinds.CancelTransfer, authority.AuthorityNodeName, transfer.FromUserId, string.Empty, transfer.ProjectId, transfer.Id);
+        var reply = transfer.IsOpen
+            ? await EndAsync(transfer, TransferStates.Cancelled, command, "saved_cancel", cancellationToken)
+            : ProjectRouter.Ok(new TransferCancelled(transfer.State == TransferStates.Cancelled, transfer.Id, transfer.State));
+        if (reply.Status < StatusCodes.Status300MultipleChoices)
+        {
+            wishes.Remove(transfer.Id);
+        }
+
+        return reply;
     }
 
     internal async ValueTask RevertAcceptAsync(ProjectTransfer accepting, CancellationToken cancellationToken)
@@ -211,6 +244,7 @@ public sealed partial class TransferService
                 ["switch_at"] = null,
                 ["fence_start"] = null,
                 ["new_name"] = null,
+                ["accepted_costs"] = null,
             }, CancellationToken.None);
             await fence.ReloadAsync(CancellationToken.None);
         }

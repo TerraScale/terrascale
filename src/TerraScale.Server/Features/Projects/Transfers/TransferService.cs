@@ -24,6 +24,7 @@ public sealed partial class TransferService(
     ProjectAuthority authority,
     ProjectAuthorityClient client,
     OwnershipFence fence,
+    TransferCancelWishes wishes,
     TransferTiming timing,
     TimeProvider time,
     ILogger<TransferService> logger)

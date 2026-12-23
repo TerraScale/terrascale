@@ -189,7 +189,7 @@ public sealed partial class TransferMail(
             MailBannerTone.Warning,
             Name(from),
             [
-                $"Part of TerraScale was unavailable, so the switch of '{transfer.ProjectName}' to {transfer.ToEmail} did not happen at the planned time and cancelling may not have worked meanwhile.",
+                $"Part of TerraScale was unavailable, so the switch of '{transfer.ProjectName}' to {transfer.ToEmail} did not happen at the planned time. A cancellation you made meanwhile was kept and applies before any switch.",
                 $"The switch now happens on {Moment(switchAt)}. Until then you can cancel at any time with the link below.",
             ],
             [new("Project", transfer.ProjectName), new("To", transfer.ToEmail), new("Switch", Moment(switchAt))],
@@ -352,8 +352,8 @@ public sealed partial class TransferMail(
         transfer.LaggingRegions.Count == 0
             ? null
             : transfer.LaggingRegions.Count == 1
-                ? $"The server in {transfer.LaggingRegions[0]} had not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. Data written there meanwhile is kept. Revoke inherited keys you do not trust now; the revocation reaches that server when it is back. We will email you when every server has the new owner."
-                : $"The servers in {string.Join(", ", transfer.LaggingRegions)} had not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. Data written there meanwhile is kept. Revoke inherited keys you do not trust now; the revocation reaches those servers when they are back. We will email you when every server has the new owner.";
+                ? $"The server in {transfer.LaggingRegions[0]} had not seen the switch yet. Until it does, the project's existing API keys can still read and write data there, also keys you revoke now. Nothing else works there: {transfer.FromName} is refused in the console, and nobody can change keys, members, databases, buckets or settings there. Data written there meanwhile is kept, and your revocations reach that server when it is back. Revoke inherited keys you do not trust now. We will email you when every server has the new owner."
+                : $"The servers in {string.Join(", ", transfer.LaggingRegions)} had not seen the switch yet. Until they do, the project's existing API keys can still read and write data there, also keys you revoke now. Nothing else works there: {transfer.FromName} is refused in the console, and nobody can change keys, members, databases, buckets or settings there. Data written there meanwhile is kept, and your revocations reach those servers when they are back. Revoke inherited keys you do not trust now. We will email you when every server has the new owner.";
 
     private static string[] LagParagraphs(ProjectTransfer transfer) => LagNotice(transfer) is { } notice ? [notice] : [];
 
@@ -380,6 +380,37 @@ public sealed partial class TransferMail(
             Footnote,
             MailPriority.Normal,
             $"transfer:{transfer.Id}:caught-up"), cancellationToken);
+    }
+
+    public async ValueTask AskAgainAsync(ProjectTransfer transfer, TransferWarning cost, CancellationToken cancellationToken)
+    {
+        var by = Moment(transfer.ExpiresAt);
+        string[] paragraphs =
+        [
+            $"The project '{transfer.ProjectName}' grew during the hold, and taking it now costs more than when {transfer.ToEmail} accepted: {cost.Message}",
+            $"Nothing moved: the project stays with {transfer.FromName} and keeps working. {transfer.ToEmail} can review the new numbers and accept again until {by}; the hold starts again from that moment.",
+            "If nobody accepts by then, the offer ends and the project stays with the sender.",
+        ];
+        foreach (var (email, userId) in await PartiesAsync(transfer, cancellationToken))
+        {
+            await SendAsync(new TransferNoticeMail(
+                email,
+                $"'{transfer.ProjectName}' grew: accept again to take it",
+                $"'{transfer.ProjectName}' grew: accept again to take it",
+                "The receiver is asked again before the switch.",
+                "Accept again",
+                MailBannerTone.Warning,
+                await NameAsync(userId, email, cancellationToken),
+                paragraphs,
+                [new("Project", transfer.ProjectName), new("What changed", cost.Message), new("Accept by", by)],
+                null,
+                "Review the offer",
+                Url(ReviewPath + transfer.Id),
+                [],
+                Footnote,
+                MailPriority.High,
+                $"transfer:{transfer.Id}:grew:{cost.Code}:{transfer.Version}:{userId}"), cancellationToken);
+        }
     }
 
     public async ValueTask NoRoomAsync(ProjectTransfer transfer, TransferBlocker blocker, DateTimeOffset deadline, CancellationToken cancellationToken)

@@ -86,6 +86,7 @@ public sealed class OwnershipFenceEndpoint(
     PeerAuth peerAuth,
     ProjectAuthority authority,
     OwnershipFence fence,
+    TransferCancelWishes wishes,
     ReplicationCoordinator coordinator) : Endpoint<FenceRequest, IResult>
 {
     public override void Configure()
@@ -122,6 +123,6 @@ public sealed class OwnershipFenceEndpoint(
         }
 
         await fence.ReloadAsync(cancellationToken);
-        return fence.Probe(request, authority.Capability.Value);
+        return fence.Probe(request, authority.Capability.Value) with { CancelSaved = wishes.Has(request.TransferId) };
     }
 }

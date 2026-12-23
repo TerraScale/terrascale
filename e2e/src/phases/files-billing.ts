@@ -43,8 +43,8 @@ const subscriptionEvent = (type: string, userId: string, customer: string, subsc
 const subscriptionCreated = (userId: string, customer: string, subscription: string): string =>
   subscriptionEvent("customer.subscription.created", userId, customer, subscription, "active");
 
-export async function upgradeToPro(http: HttpClient, userId: string): Promise<void> {
-  await postStripe(http, subscriptionCreated(userId, `cus_${randomUUID().replaceAll("-", "")}`, subscriptionId()), "activate team projects");
+export async function upgradeToPro(http: HttpClient, userId: string, priceId: string = serverLimits.stripeProPriceId): Promise<void> {
+  await postStripe(http, subscriptionEvent("customer.subscription.created", userId, `cus_${randomUUID().replaceAll("-", "")}`, subscriptionId(), "active", 0, priceId), "activate team projects");
 }
 
 export const invoiceEvent = (type: string, userId: string, customer: string, subscription: string, createdOffset = 0): string =>

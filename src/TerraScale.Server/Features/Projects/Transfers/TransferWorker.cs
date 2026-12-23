@@ -8,6 +8,8 @@ public sealed partial class TransferWorker(
     TransferSwitch switcher,
     TransferMail mail,
     TransferGate gate,
+    TransferCancelWishes wishes,
+    ProjectRouter router,
     ProjectAuthority authority,
     TimeProvider time,
     ILogger<TransferWorker> logger) : BackgroundService
@@ -24,6 +26,7 @@ public sealed partial class TransferWorker(
             while (!stoppingToken.IsCancellationRequested)
             {
                 await Task.Delay(Interval, time, stoppingToken);
+                await ForwardCancelsAsync(stoppingToken);
                 if (!authority.IsLocalAuthority)
                 {
                     continue;
@@ -91,6 +94,34 @@ public sealed partial class TransferWorker(
 
         return null;
     }
+
+    public async ValueTask ForwardCancelsAsync(CancellationToken cancellationToken)
+    {
+        var saved = wishes.List();
+        if (saved.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var wish in saved)
+        {
+            var reply = await router.RunAsync(TransferCancelWishes.Command(wish, authority.AuthorityNodeName), cancellationToken);
+            switch (reply)
+            {
+                case { Status: StatusCodes.Status200OK }:
+                case { Status: StatusCodes.Status404NotFound or StatusCodes.Status403Forbidden }:
+                case { Status: StatusCodes.Status409Conflict, Code: "transfer_closed" }:
+                    wishes.Remove(wish.TransferId);
+                    LogForwarded(logger, wish.TransferId, reply.Status);
+                    break;
+                case { }:
+                    break;
+            }
+        }
+    }
+
+    [LoggerMessage(EventId = 8373, Level = LogLevel.Information, Message = "Saved cancellation of transfer {TransferId} reached the project authority ({Status})")]
+    private static partial void LogForwarded(ILogger logger, string transferId, int status);
 
     [LoggerMessage(EventId = 8371, Level = LogLevel.Warning, Message = "Transfer worker tick failed: {Reason}")]
     private static partial void LogTickFailed(ILogger logger, string reason);
