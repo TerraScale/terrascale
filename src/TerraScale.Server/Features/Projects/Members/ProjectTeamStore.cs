@@ -14,7 +14,8 @@ public sealed partial class ProjectTeamStore(
     CryptoService crypto,
     TimeProvider timeProvider,
     BillingStore billingStore,
-    AuthLedger ledger) : IServerInitializer
+    AuthLedger ledger,
+    Transfers.OwnershipFence fence) : IServerInitializer
 {
     public const string MembersCollection = "project_members";
 

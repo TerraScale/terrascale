@@ -10,6 +10,7 @@ public readonly union RotateWebhookSecretResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -43,6 +44,7 @@ public sealed class RotateWebhookSecretEndpoint(RequestAuth auth, AuditStore aud
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await RotateAsync(webhooks, project.Project.Id, cancellationToken),
         };

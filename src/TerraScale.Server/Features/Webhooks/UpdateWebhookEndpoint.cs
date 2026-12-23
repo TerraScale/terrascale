@@ -11,6 +11,7 @@ public readonly union UpdateWebhookResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -44,6 +45,7 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, Cr
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await UpdateAsync(webhooks, project.Project.Id, request, cancellationToken),
         };

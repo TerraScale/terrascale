@@ -11,6 +11,7 @@ public readonly union ListWebhookDeliveriesResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -52,6 +53,7 @@ public sealed class ListWebhookDeliveriesEndpoint(RequestAuth auth, WebhookServi
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => ParseLimit(request.Limit) switch
             {

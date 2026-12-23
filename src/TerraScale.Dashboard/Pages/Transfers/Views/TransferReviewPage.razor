@@ -83,6 +83,7 @@
                     </div>
                     <p class="ts-hint tabular-nums">The project used @review.Fit.ProjectOperationsLast30Days.ToString("N0", CultureInfo.InvariantCulture) operations in the last 30 days. About @review.Fit.ExpectedOperationsRestOfMonth.ToString("N0", CultureInfo.InvariantCulture) more are expected this month, billed to you after the move.</p>
                     <p class="ts-hint">The plan check runs again at the moment of the switch. If the project no longer fits then, for example because it grew during the hold, nothing moves: both of you get an email saying what is missing, TerraScale tries again every few minutes for about a day after the hold, and then the transfer is cancelled and the project stays with the sender.</p>
+                    <p class="ts-hint">If one of our servers cannot be reached at the moment of the switch, the previous owner's API keys keep working on that server until it is back, and changes you make reach it then. The transfer page and an email tell you when that happens and when it is over.</p>
                     @foreach (var blocker in review.Fit.Blockers)
                     {
                         <div class="ts-callout ts-callout-warn" role="status">
@@ -256,6 +257,6 @@ else
 
     private static string LagText(ProjectTransferInfo transfer, IReadOnlyList<string> regions) =>
         regions.Count == 1
-            ? $"The server in {regions[0]} has not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. You get an email when every server has the new owner."
-            : $"The servers in {string.Join(", ", regions)} have not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. You get an email when every server has the new owner.";
+            ? $"The server in {regions[0]} has not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. Data written there meanwhile is kept. Revoke inherited keys you do not trust now; the revocation reaches that server when it is back. You get an email when every server has the new owner."
+            : $"The servers in {string.Join(", ", regions)} have not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. Data written there meanwhile is kept. Revoke inherited keys you do not trust now; the revocation reaches those servers when they are back. You get an email when every server has the new owner.";
 }

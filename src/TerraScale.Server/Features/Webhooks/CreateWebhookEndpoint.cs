@@ -46,6 +46,7 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, FeatureGateStore fea
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await PlatformFeatures.CheckAsync(features, PlatformFeatures.Webhooks, project.Project.OwnerId, cancellationToken) switch
             {
@@ -80,6 +81,7 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, FeatureGateStore fea
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
         };
     }

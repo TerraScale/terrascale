@@ -90,6 +90,8 @@ public sealed class TransferReviewBuilder(
 
         var members = await team.ListMembersAsync(project, cancellationToken);
         var invites = await team.ListPendingInvitesAsync(project.Id, cancellationToken);
+        var senderEmail = await authStore.GetUserByIdAsync(senderId, cancellationToken) is UserInfo sender ? sender.Email : null;
+        var senderInvites = await team.ListPendingInvitesCreatedByAsync(project.Id, senderId, senderEmail, cancellationToken);
         var senderKeys = await systemStore.ListApiKeysCreatedByAsync(project.Id, senderId, cancellationToken);
         var hooks = await webhooks.CountWebhooksAsync(project.Id, cancellationToken);
         var hookRecords = await webhooks.GetProjectWebhooksAsync(project.Id, cancellationToken);
@@ -121,6 +123,7 @@ public sealed class TransferReviewBuilder(
 
         var failure = members switch { SystemStorageError s => s, IReadOnlyList<ProjectMemberInfo> => (SystemStorageError?)null }
             ?? invites switch { SystemStorageError s => s, IReadOnlyList<ProjectInviteInfo> => (SystemStorageError?)null }
+            ?? senderInvites switch { SystemStorageError s => s, IReadOnlyList<ProjectInviteInfo> => (SystemStorageError?)null }
             ?? senderKeys switch { SystemStorageError s => s, IReadOnlyList<ApiKeyInfo> => (SystemStorageError?)null }
             ?? clients switch { SystemStorageError s => s, ItemPage<OAuthClientInfo> => (SystemStorageError?)null }
             ?? apps switch { SystemStorageError s => s, IReadOnlyList<string> => (SystemStorageError?)null };
@@ -144,7 +147,7 @@ public sealed class TransferReviewBuilder(
             domainCount.Value,
             memberList.Count(member => !string.Equals(member.UserId, project.OwnerId, StringComparison.Ordinal)),
             inviteList.Count,
-            inviteList.Count(invite => string.Equals(invite.InvitedBy, senderId, StringComparison.Ordinal)),
+            senderInvites is IReadOnlyList<ProjectInviteInfo> fromSender ? fromSender.Count : 0,
             projectUsage.ApiKeysCount,
             senderKeys is IReadOnlyList<ApiKeyInfo> k ? k.Count : 0,
             hooks is long hookCount ? (int)hookCount : 0,

@@ -42,6 +42,7 @@ public sealed class RedeliverWebhookDeliveryEndpoint(RequestAuth auth, WebhookSe
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await RedeliverAsync(webhooks, project.Project.Id, cancellationToken),
         };

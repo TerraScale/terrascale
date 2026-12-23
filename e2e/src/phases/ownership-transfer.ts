@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { equal, fail, num, obj, ok, str, type JsonObject } from "../assert.ts";
+import { arr, equal, fail, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
@@ -129,6 +129,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
   let sender: Account | undefined;
   let receiver: Account | undefined;
   let stranger: Account | undefined;
+  let accomplice: Account | undefined;
+  let accompliceInvite = "";
   let projectId = "";
   let senderKey = "";
 
@@ -136,6 +138,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     sender = await register(h1, "sender");
     receiver = await register(h2, "receiver");
     stranger = await register(h2, "stranger");
+    accomplice = await register(h1, "accomplice");
     for (const account of [sender, receiver]) {
       expectJson(await h1.post("/projects", { name: "personal" }, { token: account.token }), 201, "personal project");
       await upgradeToPro(h1, account.id);
@@ -150,6 +153,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const key = expectJson(await h2.post(`/projects/${projectId}/keys`, { name: "worker", scopes: ["db:read", "db:write"] }, { token: sender.token }), 201, "sender key");
     senderKey = str(key["secret"], "key.secret");
     expectJson(await h2.post(`/projects/${projectId}/members/invite`, { email: `invitee-${randomBytes(3).toString("hex")}@example.com`, role: "member" }, { token: sender.token }), 201, "pending invite");
+    const helper = expectJson(await h1.post(`/projects/${projectId}/members/invite`, { email: (accomplice ?? fail("accomplice")).email, role: "admin" }, { token: sender.token }), 201, "admin invite to a second account");
+    accompliceInvite = str(helper["token"], "invite.token");
   });
 
   await step("a stranger cannot offer, rename, delete or accept someone else's project", async () => {
@@ -191,7 +196,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
 
     const reviewRes = await eventually("review on fra-1", 10_000, async () => expectJson(await h2.get(`/ownership-transfers/${transferId}/review`, { token: to.token }), 200, "review"));
     const contents = obj(reviewRes["contents"], "review.contents");
-    equal(contents["pendingInvites"], 1, "one pending invite counted");
+    equal(contents["pendingInvites"], 2, "both pending invites counted");
+    equal(contents["pendingInvitesFromSender"], 2, "both invites are counted as the sender's");
     ok(num(contents["apiKeys"], "contents.apiKeys") >= 1, "keys counted");
     ok(!JSON.stringify(reviewRes).includes("invitee-"), "review shows no invitee address");
     equal(obj(reviewRes["fit"], "review.fit")["fits"], true, "project fits the receiver's plan");
@@ -212,6 +218,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     equal(accepted["state"], "scheduled", "scheduled");
     const fenceStart = Date.parse(str(accepted["fenceStart"], "fenceStart"));
     expectStatus(await h1.send("PATCH", `/projects/${projectId}`, { token: from.token, json: { name: "renamed" } }), 409, "no rename during the hold");
+    expectStatus(await h1.post("/projects/invites/accept", { token: accompliceInvite }, { token: (accomplice ?? fail("accomplice")).token }), 409, "an invite from the sender cannot be accepted during the hold");
     const full = expectJson(await h1.get(`/ownership-transfers/${transferId}/review`, { token: to.token }), 200, "review after accepting");
     ok(JSON.stringify(obj(full["details"], "review.details")).includes("invitee-"), "after accepting the receiver sees who is invited");
 
@@ -221,6 +228,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
       const blocked = await http.post(`/projects/${projectId}/keys`, { name: "late", scopes: ["db:read"] }, { token: from.token });
       expectStatus(blocked, 409, "sender cannot add keys in the fence");
       equal(str(obj(blocked.body, "blocked")["code"], "code"), "ownership_switching", "fence code");
+      expectStatus(await http.get(`/projects/${projectId}`, { token: from.token }), 409, "the sender's session cannot read the project in the fence");
+      expectStatus(await http.post(`/projects/${projectId}/webhooks`, { url: "https://example.com/hook", events: ["document.created"] }, { token: from.token }), 409, "a webhook in the fence is refused with 409, not 500");
     }
     expectStatus(await h2.post(`/projects/${projectId}/databases/main/collections/orders/query`, { limit: 1 }, { token: senderKey }), 200, "data keys keep working");
 
@@ -230,7 +239,8 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
       return view;
     });
     equal(moved["state"], "scheduled", "still scheduled after the move");
-    equal(expectJson(await h1.get(`/projects/${projectId}`, { token: from.token }), 200, "still the sender's")["role"], "owner", "owner unchanged");
+    const stillMine = arr(expectJson(await h1.get("/projects", { token: from.token }), 200, "sender projects")["items"], "projects").map((item) => obj(item, "project")).find((project) => project["id"] === projectId);
+    equal(obj(stillMine, "the project in the sender's list")["role"], "owner", "owner unchanged");
 
     const watch = await SseStream.open(n1.url, `/projects/${projectId}/databases/main/collections/orders/events`, { token: from.token });
     try {
@@ -265,6 +275,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     ok(typeof moved["caughtUpAt"] === "string", "the time every server had the new owner is shown");
     const audit = expectJson(await h1.get(`/projects/${projectId}/audit?action=transfer.completed`, { token: to.token }), 200, "audit");
     ok(JSON.stringify(audit).includes("transfer.completed"), "switch is in the audit log");
+    expectStatus(await h1.post("/projects/invites/accept", { token: accompliceInvite }, { token: (accomplice ?? fail("accomplice")).token }), 404, "the sender's invite is gone after the switch");
     const personal = expectJson(await h1.get("/projects", { token: from.token }), 200, "sender projects");
     ok(JSON.stringify(personal).includes("personal"), "sender keeps the Personal Project");
   });

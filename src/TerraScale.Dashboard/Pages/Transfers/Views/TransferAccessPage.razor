@@ -10,6 +10,7 @@
                     <div class="ts-callout-body"><p class="ts-callout-text">@notice</p></div>
                 </div>
             }
+            <p class="ts-hint" id="transfer-access-revoke-hint">A revoked key stops working at once on every server that has the new owner. A server that was unreachable at the moment of the switch gets the revocation when it is back, so revoke keys you do not trust right away.</p>
             @if (access.Items.Count == 0)
             {
                 <p>Nothing to review. The project has no keys, sign-in clients, webhooks, members or invites.</p>

@@ -8,6 +8,7 @@ public readonly union ListWebhooksResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -41,6 +42,7 @@ public sealed class ListWebhooksEndpoint(RequestAuth auth, WebhookService? webho
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await ListAsync(webhooks, project.Project, cancellationToken),
         };

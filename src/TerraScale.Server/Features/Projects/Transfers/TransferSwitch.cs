@@ -63,6 +63,8 @@ public sealed partial class TransferSwitch(
     public const int QuietReschedules = 6;
     public const string PersonalName = "personal";
     public const string NoRoomPrefix = "no_room:";
+    public const string LateReason = "authority_was_down";
+    public static readonly TimeSpan LateAfter = TimeSpan.FromMinutes(1);
 
     private const string FollowupMail = "mail";
 
@@ -77,6 +79,14 @@ public sealed partial class TransferSwitch(
                 TransferNotFound => new SwitchCancelled("gone"),
                 SystemStorageError s => s,
             };
+        }
+
+        if (transfer.Kind != TransferKinds.Admin
+            && transfer.SwitchAt is { } planned
+            && time.GetUtcNow() - planned > LateAfter
+            && !string.Equals(transfer.RescheduleReason, LateReason, StringComparison.Ordinal))
+        {
+            return await RescheduleAsync(transfer, LateReason, cancellationToken, late: true);
         }
 
         var project = await systemStore.GetProjectFreshAsync(transfer.ProjectId, cancellationToken);
@@ -249,7 +259,7 @@ public sealed partial class TransferSwitch(
         var done = (transfer.Followups ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries);
         if (done.Contains(FollowupMail, StringComparer.Ordinal))
         {
-            if (transfer.LaggingNodes is { Length: > 0 })
+            if (transfer is { LaggingNodes.Length: > 0, CaughtUpAt: null })
             {
                 await CheckCatchUpAsync(transfer, cancellationToken);
             }
@@ -277,7 +287,7 @@ public sealed partial class TransferSwitch(
         return Max(transfer.ExpiresAt, acceptedAt + TimeSpan.FromHours(transfer.HoldHours) + TimeSpan.FromDays(1));
     }
 
-    private async ValueTask<SwitchOutcome> RescheduleAsync(ProjectTransfer transfer, string reason, CancellationToken cancellationToken, TransferBlocker? noRoom = null)
+    private async ValueTask<SwitchOutcome> RescheduleAsync(ProjectTransfer transfer, string reason, CancellationToken cancellationToken, TransferBlocker? noRoom = null, bool late = false)
     {
         var now = time.GetUtcNow();
         if (now >= SwitchDeadline(transfer))
@@ -307,7 +317,11 @@ public sealed partial class TransferSwitch(
 
         await fence.ReloadAsync(cancellationToken);
         await audit.RescheduledAsync(moved, reason, cancellationToken);
-        if (noRoom is { } blocker)
+        if (late)
+        {
+            await mail.LateGraceAsync(moved, cancellationToken);
+        }
+        else if (noRoom is { } blocker)
         {
             if (!string.Equals(transfer.RescheduleReason, reason, StringComparison.Ordinal))
             {
@@ -342,7 +356,21 @@ public sealed partial class TransferSwitch(
         var operations = new List<TransactionOperation>();
         var receiverDocs = await MemberDocIdsAsync(projectId, receiverId, cancellationToken);
         var senderDocs = await MemberDocIdsAsync(projectId, transfer.FromUserId, cancellationToken);
-        var invites = await team.ListPendingInvitesCreatedByAsync(projectId, transfer.FromUserId, transfer.FromUserId, cancellationToken);
+        var senderEmail = await authStore.GetUserByIdAsync(transfer.FromUserId, cancellationToken) is UserInfo sender ? sender.Email : null;
+        var invites = await team.ListPendingInvitesCreatedByAsync(projectId, transfer.FromUserId, senderEmail, cancellationToken);
+        var joinedDuringHold = senderEmail is null
+            ? (IdsOutcome)(IReadOnlyList<string>)[]
+            : await JoinedDuringHoldAsync(projectId, senderEmail, transfer.AcceptedAt ?? transfer.CreatedAt, cancellationToken);
+        if (joinedDuringHold is SystemStorageError joinedFailure)
+        {
+            return joinedFailure;
+        }
+
+        foreach (var id in joinedDuringHold is IReadOnlyList<string> joined ? joined : [])
+        {
+            operations.Add(new TransactionOperation(TransactionOpKind.Delete, ProjectTeamStore.MembersCollection, id));
+        }
+
         if (receiverDocs is SystemStorageError receiverFailure)
         {
             return receiverFailure;
@@ -394,6 +422,28 @@ public sealed partial class TransferSwitch(
     }
 
     private readonly union IdsOutcome(IReadOnlyList<string>, SystemStorageError);
+
+    private async ValueTask<IdsOutcome> JoinedDuringHoldAsync(string projectId, string senderEmail, DateTimeOffset acceptedAt, CancellationToken cancellationToken) =>
+        await engine.QueryAsync(
+            SystemStore.SystemDb,
+            ProjectTeamStore.MembersCollection,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.And, Children:
+                [
+                    new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
+                    new FilterNode(FilterOperator.Eq, "invited_by", SystemDocuments.ToElement(senderEmail)),
+                    new FilterNode(FilterOperator.Gte, "created_at", SystemDocuments.ToElement(SystemDocuments.Timestamp(acceptedAt))),
+                ]),
+                Select: ["id"],
+                Limit: 200,
+                IncludeTotal: false),
+            cancellationToken) switch
+        {
+            QueryResponse response => response.Items.Select(static item => item.Id).ToArray(),
+            CollectionNotFound => Array.Empty<string>(),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
 
     private async ValueTask<IdsOutcome> MemberDocIdsAsync(string projectId, string userId, CancellationToken cancellationToken) =>
         await engine.QueryAsync(

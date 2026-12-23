@@ -172,6 +172,36 @@ public sealed partial class TransferMail(
             $"transfer:{transfer.Id}:scheduled:{transfer.Version}"), cancellationToken);
     }
 
+    public async ValueTask LateGraceAsync(ProjectTransfer transfer, CancellationToken cancellationToken)
+    {
+        var switchAt = transfer.SwitchAt ?? transfer.CreatedAt;
+        if (await UserAsync(transfer.FromUserId, cancellationToken) is not { } from)
+        {
+            return;
+        }
+
+        await SendAsync(new TransferNoticeMail(
+            from.Email,
+            $"'{transfer.ProjectName}' moves on {Moment(switchAt)}",
+            $"'{transfer.ProjectName}' moves on {Moment(switchAt)}",
+            "You can still cancel until then.",
+            "Switch delayed",
+            MailBannerTone.Warning,
+            Name(from),
+            [
+                $"Part of TerraScale was unavailable, so the switch of '{transfer.ProjectName}' to {transfer.ToEmail} did not happen at the planned time and cancelling may not have worked meanwhile.",
+                $"The switch now happens on {Moment(switchAt)}. Until then you can cancel at any time with the link below.",
+            ],
+            [new("Project", transfer.ProjectName), new("To", transfer.ToEmail), new("Switch", Moment(switchAt))],
+            null,
+            "View transfer",
+            Url(ReviewPath + transfer.Id),
+            await CancelLinksAsync(transfer, cancellationToken),
+            "If you did not start this transfer, cancel it with the link above and change your password.",
+            MailPriority.High,
+            $"transfer:{transfer.Id}:late:{transfer.Version}:sender"), cancellationToken);
+    }
+
     public async ValueTask RescheduledAsync(ProjectTransfer transfer, bool notify, CancellationToken cancellationToken)
     {
         if (!notify)
@@ -322,8 +352,8 @@ public sealed partial class TransferMail(
         transfer.LaggingRegions.Count == 0
             ? null
             : transfer.LaggingRegions.Count == 1
-                ? $"The server in {transfer.LaggingRegions[0]} had not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. We will email you when every server has the new owner."
-                : $"The servers in {string.Join(", ", transfer.LaggingRegions)} had not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. We will email you when every server has the new owner.";
+                ? $"The server in {transfer.LaggingRegions[0]} had not confirmed the switch yet. Until it does, it still treats {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once it is back. Data written there meanwhile is kept. Revoke inherited keys you do not trust now; the revocation reaches that server when it is back. We will email you when every server has the new owner."
+                : $"The servers in {string.Join(", ", transfer.LaggingRegions)} had not confirmed the switch yet. Until they do, they still treat {transfer.FromName} as the owner: API keys keep working there, also ones you revoke now, and changes to keys, members and settings made there are undone once they are back. Data written there meanwhile is kept. Revoke inherited keys you do not trust now; the revocation reaches those servers when they are back. We will email you when every server has the new owner.";
 
     private static string[] LagParagraphs(ProjectTransfer transfer) => LagNotice(transfer) is { } notice ? [notice] : [];
 

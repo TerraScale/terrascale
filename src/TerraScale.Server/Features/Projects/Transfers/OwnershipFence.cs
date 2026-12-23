@@ -152,12 +152,19 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
 
     public AccessDenied? Refuse(string projectId, string? userId, ProjectRole required, ApiKeyScopes keyScope, string method, string? requestId)
     {
-        if (Active(projectId) is not { } entry || HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method))
+        if (Active(projectId) is not { } entry)
         {
             return null;
         }
 
-        var refused = string.Equals(userId, entry.FromUserId, StringComparison.Ordinal)
+        var previousOwner = string.Equals(userId, entry.FromUserId, StringComparison.Ordinal);
+        var reading = HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method);
+        if (reading && !(previousOwner && !entry.SupportHold))
+        {
+            return null;
+        }
+
+        var refused = previousOwner
             || required >= ProjectRole.Admin
             || (keyScope & ControlScopes) != ApiKeyScopes.None;
         return refused
@@ -168,7 +175,8 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
             : null;
     }
 
-    private const ApiKeyScopes ControlScopes = ApiKeyScopes.WebhooksManage | ApiKeyScopes.AuthClientsManage;
+    private const ApiKeyScopes ControlScopes = ApiKeyScopes.WebhooksManage | ApiKeyScopes.AuthClientsManage | ApiKeyScopes.DbAdmin
+        | ApiKeyScopes.FilesAdmin | ApiKeyScopes.TenancyManage | ApiKeyScopes.AppsDeploy | ApiKeyScopes.Backups;
 
     public FenceReply Probe(FenceRequest request, string capability)
     {

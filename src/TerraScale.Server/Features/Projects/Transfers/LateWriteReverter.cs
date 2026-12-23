@@ -9,7 +9,13 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
 
-public sealed record RecentSwitch(string TransferId, string ProjectId, long FenceStartMs, long SwitchedAtMs);
+public sealed record RecentSwitch(string TransferId, string ProjectId, long FenceStartMs, long SwitchedAtMs, IReadOnlyList<string> LaggingNodes, long? CaughtUpAtMs)
+{
+    public bool Covers(long at, string? originNode) =>
+        at >= FenceStartMs
+        && (at <= SwitchedAtMs
+            || (originNode is { } node && LaggingNodes.Contains(node, StringComparer.Ordinal) && (CaughtUpAtMs is not { } caughtUp || at <= caughtUp)));
+}
 
 public sealed record LateWrite(string Collection, string DocumentId, string ProjectId, string OriginNode, RecentSwitch Switch);
 
@@ -99,7 +105,7 @@ public sealed partial class LateWriteReverter : BackgroundService
             }
 
             var at = HybridLogicalClock.PhysicalMs(entry.Hlc);
-            if (at >= recentSwitch.FenceStartMs && at <= recentSwitch.SwitchedAtMs)
+            if (recentSwitch.Covers(at, entry.OriginNode))
             {
                 _queue.Enqueue(new LateWrite(entry.Collection, docId, projectId, entry.OriginNode, recentSwitch));
                 _signal.Set();
@@ -182,9 +188,16 @@ public sealed partial class LateWriteReverter : BackgroundService
         var next = new Dictionary<string, RecentSwitch>(StringComparer.Ordinal);
         foreach (var transfer in list)
         {
-            if (transfer is { FenceStart: { } start, SwitchedAt: { } switched })
+            if (transfer is { FenceStart: { } start, SwitchedAt: { } switched }
+                && (!next.TryGetValue(transfer.ProjectId, out var known) || known.SwitchedAtMs < switched.ToUnixTimeMilliseconds()))
             {
-                next[transfer.ProjectId] = new RecentSwitch(transfer.Id, transfer.ProjectId, start.ToUnixTimeMilliseconds(), switched.ToUnixTimeMilliseconds());
+                next[transfer.ProjectId] = new RecentSwitch(
+                    transfer.Id,
+                    transfer.ProjectId,
+                    start.ToUnixTimeMilliseconds(),
+                    switched.ToUnixTimeMilliseconds(),
+                    TransferLag.Nodes(transfer.LaggingNodes),
+                    transfer.CaughtUpAt?.ToUnixTimeMilliseconds());
             }
         }
 

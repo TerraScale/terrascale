@@ -8,6 +8,7 @@ public readonly union TestWebhookResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiRateLimited,
     ApiServiceUnavailable,
     ApiInternalError);
@@ -42,6 +43,7 @@ public sealed class TestWebhookEndpoint(RequestAuth auth, WebhookService? webhoo
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await TestAsync(webhooks, project.Project.Id, cancellationToken),
         };

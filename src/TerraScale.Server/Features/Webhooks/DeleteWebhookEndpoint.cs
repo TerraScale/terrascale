@@ -9,6 +9,7 @@ public readonly union DeleteWebhookResult(
     ApiUnauthorized,
     ApiForbidden,
     ApiNotFound,
+    ApiConflict,
     ApiServiceUnavailable,
     ApiInternalError);
 
@@ -42,6 +43,7 @@ public sealed class DeleteWebhookEndpoint(RequestAuth auth, AuditStore audit, We
                 ApiForbidden forbidden => forbidden,
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
+                ApiConflict conflict => conflict,
             },
             AuthorizedProjectAccess project => await DeleteAsync(webhooks, project.Project.Id, cancellationToken),
         };

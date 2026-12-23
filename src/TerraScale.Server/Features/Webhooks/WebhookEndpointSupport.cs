@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
 
-public readonly union WebhookAccessFailure(ApiUnauthorized, ApiForbidden, ApiNotFound, ApiInternalError);
+public readonly union WebhookAccessFailure(ApiUnauthorized, ApiForbidden, ApiNotFound, ApiConflict, ApiInternalError);
 
 public static class WebhookEndpointSupport
 {
@@ -33,6 +33,11 @@ public static class WebhookEndpointSupport
         if (denied.StatusCode == StatusCodes.Status404NotFound)
         {
             return new ApiNotFound(denied.Error.Message, denied.Error.Code);
+        }
+
+        if (denied.StatusCode == StatusCodes.Status409Conflict)
+        {
+            return new ApiConflict(denied.Error.Message, denied.Error.Code);
         }
 
         return new ApiInternalError(denied.Error.Message, denied.Error.Code);

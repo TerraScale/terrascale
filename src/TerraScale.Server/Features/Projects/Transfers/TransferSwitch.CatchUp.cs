@@ -57,18 +57,16 @@ public sealed partial class TransferSwitch
     {
         var waiting = TransferLag.Nodes(transfer.LaggingNodes);
         var peers = authority.Peers.Where(peer => waiting.Contains(peer.Node, StringComparer.Ordinal)).ToArray();
-        var lagging = await LaggingPeersAsync(transfer, peers, cancellationToken);
-        if (lagging.Count == peers.Length && peers.Length == waiting.Count)
+        if (transfer.CaughtUpAt is not null || (await LaggingPeersAsync(transfer, peers, cancellationToken)).Count > 0)
         {
             return;
         }
 
         var updated = await store.UpdateAsync(transfer, new Dictionary<string, object?>
         {
-            ["lagging_nodes"] = TransferLag.Join(lagging),
-            ["caught_up_at"] = lagging.Count == 0 ? TransferStore.Stamp(time.GetUtcNow()) : null,
+            ["caught_up_at"] = TransferStore.Stamp(time.GetUtcNow()),
         }, cancellationToken);
-        if (lagging.Count == 0 && updated is ProjectTransfer caughtUp)
+        if (updated is ProjectTransfer caughtUp)
         {
             LogCaughtUp(logger, transfer.Id);
             await mail.CaughtUpAsync(caughtUp, TransferLag.Regions(transfer.LaggingNodes), cancellationToken);

@@ -224,6 +224,11 @@ public sealed partial class ProjectTeamStore
         string ownerId,
         CancellationToken cancellationToken)
     {
+        if (fence.Pending(invite.ProjectId) is not null)
+        {
+            return new SystemConflict("This project is moving to another account. Invites to it can be accepted after the move, if the new owner keeps them.");
+        }
+
         await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
         var quota = await billingStore.CheckTeamAccessAsync(ownerId, invite.ProjectId, cancellationToken);
         InviteAcceptOutcome? blocked = quota switch

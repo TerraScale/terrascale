@@ -78,7 +78,7 @@ public sealed record ProjectTransfer(
 
     public DateTimeOffset? CaughtUpAt { get; init; }
 
-    public IReadOnlyList<string> LaggingRegions => TransferLag.Regions(LaggingNodes);
+    public IReadOnlyList<string> LaggingRegions => CaughtUpAt is null ? TransferLag.Regions(LaggingNodes) : [];
 
     public bool IsOpen => TransferStates.IsOpen(State);
 
