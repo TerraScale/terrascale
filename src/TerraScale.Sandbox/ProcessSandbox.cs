@@ -22,6 +22,24 @@ public sealed record SandboxPolicy(
     public static SandboxPolicy Compiler(string writableDirectory, int niceness = 10, params string[] toolRoots) =>
         new(SandboxProfile.Compiler, [.. DefaultRoots(), .. toolRoots], writableDirectory, niceness);
 
+    public static string[] ToolRoots(params string[] tools)
+    {
+        var roots = new List<string>();
+        foreach (var tool in tools.Select(Path.GetFullPath))
+        {
+            var real = File.Exists(tool) ? new FileInfo(tool).ResolveLinkTarget(true)?.FullName : null;
+            foreach (var directory in new[] { Path.GetDirectoryName(tool), real is null ? null : Path.GetDirectoryName(real) })
+            {
+                if (directory is not null && !roots.Contains(directory))
+                {
+                    roots.Add(directory);
+                }
+            }
+        }
+
+        return [.. roots];
+    }
+
     private static readonly string[] SystemLibraries = ["/usr/lib", "/lib", "/lib64", "/usr/lib64"];
 
     private static readonly string[] Loaders = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"];
