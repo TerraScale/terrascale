@@ -7,7 +7,7 @@ import { createClient, type FetchLike } from "../../../sdk/ts/dist/index.js";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
-import { insertThroughConsole } from "../dashboard-replication.ts";
+import { insertThroughConsole, slowWriteThroughOtherRegion } from "../dashboard-replication.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { follow, Mirror } from "../live-wire.ts";
 import { linkToken, waitForMail } from "../mail.ts";
@@ -97,7 +97,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
-    TS_REPLICATION_INTERVAL_MS: "250",
+    TS_REPLICATION_INTERVAL_MS: "250", TS_REGION_PROXY_READ_LIMIT_MS: "4000",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
@@ -659,8 +659,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(colRes.headers.get(regionsHeader), "gru", "proxied collection create carries X-TerraScale-Regions: gru");
 
     const writeRes = await h2.post(`${gruOnlyBase}/collections/records/documents`, { id: "br_1", country: "BR" }, { token });
-    expectJson(writeRes, 201, "write document via wrong-region node fra-1");
-    equal(writeRes.headers.get(regionsHeader), "gru", "proxied write carries X-TerraScale-Regions: gru");
+    expectJson(writeRes, 201, "write document via wrong-region node fra-1"); equal(writeRes.headers.get(regionsHeader), "gru", "proxied write carries X-TerraScale-Regions: gru");
+    await slowWriteThroughOtherRegion(n2.url, gruOnlyBase, token, h1);
 
     const readRes = await h2.get(`${gruOnlyBase}/collections/records/documents/br_1`, { token });
     const readDoc = expectJson(readRes, 200, "read document via wrong-region node fra-1");

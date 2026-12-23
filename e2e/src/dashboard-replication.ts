@@ -1,3 +1,4 @@
+import http from "node:http";
 import { equal, ok, str } from "./assert.ts";
 import { expectStatus, type HttpClient } from "./http.ts";
 
@@ -27,4 +28,29 @@ export async function insertThroughConsole(h1: HttpClient, h2: HttpClient, token
   ok(keys.includes(`[data-tab='keys'][data-project='${projectId}'] #ts-tab`), "keys render in the selected project");
   ok(overview.includes("data: selector #ts-tab\n") && !overview.includes("/app/_/tabs/overview"), "legacy cookies allow a single-request overview");
   return bookmark;
+}
+
+export async function slowWriteThroughOtherRegion(url: string, path: string, token: string, owner: HttpClient): Promise<void> {
+  const body = JSON.stringify({ id: "slow_1", note: "x".repeat(3000) });
+  const started = performance.now();
+  const status = await new Promise<number>((resolve, reject) => {
+    const req = http.request(`${url}${path}/collections/records/documents`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": String(body.length) } }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("error", reject);
+    const chunks = body.match(/[\s\S]{1,150}/g) ?? [];
+    const send = (i: number): void => {
+      if (i === chunks.length) {
+        req.end();
+        return;
+      }
+      req.write(chunks[i]);
+      setTimeout(() => send(i + 1), 300);
+    };
+    send(0);
+  });
+  equal(status, 201, "a write whose body takes longer than the forwarding read limit still lands");
+  ok(performance.now() - started > 4500, "the slow body took longer than the 4 s read limit");
+  expectStatus(await owner.get(`${path}/collections/records/documents/slow_1`, { token }), 200, "the slow write is stored on gru-1");
 }

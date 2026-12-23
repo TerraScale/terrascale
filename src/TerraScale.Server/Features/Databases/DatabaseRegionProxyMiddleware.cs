@@ -159,23 +159,36 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
-        var canRetry = (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
-            && !RegionProxyClient.HasRequestBody(context.Request);
+        using var readBudget = proxyClient.StartReadBudget(context.Request);
         string? lastError = null;
         for (var i = 0; i < candidates.Count; i++)
         {
-            var outcome = await proxyClient.ForwardAsync(context, candidates[i], regions, cancellationToken);
-            lastError = outcome switch
+            var outcome = await proxyClient.ForwardAsync(context, candidates[i], regions, readBudget?.Token ?? CancellationToken.None, cancellationToken);
+            switch (outcome)
             {
-                RegionProxied => null,
-                RegionProxyTransportFailed failed => failed.Reason,
-            };
-            if (lastError is null || context.Response.HasStarted)
+                case RegionProxied:
+                    return;
+                case RegionProxyTimedOut timedOut when !context.Response.HasStarted:
+                    context.Response.Headers.RetryAfter = "5";
+                    await WriteUnavailableAsync(
+                        context,
+                        regions,
+                        "region_unavailable",
+                        $"Peer {timedOut.Node} for database '{db.Name}' in region(s) [{string.Join(", ", regions)}] did not answer this read within {timedOut.Limit.TotalSeconds:0} s. Retry shortly.");
+                    return;
+                case RegionProxyTimedOut:
+                    return;
+                case RegionProxyTransportFailed failed:
+                    lastError = failed.Reason;
+                    break;
+            }
+
+            if (context.Response.HasStarted)
             {
                 return;
             }
 
-            if (!canRetry)
+            if (readBudget is null)
             {
                 await WriteUnavailableAsync(
                     context,

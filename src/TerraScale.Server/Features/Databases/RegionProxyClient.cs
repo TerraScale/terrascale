@@ -10,9 +10,11 @@ public readonly record struct RegionProxied(int StatusCode);
 
 public readonly record struct RegionProxyTransportFailed(string Reason);
 
-public readonly union RegionProxyOutcome(RegionProxied, RegionProxyTransportFailed);
+public readonly record struct RegionProxyTimedOut(string Node, TimeSpan Limit);
 
-public sealed class RegionProxyClient : IDisposable
+public readonly union RegionProxyOutcome(RegionProxied, RegionProxyTransportFailed, RegionProxyTimedOut);
+
+public sealed partial class RegionProxyClient : IDisposable
 {
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -45,12 +47,15 @@ public sealed class RegionProxyClient : IDisposable
     private readonly HttpClient _http;
     private readonly ReplicationConfig _config;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<RegionProxyClient> _logger;
 
-    public RegionProxyClient(ReplicationConfig config, TimeProvider timeProvider)
+    public RegionProxyClient(ReplicationConfig config, TimeProvider timeProvider, ILogger<RegionProxyClient> logger)
     {
         ArgumentNullException.ThrowIfNull(config);
         _config = config;
         _timeProvider = timeProvider;
+        _logger = logger;
+        ReadLimit = TimeSpan.FromMilliseconds(ReadLimitMilliseconds());
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -66,6 +71,16 @@ public sealed class RegionProxyClient : IDisposable
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
             Timeout = Timeout.InfiniteTimeSpan,
         };
+    }
+
+    public TimeSpan ReadLimit { get; }
+
+    public CancellationTokenSource? StartReadBudget(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) && !HasRequestBody(request)
+            ? new CancellationTokenSource(ReadLimit, _timeProvider)
+            : null;
     }
 
     public static bool HasRequestBody(HttpRequest request)
@@ -91,6 +106,7 @@ public sealed class RegionProxyClient : IDisposable
         HttpContext context,
         PeerDescriptor peer,
         IReadOnlyList<string>? regions,
+        CancellationToken readBudget,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -112,9 +128,10 @@ public sealed class RegionProxyClient : IDisposable
         upstreamRequest.Headers.TryAddWithoutValidation(PeerAuth.NodeHeaderName, _config.NodeId);
 
         HttpResponseMessage upstreamResponse;
+        using var headersWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, readBudget);
         try
         {
-            upstreamResponse = await _http.SendAsync(upstreamRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            upstreamResponse = await _http.SendAsync(upstreamRequest, HttpCompletionOption.ResponseHeadersRead, headersWait.Token);
         }
         catch (HttpRequestException ex)
         {
@@ -124,9 +141,10 @@ public sealed class RegionProxyClient : IDisposable
         {
             return new RegionProxyTransportFailed(ex.Message);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (readBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return new RegionProxyTransportFailed("Upstream peer timed out.");
+            LogUpstreamHeadersTimedOut(_logger, peer.Node, context.Request.Method, ReadLimit.TotalSeconds);
+            return new RegionProxyTimedOut(peer.Node, ReadLimit);
         }
 
         using (upstreamResponse)
@@ -138,6 +156,14 @@ public sealed class RegionProxyClient : IDisposable
     }
 
     public void Dispose() => _http.Dispose();
+
+    private static long ReadLimitMilliseconds() =>
+        long.TryParse(Environment.GetEnvironmentVariable("TS_REGION_PROXY_READ_LIMIT_MS"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ms) && ms is >= 100 and <= 600_000
+            ? ms
+            : 45_000;
+
+    [LoggerMessage(EventId = 7194, Level = LogLevel.Warning, Message = "Forwarding a {Method} read to peer {Node} stopped after {Seconds} s without response headers; the read answers 503 and may be retried")]
+    private static partial void LogUpstreamHeadersTimedOut(ILogger logger, string node, string method, double seconds);
 
     private static void CopyRequestHeaders(HttpRequest source, HttpRequestMessage target)
     {

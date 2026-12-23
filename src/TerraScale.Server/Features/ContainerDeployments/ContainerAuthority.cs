@@ -128,10 +128,16 @@ public sealed partial class ContainerAuthorityMiddleware(
             return;
         }
 
-        var outcome = await proxyClient.ForwardAsync(context, peer, null, cancellationToken);
-        if (outcome is RegionProxyTransportFailed failed && !context.Response.HasStarted)
+        using var readBudget = proxyClient.StartReadBudget(context.Request);
+        var failure = await proxyClient.ForwardAsync(context, peer, null, readBudget?.Token ?? CancellationToken.None, cancellationToken) switch
         {
-            LogUnreachable(logger, authority, failed.Reason);
+            RegionProxied => null,
+            RegionProxyTransportFailed failed => failed.Reason,
+            RegionProxyTimedOut timedOut => $"no answer within {timedOut.Limit.TotalSeconds:0} s",
+        };
+        if (failure is not null && !context.Response.HasStarted)
+        {
+            LogUnreachable(logger, authority, failure);
             await WriteUnavailableAsync(context, UnavailableCode, "The container release ledger is unavailable. Retry in a few seconds.");
         }
     }

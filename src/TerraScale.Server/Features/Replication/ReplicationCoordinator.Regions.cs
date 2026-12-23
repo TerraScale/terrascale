@@ -79,15 +79,33 @@ public sealed partial class ReplicationCoordinator
     public ValueTask<bool> IsLocalRegionAllowedAsync(string databaseKey, CancellationToken cancellationToken) =>
         IsRegionAllowedForPeerAsync(databaseKey, _config.Region, cancellationToken);
 
+    public static readonly TimeSpan RequestCatchUpLimit = TimeSpan.FromSeconds(10);
+
     public async ValueTask<bool> PullSystemFromPeerAsync(string peerNode, CancellationToken cancellationToken)
     {
-        if (_discovery.Find(peerNode) is not { } peer)
+        if (_discovery.Find(peerNode) is not { } peer || RefusesPlatformPull(peer, SystemStore.SystemDb))
         {
             return false;
         }
 
-        return (await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken)).CaughtUp;
+        using var limit = new CancellationTokenSource(RequestCatchUpLimit, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        var stage = "waiting for another copy of the System database from this peer to finish";
+        try
+        {
+            await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{SystemStore.SystemDb}", linked.Token);
+            stage = "pulling the System database";
+            return (await PullDatabaseLockedAsync(peer, SystemStore.SystemDb, highWaterHint: -1, linked.Token)).CaughtUp;
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            LogRequestCatchUpTimedOut(_logger, peerNode, RequestCatchUpLimit.TotalSeconds, stage);
+            return false;
+        }
     }
+
+    [LoggerMessage(EventId = 7193, Level = LogLevel.Warning, Message = "A request stopped waiting for the System database from peer {Node} after {Seconds} s while {Stage}; it answers as not caught up and background replication continues")]
+    private static partial void LogRequestCatchUpTimedOut(ILogger logger, string node, double seconds, string stage);
 
     private async ValueTask<IReadOnlyList<PeerDescriptor>> FilterPeersForDatabaseAsync(
         string databaseKey,
