@@ -21,6 +21,7 @@ public sealed class OAuthConsentPageEndpoint(DashboardSession session, IOAuthCon
     {
         DashboardResponses.ApplyFrameProtection(HttpContext);
         HttpContext.Response.Headers.CacheControl = "no-store";
+        HttpContext.Response.Headers["Referrer-Policy"] = "strict-origin";
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await RenderAsync(user, cancellationToken),

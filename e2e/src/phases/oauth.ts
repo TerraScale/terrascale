@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { equal, ok, str } from "../assert.ts";
-import { expectJson, type HttpClient } from "../http.ts";
+import { expectJson, type HttpClient, type HttpResponse } from "../http.ts";
 
 export async function checkOAuthRevocation(http: HttpClient, clientId: string, fresh: string, issuer: HttpClient, login: ReturnType<typeof oauthLogin>): Promise<void> {
   const { refresh: limited } = await login();
@@ -25,6 +25,11 @@ export async function checkOAuthRevocation(http: HttpClient, clientId: string, f
   equal((await http.post("/oauth/token", { grant_type: "refresh_token", refresh_token: next, client_id: clientId })).status, 400, "revoked grant cannot refresh");
 }
 
+function browserForm(page: HttpResponse, url: string, token: string) {
+  const origin = page.headers.get("referrer-policy") === "no-referrer" ? "null" : new URL(url).origin;
+  return { headers: { cookie: `ts_session=${token}`, origin, "sec-fetch-site": "same-origin" }, redirect: "manual" as const };
+}
+
 export function oauthLogin(h1: HttpClient, url: string, token: string, clientId: string, redirectUri: string) {
   const session = { token, headers: { cookie: `ts_session=${token}` }, redirect: "manual" as const };
   return async () => {
@@ -42,8 +47,9 @@ export function oauthLogin(h1: HttpClient, url: string, token: string, clientId:
     const restart = new URL(switchPath, url);
     equal(restart.pathname, "/oauth/authorize", "switch account starts a new authorization");
     query.forEach((value, key) => equal(restart.searchParams.get(key), value, "switch account preserves " + key));
-    const decided = await h1.form("/oauth/authorize", { consent: request, csrf_token: csrf, decision: "approve" }, session);
-    equal(decided.status, 302, "consent approve redirects with code");
+    const decided = await h1.form("/oauth/authorize", { consent: request, csrf_token: csrf, decision: "approve" }, browserForm(page, url, token));
+    equal(decided.status, 302, "a browser can approve on the consent page");
+    equal(page.headers.get("referrer-policy"), "strict-origin", "consent page keeps its query out of referrers");
     const callback = new URL(str(decided.headers.get("location"), "code location")).searchParams;
     const discovery = expectJson(await h1.get("/.well-known/openid-configuration"), 200, "OIDC discovery");
     equal(callback.get("iss"), str(discovery["issuer"], "issuer"), "callback matches discovery issuer");
