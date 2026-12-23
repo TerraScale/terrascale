@@ -12,10 +12,12 @@ public static class DashboardErrorMapper
 {
     public static DashboardError Map(ApiFailure failure) => failure switch
     {
-        ValidationFailed v => new(v.Code == ApiErrorCodes.InvalidMfaCode ? "Invalid verification code" : "Check the details", Describe(v.Code, SafeValidationMessage(v.Message)), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
+        ValidationFailed v => new(v.Code == ApiErrorCodes.InvalidMfaCode ? WrongCodeTitle : "Check the details", Describe(v.Code, SafeValidationMessage(v.Message)), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
         Unauthorized u => new(UnauthorizedTitle(u.Code), Describe(u.Code, "Sign in again to continue."), StatusCodes.Status401Unauthorized, DashboardTones.Danger, u.Code),
         PlanLimitExceeded p => new("Plan limit reached", p.Message, StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code),
         Forbidden { Code: SignInMethodDisabled } f => new("Sign-in method turned off", "This sign-in method is turned off. Sign in with your email and password, or reset your password if you don’t have one.", StatusCodes.Status403Forbidden, DashboardTones.Warn, f.Code),
+        Forbidden { Code: ApiErrorCodes.InvalidMfaCode } f => new(WrongCodeTitle, WrongCodeMessage, StatusCodes.Status403Forbidden, DashboardTones.Warn, f.Code),
+        Forbidden { Code: ApiErrorCodes.InvalidCredentials or InvalidPassword } f => new("Wrong password", WrongPasswordMessage, StatusCodes.Status403Forbidden, DashboardTones.Warn, f.Code),
         Forbidden f => new("Access denied", Describe(f.Code, "You don’t have permission to do this."), StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code),
         NotFound n => new("Not found", "The requested item is unavailable. Refresh the page and try again.", StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code),
         Conflict c => new(c.Code is ApiErrorCodes.UniqueViolation or ApiErrorCodes.CollectionExists ? "Already exists" : "Couldn’t save changes", Describe(c.Code, "Check for an existing item or refresh to see the latest changes."), StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code),
@@ -30,19 +32,27 @@ public static class DashboardErrorMapper
 
     private const string SignInMethodDisabled = "sign_in_method_disabled";
 
+    public const string InvalidPassword = "invalid_password";
+
+    public const string WrongCodeTitle = "Wrong code";
+
+    public const string WrongCodeMessage = "That code did not match. Enter the code your authenticator app shows now.";
+
+    public const string WrongPasswordMessage = "The password you entered is not right.";
+
     private const string CheckOutcome = "We couldn’t confirm the result. Refresh and check your changes before trying again.";
 
     private static string UnauthorizedTitle(string code) => code switch
     {
         ApiErrorCodes.InvalidCredentials => "Couldn’t sign in",
-        ApiErrorCodes.InvalidMfaCode => "Invalid verification code",
+        ApiErrorCodes.InvalidMfaCode => WrongCodeTitle,
         _ => "Sign in required",
     };
 
     private static string Describe(string code, string fallback) => code switch
     {
         ApiErrorCodes.InvalidCredentials => "The email or password is incorrect.",
-        ApiErrorCodes.InvalidMfaCode => "Check your authentication code and try again.",
+        ApiErrorCodes.InvalidMfaCode => WrongCodeMessage,
         ApiErrorCodes.InvalidMfaChallenge => "Your verification expired. Sign in again to continue.",
         ApiErrorCodes.InvalidToken or ApiErrorCodes.InvalidGrant => "This link or code is invalid or expired. Request a new one.",
         ApiErrorCodes.EmailUnverified => "Verify your email address to continue.",

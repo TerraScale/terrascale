@@ -36,12 +36,12 @@
                     <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
                         @if (PasswordRequired is not false)
                         {
-                            <FormField Label="Current password" For="account-mfa-regen-password" Required="@(PasswordRequired is true)">
-                                <input class="ts-input input" id="account-mfa-regen-password" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
+                            <FormField Label="Current password" For="account-mfa-regen-password" Required="@(PasswordRequired is true)" ErrorSlot="true">
+                                <input class="ts-input input" id="account-mfa-regen-password" aria-describedby="account-mfa-regen-password-error" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
                             </FormField>
                         }
-                        <FormField Label="6-digit authenticator code" For="account-mfa-regen-code" Required="true">
-                            <OtpCodeInput Name="code" Id="account-mfa-regen-code" Placeholder="000 000" Autofocus="false" />
+                        <FormField Label="6-digit authenticator code" For="account-mfa-regen-code" Required="true" ErrorSlot="true">
+                            <OtpCodeInput Name="code" Id="account-mfa-regen-code" Placeholder="000 000" Autofocus="false" DescribedBy="account-mfa-regen-code-error" />
                         </FormField>
                     </div>
                     <div>
@@ -59,12 +59,12 @@
                     <div class="@(PasswordRequired is not false ? "form-grid-2" : "stack-sm")">
                         @if (PasswordRequired is not false)
                         {
-                            <FormField Label="Current password" For="account-mfa-disable-password" Required="@(PasswordRequired is true)">
-                                <input class="ts-input input" id="account-mfa-disable-password" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
+                            <FormField Label="Current password" For="account-mfa-disable-password" Required="@(PasswordRequired is true)" ErrorSlot="true">
+                                <input class="ts-input input" id="account-mfa-disable-password" aria-describedby="account-mfa-disable-password-error" type="password" name="password" autocomplete="current-password" required="@(PasswordRequired is true)" placeholder="@(PasswordRequired is null ? "Optional if passwordless" : null)" />
                             </FormField>
                         }
-                        <FormField Label="Authenticator or recovery code" For="account-mfa-disable-code" Required="true">
-                            <OtpCodeInput Name="code" Id="account-mfa-disable-code" Placeholder="000 000 or ABCD-EFGH" AllowRecoveryCode="true" Autofocus="false" />
+                        <FormField Label="Authenticator or recovery code" For="account-mfa-disable-code" Required="true" ErrorSlot="true">
+                            <OtpCodeInput Name="code" Id="account-mfa-disable-code" Placeholder="000 000 or ABCD-EFGH" AllowRecoveryCode="true" Autofocus="false" DescribedBy="account-mfa-disable-code-error" />
                         </FormField>
                     </div>
                     <div>

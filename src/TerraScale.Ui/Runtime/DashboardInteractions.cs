@@ -122,14 +122,21 @@ public static class DashboardConfirm
     public static readonly string Track =
         "const form = window.__tsConfirmForm, detail = evt.detail; "
         + "if (form && detail?.el === form) { "
-        + $"if (detail.type === 'started') {{ form.__tsConfirmStarted = true; ${BusySignal} = true; }} "
+        + $"if (detail.type === 'started') {{ form.__tsConfirmStarted = true; ${BusySignal} = true; {ClearFieldErrors} }} "
         + "else if (detail.type === 'error' || detail.type === 'retries-failed' || detail.argsRaw?.selector === '#ts-toast') { const failed = detail.type === 'error' || detail.type === 'retries-failed'; "
         + "queueMicrotask(() => { const toast = document.querySelector('#ts-toast .toast:last-child:is(.toast-warn, .toast-danger)'); "
         + $"if (toast) {{ ${ErrorSignal} = (toast.querySelector('.ts-toast-message') || toast).textContent.trim(); toast.remove(); }} else if (failed) {{ ${ErrorSignal} = {DashboardJson.JsString(FailedMessage)}; }} }}); }} "
         + "else if (detail.type === 'finished') { form.__tsConfirmStarted = false; window.__tsConfirmForm = null; "
         + $"queueMicrotask(() => {{ ${BusySignal} = false; "
         + $"if (${ErrorSignal}) {{ requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(CancelId)})?.focus()); }} "
-        + $"else {{ const pending = window.__tsPending; {Close}; {RestoreFocus}; }} }}); }} }}";
+        + "else { const pending = window.__tsPending, slot = Array.from(form.querySelectorAll('[data-field-error-for]')).find(item => !item.hidden && item.textContent.trim()); "
+        + $"if (slot) {{ window.tsFocusSettle?.cancel(); {Close}; {FocusFieldError} }} else {{ {Close}; {RestoreFocus}; }} }} }}); }} }}";
+
+    private const string ClearFieldErrors =
+        "form.querySelectorAll('[data-field-error-for]').forEach(item => { item.hidden = true; item.textContent = ''; document.getElementById(item.dataset.fieldErrorFor)?.removeAttribute('aria-invalid'); });";
+
+    private const string FocusFieldError =
+        "requestAnimationFrame(() => { const field = document.getElementById(slot.dataset.fieldErrorFor); if (field) { field.setAttribute('aria-invalid', 'true'); field.scrollIntoView({ block: 'nearest' }); field.focus(); field.select?.(); } });";
 
     public static readonly string Dismiss =
         $"if (!${BusySignal}) {{ ${OpenSignal} = false; const pending = window.__tsPending; window.__tsPending = null; window.__tsConfirmForm = null; "

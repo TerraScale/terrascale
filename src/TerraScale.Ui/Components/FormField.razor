@@ -21,6 +21,10 @@
     <div class="ts-field-control">
         @ChildContent
     </div>
+    @if (ErrorSlot && For is { Length: > 0 })
+    {
+        <FieldErrorSlot For="@For" />
+    }
     @if (Hint is { Length: > 0 })
     {
         <p class="ts-hint" id="@HintId">@Hint</p>
@@ -39,6 +43,9 @@
 
     [Parameter]
     public bool Required { get; set; }
+
+    [Parameter]
+    public bool ErrorSlot { get; set; }
 
     [Parameter]
     public RenderFragment? LabelAction { get; set; }

@@ -29,6 +29,7 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
                 DashboardErrorMapper.Banner(new ValidationFailed(ApiErrorCodes.InvalidMfaCode, invalid.Message), "#ts-mfa-confirm-error"),
             AccountValidationFailed invalid when ActionPath == AccountRoutes.PasswordAction =>
                 PatchInlineError(new DashboardError("Check the details", invalid.Message, StatusCodes.Status400BadRequest, DashboardTones.Warn, "validation_error"), "#account-password-error"),
+            AccountValidationFailed invalid when CodeField is { } field => PatchFieldError($"{field}-code", invalid.Message),
             AccountValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             AccountApiFailed failed when ActionPath == AccountRoutes.MfaConfirmAction =>
                 DashboardErrorMapper.Banner(failed.Failure, "#ts-mfa-confirm-error"),
@@ -36,6 +37,8 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
                 PatchInlineError(DashboardErrorMapper.Map(failed.Failure), "#account-password-error"),
             AccountApiFailed failed when ActionPath == AccountRoutes.ProfileAction =>
                 DashboardErrorMapper.Toast(failed.Failure),
+            AccountApiFailed failed when CodeField is { } field && FieldOf(failed.Failure, field) is { } target =>
+                PatchFieldError(target, DashboardErrorMapper.Map(failed.Failure).Message),
             AccountApiFailed failed => failed.RefreshTab
                 ? WorkspaceResponses.Failure(failed.Failure, AccountRenderer.For(viewModel, scope))
                 : DashboardErrorMapper.Toast(failed.Failure),
@@ -54,6 +57,27 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken);
+
+    private string? CodeField => ActionPath switch
+    {
+        AccountRoutes.MfaDisableAction => "account-mfa-disable",
+        AccountRoutes.MfaRegenerateAction => "account-mfa-regen",
+        _ => null,
+    };
+
+    private static string? FieldOf(ApiFailure failure, string prefix) => DashboardErrorMapper.Map(failure).Code switch
+    {
+        ApiErrorCodes.InvalidMfaCode => $"{prefix}-code",
+        ApiErrorCodes.InvalidCredentials or DashboardErrorMapper.InvalidPassword => $"{prefix}-password",
+        _ => null,
+    };
+
+    private static DatastarResponse PatchFieldError(string field, string message) =>
+        DatastarResults.Stream((writer, ct) => writer.PatchComponentAsync<FieldErrorSlot>(
+            DashboardResponses.Parameters((nameof(FieldErrorSlot.For), field), (nameof(FieldErrorSlot.Message), message)),
+            $"#{field}-error",
+            DatastarPatchMode.Outer,
+            ct));
 
     private static DatastarResponse PatchInlineError(DashboardError error, string selector) =>
         DatastarResults.Stream(async (writer, ct) =>

@@ -1,0 +1,9 @@
+<p class="ts-field-error" id="@($"{For}-error")" data-field-error-for="@For" role="alert" hidden="@(Message is not { Length: > 0 })">@Message</p>
+
+@code {
+    [Parameter, EditorRequired]
+    public string For { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Message { get; set; }
+}
