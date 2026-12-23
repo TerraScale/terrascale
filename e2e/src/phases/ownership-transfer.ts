@@ -88,6 +88,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     TS_TRANSFER_TEST_HOLD_SECONDS: String(holdSeconds),
     TS_TRANSFER_TEST_RETRY_SECONDS: "4",
     TS_METRICS_FLUSH_INTERVAL_SECONDS: "1",
+    TS_REALTIME_REAUTH_SECONDS: "5",
   };
   const dirs = new Map<string, string>();
   const makeNode = (name: string, region: string, port: number, internalPort: number, extra: Record<string, string> = {}): ClusterNode => {
@@ -251,17 +252,17 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     equal(obj(stillMine, "the project in the sender's list")["role"], "owner", "owner unchanged");
 
     try {
-      await restartFra({});
-      await eventually("switch completed", 60_000, async () => {
-        const view = expectJson(await h1.get(`/ownership-transfers/${transferId}`, { token: from.token }), 200, "sender view");
-        equal(view["state"], "completed", "completed");
-      });
-      const switchedAt = Date.now();
-      await watch.json("the sender's open event stream ends at the switch", "revoked", () => true, 10_000);
-      ok(Date.now() - switchedAt < 10_000, "the stream ended right after the switch, not at the 60 s re-check");
+      await watch.json("the sender's open event stream ends in the fence, before any switch", "revoked", () => true, 20_000);
+      equal(expectJson(await h1.get(`/ownership-transfers/${transferId}`, { token: to.token }), 200, "receiver view")["state"], "scheduled", "the stream ended while the switch had not happened");
     } finally {
       watch.close();
     }
+
+    await restartFra({});
+    await eventually("switch completed", 60_000, async () => {
+      const view = expectJson(await h1.get(`/ownership-transfers/${transferId}`, { token: from.token }), 200, "sender view");
+      equal(view["state"], "completed", "completed");
+    });
   });
 
   await step("after the switch the receiver owns the project on both nodes and the sender is out", async () => {
