@@ -5,7 +5,7 @@
             <input type="search" class="ts-cmdk-input" id="@InputId" data-cmdk-input autofocus placeholder="@Placeholder"
                    autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true"
                    aria-controls="@ListId" aria-autocomplete="list" aria-label="@Placeholder" />
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-cmdk-close aria-label="Close command palette"><kbd class="ts-kbd">Esc</kbd></button>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm ts-cmdk-close" data-cmdk-close aria-label="Close search"><kbd class="ts-kbd ts-cmdk-close-key" aria-hidden="true">Esc</kbd><span class="ts-cmdk-close-text" aria-hidden="true">Cancel</span></button>
         </div>
         <div id="@ListId" class="ts-cmdk-list" role="listbox" aria-label="Commands" data-cmdk-list>
             @foreach (var group in GroupedItems)
@@ -74,7 +74,7 @@
             }
         </div>
         <div class="ts-cmdk-empty" id="@EmptyId" data-cmdk-empty role="status" hidden>@EmptyMessage</div>
-        <div class="ts-cmdk-help">
+        <div class="ts-cmdk-help" aria-hidden="true">
             <span><kbd class="ts-kbd">↑</kbd> <kbd class="ts-kbd">↓</kbd> Navigate</span>
             <span><kbd class="ts-kbd">Enter</kbd> Select</span>
         </div>

@@ -207,6 +207,14 @@
   .ts-inline-loading {
     display: inline-flex; align-items: center; gap: 8px; color: var(--ts-muted); font-size: var(--ts-t-ui);
   }
+  .ts-cmdk-close-text { display: none; }
+  .ts-cmdk-input::-webkit-search-cancel-button { display: none; }
+  @media (max-width: 640px), (pointer: coarse) {
+    .ts-cmdk-close { min-width: 44px; min-height: 44px; margin-right: -8px; }
+    .ts-cmdk-close-key, .ts-cmdk-help { display: none; }
+    .ts-cmdk-close-text { display: inline; }
+    .ts-cmdk-item { min-height: 44px; }
+  }
   .ts-chord-hud {
     position: fixed; right: 20px; bottom: 20px; z-index: 95; display: inline-flex; align-items: center; gap: 10px;
     max-width: calc(100vw - 32px); padding: 9px 14px; border: 1px solid var(--ts-line-strong);

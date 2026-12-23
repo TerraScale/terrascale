@@ -18,7 +18,7 @@ public sealed record AppsTabModel(
     public const string CreateDrawerId = "create-app-drawer";
     public const string NamePattern = @"[a-z](?:[a-z0-9\-]{0,30}[a-z0-9])?";
     public const string NameRule = "Use 1–32 lowercase letters, digits or hyphens. Begin with a letter and end with a letter or digit.";
-    public const string DefaultBundleMeta = "Accepts .wasm app bundles up to 4 MiB";
+    public const string DefaultBundleMeta = "No file chosen";
 
     public static readonly string WasmChangeExpr =
         "const input = evt.target; if (!input || !input.matches('input[type=\"file\"][data-wasm-bundle]')) return; "
@@ -26,7 +26,7 @@ public sealed record AppsTabModel(
         + "const root = input.closest('[data-wasm-upload]'); if (!root) return; "
         + "const seq = Number(root.dataset.wasmSeq || 0) + 1; root.dataset.wasmSeq = String(seq); "
         + "const meta = root.querySelector('[data-drop-meta]'); "
-        + "if (meta) { meta.removeAttribute('role'); meta.textContent = meta.dataset.defaultMeta || 'Accepts .wasm app bundles up to 4 MiB'; } "
+        + "if (meta) { meta.removeAttribute('role'); meta.textContent = meta.dataset.defaultMeta || 'No file chosen'; } "
         + "const panel = root.querySelector('[data-wasm-panel]'); "
         + "const nameEl = root.querySelector('[data-wasm-name]'); "
         + "const sizeEl = root.querySelector('[data-wasm-size]'); "
@@ -70,7 +70,7 @@ public sealed record AppsTabModel(
         + "roots.forEach(root => { "
         + "root.dataset.wasmSeq = String(Number(root.dataset.wasmSeq || 0) + 1); "
         + "const fi = root.querySelector('input[type=\"file\"][data-wasm-bundle]'); if (fi) fi.setCustomValidity(''); "
-        + "const m = root.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = m.dataset.defaultMeta || 'Accepts .wasm app bundles up to 4 MiB'; } "
+        + "const m = root.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = m.dataset.defaultMeta || 'No file chosen'; } "
         + "const panel = root.querySelector('[data-wasm-panel]'); if (panel) panel.style.display = 'none'; "
         + "root.querySelectorAll('[data-wasm-pill]').forEach(p => { p.style.display = 'none'; }); "
         + "const nameEl = root.querySelector('[data-wasm-name]'); if (nameEl) nameEl.textContent = ''; "

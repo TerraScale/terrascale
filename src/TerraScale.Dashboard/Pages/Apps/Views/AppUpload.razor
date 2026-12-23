@@ -24,7 +24,7 @@
     var resetFromFormExpr =
         $"if (evt.target && evt.target.contains(el)) {{ {resetSignals}; "
         + "const fi = el.querySelector('input[type=\"file\"]'); if (fi) fi.setCustomValidity(''); "
-        + "const m = el.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = 'Accepts .wasm app bundles up to 4 MiB'; } "
+        + "const m = el.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = 'No file chosen'; } "
         + "const d = el.querySelector('[data-db-summary]'); if (d) d.textContent = 'No database'; }";
     var fileChangeExpr =
         $"${seqSig} = ${seqSig} + 1; const seq = ${seqSig}; const f = el.files && el.files[0]; "
@@ -33,7 +33,7 @@
         + $"const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB'; "
         + $"${nameSig} = f.name; ${sizeSig} = fmt(f.size) + ' / 4 MB'; ${pctSig} = Math.min(100, Math.round((f.size / max) * 100)); "
         + $"if (f.size < 8 || f.size > max) {{ ${stateSig} = 'error'; ${msgSig} = f.size > max ? 'Bundle exceeds the 4 MiB uncompressed limit.' : 'File is too small to be a Wasm app bundle. Run ts build and choose the generated .wasm file.'; el.setCustomValidity(${msgSig}); return; }} "
-        + $"${stateSig} = 'checking'; ${msgSig} = 'Checking Wasm bundle header...'; el.setCustomValidity('Checking Wasm bundle header...'); "
+        + $"${stateSig} = 'checking'; ${msgSig} = 'Checking the bundle header…'; el.setCustomValidity(''); "
         + $"const fail = m => {{ ${stateSig} = 'error'; ${msgSig} = m; el.setCustomValidity(m); }}; "
         + $"f.slice(0, 8).arrayBuffer().then(buf => {{ "
         + $"if (seq !== ${seqSig} || !el.files || el.files[0] !== f) return; "
@@ -120,11 +120,11 @@
             <input type="hidden" name="expectedVersion" value="@Current.Version" />
         }
 
-        <FormField Label="App bundle (.wasm)" For="@fileInputId" Required="true" Hint="Build with ts build and drop the generated .wasm file. Up to 4 MiB uncompressed and 1 MiB gzipped.">
+        <FormField Label="App bundle (.wasm)" For="@fileInputId" Required="true" Hint="Run ts build and choose the .wasm file it creates. Up to 4 MiB, and 1 MiB once gzipped.">
             <label class="ts-files-drop" for="@fileInputId" data-max-bytes="@DeployAppRequest.MaxComponentBytes">
                 <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
-                <strong>Drop your .wasm app bundle here or click to browse</strong>
-                <span class="muted" data-drop-meta>Accepts .wasm app bundles up to 4 MiB</span>
+                <strong>Drop the .wasm bundle here, or choose a file</strong>
+                <span class="muted" data-drop-meta>No file chosen</span>
                 <input type="file" id="@fileInputId" name="component" accept=".wasm,application/wasm" required data-max-bytes="@DeployAppRequest.MaxComponentBytes" data-on:change="@fileChangeExpr" />
             </label>
         </FormField>
