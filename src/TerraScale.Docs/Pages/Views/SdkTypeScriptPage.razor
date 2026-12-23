@@ -518,7 +518,7 @@
 
 <DocsHeadingAnchor Level="2" Id="queues" Text="Consume hosted app queues" />
 <p>Use the repository version of the SDK for this example. A worker can consume the same <code>queue_messages</code> records as a <DocsLink Href="/docs/apps#queues">hosted C# app</DocsLink>. Run <code>await queues.ensure()</code> during setup and check the result before starting workers. It prepares the collection and scan index.</p>
-<p>Use the same tenant and queue name as the producer. Run workers in one region. Delivery is at least once, so make <code>save</code> idempotent by message ID. If saving fails, the message can be leased again after the timeout. The separate <code>jobs</code> API uses its own storage format. If the acknowledgement returns <code>lease_lost</code>, stop using that lease.</p>
+<p>Use the same tenant and queue name as the producer. Delivery is at least once, even within one region: two workers that reach different servers can lease the same message. Make <code>save</code> idempotent by message ID. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>. If saving fails, the message can be leased again after the timeout. The separate <code>jobs</code> API uses its own storage format. If the acknowledgement returns <code>lease_lost</code>, stop using that lease.</p>
 <CodeSnippet Language="TypeScript" Title="Process one order" Code="@SdkTypeScriptSnippets.ConsumeQueue" Id="sdk-typescript-consume-queue" />
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />

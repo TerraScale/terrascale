@@ -320,7 +320,7 @@
     <tr><td>Unknown collection</td><td><code>404</code></td><td><code>collection_not_found</code></td></tr>
     <tr><td>Invalid payload or empty <code>operations</code></td><td><code>400</code></td><td><code>validation_error</code></td></tr>
 </ApiParameterTable>
-<p>These checks use the copy on the server that takes the transaction. After the commit, each document follows last write wins on its own, so a write made at the same time through another server can replace part of a committed transaction. Operations have no <code>expectedUpdatedAt</code> check. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
+<p>These checks use the copy on the server that takes the transaction. Other servers can briefly show only part of a committed transaction. After the commit, each document follows last write wins on its own, so a write made at the same time through another server can replace part of it. Operations have no <code>expectedUpdatedAt</code> check, and an <code>expectedUpdatedAt</code> field inside an operation is ignored. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
 
 @code {
     private static readonly string[] OverviewRouteHeaders = ["Method", "Route", "Input", "Response", "API key scope"];

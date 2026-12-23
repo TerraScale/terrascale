@@ -88,7 +88,7 @@
 </div>
 
 <DocsHeadingAnchor Level="3" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<p>After a write, reuse the SDK client for subsequent reads so bookmarks propagate automatically. With raw HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque; if a read times out waiting for a change, retry the read with the same bookmark.</p>
+<p>After a write, reuse the SDK client for subsequent reads so bookmarks propagate automatically. With raw HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque. The read does not fail when the wait runs out: if <code>X-TerraScale-Bookmark-Status</code> is not <code>reached</code> (it can be <code>timeout</code>, <code>throttled</code> or <code>error</code>), the response may not include your write yet, so read again with the same bookmark.</p>
 
 <DocsHeadingAnchor Level="2" Id="read-cdn" Text="Cached reads" />
 <div class="ts-callout ts-callout-ok">
