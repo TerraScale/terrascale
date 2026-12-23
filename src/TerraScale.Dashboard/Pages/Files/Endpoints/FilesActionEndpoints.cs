@@ -66,7 +66,6 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
                     $"#{FilesRoutes.UploadFormId(projectId, overwrite.Bucket)} #{FilesRoutes.ReplaceSlotId}",
                     DatastarPatchMode.Replace,
                     ct);
-                await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, $"{overwrite.Key} already exists in {overwrite.Bucket}. Confirm replacement to overwrite.", "Object exists", ct);
             }),
         };
     }

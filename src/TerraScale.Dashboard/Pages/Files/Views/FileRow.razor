@@ -45,7 +45,7 @@
             {
                 <form action="@Model.ActionUrl("objects/delete")" method="post" hidden
                       data-indicator="@Model.Busy("delete-object", Detail.Name, Obj.Key)"
-                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"File '{Obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this file?", "Delete file")">
+                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"It is permanently removed from {Detail.Name}, and links to it stop working. This cannot be undone.", "Delete this file?", "Delete file", target: Obj.Key, targetKind: "File", busyLabel: "Deleting file…")">
                     <input type="hidden" name="bucket" value="@Detail.Name" />
                     <input type="hidden" name="prefix" value="@Detail.Prefix" />
                     <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />

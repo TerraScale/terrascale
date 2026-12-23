@@ -65,89 +65,42 @@
 
     private CollectionCount Buckets => CollectionCounts.Known(Model.Buckets.Count, Model.Error is null || Model.Buckets.Count > 0);
 
-    private string? BucketQuotaShort => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
-        ? $"{DashboardFormat.Count(Model.Buckets.Count)} / {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)}"
-        : null;
+    private bool AtBucketLimit => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage && Model.Buckets.Count >= usage.Limits.MaxBucketsPerProject;
 
-    private double? BucketQuotaRatio => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
-        ? (double)Model.Buckets.Count / usage.Limits.MaxBucketsPerProject
-        : null;
+    private string BucketLimitReason => $"This project uses all {DashboardFormat.Count(Model.Usage?.Limits.MaxBucketsPerProject ?? 0)} buckets in its plan. Delete one or upgrade to create another.";
 
     private string BucketUsageMeta(ProjectUsage usage) =>
         usage.Limits.MaxBucketsPerProject > 0
             ? $"{DashboardFormat.Count(Model.Buckets.Count)} of {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)} buckets"
             : $"{DashboardFormat.Count(Model.Buckets.Count)} {(Model.Buckets.Count == 1 ? "bucket" : "buckets")}";
 
-    private static string RatioTone(double ratio) =>
-        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;
-
-    private static string RatioPercent(double ratio) =>
-        Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
-
     private RenderFragment CreateBucket => @<text>
         @if (Model.CanWrite)
         {
             <SlideOverForm Id="@FilesRoutes.CreateBucketSlideOverId"
                            Title="Create bucket"
-                           Icon="FolderOpen"
-                           Badge="@BucketQuotaShort"
-                           ContextTitle="Naming & quota"
+                           Description="A bucket holds files for this project. Its name is part of every file URL and can't be changed later."
+                           Size="DialogSize.Compact"
                            TriggerLabel="@(Model.Buckets.Count == 0 ? "Create bucket" : "New bucket")"
                            TriggerIcon="Plus"
                            TriggerShortcut="N"
                            TriggerClass="@(Model.Buckets.Count == 0 ? "ts-btn ts-btn-primary" : "ts-btn ts-btn-secondary ts-btn-icon files-create-trigger")"
                            Action="@Model.ActionUrl("buckets/create")"
                            SubmitLabel="Create bucket"
+                           BusyLabel="Creating bucket…"
+                           SubmitDisabled="@AtBucketLimit"
+                           DisabledReason="@(AtBucketLimit ? BucketLimitReason : null)"
                            SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
-                <ChildContent>
-                    <FormField Label="Bucket name" For="files-create-bucket-name" Required="true"
-                               Hint="1–63 chars: lowercase letters, digits, or underscores.">
-                        <input class="ts-input mono" id="files-create-bucket-name" name="name" placeholder="avatars" required
-                               pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" />
-                    </FormField>
-                </ChildContent>
-                <ContextPanel>
-                    <div class="files-ctx-block">
-                        <span class="files-ctx-label">Bucket naming rules</span>
-                        <ul class="files-ctx-rules">
-                            <li>@UiIcons.Svg("Check", 14)<span>Start with a lowercase letter (<code class="mono">a–z</code>)</span></li>
-                            <li>@UiIcons.Svg("Check", 14)<span>Use lowercase letters, digits, or underscores</span></li>
-                            <li>@UiIcons.Svg("Check", 14)<span>1 to 63 characters, unique per project</span></li>
-                            <li>@UiIcons.Svg("Check", 14)<span>Bucket names stay fixed after creation</span></li>
-                        </ul>
-                    </div>
-                    <div class="files-ctx-block">
-                        <div class="files-ctx-row">
-                            <span class="files-ctx-label">Bucket quota</span>
-                            <span class="files-ctx-value mono tabular-nums">@(BucketQuotaShort ?? $"{DashboardFormat.Count(Model.Buckets.Count)} used")</span>
-                        </div>
-                        @if (BucketQuotaRatio is { } bucketRatio)
-                        {
-                            var bucketPct = RatioPercent(bucketRatio);
-                            <div class="ts-sharebar" role="progressbar" aria-label="Bucket quota" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@bucketPct">
-                                <div class="@($"ts-sharebar-fill {RatioTone(bucketRatio)}")" style="@($"width: {bucketPct}%")"></div>
-                            </div>
-                        }
-                    </div>
-                    @if (Model.Usage is { } usage)
-                    {
-                        <div class="files-ctx-block">
-                            <div class="files-ctx-row">
-                                <span class="files-ctx-label">Project storage</span>
-                                <span class="files-ctx-value mono tabular-nums">@DashboardFormat.Bytes(usage.StorageBytes)</span>
-                            </div>
-                            @if (usage.Limits.MaxStorageBytes > 0)
-                            {
-                                var storageRatio = Model.StorageQuotaRatio ?? 0d;
-                                var storagePct = RatioPercent(storageRatio);
-                                <div class="ts-sharebar" role="progressbar" aria-label="Project storage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@storagePct">
-                                    <div class="@($"ts-sharebar-fill {RatioTone(storageRatio)}")" style="@($"width: {storagePct}%")"></div>
-                                </div>
-                                <span class="files-ctx-note mono tabular-nums">Limit: @DashboardFormat.Bytes(usage.Limits.MaxStorageBytes)</span>
-                            }
-                        </div>
-                    }
-                </ContextPanel>
+                <FormField Label="Bucket name" For="files-create-bucket-name" Required="true"
+                           Hint="Start with a lowercase letter, then use lowercase letters, digits or underscores (up to 63).">
+                    <input class="ts-input mono" id="files-create-bucket-name" name="name" placeholder="avatars" required
+                           pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false"
+                           data-error-message="Start with a lowercase letter, then use only lowercase letters, digits or underscores (up to 63)." />
+                </FormField>
+                @if (!AtBucketLimit && Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage)
+                {
+                    <p class="ts-hint" role="status">@($"{DashboardFormat.Count(Model.Buckets.Count)} of {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)} buckets used.")</p>
+                }
             </SlideOverForm>
         }
     </text>;

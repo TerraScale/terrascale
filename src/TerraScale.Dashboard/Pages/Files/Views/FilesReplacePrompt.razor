@@ -3,9 +3,9 @@
     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
     <div class="ts-callout-body">
         <strong class="ts-callout-title"><span class="mono ts-object-key">@Key</span> already exists in @Bucket</strong>
-        <p class="ts-callout-text">Nothing was uploaded. Replace the file or choose another path.</p>
+        <p class="ts-callout-text">Nothing was uploaded yet. Replacing deletes the current file at this path.</p>
         <div class="ts-row">
-            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-busy-label="Replacing…"><span data-submit-label>Replace file</span></button>
+            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-busy-label="Replacing file…"><span data-submit-label>Replace file</span></button>
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@CancelExpression">Change path</button>
         </div>
     </div>

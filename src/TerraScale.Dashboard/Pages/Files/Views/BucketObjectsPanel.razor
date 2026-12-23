@@ -68,13 +68,13 @@
                     </button>
                     @if (Model.CanWrite)
                     {
-                        <hr class="ts-menu-sep" />
                         <button type="button" class="ts-btn ts-menu-item files-new" data-slideover-open="@FilesRoutes.CreateBucketSlideOverId">
                             @UiIcons.Svg("Plus", 16) New bucket
                         </button>
+                        <hr class="ts-menu-sep" />
                         <form action="@Model.ActionUrl("buckets/delete")" method="post"
                               data-indicator="@Model.Busy("delete", Detail.Name)"
-                              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{Detail.Name}' and every file inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
+                              data-on:submit__prevent="@DeleteBucketExpression">
                             <input type="hidden" name="bucket" value="@Detail.Name" />
                             <SubmitButton Busy="@Model.Busy("delete", Detail.Name)" Class="ts-btn ts-menu-item files-delete" Icon="Trash2">Delete bucket</SubmitButton>
                         </form>
@@ -234,6 +234,12 @@
     private string EmptyDropDescription => Model.MaxUploadBytes > 0
         ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per object · SHA-256 verified"
         : "SHA-256 verified on upload";
+
+    private bool KnownEmpty => Detail.Error is null && Detail.Objects.Count == 0 && Detail.Prefix.Length == 0 && Detail.IsFirstPage && !Detail.HasMore;
+
+    private string DeleteBucketExpression => KnownEmpty
+        ? ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), "The bucket is empty. Its name becomes free to use again.", "Delete this bucket?", "Delete bucket", target: Detail.Name, targetKind: "Bucket", busyLabel: "Deleting bucket…")
+        : ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Every file in {Detail.Name} is permanently deleted, and links to them stop working at once. This cannot be undone.", "Delete this bucket and its files?", "Delete bucket", target: Detail.Name, targetKind: "Bucket", typed: Detail.Name, busyLabel: "Deleting bucket…");
 
     internal static string ShortId(string value) => value.Length > 10 ? $"{value[..5]}…{value[^4..]}" : value;
 

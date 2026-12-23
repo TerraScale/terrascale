@@ -9,7 +9,10 @@
                TriggerShortcut="U"
                TriggerClass="ts-btn ts-btn-primary"
                Action="@Model.ActionUrl("objects/upload")"
+               Size="DialogSize.Panel"
                SubmitLabel="Upload file"
+               SubmitIcon="Upload"
+               BusyLabel="Uploading file…"
                Encoding="multipart/form-data"
                SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
     <ChildContent>
@@ -83,12 +86,12 @@
                 <span class="files-ctx-label">SHA-256 preview</span>
                 <span class="files-ctx-status mono" data-upload-sha-state>Idle</span>
             </div>
-            <code class="files-ctx-sha mono" data-upload-sha>Choose, drop, or paste a file to compute SHA-256 locally.</code>
+            <code class="files-ctx-sha mono" data-upload-sha>Choose, drop or paste a file to see its SHA-256 checksum.</code>
         </div>
         <div class="files-ctx-block">
             <span class="files-ctx-label">Upload limit</span>
             <span class="files-ctx-value mono tabular-nums">@MaxUploadSummary</span>
-            <span class="files-ctx-note">Confirms before replacing existing keys.</span>
+            <span class="files-ctx-note">If a file already has this path, you are asked before it is replaced.</span>
         </div>
         @if (Model.Usage is { } usage)
         {
