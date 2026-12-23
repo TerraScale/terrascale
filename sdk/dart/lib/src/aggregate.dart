@@ -55,61 +55,56 @@ final class AggregateOptions {
   final RequestOptions? request;
 }
 
-final class AggregateExplain {
-  const AggregateExplain({
+final class QueryPlan {
+  const QueryPlan({
     required this.access,
     required this.index,
     required this.covering,
-    required this.sortsGroups,
+    required this.sorted,
     required this.warning,
-    required this.warningMessage,
+    required this.summary,
   });
 
-  factory AggregateExplain.fromJson(Object? json) {
+  factory QueryPlan.fromJson(Object? json) {
     if (json is! Map<String, Object?>) {
       throw _parseError(json);
     }
     final access = json['access'];
     final index = json['index'];
     final covering = json['covering'];
-    final sortsGroups = json['sortsGroups'];
+    final sorted = json['sorted'];
     final warning = json['warning'];
-    final warningMessage = json['warningMessage'];
-    if (access is! String ||
-        index is! String? ||
-        covering is! bool ||
-        sortsGroups is! bool ||
-        warning is! String? ||
-        warningMessage is! String?) {
+    final summary = json['summary'];
+    if (access is! String || index is! String? || covering is! bool || sorted is! bool || warning is! String? || summary is! String) {
       throw _parseError(json);
     }
-    return AggregateExplain(
+    return QueryPlan(
       access: access,
       index: index,
       covering: covering,
-      sortsGroups: sortsGroups,
+      sorted: sorted,
       warning: warning,
-      warningMessage: warningMessage,
+      summary: summary,
     );
   }
 
   final String access;
   final String? index;
   final bool covering;
-  final bool sortsGroups;
+  final bool sorted;
   final String? warning;
-  final String? warningMessage;
+  final String summary;
 
   static TerraScaleError _parseError(Object? json) => TerraScaleError(
         kind: TerraScaleErrorKind.parse,
         code: 'parse_error',
-        message: 'Expected an aggregate explain JSON object with access, index, covering and sortsGroups.',
+        message: 'Expected a plan JSON object with access, index, covering, sorted and summary.',
         cause: json,
       );
 }
 
 final class AggregateResponse {
-  AggregateResponse({required List<JsonMap> rows, this.explain}) : rows = List<JsonMap>.unmodifiable(rows);
+  AggregateResponse({required List<JsonMap> rows, this.numbers, this.plan}) : rows = List<JsonMap>.unmodifiable(rows);
 
   factory AggregateResponse.fromJson(JsonMap json) {
     final rawRows = json['rows'];
@@ -121,15 +116,31 @@ final class AggregateResponse {
         cause: json,
       );
     }
-    final rawExplain = json['explain'];
+    final rawPlan = json['plan'];
     return AggregateResponse(
       rows: rawRows.cast<JsonMap>().toList(growable: false),
-      explain: rawExplain == null ? null : AggregateExplain.fromJson(rawExplain),
+      numbers: json['numbers'] == AggregateNumbers.text.wireValue ? AggregateNumbers.text : null,
+      plan: rawPlan == null ? null : QueryPlan.fromJson(rawPlan),
     );
   }
 
   final List<JsonMap> rows;
-  final AggregateExplain? explain;
+  final AggregateNumbers? numbers;
+  final QueryPlan? plan;
+}
+
+const String _aggregateNumbersIgnored =
+    'The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.';
+const String _aggregateExplainIgnored = 'The server ignored explain: true. Every server must run a version that supports it.';
+
+AggregateResponse checkAggregateAnswer(AggregateOptions? options, AggregateResponse answer) {
+  if (options?.numbers == AggregateNumbers.text && answer.numbers != AggregateNumbers.text) {
+    throw TerraScaleError(kind: TerraScaleErrorKind.parse, code: 'aggregate_option_ignored', message: _aggregateNumbersIgnored);
+  }
+  if ((options?.explain ?? false) && answer.plan == null) {
+    throw TerraScaleError(kind: TerraScaleErrorKind.parse, code: 'aggregate_option_ignored', message: _aggregateExplainIgnored);
+  }
+  return answer;
 }
 
 JsonMap buildAggregateBody(AggregateOptions? options) {

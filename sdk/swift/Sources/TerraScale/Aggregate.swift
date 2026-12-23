@@ -56,39 +56,54 @@ public struct AggregateOptions: Sendable, Equatable {
     }
 }
 
-public struct AggregateExplain: Codable, Sendable, Equatable {
+public struct QueryPlan: Codable, Sendable, Equatable {
     public let access: String
     public let index: String?
     public let covering: Bool
-    public let sortsGroups: Bool
+    public let sorted: Bool
     public let warning: String?
-    public let warningMessage: String?
+    public let summary: String
 
     public init(
         access: String,
         index: String?,
         covering: Bool,
-        sortsGroups: Bool,
+        sorted: Bool,
         warning: String?,
-        warningMessage: String?
+        summary: String
     ) {
         self.access = access
         self.index = index
         self.covering = covering
-        self.sortsGroups = sortsGroups
+        self.sorted = sorted
         self.warning = warning
-        self.warningMessage = warningMessage
+        self.summary = summary
     }
 }
 
 public struct AggregateResponse: Codable, Sendable, Equatable {
     public let rows: [[String: JSONValue]]
-    public let explain: AggregateExplain?
+    public let numbers: AggregateNumbers?
+    public let plan: QueryPlan?
 
-    public init(rows: [[String: JSONValue]], explain: AggregateExplain? = nil) {
+    public init(rows: [[String: JSONValue]], numbers: AggregateNumbers? = nil, plan: QueryPlan? = nil) {
         self.rows = rows
-        self.explain = explain
+        self.numbers = numbers
+        self.plan = plan
     }
+}
+
+let aggregateNumbersIgnored = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
+let aggregateExplainIgnored = "The server ignored explain: true. Every server must run a version that supports it."
+
+func checkAggregateAnswer(_ options: AggregateOptions?, _ answer: AggregateResponse) throws -> AggregateResponse {
+    if options?.numbers == .text && answer.numbers != .text {
+        throw TerraScaleError(kind: .parse, code: "aggregate_option_ignored", message: aggregateNumbersIgnored)
+    }
+    if options?.explain == true && answer.plan == nil {
+        throw TerraScaleError(kind: .parse, code: "aggregate_option_ignored", message: aggregateExplainIgnored)
+    }
+    return answer
 }
 
 struct AggregateRequest: Encodable, Sendable {

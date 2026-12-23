@@ -193,7 +193,7 @@ class CollectionHandle<T> internal constructor(
 
     suspend fun aggregate(options: AggregateOptions? = null): AggregateResponse {
         val body = buildAggregateBody(options)
-        return transport.sendJson(
+        val answer = transport.sendJson(
             method = "POST",
             path = buildScopedPath(projectId, "databases", database, "collections", name, "aggregate"),
             bodyText = body.toString(),
@@ -201,6 +201,7 @@ class CollectionHandle<T> internal constructor(
             options = options?.request,
             deserializer = AggregateResponse.serializer(),
         )
+        return checkAggregateAnswer(options, answer)
     }
 
     suspend fun vectorSearch(

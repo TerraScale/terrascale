@@ -35,19 +35,40 @@ data class AggregateOptions(
 )
 
 @Serializable
-data class AggregateExplain(
+data class QueryPlan(
     val access: String,
     val index: String? = null,
     val covering: Boolean = false,
-    val sortsGroups: Boolean = false,
+    val sorted: Boolean = false,
     val warning: String? = null,
-    val warningMessage: String? = null,
+    val summary: String = "",
 )
 
 @Serializable
 data class AggregateResponse(
     val rows: List<JsonObject>,
-    val explain: AggregateExplain? = null,
+    val numbers: String? = null,
+    val plan: QueryPlan? = null,
+)
+
+private const val AGGREGATE_NUMBERS_IGNORED =
+    "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it."
+private const val AGGREGATE_EXPLAIN_IGNORED = "The server ignored explain: true. Every server must run a version that supports it."
+
+internal fun checkAggregateAnswer(options: AggregateOptions?, answer: AggregateResponse): AggregateResponse {
+    if (options?.numbers == AggregateNumbers.TEXT && answer.numbers != AggregateNumbers.TEXT.wireValue) {
+        throw aggregateOptionIgnored(AGGREGATE_NUMBERS_IGNORED)
+    }
+    if (options?.explain == true && answer.plan == null) {
+        throw aggregateOptionIgnored(AGGREGATE_EXPLAIN_IGNORED)
+    }
+    return answer
+}
+
+private fun aggregateOptionIgnored(message: String): TerraScaleError = TerraScaleError(
+    kind = TerraScaleErrorKind.PARSE,
+    code = "aggregate_option_ignored",
+    message = message,
 )
 
 internal fun buildAggregateBody(options: AggregateOptions?): JsonObject {

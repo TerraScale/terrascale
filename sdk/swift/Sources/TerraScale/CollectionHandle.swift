@@ -156,7 +156,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
 
     public func aggregate(options: AggregateOptions? = nil) async throws -> AggregateResponse {
         let body = try encodeJSON(AggregateRequest(options: options), label: "Aggregate request")
-        return try await transport.sendJSON(
+        let answer: AggregateResponse = try await transport.sendJSON(
             method: "POST",
             path: try buildScopedPath(
                 projectId: projectId,
@@ -167,6 +167,7 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
             options: options?.request,
             as: AggregateResponse.self
         )
+        return try checkAggregateAnswer(options, answer)
     }
 
     public func vectorSearch(

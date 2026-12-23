@@ -166,7 +166,7 @@ final class CollectionHandle<T> {
       idempotent: true,
       options: options?.request,
     );
-    return AggregateResponse.fromJson(json);
+    return checkAggregateAnswer(options, AggregateResponse.fromJson(json));
   }
 
   QueryBuilder<T> query() => QueryBuilder<T>(

@@ -33,4 +33,4 @@ export 'src/read_token.dart' show readTokenHeader;
 export 'src/token.dart' show TokenProvider, TokenRequest;
 export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;
 export 'src/vector_search.dart' show VectorSearchHit, VectorSearchOptions, VectorSearchResponse, maxVectorSearchLimit;
-export 'src/aggregate.dart' show AggregateExplain, AggregateFunction, AggregateMetric, AggregateNumbers, AggregateOptions, AggregateResponse;
+export 'src/aggregate.dart' show AggregateFunction, AggregateMetric, AggregateNumbers, AggregateOptions, AggregateResponse, QueryPlan;
