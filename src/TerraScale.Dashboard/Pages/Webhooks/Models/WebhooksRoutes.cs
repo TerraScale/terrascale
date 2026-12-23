@@ -16,6 +16,7 @@ public static class WebhooksRoutes
     public const string CreateFormId = "webhooks-create-form";
     public const string CreateSlideOverId = "webhooks-create";
     public const string EditSlideOverId = "webhooks-edit";
+    public const string EditFormId = "webhooks-edit-form";
     public const int DeliveryLimit = 50;
 
     private const int DeliveryIdLength = 26;

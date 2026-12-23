@@ -181,20 +181,23 @@
                                             <SubmitButton Variant="secondary" Size="sm" Icon="Send" Busy="@Model.Busy("test", current.Id)" BusyLabel="Sending…" AriaLabel="@($"Send test ping to {currentHost}")">Send test ping</SubmitButton>
                                         </form>
                                         <SlideOverForm Id="@WebhooksRoutes.EditSlideOverId"
-                                                       Title="Edit webhook"
-                                                       Description="Update the destination URL, description, or subscribed event types."
+                                                       FormId="@WebhooksRoutes.EditFormId"
+                                                       Title="Update webhook"
+                                                       Description="@($"Changes apply to {currentHost} from the next delivery.")"
+                                                       Size="DialogSize.Panel"
                                                        TriggerLabel="Edit"
                                                        TriggerIcon="Pencil"
                                                        TriggerClass="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
                                                        Action="@Model.UpdateUrl"
-                                                       SubmitLabel="Save changes"
+                                                       SubmitLabel="Update webhook"
+                                                       BusyLabel="Updating webhook…"
                                                        SubmitExpression="@ConsoleActions.Submit(Model.UpdateUrl)">
                                             <input type="hidden" name="target" value="@current.Id" />
                                             <div class="ts-stack">
-                                                <FormField Label="Endpoint URL" For="webhooks-edit-url" Required="true" Hint="Public https destination, without credentials or a fragment, that receives signed webhook deliveries.">
-                                                    <input id="webhooks-edit-url" class="ts-input input mono" name="url" type="url" maxlength="2048" value="@current.Url" autocomplete="off" required />
+                                                <FormField Label="Endpoint URL" For="webhooks-edit-url" Required="true" Hint="Must start with https:// and be reachable from the internet.">
+                                                    <input id="webhooks-edit-url" class="ts-input input mono" name="url" type="url" maxlength="2048" value="@current.Url" autocomplete="off" required pattern="https://[^#\s]+" data-error-message="Use a full https:// URL, without a # part." />
                                                 </FormField>
-                                                <FormField Label="Description" For="webhooks-edit-description">
+                                                <FormField Label="Description" For="webhooks-edit-description" Hint="Optional. Shown in the list so you know what it powers.">
                                                     <input id="webhooks-edit-description" class="ts-input input" name="description" maxlength="200" value="@current.Description" placeholder="Sync orders to billing" />
                                                 </FormField>
                                                 <div class="ts-stack-sm">
@@ -208,6 +211,7 @@
                                                     </div>
                                                     <ScopePillGroup Name="events"
                                                                     Legend="Subscribed events"
+                                                                    Hint="Choose at least one event type."
                                                                     Options="@Model.EventOptions"
                                                                     SelectedValues="@current.Events"
                                                                     Id="webhooks-edit-events" />
@@ -220,7 +224,7 @@
                                             <input type="hidden" name="enabled" value="@(current.Enabled ? "false" : "true")" />
                                             <SubmitButton Variant="ghost" Size="sm" Icon="@(current.Enabled ? "Pause" : "Play")" Busy="@Model.Busy("toggle", current.Id)" AriaLabel="@($"{(current.Enabled ? "Disable" : "Enable")} webhook {currentHost}")">@(current.Enabled ? "Disable" : "Enable")</SubmitButton>
                                         </form>
-                                        <form method="post" action="@Model.DeleteUrl" data-indicator="@Model.Busy("delete", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, $"The endpoint {currentHost} stops receiving events and its pending deliveries are dropped.", "Delete this webhook?", "Delete webhook")">
+                                        <form method="post" action="@Model.DeleteUrl" data-indicator="@Model.Busy("delete", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "No more events are sent to it, and deliveries still waiting are dropped. This cannot be undone.", "Delete this webhook?", "Delete webhook", target: current.Url, targetKind: "Webhook", busyLabel: "Deleting webhook…")">
                                             <input type="hidden" name="target" value="@current.Id" />
                                             <SubmitButton Variant="danger" Size="sm" Icon="Trash2" Busy="@Model.Busy("delete", current.Id)" AriaLabel="@($"Delete webhook {currentHost}")">Delete</SubmitButton>
                                         </form>
@@ -246,7 +250,7 @@
                                                 {
                                                     <span class="muted">Configured</span>
                                                 }
-                                                <form method="post" action="@Model.RotateUrl" data-indicator="@Model.Busy("rotate", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateUrl, $"A new signing secret is issued for {currentHost}. The previous secret keeps working for a short grace period.", "Rotate the signing secret?", "Rotate secret", danger: false)">
+                                                <form method="post" action="@Model.RotateUrl" data-indicator="@Model.Busy("rotate", current.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateUrl, "You get a new signing secret, shown once. The current one keeps working for a short time, so you can update your server without missed deliveries.", "Rotate the signing secret?", "Rotate secret", danger: false, target: current.Url, targetKind: "Webhook", busyLabel: "Rotating secret…")">
                                                     <input type="hidden" name="target" value="@current.Id" />
                                                     <SubmitButton Variant="ghost" Size="sm" Icon="Key" Busy="@Model.Busy("rotate", current.Id)" AriaLabel="@($"Rotate signing secret for {currentHost}")">Rotate secret</SubmitButton>
                                                 </form>
@@ -306,7 +310,7 @@
     private RenderFragment CreateWebhookAction => @<SlideOverForm Id="@WebhooksRoutes.CreateSlideOverId"
                        FormId="@WebhooksRoutes.CreateFormId"
                        Title="Create webhook"
-                       Description="TerraScale signs every delivery with HMAC-SHA256 using a whsec_ secret shown once."
+                       Description="TerraScale sends a signed POST to your URL for every event you choose. The signing secret is shown once, after you create it."
                        TriggerLabel="Create webhook"
                        TriggerIcon="Plus"
                        TriggerShortcut="N"
@@ -322,10 +326,10 @@
                     <input type="hidden" name="database" value="@scopedDatabase" />
                     <p class="ts-hint">@($"Receives events from {Model.DatabaseLabel} only.")</p>
                 }
-                <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must be a public https URL reachable from TerraScale, without credentials or a fragment.">
-                    <input id="webhooks-create-url" class="ts-input input mono" name="url" type="url" maxlength="2048" placeholder="https:&#47;&#47;hooks.yourdomain.com/terrascale" autocomplete="off" required />
+                <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must start with https:// and be reachable from the internet.">
+                    <input id="webhooks-create-url" class="ts-input input mono" name="url" type="url" maxlength="2048" placeholder="https:&#47;&#47;hooks.yourdomain.com/terrascale" autocomplete="off" required pattern="https://[^#\s]+" data-error-message="Use a full https:// URL, without a # part." />
                 </FormField>
-                <FormField Label="Description" For="webhooks-create-description" Hint="Optional label describing what this webhook powers.">
+                <FormField Label="Description" For="webhooks-create-description" Hint="Optional. Shown in the list so you know what it powers.">
                     <input id="webhooks-create-description" class="ts-input input" name="description" maxlength="200" placeholder="Sync orders to billing" />
                 </FormField>
                 <div class="ts-stack-sm">
@@ -339,7 +343,7 @@
                     </div>
                     <ScopePillGroup Name="events"
                                     Legend="Subscribed events"
-                                    Hint="Choose one or more event types for this endpoint."
+                                    Hint="Choose at least one event type."
                                     Options="@Model.EventOptions"
                                     SelectedValues="@WebhooksRoutes.DefaultCreateEvents"
                                     Id="webhooks-create-events" />
@@ -348,7 +352,7 @@
                 <SwitchControl Name="startDisabled"
                                Id="webhooks-create-start-disabled"
                                Label="Start disabled"
-                               Description="Save paused so you can configure the signing secret and send a test ping before live events arrive."
+                               Description="Nothing is sent until you enable it, so you can set up the signing secret and send a test ping first."
                                Value="true" />
             </div>
         </SlideOverForm>;

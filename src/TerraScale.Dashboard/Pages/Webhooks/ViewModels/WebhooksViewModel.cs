@@ -55,7 +55,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (!IsEndpointUrl(input.Url))
         {
-            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute https endpoint URL without credentials or a fragment.");
+            return new ConsoleInvalid("Check the endpoint URL", "Use a full https:// URL, without a user name, password or # part.");
         }
 
         if (input.Events.Count == 0)
@@ -88,8 +88,8 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                 WebhooksRoutes.CreateFormId,
                 DashboardTones.Ok,
                 created.Enabled
-                    ? $"Webhook {created.Id} is live. Send a test ping to check it."
-                    : $"Webhook {created.Id} is disabled. Configure the signing secret, send a test ping, then enable the endpoint.",
+                    ? $"{WebhooksRoutes.HostLabel(created.Url)} is live. Send a test ping to check it."
+                    : $"{WebhooksRoutes.HostLabel(created.Url)} is paused. Set up the signing secret, send a test ping, then enable it.",
                 "Webhook created"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
@@ -110,7 +110,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
 
         if (input.Url.Length > 0 && !IsEndpointUrl(input.Url))
         {
-            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute https endpoint URL without credentials or a fragment.");
+            return new ConsoleInvalid("Check the endpoint URL", "Use a full https:// URL, without a user name, password or # part.");
         }
 
         if (input.Events.Count == 0)
@@ -122,7 +122,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         return await sdk.Webhooks(projectId).UpdateAsync(input.WebhookId, request, cancellationToken) switch
         {
             WebhookInfo updated => new ConsoleApplied(
-                null,
+                WebhooksRoutes.EditFormId,
                 DashboardTones.Ok,
                 updated.Enabled ? $"{WebhooksRoutes.HostLabel(updated.Url)} now receives {updated.Events.Count} event types." : $"{WebhooksRoutes.HostLabel(updated.Url)} remains disabled. Send a test ping before enabling it.",
                 "Webhook updated"),
