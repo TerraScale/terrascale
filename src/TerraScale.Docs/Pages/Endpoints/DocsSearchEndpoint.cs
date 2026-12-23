@@ -25,10 +25,28 @@ public sealed class DocsSearchEndpoint(DocsIndex index) : EndpointWithoutRequest
             query = query[..DocsNav.SearchLimit];
         }
 
-        var hits = await index.SearchAsync(query);
+        var result = await index.SearchAsync(query);
         var parameters = DashboardResponses.Parameters(
             (nameof(DocsSearchResults.Query), query),
-            (nameof(DocsSearchResults.Hits), hits));
+            (nameof(DocsSearchResults.Result), result));
         return DatastarResults.Patch<DocsSearchResults>(parameters, DocsNav.SearchResultsSelector, DatastarPatchMode.Replace);
+    }
+}
+
+public sealed class DocsFindEndpoint(DocsIndex index) : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get(DocsNav.FindRoute);
+        AllowAnonymous();
+        Tags("Docs");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "no-cache";
+        var result = await index.SearchAsync(DashboardUrls.Query(HttpContext, DocsNav.SearchQuery), 6);
+        return Results.Json(result.Hits.Select(static hit => new { title = hit.Title, section = hit.Section, href = hit.Href }));
     }
 }

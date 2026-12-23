@@ -24,6 +24,7 @@ public static class DocsNav
     public const string NavigateRoute = "/_/docs/navigate";
     public const string NavigateQuery = "to";
     public const string SearchRoute = "/_/docs/search";
+    public const string FindRoute = "/_/docs/find";
     public const string SearchQuery = "q";
 
     private const string Controller = "(window.__tsDocsNav && window.__tsDocsNav.abort(), window.__tsDocsNav = new AbortController())";

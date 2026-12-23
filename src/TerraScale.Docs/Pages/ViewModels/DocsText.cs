@@ -11,11 +11,14 @@ public static partial class DocsText
 
     private static readonly string[] SkippedTags = ["button", "script", "style", "svg"];
 
-    public static (IReadOnlyList<DocsHeading> Headings, string Text) Extract(string html)
+    public static (IReadOnlyList<DocsHeading> Headings, string Text, IReadOnlyList<DocsPart> Parts) Extract(string html)
     {
         ArgumentNullException.ThrowIfNull(html);
         var text = new StringBuilder(html.Length / 2);
         var headings = new List<DocsHeading>();
+        var parts = new List<DocsPart>();
+        DocsHeading? partHeading = null;
+        var partStart = 0;
         StringBuilder? heading = null;
         var headingLevel = 0;
         var headingId = string.Empty;
@@ -88,15 +91,19 @@ public static partial class DocsText
                 heading = new StringBuilder();
                 headingLevel = level;
                 headingId = WebUtility.HtmlDecode(id.Groups[1].Value);
+                parts.Add(new DocsPart(partHeading, Collapse(text.ToString(partStart, text.Length - partStart))));
             }
             else if (closing && heading is not null && level == headingLevel)
             {
-                headings.Add(new DocsHeading(headingLevel, headingId, Collapse(heading.ToString()).TrimEnd('#').TrimEnd()));
+                partHeading = new DocsHeading(headingLevel, headingId, Collapse(heading.ToString()).TrimEnd('#').TrimEnd());
+                partStart = text.Length;
+                headings.Add(partHeading);
                 heading = null;
             }
         }
 
-        return (headings, Collapse(text.ToString()));
+        parts.Add(new DocsPart(partHeading, Collapse(text.ToString(partStart, text.Length - partStart))));
+        return (headings, Collapse(text.ToString()), parts);
     }
 
     private static string TagName(string tag)

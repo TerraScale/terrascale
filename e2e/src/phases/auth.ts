@@ -61,6 +61,10 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(docsSearch, 200, "GET /_/docs/search");
     ok(docsSearch.text.includes("data: selector #docs-search-results"), "docs search patches results");
     ok(docsSearch.text.includes("/docs/realtime"), "docs search indexes code snippets");
+    for (const [query, expected] of [["price limits", "/docs/auth-and-billing"], ["forgot password", "/docs/auth-and-billing"], ["delete database", "/docs/data-model"], ["webhok", "/docs/webhooks"]] as const) {
+      const first = /<a id="docs-hit-0"[\s\S]*?href="([^"]+)"/.exec((await http.get(`/_/docs/search?q=${encodeURIComponent(query)}`)).text)?.[1] ?? "";
+      ok(first.split("#")[0] === expected, `docs search for "${query}" starts with ${expected}, not ${first}`);
+    }
     const docs = await http.get("/docs");
     const articles = Array.from(docs.text.matchAll(/href="(\/docs\/[a-z-]+)"/g), match => match[1]!);
     ok(articles.includes("/docs/auth-and-billing"), "public docs navigation includes billing");

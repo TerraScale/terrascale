@@ -26,10 +26,18 @@ public sealed record DocsSectionGroup(string Name, IReadOnlyList<DocsPageEntry> 
 
 public sealed record DocsSearchHit(string Title, string Section, string Href, string Snippet);
 
+public sealed record DocsSearchResult(IReadOnlyList<DocsSearchHit> Hits, IReadOnlyList<string> Words, string? Corrected)
+{
+    public static DocsSearchResult None { get; } = new([], [], null);
+}
+
+public sealed record DocsPart(DocsHeading? Heading, string Text);
+
 public sealed record DocsPageContent(
     DocsPageEntry Page,
     IReadOnlyList<DocsHeading> Headings,
     string Text,
+    IReadOnlyList<DocsPart> Parts,
     MarkupString BodyHtml,
     string ArticleHtml,
     string TocHtml);

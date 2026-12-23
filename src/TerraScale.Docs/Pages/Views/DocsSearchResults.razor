@@ -24,6 +24,10 @@
     {
         <div class="docs-search-summary">
             <span class="tabular-nums">@Hits.Count @(Hits.Count == 1 ? "result" : "results")</span>
+            @if (Result.Corrected is { } corrected)
+            {
+                <span>Showing results for <strong>@corrected</strong></span>
+            }
         </div>
         <div id="docs-match-list" class="docs-search-list" role="listbox" aria-label="Matching documentation">
             @for (var i = 0; i < Hits.Count; i++)
@@ -67,19 +71,16 @@
     public string Query { get; set; } = string.Empty;
 
     [Parameter]
-    public IReadOnlyList<DocsSearchHit> Hits { get; set; } = [];
+    public DocsSearchResult Result { get; set; } = DocsSearchResult.None;
+
+    private IReadOnlyList<DocsSearchHit> Hits => Result.Hits;
 
     private bool HasQuery => !string.IsNullOrWhiteSpace(Query);
 
     private IReadOnlyList<SnippetSegment> HighlightSnippet(string snippet)
     {
-        if (string.IsNullOrEmpty(snippet) || string.IsNullOrWhiteSpace(Query))
-        {
-            return [new SnippetSegment(snippet, false)];
-        }
-
-        var terms = Query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (terms.Length == 0)
+        var terms = Result.Words;
+        if (string.IsNullOrEmpty(snippet) || terms.Count == 0)
         {
             return [new SnippetSegment(snippet, false)];
         }
