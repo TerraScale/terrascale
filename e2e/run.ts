@@ -5,6 +5,7 @@ import { apiSurfacePhase } from "./src/phases/api-surface.ts";
 import { appPaymentsPhase, appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
+import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { containersPhase } from "./src/phases/containers.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
@@ -36,6 +37,7 @@ const phases = {
   live: livePhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
+  console_data_dialogs: consoleDataDialogsPhase,
   tiering_backups: tieringBackupsPhase,
   tenant_isolation: tenantIsolationPhase,
   apps: appsPhase,
