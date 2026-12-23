@@ -245,6 +245,7 @@ jobs:
           e2e_pid=$!
           projects=(src/TerraScale.Server/TerraScale.Server.csproj)
           [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
+          [[ $PART != main ]] || projects+=(src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj)
           jq -n '{solution: {path: "TerraScale.slnx", projects: $ARGS.positional}}' --args "${projects[@]}" > e2e.slnf
           dotnet build e2e.slnf -c Release -warnaserror "${options[@]}" -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
