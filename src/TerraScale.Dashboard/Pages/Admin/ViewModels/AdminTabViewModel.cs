@@ -46,7 +46,7 @@ internal static class AdminTabViewModel
         var empty = new AdminTabModel(platformProjectId, string.Empty, selected, lookup)
         {
             ShowAudit = showAudit,
-            LookupOwnerInvalid = lookup.Length > 0 && ValidateOwner(lookup) is not null,
+            LookupError = lookup.Length > 0 ? ValidateOwner(lookup)?.Message : null,
         };
         return await AuthorizeAsync(scope, platformProjectId, cancellationToken) switch
         {

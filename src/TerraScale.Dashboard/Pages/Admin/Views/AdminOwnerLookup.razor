@@ -7,7 +7,7 @@
                 <input type="hidden" name="@AdminTabModel.GateQuery" value="@Model.SelectedKey" />
             }
             <label class="sr-only" for="admin-lookup-owner">Owner ID</label>
-            <input id="admin-lookup-owner" class="ts-input input mono" name="@AdminTabModel.OwnerQuery" value="@Model.LookupOwner" placeholder="Owner user ID" autocomplete="off" spellcheck="false" maxlength="128" />
+            <input id="admin-lookup-owner" class="ts-input input mono" name="@AdminTabModel.OwnerQuery" value="@Model.LookupOwner" placeholder="Owner user ID" autocomplete="off" spellcheck="false" maxlength="128" aria-invalid="@(Model.LookupError is null ? null : "true")" aria-describedby="@(Model.LookupError is null ? null : "admin-lookup-error")" />
             <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Search", 14) <span>Check</span></button>
             @if (Model.LookupOwner.Length > 0)
             {
@@ -15,7 +15,11 @@
             }
         </form>
     </header>
-    @if (Model.LookupOwner.Length > 0)
+    @if (Model.LookupError is { } error)
+    {
+        <p class="ts-field-error" id="admin-lookup-error" role="alert">@error</p>
+    }
+    else if (Model.LookupOwner.Length > 0)
     {
         <DataTable TItem="AdminDecision" Items="@Decisions" Id="admin-lookup-table" Flush="true" Caption="@($"Effective gates for {Model.LookupOwner}")" EmptyTitle="No gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">
             <Header>

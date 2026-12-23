@@ -52,7 +52,7 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public bool ShowAudit { get; init; }
 
-    public bool LookupOwnerInvalid { get; init; }
+    public string? LookupError { get; init; }
 
     public IReadOnlyList<AuditLogEntry> Audit { get; init; } = [];
 
