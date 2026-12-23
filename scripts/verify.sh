@@ -22,7 +22,7 @@ for arg in "$@"; do
     -h|--help)
       echo "$usage"
       echo "  --e2e            also run the minimal critical e2e suite"
-      echo "  --fresh          compile everything again instead of using the shared build cache"
+      echo "  --fresh          compile everything again and repeat checks that already passed on identical inputs"
       echo "  --single-file    also run the single-file analyzer (IL3000 to IL3005) on src/, as CI does before every deploy"
       echo "  --skip-sdks      skip the TypeScript, Go and Rust SDK checks"
       echo "  --only-sdks      run only the policy checks and the TypeScript, Go and Rust SDK checks"
@@ -59,6 +59,10 @@ fi
 
 if ((fresh)); then
   export TS_BUILD_CACHE=off
+fi
+verified_root=""
+if [[ "${CI:-}" != true && "${TS_BUILD_CACHE:-}" != off ]]; then
+  verified_root="${TS_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/terrascale/build}/verified"
 fi
 
 step() {
@@ -565,6 +569,48 @@ check_rust_sdk() {
   fi
 }
 
+rust_sdk_inputs() {
+  local dir config rust_msrv
+  rust_msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' sdk/rust/Cargo.toml)"
+  {
+    declare -f check_rust_sdk
+    uname -srm
+    env | { grep -E '^(CARGO|RUST|CC|CFLAGS|LD)' || true; } | LC_ALL=C sort
+    (cd sdk/rust && rustc -vV && cargo -vV && cargo clippy -V && cc --version)
+    if command -v rustup >/dev/null 2>&1; then
+      rustup run "$rust_msrv" rustc -vV
+    fi
+    dir="$PWD/sdk/rust"
+    while [[ -n "$dir" ]]; do
+      dir="${dir%/*}"
+      for config in "$dir/.cargo/config" "$dir/.cargo/config.toml"; do
+        if [[ -f "$config" ]]; then sha256sum "$config"; fi
+      done
+    done
+    git ls-files -coz --exclude-standard sdk/rust | LC_ALL=C sort -z | xargs -0 sha256sum
+  } | sha256sum | cut -d ' ' -f 1
+}
+
+check_or_reuse_rust_sdk() {
+  local inputs="" record
+  if [[ -n "$verified_root" ]]; then
+    inputs="$(rust_sdk_inputs 2>/dev/null)" || inputs=""
+  fi
+  record="$verified_root/rust-sdk/$inputs"
+  if [[ -n "$inputs" && -n "$(find "$record" -mtime -7 2>/dev/null)" ]]; then
+    step "sdk/rust"
+    echo "ok (every check passed on identical files, tools and settings: $(<"$record"); --fresh repeats them)"
+    return
+  fi
+  check_rust_sdk
+  if [[ -n "$inputs" && "$(rust_sdk_inputs 2>/dev/null)" == "$inputs" ]]; then
+    mkdir -p "$verified_root/rust-sdk"
+    find "$verified_root/rust-sdk" -type f -mtime +7 -delete
+    printf '%s in %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PWD" > "$record.$$"
+    mv "$record.$$" "$record"
+  fi
+}
+
 prepare_e2e() {
   step "e2e typecheck"
   bun_install e2e
@@ -614,7 +660,7 @@ if ((run_sdks)); then
     start_check check_go_sdk
   fi
   if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
-    start_check check_rust_sdk
+    start_check check_or_reuse_rust_sdk
   fi
 elif ((run_dotnet && !only_packages)) && [[ -f e2e/package.json && -f sdk/ts/package.json ]]; then
   start_check build_typescript_for_e2e
@@ -643,7 +689,7 @@ if ((run_e2e && failed == 0)); then
   start_check check_e2e
 fi
 
-for check in check_dotnet_sdk check_dotnet_cli_package check_go_sdk check_rust_sdk check_e2e; do
+for check in check_dotnet_sdk check_dotnet_cli_package check_go_sdk check_or_reuse_rust_sdk check_e2e; do
   finish_check "$check" || failed=1
 done
 if ((failed)); then
