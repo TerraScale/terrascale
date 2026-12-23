@@ -21,15 +21,21 @@ public static class LiveDependencyAnalyzer
         return new LiveDependencies(collected, CloseOverReplicatedSideEffects(collected, schemas));
     }
 
-    internal static bool ReadsRootOnce(LiveQuerySpec spec, IReadOnlyDictionary<string, CollectionDefinition> schemas)
+    internal static HashSet<string>? ReadsBesideRoot(LiveQuerySpec spec, IReadOnlyDictionary<string, CollectionDefinition> schemas)
     {
         var reached = new HashSet<string>(StringComparer.Ordinal);
         return schemas.TryGetValue(spec.Collection, out var root)
             && Visit(spec, root, schemas, reached)
-            && !reached.Contains(spec.Collection);
+            && !reached.Contains(spec.Collection)
+                ? reached
+                : null;
     }
 
-    internal static bool DeletesReachBack(string collection, IReadOnlySet<string> collections, IReadOnlyDictionary<string, CollectionDefinition> schemas)
+    internal static bool DeletesReachBack(
+        string collection,
+        IReadOnlySet<string> collections,
+        IReadOnlyDictionary<string, CollectionDefinition> schemas,
+        bool foreign)
     {
         foreach (var name in collections)
         {
@@ -40,7 +46,8 @@ public static class LiveDependencyAnalyzer
 
             for (var i = 0; i < schema.Fields.Count; i++)
             {
-                if (schema.Fields[i] is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull } field
+                if (schema.Fields[i] is { Type: FieldType.Ref } field
+                    && (foreign || field.OnDelete is OnDeleteAction.Cascade or OnDeleteAction.SetNull)
                     && string.Equals(field.RefCollection, collection, StringComparison.Ordinal))
                 {
                     return true;

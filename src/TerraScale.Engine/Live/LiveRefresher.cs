@@ -1,5 +1,6 @@
 using SQLitePCL;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 
@@ -14,6 +15,9 @@ internal sealed class LiveRefresher
     private const string CompactedThroughSql =
         $"SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = '{DocumentEngine.CompactedThroughMetaKey}'), 0);";
 
+    private const string EvictionsSql =
+        $"SELECT EXISTS (SELECT 1 FROM _ts_meta WHERE key = '{OpLogApplier.DisplacedUniquesMetaKey}');";
+
     private const string CollectionHeadSql = "SELECT COALESCE(MAX(seq), 0) FROM _ts_oplog WHERE collection = ?1;";
 
     private readonly LiveRefreshSource _source;
@@ -24,6 +28,7 @@ internal sealed class LiveRefresher
     private readonly Dictionary<string, long> _oldest = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveCollectionChanges> _changes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _heads = new(StringComparer.Ordinal);
+    private bool? _evictedBefore;
 
     public LiveRefresher(
         LiveRefreshSource source,
@@ -54,7 +59,7 @@ internal sealed class LiveRefresher
             || spec.Aggregate is not null
             || spec.Search is not null
             || !_catalog.TryGetCollection(spec.Collection, out var compiled)
-            || !LiveDependencyAnalyzer.ReadsRootOnce(spec, _catalog.Schemas))
+            || LiveDependencyAnalyzer.ReadsBesideRoot(spec, _catalog.Schemas) is not { } beside)
         {
             return false;
         }
@@ -67,8 +72,8 @@ internal sealed class LiveRefresher
         }
 
         var dependencies = LiveDependencyAnalyzer.AnalyzeBatch([spec], _catalog.Schemas);
-        if ((window.Foreign && (compiled.HasUniqueGroups || dependencies.ReplicatedCollections.Count > 1))
-            || (window.Deletes && LiveDependencyAnalyzer.DeletesReachBack(spec.Collection, dependencies.ReplicatedCollections, _catalog.Schemas)))
+        if ((window.Foreign && !ForeignWritesStayInPlace(compiled, beside))
+            || (window.Deletes && LiveDependencyAnalyzer.DeletesReachBack(spec.Collection, dependencies.ReplicatedCollections, _catalog.Schemas, window.Foreign)))
         {
             return false;
         }
@@ -89,6 +94,29 @@ internal sealed class LiveRefresher
         && basis.Through.Seq <= _watermark.Seq
         && basis.Through.Seq >= _compactedThrough
         && string.Equals(basis.Through.NodeId, _watermark.NodeId, StringComparison.Ordinal);
+
+    private bool ForeignWritesStayInPlace(CompiledCollection compiled, HashSet<string> beside)
+    {
+        if (compiled.HasUniqueGroups)
+        {
+            return false;
+        }
+
+        var fields = compiled.Schema.Fields;
+        for (var i = 0; i < fields.Count; i++)
+        {
+            if (fields[i] is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Restrict, RefCollection: { } parent }
+                && (string.Equals(parent, compiled.Schema.Name, StringComparison.Ordinal)
+                    || beside.Contains(parent)
+                    || !_catalog.TryGetCollection(parent, out var restored)
+                    || (restored.HasUniqueGroups && (_evictedBefore ??= Scalar(EvictionsSql, null) != 0))))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private bool Untouched(LiveQuerySpec spec, LiveQuerySnapshot snapshot, CompiledCollection compiled, HashSet<string> changed)
     {
