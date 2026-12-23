@@ -1379,30 +1379,6 @@
   document.addEventListener('click', function (event) {
     var target = event.target;
     if (!target || !target.closest) return;
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-
-    var badge = target.closest('#ts-plan-badge[data-bu-plan-badge-upgrade]');
-    if (!badge) return;
-    var billingRoot = activeTabRoot('billing');
-    if (!billingRoot || billingRoot.closest('[hidden], [inert]')) return;
-
-    event.preventDefault();
-    event.stopImmediatePropagation();
-
-    var dialog = document.getElementById('billing-upgrade-dialog');
-    if (dialog) {
-      openUpgradeDialog(badge, event);
-    } else {
-      var plans = document.getElementById('billing-plans');
-      if (plans && typeof plans.scrollIntoView === 'function') {
-        plans.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }
-  }, true);
-
-  document.addEventListener('click', function (event) {
-    var target = event.target;
-    if (!target || !target.closest) return;
 
     if (target.tagName === 'DIALOG' && target.classList.contains('ts-bu-upgrade-dialog') && event.detail !== 0) {
       var rect = target.getBoundingClientRect();

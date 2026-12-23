@@ -564,7 +564,6 @@
     .auth-nav { position: static; height: auto; overflow: visible; padding: 0; border-right: 0; background: none; }
     .auth-nav-select { display: block; min-height: 44px; }
     .auth-nav-list { display: none; }
-    .ts-topbar-right .plan-badge { display: none; }
     .ts-topbar-sep, .workspace-title { display: none; }
     .ts-search-trigger { width: 34px; min-width: 34px; padding-inline: 0; justify-content: center; }
     .ts-search-trigger-label { display: none; }

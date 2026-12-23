@@ -447,15 +447,6 @@
 
   .badge-muted { border-color: var(--ts-line); background: var(--ts-surface-raised); color: var(--ts-muted); }
 
-  .plan-badge {
-    align-self: flex-start;
-    gap: 6px;
-    text-decoration: none;
-    transition: border-color var(--ts-m-in) var(--ts-ease), background-color var(--ts-m-in) var(--ts-ease);
-  }
-
-  .plan-badge:hover { border-color: var(--ts-line-strong); }
-
   .ts-table-wrap,
 
   .table-wrap {

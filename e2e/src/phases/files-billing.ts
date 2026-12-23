@@ -333,7 +333,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal(await effectivePlan(), "pro", "payment retries retain Pro limits");
     const shell = await http.get("/app/account", { headers: { cookie: `ts_session=${owner.token}` } });
     expectStatus(shell, 200, "GET /app/account");
-    ok(shell.text.includes('id="ts-plan-badge"') && shell.text.includes('id="ts-past-due"'), "shell renders plan badge and past_due alert");
+    ok(!shell.text.includes('id="ts-plan-badge"') && shell.text.includes('id="ts-past-due"'), "shell renders past_due alert without a top bar plan badge");
     const plan = async (token: string, label: string): Promise<readonly [unknown, unknown]> => {
       const summary = expectJson(await http.get("/billing/subscription", { token }), 200, label);
       return [summary["planSlug"], summary["status"]];
