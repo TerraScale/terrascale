@@ -108,6 +108,30 @@ public sealed partial class DocumentEngine
         return values;
     }
 
+    private static string? SystemColumn(string output) => output switch
+    {
+        "id" => "id",
+        "createdAt" => "_created_at",
+        "updatedAt" => "_updated_at",
+        _ => null,
+    };
+
+    private static string? UnknownSystemOutput(FilterNode? node, Dictionary<string, int> outputs) =>
+        node is null
+            ? null
+            : UnknownSystemOutput(node.Field, outputs)
+                ?? node.Fields?.Select(field => UnknownSystemOutput(field, outputs)).FirstOrDefault(static name => name is not null)
+                ?? node.Children?.Select(child => UnknownSystemOutput(child, outputs)).FirstOrDefault(static name => name is not null)
+                ?? node.Args?.Select(arg => UnknownSystemOutput(arg, outputs)).FirstOrDefault(static name => name is not null);
+
+    private static string? UnknownSystemOutput(ExprNode node, Dictionary<string, int> outputs) =>
+        UnknownSystemOutput(node.Field, outputs)
+            ?? UnknownSystemOutput(node.Predicate, outputs)
+            ?? node.Args?.Select(arg => UnknownSystemOutput(arg, outputs)).FirstOrDefault(static name => name is not null);
+
+    private static string? UnknownSystemOutput(string? field, Dictionary<string, int> outputs) =>
+        field is not null && SystemColumn(field) is not null && !outputs.ContainsKey(field) ? field : null;
+
     private static EngineValidationFailure? BuildPagedAggregateSql(
         CollectionDefinition schema, AggregateRequest request, List<AggregateColumn> columns, List<FieldType?> types, int groupCount,
         string innerFrom, ref CompiledWhere compiledWhere, out string sql, out AggregatePaging? paging)
@@ -125,7 +149,7 @@ public sealed partial class DocumentEngine
         {
             var output = columns[i].Output;
             var named = Identifiers.IsValidName(output);
-            aliases[i] = named ? Identifiers.Quote(Identifiers.FieldColumn(output)) : $"\"_o{i}\"";
+            aliases[i] = SystemColumn(output) ?? (named ? Identifiers.Quote(Identifiers.FieldColumn(output)) : $"\"_o{i}\"");
             select[i] = $"{columns[i].Sql} AS {aliases[i]}";
             ordinals[output] = i;
             if (named)
@@ -139,6 +163,10 @@ public sealed partial class DocumentEngine
         var outerWhere = "1 = 1";
         if (request.Having is { } having)
         {
+            if (UnknownSystemOutput(having, ordinals) is { } unknown)
+            {
+                return new EngineValidationFailure($"Having refers to the output names (groups and metrics): '{unknown}' is not one of them.");
+            }
             var compiledHaving = QueryCompiler.CompileWhere(outputs, having, new Dictionary<string, CollectionDefinition>(StringComparer.Ordinal), string.Empty, parameterPrefix: "@_h");
             if (compiledHaving is not CompiledWhere havingWhere)
             {

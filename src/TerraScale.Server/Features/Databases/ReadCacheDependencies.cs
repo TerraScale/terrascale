@@ -299,6 +299,9 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         }
 
         private static bool UsesRelation(FilterNode? node) =>
-            node?.Op == FilterOperator.Relation || node?.Children?.Any(UsesRelation) == true;
+            node?.Op == FilterOperator.Relation || node?.Children?.Any(UsesRelation) == true || node?.Args?.Any(UsesRelation) == true;
+
+        private static bool UsesRelation(ExprNode? node) =>
+            node is not null && (UsesRelation(node.Predicate) || node.Args?.Any(UsesRelation) == true);
     }
 }

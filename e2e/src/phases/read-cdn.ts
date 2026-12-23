@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { createClient, type FetchLike } from "../../../sdk/ts/dist/index.js";
-import { equal, ok, str } from "../assert.ts";
+import { arr, equal, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import { nextFrame } from "../live-wire.ts";
@@ -221,6 +221,27 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     ok(cachedSearchCall.url.pathname.endsWith(`/collections/${col}/search`) && cachedSearchCall.url.searchParams.get("q") === "Cloudflare", "SDK search must route over canonical GET /search?q=...");
     equal(cachedSearchCall.authorization, `Bearer ${readToken}`, "2nd SDK search uses cached read token");
     assertCacheableHeaders(cachedSearchCall.headers, [dbTag, colTag], "2nd SDK search");
+
+    expectJson(
+      await http.post(
+        `/databases/${db}/collections`,
+        {
+          name: "comments",
+          mode: "Schema",
+          fields: [{ name: "article_id", type: "Text", required: true }],
+          relations: [{ name: "article", localField: "article_id", targetCollection: col, targetField: "id" }],
+        },
+        { token },
+      ),
+      201,
+      "POST comments collection",
+    );
+    expectJson(await http.post(`/databases/${db}/collections/comments/documents`, { id: "c1", article_id: "a2" }, { token }), 201, "seed c1");
+    const aboutCdn = { op: "Relation", relationName: "article", relationFilter: { op: "Eq", field: "category", value: "cdn" } };
+    const notAboutCdn = encodeURIComponent(JSON.stringify({ op: "Not", args: [aboutCdn] }));
+    const relatedRead = await http.get(`/projects/${tenant.projectId}/databases/${db}/collections/comments/documents?where=${notAboutCdn}`, { token: readToken });
+    equal(arr(expectJson(relatedRead, 200, "relation inside an expression")["items"], "related items").length, 1, "relation inside an expression matches the comment");
+    assertCacheableHeaders(relatedRead.headers, [`col:${tenant.projectId}:${db}:comments`, colTag], "relation inside an expression");
 
     const nowSeconds = Math.floor(Date.now() / 1000);
     const projectDocPath = `/projects/${tenant.projectId}/databases/${db}/collections/${col}/documents/a1`;

@@ -399,6 +399,10 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     const rest = expectJson(await post("/collections/lines/aggregate", { ...monthly, cursor: str(months["nextCursor"], "aggregate cursor"), limit: 100 }), 200, "aggregate next page");
     equal([...arr(months["rows"], "months.rows"), ...arr(rest["rows"], "rest.rows")], ranked, "having, sort, limit and cursor over output names");
     equal(rest["nextCursor"], undefined, "the last aggregate page has no cursor");
+    const perId = { groupBy: ["id", "createdAt"], metrics: [{ as: "total", function: "Sum", field: "qty" }] };
+    const oneId = expectJson(await post("/collections/lines/aggregate", { ...perId, having: { op: "And", children: [{ op: "Eq", field: "id", value: "l07" }, { op: "Exists", field: "createdAt" }] } }), 200, "having on system fields");
+    equal(arr(oneId["rows"], "oneId.rows").map((row) => [field(row, "id", "one id"), field(row, "total", "one id")]), [["l07", 7]], "having filters groups by id");
+    equal(expectJson(await post("/collections/lines/aggregate", { groupBy: ["sku"], having: { op: "Eq", field: "id", value: "l07" } }), 400, "having on a missing output")["code"], "validation_error", "having names only outputs");
     expectJson(await post("/collections/flags/bulk/insert", { documents: [{ id: "jn", v: null }, { id: "e1", v: [] }, { id: "e2", v: "" }, { id: "e3", v: {} }] }), 201, "insert empty flags");
     const flagIds = async (where: JsonObject): Promise<string[]> => arr(expectJson(await post("/collections/flags/query", { where, limit: 50 }), 200, "query flags")["items"], "flags.items").map((item) => str(obj(item, "flag")["id"], "flag.id")).sort();
     equal(await flagIds({ op: "IsEmpty", field: "v" }), ["e1", "e2", "e3"], "IsEmpty matches empty list, text and object only");

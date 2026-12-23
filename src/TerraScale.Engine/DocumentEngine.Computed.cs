@@ -92,9 +92,15 @@ public sealed partial class DocumentEngine
         return merged switch
         {
             IReadOnlyList<StoredDocument> items => response with { Items = items },
+            EngineValidationFailure tooLarge => tooLarge,
             StorageFailure f => ExpressionFailureOr(f),
         };
     }
+
+    private static EngineValidationFailure ComputedBudgetExceeded(long measuredBytes) =>
+        new(
+            $"Computed select entries hold more than {QueryLimits.MaxIncludedBytes / (1024 * 1024)} MiB of text in this response. Lower the page limit or compute shorter values.",
+            new ResponseBudgetExceeded(measuredBytes, AtLeast: true, QueryLimits.MaxIncludedBytes));
 
     private static StoredDocument[] KeepIncludesOnly(IReadOnlyList<StoredDocument> items, IReadOnlyList<IncludeSpec>? includes)
     {
@@ -114,7 +120,7 @@ public sealed partial class DocumentEngine
         return kept;
     }
 
-    private readonly union ComputedRowsOutcome(IReadOnlyList<StoredDocument>, StorageFailure);
+    private readonly union ComputedRowsOutcome(IReadOnlyList<StoredDocument>, EngineValidationFailure, StorageFailure);
 
     private static ComputedRowsOutcome ReadComputedValues(
         ReadScope scope, string quotedTable, CompiledComputed computed, IReadOnlyList<StoredDocument> items)
@@ -133,6 +139,7 @@ public sealed partial class DocumentEngine
         }
 
         var values = new Dictionary<string, Dictionary<string, JsonElement>>(items.Count, StringComparer.Ordinal);
+        var textBytes = 0L;
         var healthy = false;
         try
         {
@@ -155,6 +162,14 @@ public sealed partial class DocumentEngine
                 for (var i = 0; i < computed.Names.Count; i++)
                 {
                     var column = 1 + (i * 2);
+                    if (raw.sqlite3_column_type(stmt, column) == raw.SQLITE_TEXT)
+                    {
+                        textBytes += raw.sqlite3_column_bytes(stmt, column);
+                        if (textBytes > QueryLimits.MaxIncludedBytes)
+                        {
+                            return ComputedBudgetExceeded(textBytes);
+                        }
+                    }
                     var jsonType = computed.Kinds[i] == ComputedKind.Untyped ? raw.sqlite3_column_text(stmt, column + 1).utf8_to_string() : null;
                     row[computed.Names[i]] = QueryCompiler.ComputedValue(computed.Kinds[i], ReadColumn(stmt, column), jsonType);
                 }
