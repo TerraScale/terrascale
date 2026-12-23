@@ -110,7 +110,7 @@ export async function liveFanout(url: string, nodes: readonly ServerNode[], seed
     return performance.now() - started;
   };
   try {
-    const warmup = Math.ceil(writes / 2);
+    const warmup = Math.max(writes, 2 * streamCount);
     for (let index = 0; index < warmup; index++) {
       await patch(index);
     }
@@ -208,14 +208,15 @@ export async function replicatedReads(source: ServerNode, target: ServerNode, se
   const latencies: number[] = [];
   const samples: Sample[] = [];
   const nodes = [source, target];
+  const batch = `rep_${Date.now().toString(36)}`;
   const once = async (index: number): Promise<number> => {
     const started = performance.now();
-    const written = await writer.send(encodeRequest({ method: "POST", path: base, token: seed.token, json: { id: `rep_${index}`, n: index } }));
+    const written = await writer.send(encodeRequest({ method: "POST", path: base, token: seed.token, json: { id: `${batch}_${index}`, n: index } }));
     if (written.status !== 201) {
       throw new Error(`replicated write ${written.status} ${written.body.toString("utf8", 0, 300)}`);
     }
     for (;;) {
-      const reply = await reader.send(encodeRequest({ method: "GET", path: `${base}/rep_${index}`, token: seed.token }));
+      const reply = await reader.send(encodeRequest({ method: "GET", path: `${base}/${batch}_${index}`, token: seed.token }));
       if (reply.status === 200) {
         return performance.now() - started;
       }

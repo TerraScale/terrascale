@@ -67,7 +67,7 @@ export class ServerNode {
     return this.#child?.pid ?? -1;
   }
 
-  async start(timeoutMs = 60_000): Promise<number> {
+  async start(timeoutMs = 180_000): Promise<number> {
     const socket = path.join(this.options.workDir, `${this.options.name}-${this.#starts++}.sock`);
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -115,13 +115,12 @@ export class ServerNode {
       if (this.#exit !== undefined || performance.now() - started > timeoutMs) {
         throw new Error(`${this.options.name} ${this.#exit ?? "is not ready"}\n${this.log()}`);
       }
-      const ready = await fetch(`${this.url}/ready`, { signal: AbortSignal.timeout(2_000) }).then(
-        async (response) => {
+      const ready = await fetch(`${this.url}/ready`, { signal: AbortSignal.timeout(2_000) })
+        .then(async (response) => {
           await response.arrayBuffer();
           return response.status === 200;
-        },
-        () => false,
-      );
+        })
+        .catch(() => false);
       if (ready) {
         break;
       }
