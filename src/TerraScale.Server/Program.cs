@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Mcp;
 using TerraScale.Server.Features.ContainerDeployments;
 using TerraScale.Server.Features.Containers;
@@ -93,5 +94,6 @@ app.MapFallback(static (HttpContext context) =>
 
     return RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "not_found", "The requested resource was not found.");
 }).ExcludeFromDescription();
+app.RequireEndpointNames();
 
 await app.RunAsync();

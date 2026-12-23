@@ -16,7 +16,10 @@ public sealed record AnalyticsPartialResponse(
     string Node,
     string Region,
     IReadOnlyList<AnalyticsPartialBucket> Series,
-    IReadOnlyList<AnalyticsPartialGroup> Endpoints);
+    IReadOnlyList<AnalyticsPartialGroup> Endpoints)
+{
+    public long? NotRecordedThrough { get; init; }
+}
 
 public readonly union AnalyticsPartialOutcome(AnalyticsPartialResponse, PeerUnreachable, PeerRejected);
 

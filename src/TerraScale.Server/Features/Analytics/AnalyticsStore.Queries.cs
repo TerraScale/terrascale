@@ -17,10 +17,30 @@ public sealed class MetricsRollup(AnalyticsWindow window)
 
     public IReadOnlyDictionary<string, MetricTotals> Endpoints => _endpoints;
 
-    internal void Add(long epoch, string endpointGroup, MetricTotals values)
+    public long? NotRecordedThrough { get; private set; }
+
+    public bool NotRecordedUndated { get; private set; }
+
+    internal void Add(long epoch, string endpoint, MetricTotals values)
     {
         AddBucket(epoch, values);
-        AddEndpoint(endpointGroup, values);
+        AddEndpoint(endpoint, values);
+        if (EndpointNames.IsLegacy(endpoint))
+        {
+            NoteNotRecorded(epoch + Window.StepSeconds);
+        }
+    }
+
+    internal void NoteNotRecorded(long? through)
+    {
+        if (through is { } value)
+        {
+            NotRecordedThrough = Math.Max(NotRecordedThrough ?? value, value);
+        }
+        else
+        {
+            NotRecordedUndated = true;
+        }
     }
 
     internal void AddBucket(long epoch, MetricTotals values)
@@ -41,6 +61,16 @@ public sealed class MetricsRollup(AnalyticsWindow window)
         foreach (var (group, values) in rollup._endpoints)
         {
             AddEndpoint(group, values);
+        }
+
+        if (rollup.NotRecordedThrough is { } through)
+        {
+            NoteNotRecorded(through);
+        }
+
+        if (rollup.NotRecordedUndated)
+        {
+            NoteNotRecorded(null);
         }
     }
 
@@ -190,7 +220,7 @@ public sealed partial class AnalyticsStore
 
         foreach (var delta in aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch))
         {
-            rollup.Add(delta.Key.MinuteEpoch, delta.Key.EndpointGroup, delta.Totals);
+            rollup.Add(delta.Key.MinuteEpoch, delta.Key.Endpoint, delta.Totals);
         }
 
         return rollup;

@@ -299,7 +299,7 @@ public sealed partial class AnalyticsStore(
         Check(raw.sqlite3_bind_int64(statement, 1, bucket), db);
         Check(raw.sqlite3_bind_text(statement, 2, delta.Key.ProjectId), db);
         Check(raw.sqlite3_bind_text(statement, 3, delta.Key.Database), db);
-        Check(raw.sqlite3_bind_text(statement, 4, delta.Key.EndpointGroup), db);
+        Check(raw.sqlite3_bind_text(statement, 4, delta.Key.Endpoint), db);
         Check(raw.sqlite3_bind_text(statement, 5, delta.Key.Region), db);
         Check(raw.sqlite3_bind_int64(statement, 6, totals.Requests), db);
         Check(raw.sqlite3_bind_int64(statement, 7, totals.Status2xx), db);

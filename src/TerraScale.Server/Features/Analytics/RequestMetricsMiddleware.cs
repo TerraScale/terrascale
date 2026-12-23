@@ -14,6 +14,7 @@ public sealed class RequestMetricsMiddleware(
     RequestDelegate next,
     MetricsAggregator aggregator,
     TimeProvider timeProvider,
+    EndpointNames names,
     DashboardOptions? dashboard = null)
 {
     [ThreadStatic]
@@ -68,6 +69,7 @@ public sealed class RequestMetricsMiddleware(
         var started = timeProvider.GetTimestamp();
         context.Response.OnStarting(_markResponseStarted, route);
         var request = context.Request;
+        route.EndpointKey = names.KeyFor(context.GetEndpoint(), request.Method);
         CountingStream? requestCounter = null;
         Stream? originalRequestBody = null;
         if (request.ContentLength is null && MayHaveBody(request.Method))
@@ -222,6 +224,7 @@ public sealed class RequestMetricsMiddleware(
                 projectId,
                 AuthorizedDatabase(context, route),
                 route.EndpointGroup,
+                route.EndpointKey ?? names.UnmatchedKey(route.EndpointGroup, status),
                 aggregator.Region,
                 status,
                 latencyUs,
@@ -497,6 +500,29 @@ public static class EndpointGroups
     public const string Keys = "keys";
     public const string Storage = "storage";
     public const string Other = "other";
+
+    public static readonly string[] All = [Documents, Queries, Search, Aggregate, Transactions, Collections, Databases, Files, Realtime, Backups, Webhooks, Analytics, Billing, Keys, Storage, Other];
+
+    public static string? AreaOf(string group) => group switch
+    {
+        Documents => "Documents",
+        Queries => "Queries",
+        Search => "Search",
+        Aggregate => "Aggregations",
+        Transactions => "Transactions",
+        Collections => "Collections",
+        Databases => "Databases",
+        Files => "Files",
+        Realtime => "Realtime",
+        Backups => "Backups",
+        Webhooks => "Webhooks",
+        Analytics => "Analytics",
+        Billing => "Billing",
+        Keys => "API keys",
+        Storage => "Storage",
+        Other => null,
+        var unknown => unknown,
+    };
 
     public static bool IsBillable(string group) =>
         group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime;

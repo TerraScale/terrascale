@@ -44,6 +44,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         string projectId,
         string? database,
         string endpointGroup,
+        string endpoint,
         string region,
         int statusCode,
         long latencyUs,
@@ -55,7 +56,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         string? ownerId = null)
     {
         var minute = CurrentMinuteEpoch();
-        var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region);
+        var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region, endpoint);
         Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut,
             new OriginUsage(operations, rowsRead, rowsWritten, 0, bytesIn, bytesOut) { OwnerId = ownerId });
     }

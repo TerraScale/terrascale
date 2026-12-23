@@ -20,7 +20,8 @@ public sealed partial class AnalyticsCluster(
     AnalyticsRollupStore rollups,
     PeerDiscovery discovery,
     AnalyticsPeerClient peers,
-    TimeProvider timeProvider) : IDisposable
+    TimeProvider timeProvider,
+    EndpointNames names) : IDisposable
 {
     public const int MaxConcurrentReads = 16;
 
@@ -72,23 +73,23 @@ public sealed partial class AnalyticsCluster(
         var storage = _storageReads.GetOrStart(key.ProjectId, store, static (local, project) =>
             local.ComputeStorageAsync(project, CancellationToken.None));
         return rollup.IsCompletedSuccessfully && storage.IsCompletedSuccessfully
-            ? ValueTask.FromResult(Response(key, summary, rollup.Result, storage.Result))
-            : AwaitResponseAsync(key, summary, rollup, storage, cancellationToken);
+            ? ValueTask.FromResult(Response(key, summary, rollup.Result, storage.Result, names))
+            : AwaitResponseAsync(key, summary, rollup, storage, names, cancellationToken);
     }
 
     private static async ValueTask<AnalyticsJsonQueryOutcome> AwaitResponseAsync(
-        QueryKey key, bool summary, Task<ClusterRollupOutcome> rollup, Task<StorageBreakdownOutcome> storage, CancellationToken cancellationToken)
+        QueryKey key, bool summary, Task<ClusterRollupOutcome> rollup, Task<StorageBreakdownOutcome> storage, EndpointNames names, CancellationToken cancellationToken)
     {
         await Task.WhenAll(rollup, storage).WaitAsync(cancellationToken);
-        return Response(key, summary, rollup.Result, storage.Result);
+        return Response(key, summary, rollup.Result, storage.Result, names);
     }
 
-    private static AnalyticsJsonQueryOutcome Response(QueryKey key, bool summary, ClusterRollupOutcome rollup, StorageBreakdownOutcome storage) =>
+    private static AnalyticsJsonQueryOutcome Response(QueryKey key, bool summary, ClusterRollupOutcome rollup, StorageBreakdownOutcome storage, EndpointNames names) =>
         (rollup, storage) switch
         {
             (_, AnalyticsStorageFailure failure) => failure,
             (AnalyticsStorageFailure failure, StorageBreakdown) => failure,
-            (ClusterRollup cluster, StorageBreakdown measured) => cluster.Response(key, measured, summary),
+            (ClusterRollup cluster, StorageBreakdown measured) => cluster.Response(key, measured, summary, names),
         };
 
     private sealed class ClusterRollup(MetricsRollup rollup, AnalyticsCoverage coverage)
@@ -100,7 +101,7 @@ public sealed partial class AnalyticsCluster(
         public MetricsRollup Rollup { get; } = rollup;
         public AnalyticsCoverage Coverage { get; } = coverage;
 
-        public CachedAnalyticsJson Response(QueryKey key, StorageBreakdown storage, bool summary)
+        public CachedAnalyticsJson Response(QueryKey key, StorageBreakdown storage, bool summary, EndpointNames names)
         {
             ref var slot = ref (summary ? ref _summary : ref _analytics);
             if (Volatile.Read(ref slot) is { } cached && cached.Storage == storage)
@@ -114,7 +115,7 @@ public sealed partial class AnalyticsCluster(
                 {
                     var payload = summary
                         ? CachedAnalyticsJson.Create(ToSummary(key.ProjectId, this, storage))
-                        : CachedAnalyticsJson.Create(ToAnalytics(key.ProjectId, key.Database, this, storage));
+                        : CachedAnalyticsJson.Create(ToAnalytics(key.ProjectId, key.Database, this, storage, names));
                     Volatile.Write(ref slot, new CachedResponse(storage, payload));
                 }
 

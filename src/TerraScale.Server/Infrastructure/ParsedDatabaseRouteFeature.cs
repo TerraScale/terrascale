@@ -82,6 +82,8 @@ internal sealed class ParsedDatabaseRouteFeature
 
     public string EndpointGroup { get; }
 
+    public string? EndpointKey { get; set; }
+
     public bool IsBatchWrite { get; }
 
     public bool IsReadOnlyPostPath { get; }

@@ -279,7 +279,10 @@ public sealed partial class AnalyticsCluster
             node,
             region,
             [.. rollup.Series.OrderBy(static pair => pair.Key).Select(static pair => new AnalyticsPartialBucket(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))],
-            [.. rollup.Endpoints.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => new AnalyticsPartialGroup(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))]);
+            [.. rollup.Endpoints.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => new AnalyticsPartialGroup(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))])
+        {
+            NotRecordedThrough = rollup.NotRecordedThrough,
+        };
     }
 
     private static NodeShare FromPartial(PeerDescriptor peer, AnalyticsWindow window, AnalyticsPartialResponse partial)
@@ -304,6 +307,10 @@ public sealed partial class AnalyticsCluster
             if (RollupValues.ToTotals(group.Values ?? []) is { } values && group.Group is { Length: > 0 } name)
             {
                 rollup.AddEndpoint(name, values);
+                if (EndpointNames.IsLegacy(name))
+                {
+                    rollup.NoteNotRecorded(partial.NotRecordedThrough);
+                }
             }
         }
 

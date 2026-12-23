@@ -44,6 +44,38 @@ public sealed record AnalyticsSeriesPoint(
 public sealed record EndpointBreakdownItem(string EndpointGroup, long Requests, long Errors, double P95Ms, long BytesOut)
 {
     public long LatencySamples { get; init; }
+
+    public double AvgMs { get; init; }
+}
+
+public static class RouteKinds
+{
+    public const string Route = "route";
+
+    public const string UnknownAddress = "unknown_address";
+
+    public const string UnsupportedMethod = "unsupported_method";
+
+    public const string NotRecorded = "not_recorded";
+
+    public const string Retired = "retired";
+}
+
+public sealed record RouteBreakdownItem(
+    string Kind,
+    string Name,
+    string? Method,
+    string? Route,
+    string? Area,
+    string EndpointGroup,
+    long Requests,
+    long Errors,
+    double P95Ms,
+    double AvgMs,
+    long LatencySamples,
+    long BytesOut)
+{
+    public DateTimeOffset? RecordedFrom { get; init; }
 }
 
 public sealed record StorageBreakdown(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
@@ -56,7 +88,10 @@ public sealed record ProjectAnalyticsResponse(
     IReadOnlyList<AnalyticsSeriesPoint> Series,
     IReadOnlyList<EndpointBreakdownItem> Endpoints,
     StorageBreakdown Storage,
-    AnalyticsCoverage Coverage);
+    AnalyticsCoverage Coverage)
+{
+    public IReadOnlyList<RouteBreakdownItem> Routes { get; init; } = [];
+}
 
 public sealed record MetricsSummaryResponse(
     string ProjectId,
@@ -108,7 +143,8 @@ public readonly record struct MetricBucketKey(
     string ProjectId,
     string Database,
     string EndpointGroup,
-    string Region);
+    string Region,
+    string Endpoint);
 
 public readonly record struct MetricDelta(MetricBucketKey Key, MetricTotals Totals);
 
