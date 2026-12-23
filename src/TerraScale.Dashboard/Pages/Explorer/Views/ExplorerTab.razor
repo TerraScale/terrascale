@@ -79,6 +79,7 @@
                                       data-signals:_explorer-live-status__ifmissing="'Connecting…'"
                                       data-signals:_explorer-live-active__ifmissing="false"
                                       data-on:datastar-fetch="@LiveFetch"
+                                      data-show="$_explorerView === 'grid' || $_explorerView === 'cards'"
                                       data-init="@LiveInit"
                                       data-class:is-ok="@($"${ExplorerRoutes.LiveActiveSignal}")"
                                       data-class:is-muted="@($"!${ExplorerRoutes.LiveActiveSignal}")"

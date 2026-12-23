@@ -43,7 +43,7 @@ public sealed class DatastarLiveList<
     private bool synced;
     private int changes;
     private long? total;
-    private string status = "Live · subscribed";
+    private string status = "List updates live";
 
     public TimeSpan? Due => throttle.Due;
 
@@ -57,7 +57,7 @@ public sealed class DatastarLiveList<
             {
                 var rejected = await (stream.Current switch
                 {
-                    LiveReset reset => Reset(reset.Result.Items, reset.Result.Total, "Live · subscribed"),
+                    LiveReset reset => Reset(reset.Result.Items, reset.Result.Total, "List updates live"),
                     LiveDelta delta => Apply(delta),
                     LiveFailed failed => FailedAsync(failed.Error, cancellationToken),
                 });

@@ -130,7 +130,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return;
         }
 
-        await StatusAsync(writer, true, "Live · change feed", cancellationToken);
+        await StatusAsync(writer, true, "List updates live", cancellationToken);
         await feed.FollowAsync(
             writer,
             scope,
@@ -139,7 +139,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 var result = await ExplorerViewModel.RunQueryAsync(collection, state, definition, ct);
                 if (result.Page is { } page)
                 {
-                    var label = trigger is null ? "Live · change feed" : "Live · updated";
+                    var label = trigger is null ? "List updates live" : "List updated";
                     if (grid is not null)
                     {
                         await grid.ShowAsync(page.Items, page.Total, label, ct);
@@ -203,7 +203,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         private IReadOnlyList<StoredDocument> shown = [];
         private IReadOnlyList<StoredDocument> pending = [];
         private long? total;
-        private string status = "Live · subscribed";
+        private string status = "List updates live";
         private int changes;
         private bool synced;
 
@@ -218,7 +218,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 {
                     var rejected = await (stream.Current switch
                     {
-                        LiveReset reset => QueueReset(reset.Result.Items, reset.Result.Total, "Live · subscribed"),
+                        LiveReset reset => QueueReset(reset.Result.Items, reset.Result.Total, "List updates live"),
                         LiveDelta delta => QueueDelta(query.Current.Items, delta),
                         LiveFailed failed => FailedAsync(failed.Error, cancellationToken),
                     });
