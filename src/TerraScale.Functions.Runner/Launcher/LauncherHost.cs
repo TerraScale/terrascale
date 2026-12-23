@@ -1,0 +1,582 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net.Sockets;
+using TerraScale.Functions.Protocol;
+using TerraScale.Functions.Runtime;
+
+namespace TerraScale.Functions.Runner.Launcher;
+
+public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Action<string> log) : IAsyncDisposable
+{
+    public const int ProtocolVersion = FrameLimits.ProtocolVersion;
+
+    private readonly ConcurrentDictionary<uint, RunnerProcess> runners = new();
+    private readonly CancellationTokenSource stopping = new();
+    private readonly SpawnThread spawner = new();
+    private FrameChannel? server;
+    private uint nextId;
+    private string? problem;
+
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopping.Token);
+        var token = linked.Token;
+        var watch = Task.Run(() => WatchAsync(token), token);
+        while (!token.IsCancellationRequested)
+        {
+            await WaitUntilEmptyAsync(token).ConfigureAwait(false);
+            var socket = await AcceptOneAsync(token).ConfigureAwait(false);
+            if (socket is null)
+            {
+                break;
+            }
+
+            using var channel = new FrameChannel(new NetworkStream(socket, true));
+            if (!await HandshakeAsync(channel, token).ConfigureAwait(false))
+            {
+                log("launcher: the server connection did not send a valid hello");
+                continue;
+            }
+
+            server = channel;
+            log("launcher: server connected");
+            Replenish();
+            await ServerLoopAsync(channel, token).ConfigureAwait(false);
+            server = null;
+            log("launcher: server disconnected, stopping every runner");
+            foreach (var runner in runners.Values)
+            {
+                Kill(runner, null);
+            }
+        }
+
+        await watch.ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await stopping.CancelAsync().ConfigureAwait(false);
+        foreach (var runner in runners.Values)
+        {
+            PosixSpawn.KillNow(runner.Pid);
+            runner.Dispose();
+        }
+
+        spawner.Dispose();
+        stopping.Dispose();
+    }
+
+    private async Task<Socket?> AcceptOneAsync(CancellationToken token)
+    {
+        var directory = Path.GetDirectoryName(options.SocketPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            _ = Directory.CreateDirectory(directory);
+        }
+
+        if (File.Exists(options.SocketPath))
+        {
+            File.Delete(options.SocketPath);
+        }
+
+        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        listener.Bind(new UnixDomainSocketEndPoint(options.SocketPath));
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(options.SocketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+        }
+
+        listener.Listen(1);
+        try
+        {
+            return await listener.AcceptAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        finally
+        {
+            listener.Close();
+            File.Delete(options.SocketPath);
+        }
+    }
+
+    private static async Task<bool> HandshakeAsync(FrameChannel channel, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var read = await channel.ReadAsync(timeout.Token).ConfigureAwait(false);
+            if (read is not Frame { Kind: FrameKind.Hello } frame || frame.Read<HelloMessage>() is not FrameHeaderValue<HelloMessage> { Value: { Version: ProtocolVersion, Role: "server" } })
+            {
+                return false;
+            }
+
+            return await channel.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(ProtocolVersion, "launcher")), token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private async Task WaitUntilEmptyAsync(CancellationToken token)
+    {
+        while (!runners.IsEmpty && !token.IsCancellationRequested)
+        {
+            await Task.Delay(options.SampleInterval, time, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ServerLoopAsync(FrameChannel channel, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            var read = await channel.ReadAsync(token).ConfigureAwait(false);
+            switch (read)
+            {
+                case Frame frame:
+                    await RouteFromServerAsync(frame, token).ConfigureAwait(false);
+                    break;
+                case FrameClosed:
+                    return;
+                case FrameViolation violation:
+                    log("launcher: server frame violation: " + violation.Reason);
+                    return;
+            }
+        }
+    }
+
+    private async Task RouteFromServerAsync(Frame frame, CancellationToken token)
+    {
+        switch (frame.Kind)
+        {
+            case FrameKind.Spawn:
+                _ = Task.Run(() => AssignAsync(frame, token), token);
+                return;
+            case FrameKind.Canary:
+                _ = Task.Run(() => CanaryAsync(frame, token), token);
+                return;
+            case FrameKind.Stop:
+                if (runners.TryGetValue(frame.Runner, out var stopped))
+                {
+                    Kill(stopped, null);
+                }
+
+                return;
+            case FrameKind.Load or FrameKind.Prepare or FrameKind.Run or FrameKind.HostReply or FrameKind.Cancel:
+                await ForwardToRunnerAsync(frame, token).ConfigureAwait(false);
+                return;
+            case FrameKind.Hello or FrameKind.Spawned or FrameKind.Exited or FrameKind.Ready or FrameKind.Prepared or FrameKind.HostCall
+                or FrameKind.Log or FrameKind.Done or FrameKind.Measured or FrameKind.CanaryResult or FrameKind.Status:
+                log($"launcher: the server sent an unexpected {frame.Kind} frame");
+                return;
+            default:
+                log($"launcher: the server sent an unknown frame kind {(ushort)frame.Kind}");
+                return;
+        }
+    }
+
+    private async Task ForwardToRunnerAsync(Frame frame, CancellationToken token)
+    {
+        if (!runners.TryGetValue(frame.Runner, out var runner) || runner.State != RunnerState.Assigned || runner.Canary)
+        {
+            await SendAsync(Frame.Create(FrameKind.Exited, frame.Runner, frame.Id, new ExitedMessage("unknown runner", null, null, 0, 0)), token).ConfigureAwait(false);
+            return;
+        }
+
+        var now = time.GetTimestamp();
+        switch (frame.Kind)
+        {
+            case FrameKind.Run when frame.Read<RunMessage>() is FrameHeaderValue<RunMessage> run:
+                runner.Active = new ActiveWork(frame.Id, FrameKind.Run, TimeSpan.FromMilliseconds(run.Value.Budget.WallClockMilliseconds), TimeSpan.FromMilliseconds(run.Value.Budget.CpuMilliseconds), Cpu(runner), now);
+                break;
+            case FrameKind.Prepare when frame.Read<PrepareMessage>() is FrameHeaderValue<PrepareMessage> prepare:
+                var compile = TimeSpan.FromMilliseconds(prepare.Value.Budget.PrepareTimeMilliseconds);
+                runner.Active = new ActiveWork(frame.Id, FrameKind.Prepare, compile, compile, Cpu(runner), now);
+                break;
+            case FrameKind.Cancel when runner.Active is { } active && active.Id == frame.Id:
+                active.CancelledAt = now;
+                break;
+            default:
+                break;
+        }
+
+        runner.LastActivity = now;
+        if (!await runner.Channel.WriteAsync(frame.WithRunner(0), token).ConfigureAwait(false))
+        {
+            Kill(runner, null);
+        }
+    }
+
+    private async Task AssignAsync(Frame request, CancellationToken token)
+    {
+        var language = request.Read<SpawnMessage>() is FrameHeaderValue<SpawnMessage> spawn ? spawn.Value.Language : FunctionLanguage.JavaScript;
+        var started = time.GetTimestamp();
+        var spare = runners.Values.FirstOrDefault(candidate => candidate.State == RunnerState.Spare && candidate.Language == language && !candidate.Canary);
+        var runner = spare is null ? null : Claim(spare);
+        runner ??= await StartAsync(language, false, 0, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
+        var micros = (long)time.GetElapsedTime(started).TotalMicroseconds;
+        var answer = runner is null
+            ? new SpawnedMessage(false, problem ?? "the functions container is full", micros)
+            : new SpawnedMessage(true, null, micros);
+        runner?.LastActivity = time.GetTimestamp();
+        await SendAsync(Frame.Create(FrameKind.Spawned, runner?.Id ?? 0, request.Id, answer), token).ConfigureAwait(false);
+        Replenish();
+    }
+
+    private static RunnerProcess? Claim(RunnerProcess runner)
+    {
+        lock (runner)
+        {
+            if (runner.State is RunnerState.Spare or RunnerState.Starting && !runner.Canary)
+            {
+                runner.State = RunnerState.Assigned;
+                return runner;
+            }
+
+            return null;
+        }
+    }
+
+    private void Replenish()
+    {
+        if (server is null)
+        {
+            return;
+        }
+
+        foreach (var language in options.Languages)
+        {
+            var spares = runners.Values.Count(runner => runner.Language == language && runner.State is RunnerState.Spare or RunnerState.Starting && !runner.Canary);
+            for (var missing = options.SparesPerLanguage - spares; missing > 0; missing--)
+            {
+                _ = Task.Run(async () =>
+                {
+                    if (await StartAsync(language, false, 0, stopping.Token).ConfigureAwait(false) is { } spare)
+                    {
+                        lock (spare)
+                        {
+                            if (spare.State == RunnerState.Starting)
+                            {
+                                spare.State = RunnerState.Spare;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    private async Task<RunnerProcess?> StartAsync(FunctionLanguage language, bool canary, long canaryRequest, CancellationToken token)
+    {
+        if (runners.Count >= options.MaxRunners + (canary ? 1 : 0))
+        {
+            return null;
+        }
+
+        var arguments = new List<string> { canary ? "canary" : "run", "--language", language.ToString().ToLowerInvariant() };
+        if (options.RoundTripEngine)
+        {
+            arguments.Add("--round-trip-engine");
+        }
+
+        var environment = new List<string>
+        {
+            "DOTNET_EnableDiagnostics=0",
+            "DOTNET_TieredPGO=0",
+            "DOTNET_gcServer=0",
+            "DOTNET_gcConcurrent=0",
+            "DOTNET_GCgen0size=0x400000",
+            "DOTNET_GCHeapHardLimit=0x" + options.RunnerHeapLimitBytes.ToString("X", CultureInfo.InvariantCulture),
+        };
+        if (options.DotnetRoot is { Length: > 0 } root)
+        {
+            environment.Add("DOTNET_ROOT=" + root);
+        }
+
+        var spawned = await spawner.StartAsync(() => PosixSpawn.Start(options.RunnerPath, arguments, environment, AppContext.BaseDirectory)).ConfigureAwait(false);
+        RunnerProcess runner;
+        switch (spawned)
+        {
+            case SpawnedProcess process:
+                runner = new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest };
+                break;
+            case SpawnFailed failed:
+                problem = "launcher: " + failed.Reason;
+                log(problem);
+                return null;
+            default:
+                return null;
+        }
+
+        runners[runner.Id] = runner;
+        _ = Task.Run(() => RunnerLoopAsync(runner, token), token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(options.StartTimeout);
+        ReadyMessage? ready;
+        try
+        {
+            ready = await runner.Ready.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            ready = null;
+        }
+
+        if (ready is null)
+        {
+            Kill(runner, null);
+            return null;
+        }
+
+        problem = null;
+        return runner;
+    }
+
+    private async Task RunnerLoopAsync(RunnerProcess runner, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            var read = await runner.Channel.ReadAsync(token).ConfigureAwait(false);
+            if (read is not Frame frame)
+            {
+                break;
+            }
+
+            if (!await RouteFromRunnerAsync(runner, frame, token).ConfigureAwait(false))
+            {
+                break;
+            }
+        }
+
+        Kill(runner, null);
+    }
+
+    private async Task<bool> RouteFromRunnerAsync(RunnerProcess runner, Frame frame, CancellationToken token)
+    {
+        switch (frame.Kind)
+        {
+            case FrameKind.Ready when runner.State == RunnerState.Starting && frame.Read<ReadyMessage>() is FrameHeaderValue<ReadyMessage> ready:
+                if (ready.Value.Problem is { } refused)
+                {
+                    problem = "sandbox refused: " + refused;
+                    log("launcher: " + problem);
+                    _ = runner.Ready.TrySetResult(null);
+                    return false;
+                }
+
+                runner.Thread = ready.Value.InvocationThread;
+                _ = runner.Ready.TrySetResult(ready.Value);
+                return true;
+            case FrameKind.CanaryResult when runner.Canary:
+                await SendAsync(frame with { Runner = 0, Id = runner.CanaryRequest }, token).ConfigureAwait(false);
+                return false;
+            case FrameKind.Done or FrameKind.Prepared when runner.State == RunnerState.Assigned && runner.Active is { } active && active.Id == frame.Id:
+                var cpu = Math.Max(0, Cpu(runner) - active.CpuStart);
+                runner.Active = null;
+                runner.LastActivity = time.GetTimestamp();
+                runner.CpuTotal += cpu;
+                if (frame.Kind == FrameKind.Done)
+                {
+                    runner.Invocations++;
+                }
+
+                await SendAsync(Frame.Create(FrameKind.Measured, runner.Id, frame.Id, new MeasuredMessage(cpu, active.PeakResident, null)), token).ConfigureAwait(false);
+                await SendAsync(frame.WithRunner(runner.Id), token).ConfigureAwait(false);
+                return true;
+            case FrameKind.HostCall or FrameKind.Log when runner.State == RunnerState.Assigned && runner.Active is not null:
+                await SendAsync(frame.WithRunner(runner.Id), token).ConfigureAwait(false);
+                return true;
+            default:
+                log($"launcher: runner {runner.Id} sent an unexpected {frame.Kind} frame and is stopped");
+                return false;
+        }
+    }
+
+    private async Task CanaryAsync(Frame request, CancellationToken token)
+    {
+        var targets = request.Read<CanaryMessage>() is FrameHeaderValue<CanaryMessage> message ? message.Value : new CanaryMessage([], [], []);
+        var sibling = runners.Values.FirstOrDefault(runner => runner.State is RunnerState.Spare or RunnerState.Assigned);
+        var pids = new List<int>(targets.ServerPids) { Environment.ProcessId };
+        if (sibling is not null)
+        {
+            pids.Add(sibling.Pid);
+        }
+
+        var canary = await StartAsync(options.Languages.Count > 0 ? options.Languages[0] : FunctionLanguage.JavaScript, true, request.Id, token).ConfigureAwait(false);
+        if (canary is null)
+        {
+            await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, request.Id, new CanaryResultMessage([new CanaryProbe("start the canary runner", false, problem ?? "the canary runner did not start")], false)), token).ConfigureAwait(false);
+            return;
+        }
+
+        canary.State = RunnerState.Assigned;
+        canary.Active = new ActiveWork(request.Id, FrameKind.Canary, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), Cpu(canary), time.GetTimestamp());
+        var targetsWithSocket = new CanaryMessage(targets.DataFiles, pids, [.. targets.Addresses, "unix:" + options.SocketPath]);
+        if (!await canary.Channel.WriteAsync(Frame.Create(FrameKind.Canary, 0, request.Id, targetsWithSocket), token).ConfigureAwait(false))
+        {
+            Kill(canary, null);
+        }
+    }
+
+    private async Task WatchAsync(CancellationToken token)
+    {
+        var lastStatus = time.GetTimestamp();
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(options.SampleInterval, time, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            var now = time.GetTimestamp();
+            foreach (var runner in runners.Values)
+            {
+                if (PosixSpawn.Reap(runner.Pid) is { } code)
+                {
+                    await FinishAsync(runner, code, token).ConfigureAwait(false);
+                    continue;
+                }
+
+                Check(runner, now);
+            }
+
+            if (time.GetElapsedTime(lastStatus) >= options.StatusInterval)
+            {
+                lastStatus = now;
+                var resident = runners.Values.Sum(runner => Math.Max(0, ProcessClock.ResidentBytes(runner.Pid)));
+                var spares = runners.Values.Count(runner => runner.State == RunnerState.Spare);
+                await SendAsync(Frame.Create(FrameKind.Status, 0, 0, new StatusMessage(runners.Count, spares, resident, problem)), token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private void Check(RunnerProcess runner, long now)
+    {
+        if (runner.State == RunnerState.Gone)
+        {
+            return;
+        }
+
+        if (runner.State == RunnerState.Starting && time.GetElapsedTime(runner.StartedAt, now) > options.StartTimeout + options.KillGrace)
+        {
+            Kill(runner, null);
+            return;
+        }
+
+        var resident = ProcessClock.ResidentBytes(runner.Pid);
+        runner.PeakResident = Math.Max(runner.PeakResident, resident);
+        if (resident > options.RunnerResidentLimitBytes)
+        {
+            Kill(runner, "memory");
+            return;
+        }
+
+        if (runner.Active is { } active)
+        {
+            active.PeakResident = Math.Max(active.PeakResident, resident);
+            var wall = time.GetElapsedTime(active.StartedAt, now);
+            active.LastCpu = Math.Max(active.LastCpu, Math.Max(0, Cpu(runner) - active.CpuStart));
+            var cpu = TimeSpan.FromTicks(active.LastCpu / 100);
+            if (wall > active.Wall + options.KillGrace)
+            {
+                Kill(runner, "wall_clock");
+            }
+            else if (cpu > (active.Cpu * 1.5) + options.KillGrace)
+            {
+                Kill(runner, "cpu");
+            }
+            else if (active.CancelledAt is { } cancelled && time.GetElapsedTime(cancelled, now) > options.CancelGrace)
+            {
+                Kill(runner, null);
+            }
+
+            return;
+        }
+
+        if (runner.State != RunnerState.Assigned)
+        {
+            return;
+        }
+
+        var idle = time.GetElapsedTime(runner.LastActivity, now);
+        var age = time.GetElapsedTime(runner.StartedAt, now);
+        if (idle > options.IdleTimeout)
+        {
+            Kill(runner, "idle");
+        }
+        else if (runner.Invocations >= options.MaxInvocations || age > options.MaxLifetime)
+        {
+            Kill(runner, "recycled");
+        }
+    }
+
+    private static void Kill(RunnerProcess runner, string? reason)
+    {
+        lock (runner)
+        {
+            if (runner.State == RunnerState.Gone || runner.KilledFor is not null)
+            {
+                return;
+            }
+
+            runner.KilledFor = reason ?? "stopped";
+        }
+
+        PosixSpawn.KillNow(runner.Pid);
+    }
+
+    private async Task FinishAsync(RunnerProcess runner, int exitCode, CancellationToken token)
+    {
+        RunnerState previous;
+        lock (runner)
+        {
+            previous = runner.State;
+            if (previous == RunnerState.Gone)
+            {
+                return;
+            }
+
+            runner.State = RunnerState.Gone;
+        }
+
+        _ = runners.TryRemove(runner.Id, out _);
+        _ = runner.Ready.TrySetResult(null);
+        runner.Dispose();
+        if (previous == RunnerState.Assigned && !runner.Canary)
+        {
+            var killedFor = runner.KilledFor is "memory" or "cpu" or "wall_clock" ? runner.KilledFor : null;
+            var reason = runner.KilledFor switch
+            {
+                null => "exited",
+                "idle" => "idle",
+                "recycled" => "recycled",
+                _ => "killed",
+            };
+            await SendAsync(Frame.Create(FrameKind.Exited, runner.Id, runner.Active?.Id ?? 0, new ExitedMessage(reason, killedFor, exitCode, runner.Active?.LastCpu ?? 0, runner.Active?.PeakResident ?? runner.PeakResident)), token).ConfigureAwait(false);
+        }
+        else if (runner.Canary && runner.KilledFor is not "stopped")
+        {
+            await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, runner.CanaryRequest, new CanaryResultMessage([new CanaryProbe("canary runner", false, $"the canary runner exited with code {exitCode}")], false)), token).ConfigureAwait(false);
+        }
+
+        Replenish();
+    }
+
+    private static long Cpu(RunnerProcess runner) => runner.Thread == 0 ? 0 : Math.Max(0, ProcessClock.ThreadCpuNanoseconds(runner.Pid, runner.Thread));
+
+    private async Task SendAsync(Frame frame, CancellationToken token)
+    {
+        if (server is { } channel)
+        {
+            _ = await channel.WriteAsync(frame, token).ConfigureAwait(false);
+        }
+    }
+}

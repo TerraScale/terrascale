@@ -1,0 +1,70 @@
+using System.Globalization;
+
+namespace TerraScale.Functions.Runner.Launcher;
+
+internal static class ProcessClock
+{
+    private static readonly long PageBytes = Environment.SystemPageSize;
+
+    private const long NanosecondsPerTick = 10_000_000;
+
+    public static long ThreadCpuNanoseconds(int pid, int thread)
+    {
+        var precise = Read($"/proc/{pid}/task/{thread}/schedstat", static text =>
+        {
+            var end = text.IndexOf(' ', StringComparison.Ordinal);
+            return long.TryParse(end < 0 ? text.TrimEnd() : text[..end], NumberStyles.None, CultureInfo.InvariantCulture, out var nanoseconds) ? nanoseconds : -1;
+        });
+        return precise >= 0 ? precise : Read($"/proc/{pid}/task/{thread}/stat", static text => TicksFromStat(text));
+    }
+
+    private static long TicksFromStat(string text)
+    {
+        var close = text.LastIndexOf(')');
+        if (close < 0)
+        {
+            return -1;
+        }
+
+        var fields = text[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return fields.Length > 12
+            && long.TryParse(fields[11], NumberStyles.None, CultureInfo.InvariantCulture, out var user)
+            && long.TryParse(fields[12], NumberStyles.None, CultureInfo.InvariantCulture, out var system)
+            ? (user + system) * NanosecondsPerTick
+            : -1;
+    }
+
+    private static long Read(string path, Func<string, long> parse)
+    {
+        try
+        {
+            return parse(File.ReadAllText(path));
+        }
+        catch (IOException)
+        {
+            return -1;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return -1;
+        }
+    }
+
+    public static long ResidentBytes(int pid)
+    {
+        try
+        {
+            var text = File.ReadAllText($"/proc/{pid}/statm");
+            var parts = text.Split(' ', 3);
+            return parts.Length > 1 && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var pages) ? pages * PageBytes : -1;
+        }
+        catch (IOException)
+        {
+            return -1;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return -1;
+        }
+    }
+}
