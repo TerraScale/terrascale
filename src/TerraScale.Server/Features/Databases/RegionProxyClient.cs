@@ -111,6 +111,7 @@ public sealed partial class RegionProxyClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(peer);
+        StalledWorkWatchdog.NoteForwarded(context);
 
         var targetUri = new Uri(
             $"{peer.Url}{context.Request.PathBase.ToUriComponent()}{context.Request.Path.ToUriComponent()}{context.Request.QueryString.ToUriComponent()}",

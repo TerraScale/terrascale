@@ -4,7 +4,7 @@ using TerraScale.Endpoints;
 
 namespace TerraScale.Server.Infrastructure;
 
-public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger, ServerConfig? config = null)
+public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarrier> logger, StalledWorkWatchdog watchdog, ServerConfig? config = null)
 {
     internal const int UnhandledEventId = 9000;
     public const string ErrorCode = "internal_error";
@@ -16,18 +16,26 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        var ticket = watchdog.Enter(context);
         try
         {
             var task = next(context);
-            return task.IsCompletedSuccessfully ? Task.CompletedTask : AwaitAsync(context, task);
+            if (task.IsCompletedSuccessfully)
+            {
+                watchdog.Exit(ticket);
+                return Task.CompletedTask;
+            }
+
+            return AwaitAsync(context, task, ticket);
         }
         catch (Exception exception)
         {
+            watchdog.Exit(ticket);
             return HandleExceptionAsync(context, exception);
         }
     }
 
-    private async Task AwaitAsync(HttpContext context, Task pending)
+    private async Task AwaitAsync(HttpContext context, Task pending, long ticket)
     {
         try
         {
@@ -36,6 +44,10 @@ public sealed partial class CrashBarrier(RequestDelegate next, ILogger<CrashBarr
         catch (Exception exception)
         {
             await HandleExceptionAsync(context, exception);
+        }
+        finally
+        {
+            watchdog.Exit(ticket);
         }
     }
 

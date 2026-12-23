@@ -46,6 +46,8 @@ builder.AddTerraScaleTelemetry(config, trustedProxies);
 
 builder.Services
     .AddTerraScaleCore(config, security, productionConfig)
+    .AddSingleton<StalledWorkWatchdog>()
+    .AddHostedService(static sp => sp.GetRequiredService<StalledWorkWatchdog>())
     .AddTerraScaleHttp(config)
     .AddTerraScaleMcp()
     .AddTerraScaleProjects()

@@ -22,6 +22,7 @@ import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
 import { tieringBackupsPhase } from "./src/phases/tiering-backups.ts";
 import { uploadBudgetPhase } from "./src/phases/upload-budget.ts";
 import { usageAlertsPhase } from "./src/phases/usage-alerts.ts";
+import { slowUploadsPhase } from "./src/phases/slow-uploads.ts";
 import { Runner, type Step } from "./src/runner.ts";
 import { resolveServerBinary, ServerProcess, startLimitMs } from "./src/server.ts";
 
@@ -45,6 +46,7 @@ const phases = {
   replication: replicationPhase,
   retirement: retirementPhase,
   upload_budget: uploadBudgetPhase,
+  slow_uploads: slowUploadsPhase,
   app_payments: appPaymentsPhase,
   usage_alerts: usageAlertsPhase,
   rolling_upgrade: rollingUpgradePhase,
@@ -56,7 +58,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "app_payments"], ["usage_alerts"], ["rolling_upgrade"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 
