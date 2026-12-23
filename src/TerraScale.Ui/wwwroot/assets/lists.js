@@ -1,6 +1,6 @@
 (() => {
   const phone = window.matchMedia('(max-width: 640px)');
-  const scrollers = '.ts-subtabs, .ts-table-scroll';
+  const scrollers = '.ts-subtabs, .ts-table-wrap';
   const activeTab = '[aria-current="page"], [aria-selected="true"], .is-active';
   const content = 'a, button, input, select, img, svg, meter, progress';
   const lists = '.ts-table tbody, .ts-bu-plan-table tbody, [data-list]';

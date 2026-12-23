@@ -49,34 +49,46 @@
   }
 
   @media (min-width: 641px) {
-    .ts-table-scroll > table:has(.ts-col-actions) {
+    .ts-table-wrap[data-scroll] > table:has(> tbody > tr > td:last-child .ts-btn) {
       border-collapse: separate;
       border-spacing: 0;
     }
 
-    .ts-table-scroll > table > :is(thead, tbody) > tr > .ts-col-actions {
+    .ts-table-wrap[data-scroll] > table:has(> tbody > tr > td:last-child .ts-btn) > :is(thead, tbody) > tr > :is(:first-child, :last-child):not([colspan]) {
       position: sticky;
-      right: 0;
       z-index: 1;
-      background: var(--ts-bg);
+      background: linear-gradient(var(--ts-row-tint, transparent) 0 0), var(--ts-bg);
     }
 
-    .ts-table-scroll > table:has(.ts-col-actions) > :is(thead, tbody) > tr > :first-child {
-      position: sticky;
+    .ts-table-wrap[data-scroll] > table > :is(thead, tbody) > tr > :first-child {
       left: 0;
-      z-index: 1;
-      background: var(--ts-bg);
     }
 
-    .ts-table-scroll > table:has(.ts-col-actions) > tbody > tr:hover > :is(:first-child, .ts-col-actions) {
-      background: color-mix(in oklab, var(--ts-ink) 5%, var(--ts-bg));
+    .ts-table-wrap[data-scroll] > table > :is(thead, tbody) > tr > :last-child {
+      right: 0;
     }
 
-    .ts-table-scroll:is([data-scroll="middle"], [data-scroll="end"]) > table:has(.ts-col-actions) > :is(thead, tbody) > tr > :first-child {
+    .ts-table-wrap[data-scroll] > table > tbody > tr.is-current {
+      --ts-row-tint: color-mix(in oklab, var(--ts-ok) 6%, transparent);
+    }
+
+    .ts-table-wrap[data-scroll] > table > tbody > tr.is-recommended {
+      --ts-row-tint: color-mix(in oklab, var(--ts-accent) 6%, transparent);
+    }
+
+    .ts-table-wrap[data-scroll] > table > tbody > tr:hover {
+      --ts-row-tint: color-mix(in oklab, var(--ts-ink) 5%, transparent);
+    }
+
+    .ts-table-wrap[data-scroll] > table > tbody > tr:has([data-inspect][aria-pressed="true"]) {
+      --ts-row-tint: var(--ts-accent-soft);
+    }
+
+    .ts-table-wrap:is([data-scroll="middle"], [data-scroll="end"]) > table:has(> tbody > tr > td:last-child .ts-btn) > :is(thead, tbody) > tr > :first-child:not([colspan]) {
       box-shadow: 1px 0 0 var(--ts-line-strong), 8px 0 12px -8px var(--ts-line-strong);
     }
 
-    .ts-table-scroll:is([data-scroll="start"], [data-scroll="middle"]) > table > :is(thead, tbody) > tr > .ts-col-actions {
+    .ts-table-wrap:is([data-scroll="start"], [data-scroll="middle"]) > table:has(> tbody > tr > td:last-child .ts-btn) > :is(thead, tbody) > tr > :last-child:not([colspan]) {
       box-shadow: -1px 0 0 var(--ts-line-strong), -8px 0 12px -8px var(--ts-line-strong);
     }
   }
