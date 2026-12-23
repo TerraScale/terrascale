@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace TerraScale.Engine.Storage;
 
-internal static class FastUlid
+public static class FastUlid
 {
     private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private const long MaxTimestamp = 0x0000_FFFF_FFFF_FFFFL;
@@ -14,13 +14,21 @@ internal static class FastUlid
     [ThreadStatic]
     private static ThreadState? _threadState;
 
-    public static string NewString(DateTimeOffset timestamp) =>
+    [ThreadStatic]
+    private static ThreadState? _requestIdState;
+
+    internal static string NewString(DateTimeOffset timestamp) =>
         NewString(timestamp.ToUnixTimeMilliseconds());
 
-    public static string NewString(long unixTimeMilliseconds)
+    internal static string NewString(long unixTimeMilliseconds) =>
+        NewString(_threadState ??= new ThreadState(), unixTimeMilliseconds);
+
+    public static string NewRequestId(long unixTimeMilliseconds) =>
+        NewString(_requestIdState ??= new ThreadState(), unixTimeMilliseconds);
+
+    private static string NewString(ThreadState state, long unixTimeMilliseconds)
     {
         var ts = (ulong)Math.Clamp(unixTimeMilliseconds, 0L, MaxTimestamp);
-        var state = _threadState ??= new ThreadState();
         state.Next(ts, out var randHi, out var randLo);
         return string.Create(26, new UlidState(ts, randHi, randLo), Format);
     }
