@@ -86,7 +86,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             return Results.Redirect(SetupRoutes.PageUrl());
         }
 
-        state = await ShellViewModel.WithFirstStepsAsync(client, user, state, cancellationToken);
+        state = await ShellViewModel.WithFirstStepsAsync(HttpContext, client, user, state, cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var initial = await tabRenderer.RenderAsync(user, client, tab, state, HttpContext.Request.Query, cancellationToken);
         var streamUrl = initial is not null

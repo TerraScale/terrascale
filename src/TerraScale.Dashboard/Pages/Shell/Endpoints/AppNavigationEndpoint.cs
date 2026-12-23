@@ -81,7 +81,7 @@ public sealed partial class AppNavigationEndpoint(
             return DatastarResults.Redirect(SetupRoutes.PageUrl());
         }
 
-        state = await ShellViewModel.WithFirstStepsAsync(client, user, state, cancellationToken);
+        state = await ShellViewModel.WithFirstStepsAsync(HttpContext, client, user, state, cancellationToken);
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var navigation = viewModel.BuildNavigation(tab, target, state);
         var active = state.ActiveProject;

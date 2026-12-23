@@ -44,6 +44,7 @@ public abstract class ProjectsActionEndpoint(DashboardTabScopes scopes, Projects
         else if (redirected.ClearProjectCookie)
         {
             DashboardCookies.ClearProject(HttpContext);
+            DashboardCookies.ClearEarlyCredentials(HttpContext);
         }
 
         return DatastarResults.Redirect(redirected.Url);

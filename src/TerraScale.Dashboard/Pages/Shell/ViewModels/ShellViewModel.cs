@@ -60,6 +60,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
     }
 
     public static async ValueTask<ShellState> WithFirstStepsAsync(
+        HttpContext context,
         TerraScaleClient client,
         DashboardUser user,
         ShellState state,
@@ -76,7 +77,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         ProjectInfo[] owned = [.. state.Projects.Where(project => !project.IsPlatform && string.Equals(project.OwnerId, user.Id, StringComparison.Ordinal))];
         var early = user.Info.EmailVerified
             ? Task.FromResult(EarlyCredentials.None)
-            : EarlyCredentialLookup.FindAsync(client, owned, cancellationToken);
+            : EarlyCredentialMemory.FindAsync(context, client, user, owned, cancellationToken);
         var open = owned is [{ IsPersonal: true } only]
             ? LacksDatabaseAsync(client, only.Id, cancellationToken)
             : Task.FromResult(state.Projects.Count == 0);

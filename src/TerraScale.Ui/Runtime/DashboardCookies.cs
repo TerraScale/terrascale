@@ -6,10 +6,13 @@ public static class DashboardCookies
     public const string Bookmark = "ts_bookmark";
     public const string Project = "ts_project";
     public const string MfaChallenge = "ts_mfa";
+    public const string EarlyCredentials = "ts_early";
 
     public static readonly TimeSpan MfaChallengeLifetime = TimeSpan.FromMinutes(5);
 
     public static readonly TimeSpan BookmarkLifetime = TimeSpan.FromMinutes(5);
+
+    public static readonly TimeSpan EarlyCredentialsLifetime = TimeSpan.FromMinutes(10);
 
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
 
@@ -38,6 +41,17 @@ public static class DashboardCookies
 
     public static void SetProject(HttpContext context, string projectId) =>
         context.Response.Cookies.Append(Project, projectId, Options(context, PreferenceLifetime, httpOnly: true));
+
+    public static void SetEarlyCredentials(HttpContext context, string answer) =>
+        context.Response.Cookies.Append(EarlyCredentials, answer, Options(context, EarlyCredentialsLifetime, httpOnly: true, DashboardUrls.AppHome));
+
+    public static void ClearEarlyCredentials(HttpContext context)
+    {
+        if (Read(context, EarlyCredentials) is not null)
+        {
+            context.Response.Cookies.Delete(EarlyCredentials, Options(context, maxAge: null, httpOnly: true, DashboardUrls.AppHome));
+        }
+    }
 
     public static void SetEmailNext(HttpContext context, Guid flow, string next, bool reset)
     {

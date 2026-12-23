@@ -28,6 +28,7 @@ public abstract class ConsoleCommandEndpoint(DashboardTabScopes scopes) : Worksp
         }
 
         var outcome = await CommandAsync(scope, projectId, form, cancellationToken);
+        DashboardCookies.ClearEarlyCredentials(HttpContext);
         return outcome switch
         {
             ConsoleRevealed revealed => Applied(scope, view, revealed.Reveal, revealed.ResetFormId, revealed.Tone, revealed.Message, revealed.Title),

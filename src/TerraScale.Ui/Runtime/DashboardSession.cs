@@ -62,6 +62,7 @@ public sealed class DashboardSession(DashboardSdkFactory sdk, IDashboardProducts
         ArgumentNullException.ThrowIfNull(context);
         DashboardCookies.ClearSession(context);
         DashboardCookies.ClearProject(context);
+        DashboardCookies.ClearEarlyCredentials(context);
     }
 
     private async ValueTask<DashboardSessionOutcome> LoadAsync(HttpContext context, CancellationToken cancellationToken)
