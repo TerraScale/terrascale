@@ -8,6 +8,7 @@ import { text } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { arr, equal, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
+import { assertDialogContract, dialogMarkup } from "../dialog-contract.ts";
 import { expectJson, expectStatus, HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import { allowPlatformFeature, expectFeatureDisabled, restorePlatformFeature } from "../platform-gates.ts";
@@ -230,6 +231,12 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
         equal(restored["version"], first, "rollback activates the first release");
         version = first;
         equal(await results(), { coffee: 1, tea: 0, total: 1 }, "rollback keeps poll results");
+        const appsTab = await http.get(`/app/_/tabs/apps?projectId=${a.id}`, { headers: { cookie: `ts_session=${token}` } });
+        expectStatus(appsTab, 200, "GET /app/_/tabs/apps");
+        assertDialogContract(appsTab.text, `delete-app-${name}`, { kind: "confirm", size: "compact", confirmText: name, busyLabel: "Deleting app…" });
+        assertDialogContract(appsTab.text, "create-app-drawer", { kind: "form", size: "panel", busyLabel: "Deploying app…" });
+        ok(dialogMarkup(appsTab.text, `delete-app-${name}`).includes("stops answering right away"), "delete app says the address stops answering");
+        ok(appsTab.text.includes("Roll back this app?"), "rollback asks with a title that matches its button");
         const member = new URLSearchParams({ email: `member-${version.slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
         const signIn = async (mode: "register" | "login", form = member): Promise<string> => {
           const response = await new Promise<IncomingMessage>((resolve, reject) => {
