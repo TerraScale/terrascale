@@ -2,6 +2,7 @@
       id="explorer-query"
       method="get"
       data-show="$_explorerView === 'grid' || $_explorerView === 'cards' || $_explorerView === 'query'"
+      data-class:is-filtering="$_explorerFiltersOpen || $_explorerView === 'query'"
       data-on:keydown="@RunQuery"
       aria-keyshortcuts="Control+Enter Meta+Enter"
       action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)"
@@ -26,6 +27,17 @@
                        aria-label="Full-text search"
                        aria-keyshortcuts="/"
                        data-shortcut-focus="/" />
+                <span class="ts-explorer-sort">
+                    @UiIcons.Svg("ArrowUpDown", 16)
+                    <select aria-label="Sort order" disabled="@Model.State.IsSearch" data-on:change="el.form.elements.sort.value = el.value; el.form.requestSubmit()">
+                        @foreach (var (value, label) in Model.State.SortOptionsFor(Definition))
+                        {
+                            <option value="@value" selected="@string.Equals(value, Model.State.Sort, StringComparison.Ordinal)">@label</option>
+                        }
+                    </select>
+                </span>
+                <label class="ts-explorer-sort-field">
+                <span class="ts-label field-label" aria-hidden="true">Sort by field</span>
                 <input class="ts-input input input-sm mono"
                        name="sort"
                        value="@Model.State.Sort"
@@ -34,30 +46,49 @@
                        disabled="@Model.State.IsSearch"
                        aria-label="Sort order"
                        title="Prefix a field path with - to sort descending. Sorting is unavailable during full-text search." />
-                <select class="ts-select select input-sm" name="limit" aria-label="Rows per page" data-on:change="el.form.requestSubmit()">
-                    @foreach (var size in LimitOptions)
-                    {
-                        <option value="@size" selected="@(Model.State.Limit == size)">@size / page</option>
-                    }
-                </select>
+                </label>
+                <span class="ts-explorer-size">
+                    <span class="tabular-nums" aria-hidden="true">@Model.State.Limit</span>
+                    @UiIcons.Svg("ChevronDown", 12)
+                    <select class="ts-select select input-sm" name="limit" aria-label="Rows per page" data-on:change="el.form.requestSubmit()">
+                        @foreach (var size in LimitOptions)
+                        {
+                            <option value="@size" selected="@(Model.State.Limit == size)">@size / page</option>
+                        }
+                    </select>
+                </span>
                 <button type="button"
-                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                        class="ts-btn ts-btn-secondary ts-explorer-view"
+                        aria-label="Show as cards"
+                        data-show="$_explorerView !== 'query'"
+                        data-attr:aria-label="$_explorerView === 'cards' ? 'Show as table' : 'Show as cards'"
+                        data-on:click="$_explorerView = $_explorerView === 'cards' ? 'grid' : 'cards'">
+                    <span data-show="$_explorerView !== 'cards'">@UiIcons.Svg("Code", 16)</span>
+                    <span data-show="$_explorerView === 'cards'" style="display: none">@UiIcons.Svg("Table", 16)</span>
+                </button>
+                <button type="button"
+                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm ts-explorer-filters"
+                        aria-label="@(ActiveFilterCount > 0 ? $"Filters ({ActiveFilterCount})" : "Filters")"
                         data-show="$_explorerView !== 'query'"
                         aria-controls="explorer-query-builder" aria-expanded="@(HasActiveFilter ? "true" : "false")"
                         data-attr:aria-expanded="$_explorerFiltersOpen ? 'true' : 'false'"
                         data-on:click="$_explorerFiltersOpen = !$_explorerFiltersOpen">
                     @UiIcons.Svg("Filter", 13)
-                    <span>@(ActiveFilterCount > 0 ? $"Filters ({ActiveFilterCount})" : "Filters")</span>
+                    <span class="ts-explorer-filters-label">Filters</span>
+                    @if (ActiveFilterCount > 0)
+                    {
+                        <span class="tabular-nums">(@ActiveFilterCount)</span>
+                    }
                 </button>
-                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Shortcut="⌘↵">@UiIcons.Svg("Play", 13) Run</SubmitButton>
+                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm ts-explorer-run" Shortcut="⌘↵">@UiIcons.Svg("Play", 13) Run</SubmitButton>
                 @if (HasNonDefaultQuery)
                 {
-                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@ResetUrl" data-on:click="@ResetClick">Clear filters</a>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm ts-explorer-clear" href="@ResetUrl" data-on:click="@ResetClick">Clear filters</a>
                 }
             </div>
         </LeftContent>
         <RightContent>
-            <div data-show="$_explorerView === 'grid' || $_explorerView === 'cards'">
+            <div class="ts-explorer-layout" data-show="$_explorerView === 'grid' || $_explorerView === 'cards'">
                 <RangeSegmentedControl AriaLabel="Document view layout">
                     <button type="button"
                             class="ts-segmented-item"

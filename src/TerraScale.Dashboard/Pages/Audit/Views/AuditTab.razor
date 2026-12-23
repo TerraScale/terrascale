@@ -4,13 +4,13 @@
             <StatusPill Label="Live" Detail="@Model.LiveLabel" Tone="@DashboardTones.Ok" ShowDot="true" Class="ts-audit-live-pill" />
             @if (Model.Error is not { NeedsAdminRole: true } && Model.Entries.Count > 0)
             {
-                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="audit-export-json" data-on:click="@ExportJsonExpression">
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="audit-export-json" aria-label="Export JSON" data-on:click="@ExportJsonExpression">
                     @UiIcons.Svg("FileJson", 14)
-                    <span>Export JSON</span>
+                    <span><span class="ts-audit-export-word">Export </span>JSON</span>
                 </button>
-                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="audit-export-csv" data-on:click="@ExportCsvExpression">
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="audit-export-csv" aria-label="Export CSV" data-on:click="@ExportCsvExpression">
                     @UiIcons.Svg("FileSpreadsheet", 14)
-                    <span>Export CSV</span>
+                    <span><span class="ts-audit-export-word">Export </span>CSV</span>
                 </button>
             }
             <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.TeamUrl" data-on:click="@DashboardNav.Page">

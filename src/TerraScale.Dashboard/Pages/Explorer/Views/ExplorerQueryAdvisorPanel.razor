@@ -2,6 +2,17 @@
 @if (Model.Advice is { } advice && Model.Definition is { } definition)
 {
     <section class="ts-flat-section" id="explorer-query-advisor" data-show="$_explorerView === 'grid' || $_explorerView === 'cards'" aria-label="Query performance and index recommendations">
+        <button type="button"
+                class="ts-explorer-advisor-line"
+                aria-controls="explorer-advisor-detail"
+                aria-expanded="false"
+                data-attr:aria-expanded="$_explorerAdvisorOpen ? 'true' : 'false'"
+                data-on:click="$_explorerAdvisorOpen = !$_explorerAdvisorOpen">
+            <span class="@(IsSlow(advice) ? "ts-status-dot is-warn" : "ts-status-dot is-ok")" aria-hidden="true"></span>
+            <span class="truncate">@SpeedLine(advice)</span>
+            @UiIcons.Svg("ChevronDown", 16)
+        </button>
+        <div class="ts-explorer-advisor-detail" id="explorer-advisor-detail" data-class:is-open="$_explorerAdvisorOpen">
         <header class="ts-flat-head">
             <div class="row">
                 <span class="ts-media" style="gap: 6px">@UiIcons.Svg("Zap", 14)<h3 class="ts-flat-title">Query advisor</h3></span>
@@ -113,6 +124,7 @@
                 </table>
             </div>
         </details>
+        </div>
     </section>
 }
 
@@ -122,6 +134,20 @@
 
     private string SchemaBuilderUrl(string collection) =>
         DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database, collection) + "#databases-schema";
+
+    private static readonly TimeSpan FastLimit = TimeSpan.FromMilliseconds(100);
+
+    private static bool IsSlow(ExplorerQueryAdvice advice) =>
+        advice.HasWarnings || string.Equals(advice.PathTone, DashboardTones.Warn, StringComparison.Ordinal);
+
+    private static string SpeedLine(ExplorerQueryAdvice advice)
+    {
+        var speed = IsSlow(advice) ? "This query can get slow"
+            : advice.ObservedDuration >= FastLimit ? "This query uses an index"
+            : "This query is fast";
+        var line = advice.ObservedDuration is null ? speed : $"{speed} · {advice.DurationText}";
+        return advice.Recommendations.Count == 0 ? line : $"{line} · {RecommendationSummary(advice)}";
+    }
 
     private static string RecommendationSummary(ExplorerQueryAdvice advice) =>
         advice.WarningCount > 0

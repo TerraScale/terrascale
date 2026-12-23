@@ -516,9 +516,9 @@
   .ts-db-frame-title { flex-wrap: wrap; align-items: flex-start; gap: var(--ts-s-3); }
   .ts-db-tabs { overflow-x: auto; scrollbar-width: none; }
   #explorer-toolbar .row { flex-wrap: wrap; }
-  #explorer-toolbar .row > .ts-input { width: auto; flex: 1 1 136px; min-width: 0; }
+  #explorer-toolbar .row > .ts-input, .ts-explorer-sort-field > .ts-input { width: auto; flex: 1 1 136px; min-width: 0; }
   #explorer-toolbar .row > .ts-input[type="search"] { flex: 2 1 160px; }
-  #explorer-toolbar .row > .ts-select { width: auto; flex: 0 0 auto; }
+  #explorer-toolbar .ts-explorer-size > .ts-select { width: auto; flex: 0 0 auto; }
   .ts-db-tabs .ts-subtab { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; text-decoration: none; }
   .ts-db-tabs .ts-subtab svg { color: var(--ts-muted); }
   .ts-db-tabs .ts-subtab.is-active svg { color: var(--ts-fill-accent); }

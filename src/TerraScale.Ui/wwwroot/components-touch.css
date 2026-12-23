@@ -50,6 +50,12 @@
       margin-block: -1px;
     }
 
+    .ts-hint a,
+    .ts-usage-project a,
+    .ts-resource-card-link {
+      padding-block: 4px;
+    }
+
     .ts-site-footer-list {
       gap: 0;
     }

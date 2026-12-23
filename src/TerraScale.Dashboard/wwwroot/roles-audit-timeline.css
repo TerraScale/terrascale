@@ -448,6 +448,23 @@
     .ts-audit-inspect-btn {
       min-height: 44px;
     }
+
+    .ts-audit-cat-group {
+      width: 100%;
+      flex-wrap: nowrap;
+      margin: -3px;
+      padding: 3px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .ts-audit-cat-group > .ts-filter-chip {
+      flex: none;
+    }
+
+    .ts-audit-export-word {
+      display: none;
+    }
   }
 
   .ts-seed-created {

@@ -1,4 +1,35 @@
 @layer surface {
+  .ts-explorer-id {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .ts-explorer-id code {
+    white-space: nowrap;
+  }
+
+  .ts-explorer-chooser,
+  .ts-explorer-sort,
+  .ts-btn.ts-explorer-view,
+  .ts-explorer-advisor-line {
+    display: none;
+  }
+
+  .ts-explorer-size,
+  .ts-explorer-sort-field {
+    display: contents;
+  }
+
+  .ts-explorer-size > :not(select),
+  .ts-explorer-sort-field > :not(input) {
+    display: none;
+  }
+
+  .ts-explorer-advisor-detail {
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
+  }
   #explorer-tab .ts-explorer-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -145,6 +176,153 @@
     #explorer-tab .ts-explorer-inspector-actions .ts-btn {
       flex: 1 1 0;
       justify-content: center;
+    }
+  }
+
+  @media (max-width: 1024px) {
+    .ts-explorer-chooser {
+      display: flex;
+      width: 100%;
+      min-height: 44px;
+      justify-content: flex-start;
+    }
+
+    .ts-explorer-chooser > .muted {
+      margin-left: auto;
+    }
+
+    .ts-explorer-chooser[aria-expanded="true"] > svg:last-child,
+    .ts-explorer-advisor-line[aria-expanded="true"] > svg:last-child {
+      transform: rotate(180deg);
+    }
+
+    .ts-explorer-collections:not(.is-open),
+    #explorer-tab .ts-explorer-open-name {
+      display: none;
+    }
+
+    .ts-explorer-collections {
+      margin-top: var(--ts-s-3);
+    }
+  }
+
+  @media (max-width: 640px) {
+    #explorer-tab .ts-explorer-advisor-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 44px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--ts-ink-body);
+      font: inherit;
+      font-size: var(--ts-t-ui);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .ts-explorer-advisor-line > svg {
+      flex: none;
+      margin-left: auto;
+    }
+
+    #explorer-query-advisor {
+      gap: 0;
+      margin: 0;
+      padding: 0;
+    }
+
+    #explorer-grid-table > :is(thead, tbody) > tr > :first-child:not([colspan]) {
+      width: 172px;
+      min-width: 172px;
+      max-width: 172px;
+    }
+
+    #explorer-tab .ts-explorer-shape,
+    .ts-explorer-advisor-detail:not(.is-open),
+    #explorer-toolbar .ts-toolbar-right,
+    #explorer-toolbar .ts-explorer-run,
+    #explorer-toolbar .ts-explorer-clear,
+    #explorer-toolbar .ts-explorer-filters-label,
+    .explorer-filter-bar:not(.is-filtering) #explorer-toolbar .ts-explorer-sort-field {
+      display: none;
+    }
+
+    #explorer-toolbar .ts-toolbar-left,
+    #explorer-toolbar .row {
+      flex: 1 1 100%;
+      min-width: 0;
+      gap: 6px;
+    }
+
+    #explorer-toolbar .row > .ts-input[type="search"] {
+      flex: 1 1 96px;
+    }
+
+    #explorer-toolbar .row > .ts-explorer-sort-field {
+      display: grid;
+      order: 1;
+      flex: 1 1 100%;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    .ts-explorer-sort-field > :not(input) {
+      display: block;
+    }
+
+    .ts-explorer-sort-field > .ts-input {
+      width: 100%;
+    }
+
+    #explorer-toolbar .row > :is(.ts-explorer-sort, .ts-explorer-size) {
+      position: relative;
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-width: 44px;
+      padding-inline: 8px;
+      height: 44px;
+      border: 1px solid var(--ts-line-strong);
+      border-radius: var(--ts-r-md);
+      background: var(--ts-surface);
+      color: var(--ts-ink);
+    }
+
+    .ts-explorer-size > :not(select) {
+      display: block;
+    }
+
+    #explorer-toolbar :is(.ts-explorer-sort, .ts-explorer-size) > select {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      font-size: 1rem;
+      opacity: 0;
+      cursor: pointer;
+    }
+
+    :is(.ts-explorer-sort, .ts-explorer-size):has(select:focus-visible) {
+      outline: 2px solid var(--ts-fill-accent);
+      outline-offset: 2px;
+    }
+
+    .ts-explorer-sort:has(select:disabled) {
+      opacity: 0.5;
+    }
+
+    #explorer-toolbar .row > .ts-btn.ts-explorer-view,
+    #explorer-toolbar .row > .ts-explorer-filters {
+      display: inline-flex;
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
+      padding-inline: 8px;
     }
   }
 }

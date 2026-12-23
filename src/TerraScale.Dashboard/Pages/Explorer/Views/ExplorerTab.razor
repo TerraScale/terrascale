@@ -4,6 +4,8 @@
 <ConsolePage data-tab="explorer"
      id="explorer-tab"
      data-signals:_explorer-view__ifmissing="@InitialViewSignal"
+     data-signals:_explorer-collections-open__ifmissing="false"
+     data-signals:_explorer-advisor-open__ifmissing="false"
      data-signals:_explorer-filters-open__ifmissing="@(HasActiveFilter ? "true" : "false")">
     @if (!Model.HasDatabase)
     {
@@ -68,9 +70,9 @@
                 <div class="stack">
                     <div class="ts-flat-head">
                         <div class="row">
-                            <strong class="ts-flat-title mono">@definition.Name</strong>
-                            <StatusPill Label="@StorageText.ModeLabel(definition.Mode)" Tone="@StorageText.ModeTone(definition.Mode)" ShowDot="false" />
-                            <span class="muted tabular-nums">@definition.Fields.Count fields · @definition.Indexes.Count indexes</span>
+                            <strong class="ts-flat-title mono ts-explorer-open-name">@definition.Name</strong>
+                            <StatusPill Label="@StorageText.ModeLabel(definition.Mode)" Tone="@StorageText.ModeTone(definition.Mode)" ShowDot="false" Class="ts-explorer-open-name" />
+                            <span class="muted tabular-nums ts-explorer-shape">@definition.Fields.Count fields · @definition.Indexes.Count indexes</span>
                             @if (Model.IsLive)
                             {
                                 <span class="ts-status-pill is-muted"

@@ -670,6 +670,27 @@
     }
   }
 
+  @media (max-width: 640px) {
+    .ts-keys-kpi-strip {
+      grid-auto-columns: minmax(0, auto);
+      grid-auto-flow: column;
+      grid-template-columns: none;
+    }
+
+    .ts-keys-kpi-strip .ts-keys-kpi:nth-child(n) {
+      padding: 8px 0;
+      border: 0;
+    }
+
+    .ts-keys-kpi-strip .ts-keys-kpi:last-child:nth-child(n) {
+      grid-column: auto;
+    }
+
+    .ts-keys-kpi-strip .ts-keys-kpi-value {
+      font-size: 1rem;
+    }
+  }
+
   @media (max-width: 760px) {
     .ts-keys-platform.keys-platform {
       flex-direction: column;

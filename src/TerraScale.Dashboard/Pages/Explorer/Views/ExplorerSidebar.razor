@@ -1,6 +1,23 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 
-<div class="ts-flat-section ts-flat-section-plain">
+@if (Selected is { } selected)
+{
+    <button type="button"
+            class="ts-btn ts-btn-secondary ts-explorer-chooser"
+            id="explorer-collection-chooser"
+            aria-controls="explorer-collections"
+            aria-expanded="false"
+            aria-label="@($"Collection {selected.Name}, choose another")"
+            data-attr:aria-expanded="$_explorerCollectionsOpen ? 'true' : 'false'"
+            data-on:click="$_explorerCollectionsOpen = !$_explorerCollectionsOpen">
+        @UiIcons.Svg("Table", 14)
+        <span class="mono truncate">@selected.Name</span>
+        <Badge Tone="@StorageText.ModeTone(selected.Mode)" Text="@ShortMode(selected.Mode)" />
+        <span class="muted tabular-nums">1 of @Model.Collections.Count</span>
+        @UiIcons.Svg("ChevronDown", 16)
+    </button>
+}
+<div class="@(Selected is null ? "ts-flat-section ts-flat-section-plain" : "ts-flat-section ts-flat-section-plain ts-explorer-collections")" id="explorer-collections" data-class:is-open="$_explorerCollectionsOpen">
     <div class="ts-flat-head">
         <span class="ts-flat-title ts-page-title-row">
             <span>Collections</span>
@@ -54,15 +71,18 @@
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
 
+    private CollectionDefinition? Selected =>
+        Model.Collections.FirstOrDefault(collection => string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal));
+
     private bool CanOpenSchema => Model.HasDatabase && !Model.Cold && (Model.Definition is not null || Model.Error is null);
 
     private string SelectUrl(string collection) => Model.State.Select(collection).PageUrl(Model.ProjectId);
 
     private string SelectClick(string collection) =>
-        DashboardNav.InTab(Model.State.Select(collection).FragmentUrl(Model.ProjectId));
+        "$_explorerCollectionsOpen = false; " + DashboardNav.InTab(Model.State.Select(collection).FragmentUrl(Model.ProjectId));
 
     private static string FieldFilterClick(string fieldName) =>
-        $"$_explorerFiltersOpen = true; if ($_explorerView !== 'grid' && $_explorerView !== 'cards' && $_explorerView !== 'query') $_explorerView = 'grid'; "
+        $"$_explorerCollectionsOpen = false; $_explorerFiltersOpen = true; if ($_explorerView !== 'grid' && $_explorerView !== 'cards' && $_explorerView !== 'query') $_explorerView = 'grid'; "
         + $"requestAnimationFrame(() => {{ const f = document.querySelector('#explorer-query input[name=field]'); if (f) {{ f.value = {DashboardJson.JsString(fieldName)}; const value = f.form.elements.namedItem('value'); (value.disabled ? f : value).focus(); }} }})";
 
     private static string ShortMode(CollectionMode mode) => mode switch
