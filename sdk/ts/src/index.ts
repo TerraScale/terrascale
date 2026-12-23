@@ -267,6 +267,7 @@ export {
 } from './read-cache.js';
 export type * from './types.js';
 export type * from './types-account.js';
+export type * from './types-analytics.js';
 export type * from './projects-team.js';
 export type * from './types-data.js';
 export type * from './types-tenancy.js';

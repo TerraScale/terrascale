@@ -1,6 +1,6 @@
 import { projectArgs, scopedPath, type RequestOptions, type Transport } from './http.js';
 import type { SdkResult } from './result.js';
-import type { AnalyticsRange, MetricsSummary, ProjectAnalytics } from './types.js';
+import type { AnalyticsRange, MetricsSummary, ProjectAnalytics } from './types-analytics.js';
 
 export interface AnalyticsOptions extends RequestOptions {
   readonly range?: AnalyticsRange;
