@@ -10,6 +10,7 @@ import { waitForMail, type CapturedMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { SseStream } from "../sse.ts";
 
 const password = "correct-horse-battery-staple";
 const holdSeconds = 20;
@@ -231,11 +232,19 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     equal(moved["state"], "scheduled", "still scheduled after the move");
     equal(expectJson(await h1.get(`/projects/${projectId}`, { token: from.token }), 200, "still the sender's")["role"], "owner", "owner unchanged");
 
-    await restartFra({});
-    await eventually("switch completed", 60_000, async () => {
-      const view = expectJson(await h1.get(`/ownership-transfers/${transferId}`, { token: from.token }), 200, "sender view");
-      equal(view["state"], "completed", "completed");
-    });
+    const watch = await SseStream.open(n1.url, `/projects/${projectId}/databases/main/collections/orders/events`, { token: from.token });
+    try {
+      await restartFra({});
+      await eventually("switch completed", 60_000, async () => {
+        const view = expectJson(await h1.get(`/ownership-transfers/${transferId}`, { token: from.token }), 200, "sender view");
+        equal(view["state"], "completed", "completed");
+      });
+      const switchedAt = Date.now();
+      await watch.json("the sender's open event stream ends at the switch", "revoked", () => true, 10_000);
+      ok(Date.now() - switchedAt < 10_000, "the stream ended right after the switch, not at the 60 s re-check");
+    } finally {
+      watch.close();
+    }
   });
 
   await step("after the switch the receiver owns the project on both nodes and the sender is out", async () => {
@@ -302,6 +311,35 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     ok(str(offer["id"], "id").length > 0 && senderMail.subject.length > 0, "first offer mailed");
   });
 
+  await step("past the daily notice limit an offer to an unknown address answers the same and sends nothing", async () => {
+    const owner = receiver ?? fail("receiver");
+    const third = `xfer-third-${randomBytes(4).toString("hex")}@example.com`;
+    const noticed = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: third, confirmName: "store", password }, { token: owner.token }), 201, "third unknown address");
+    await waitForMail(mailDir, third, "offered to you", seen, 10_000);
+    expectJson(await h1.post(`/ownership-transfers/${str(noticed["id"], "id")}/cancel`, {}, { token: owner.token }), 200, "cancel the third offer");
+    const fourth = `xfer-fourth-${randomBytes(4).toString("hex")}@example.com`;
+    const quiet = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: fourth, confirmName: "store", password }, { token: owner.token }), 201, "an offer past the limit is created like any other");
+    equal(quiet["state"], "pending", "the quiet offer is open");
+    await delay(1_500);
+    ok(!fs.readdirSync(mailDir).some((file) => !seen.has(file) && (JSON.parse(fs.readFileSync(path.join(mailDir, file), "utf8")) as JsonObject)["to"] === fourth), "no notice past the limit");
+    expectJson(await h1.post(`/ownership-transfers/${str(quiet["id"], "id")}/cancel`, {}, { token: owner.token }), 200, "cancel the quiet offer");
+  });
+
+  await step("an account that has not verified the address sees nothing of an offer to it and cannot decline it", async () => {
+    const owner = receiver ?? fail("receiver");
+    const squat = `xfer-squat-${randomBytes(4).toString("hex")}@example.com`;
+    const offer = expectJson(await h1.post("/ownership-transfers", { projectId, toEmail: squat, confirmName: "store", password }, { token: owner.token }), 201, "offer to an address without an account");
+    const offerId = str(offer["id"], "id");
+    const squatter = str(expectJson(await h2.post("/auth/register", { email: squat, password, name: "squat" }), 201, "register the address without verifying")["token"], "token");
+    const listed = expectJson(await h2.get("/ownership-transfers", { token: squatter }), 200, "unverified list");
+    ok(!JSON.stringify(listed["incoming"]).includes(offerId), "the offer is not listed before the address is verified");
+    expectStatus(await h2.get(`/ownership-transfers/${offerId}`, { token: squatter }), 404, "the offer is hidden before the address is verified");
+    expectStatus(await h2.get(`/ownership-transfers/${offerId}/review`, { token: squatter }), 404, "the review is hidden before the address is verified");
+    expectStatus(await h2.post(`/ownership-transfers/${offerId}/decline`, {}, { token: squatter }), 404, "an unverified account cannot decline");
+    equal(expectJson(await h1.get(`/ownership-transfers/${offerId}`, { token: owner.token }), 200, "sender view")["state"], "pending", "the offer stays open for the real mailbox owner");
+    expectJson(await h1.post(`/ownership-transfers/${offerId}/cancel`, {}, { token: owner.token }), 200, "cancel the offer");
+  });
+
   await step("only the platform owner starts a support transfer, and the current owner cannot cancel it", async () => {
     const owner = receiver ?? fail("receiver");
     const target = stranger ?? fail("stranger");
@@ -326,6 +364,12 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
     const ownerCancel = await h1.post(`/ownership-transfers/${transferId}/cancel`, {}, { token: owner.token });
     expectStatus(ownerCancel, 403, "the current owner cannot cancel a support transfer");
     equal(str(obj(ownerCancel.body, "error body")["code"], "code"), "admin_transfer", "owner cancel code");
+    const renamed = await h1.send("PATCH", `/projects/${projectId}`, { token: owner.token, json: { name: "escaped" } });
+    expectStatus(renamed, 409, "the owner cannot rename the project during a support transfer");
+    equal(str(obj(renamed.body, "error body")["code"], "code"), "ownership_switching", "support hold code");
+    expectStatus(await h1.send("DELETE", `/projects/${projectId}`, { token: owner.token }), 409, "the owner cannot delete the project during a support transfer");
+    expectStatus(await h1.post(`/projects/${projectId}/keys`, { name: "escape", scopes: ["db:read"] }, { token: owner.token }), 409, "the owner cannot add keys during a support transfer");
+    expectStatus(await h1.get(`/projects/${projectId}`, { token: owner.token }), 200, "reads keep working during a support transfer");
     const audit = expectJson(await h1.get(`/projects/${projectId}/audit?action=transfer.offered`, { token: owner.token }), 200, "project audit");
     ok(!JSON.stringify(audit).includes("case-4711"), "the project audit log does not show the proof");
     const kept = await h2.send("DELETE", "/auth/me", { token: owner.token, json: { password } });

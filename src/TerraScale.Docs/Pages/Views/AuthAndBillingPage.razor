@@ -333,7 +333,7 @@
     <li>Repeat the project name in <code>confirmName</code> and confirm with your password, and your second-factor <code>code</code> if you use one. A wrong name returns <code>400 confirm_name_mismatch</code>.</li>
     <li><code>previousOwnerRole</code> is what you keep after the move: <code>leave</code> (default), <code>admin</code>, <code>member</code> or <code>viewer</code>. The receiver can change it when accepting.</li>
     <li><code>note</code> is optional plain text of up to 140 characters, without links or email addresses.</li>
-    <li>An offer stays open for 7 days. You can have 10 open offers and start 10 per day, of which 3 to addresses without an account. Beyond that you get <code>429 transfer_rate_limited</code>.</li>
+    <li>An offer stays open for 7 days. You can have 10 open offers and start 10 per day; beyond that you get <code>429 transfer_rate_limited</code>. At most 3 notices a day go to addresses without an account. Later offers to such addresses are still created, so the answer never shows whether an address has an account, but they send no notice.</li>
     <li>An address without an account gets a short notice with your email address and no project name or note. It can block further offers with one click.</li>
     <li>The internal project, a project bound to a payment account, or a sender with an unpaid invoice cannot start a transfer: <code>403 transfer_not_allowed</code>, <code>409 transfer_payments_bound</code>, <code>402 transfer_past_due</code>.</li>
 </ul>

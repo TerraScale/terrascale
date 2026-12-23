@@ -172,18 +172,22 @@ public sealed class ProjectCommands(
                 return ProjectRouter.Storage(s);
         }
 
-        if (fence.Active(projectId) is not null)
+        if (fence.Active(projectId) is { } active)
         {
-            return Switching();
+            return active.SupportHold ? SupportHold() : Switching();
         }
 
         return await store.ListOpenForProjectAsync(projectId, cancellationToken) switch
         {
+            IReadOnlyList<ProjectTransfer> open when open.Any(static transfer => transfer.Kind == TransferKinds.Admin) => SupportHold(),
             IReadOnlyList<ProjectTransfer> open when open.Any(static transfer => transfer.IsFencing) => Switching(),
             IReadOnlyList<ProjectTransfer> => null,
             SystemStorageError s => ProjectRouter.Storage(s),
         };
     }
+
+    private static ProjectAuthorityReply SupportHold() =>
+        ProjectRouter.Error(StatusCodes.Status409Conflict, OwnershipFence.SwitchingCode, OwnershipFence.SupportHoldMessage);
 
     private static ProjectAuthorityReply Switching() =>
         ProjectRouter.Error(

@@ -6,11 +6,15 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Transfers;
 
-public sealed record FenceEntry(string TransferId, string ProjectId, string FromUserId, long Version, string State, DateTimeOffset FenceStart);
+public sealed record FenceEntry(string TransferId, string ProjectId, string FromUserId, long Version, string State, DateTimeOffset FenceStart, string Kind = TransferKinds.User)
+{
+    public bool SupportHold => Kind == TransferKinds.Admin && State == TransferStates.Pending;
+}
 
 public sealed partial class OwnershipFence : BackgroundService, IServerInitializer
 {
     public const string SwitchingCode = "ownership_switching";
+    public const string SupportHoldMessage = "TerraScale support is moving this project to another account. Until that transfer ends, changes to its name, keys, members and settings are paused, and so are writes from the current owner's sessions. Reads keep working. To contest it, reply to the email about it or write to support@terrascale.tech.";
 
     public static readonly TimeSpan Lead = TimeSpan.FromSeconds(30);
 
@@ -96,7 +100,11 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
             {
                 if (transfer is { IsFencing: true, FenceStart: { } start })
                 {
-                    next[transfer.ProjectId] = new FenceEntry(transfer.Id, transfer.ProjectId, transfer.FromUserId, transfer.Version, transfer.State, start);
+                    next[transfer.ProjectId] = new FenceEntry(transfer.Id, transfer.ProjectId, transfer.FromUserId, transfer.Version, transfer.State, start, transfer.Kind);
+                }
+                else if (transfer is { Kind: TransferKinds.Admin, IsOpen: true })
+                {
+                    next[transfer.ProjectId] = new FenceEntry(transfer.Id, transfer.ProjectId, transfer.FromUserId, transfer.Version, transfer.State, transfer.CreatedAt, transfer.Kind);
                 }
             }
 
@@ -155,7 +163,7 @@ public sealed partial class OwnershipFence : BackgroundService, IServerInitializ
         return refused
             ? new AccessDenied(StatusCodes.Status409Conflict, new ApiError(
                 SwitchingCode,
-                "This project is moving to a new owner right now. Changes to its keys, members and settings wait until the switch is done. Try again in a minute.",
+                entry.SupportHold ? SupportHoldMessage : "This project is moving to a new owner right now. Changes to its keys, members and settings wait until the switch is done. Try again in a minute.",
                 requestId))
             : null;
     }

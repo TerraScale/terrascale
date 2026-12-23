@@ -1,6 +1,7 @@
 using System.Text.Json;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Realtime;
@@ -56,6 +57,8 @@ public static class RealtimeRevocations
                 DataString(entry.Payload, SystemStore.LedgerKeyIdField) is { } keyId ? new RecheckKey(keyId) : new NoStreamEffect(),
             SystemStore.ApiKeysCol when update => new RecheckKey(docId),
             ProjectTeamStore.MembersCollection when update => UserOrEveryone(DataString(entry.Payload, "user_id")),
+            TransferStore.Collection when string.Equals(DataString(entry.Payload, "state"), TransferStates.Completed, StringComparison.Ordinal) =>
+                UserOrEveryone(DataString(entry.Payload, "from_user")),
             _ => new NoStreamEffect(),
         };
     }

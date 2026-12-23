@@ -14,10 +14,22 @@ public sealed record StartTransferRequest(
     string? Password = null,
     string? Code = null);
 
+public readonly record struct RecipientEmail(string? Email);
+
+public readonly union RecipientEmailOutcome(RecipientEmail, SystemStorageError);
+
 internal static class TransferHttp
 {
     public const string Tag = "Projects";
     public const string Root = "/ownership-transfers";
+
+    public static async ValueTask<RecipientEmailOutcome> VerifiedEmailAsync(AuthStore authStore, string userId, CancellationToken cancellationToken) =>
+        await authStore.GetUserByIdAsync(userId, cancellationToken) switch
+        {
+            UserInfo { EmailVerified: true } user => new RecipientEmail(AccountRules.NormalizeEmail(user.Email)),
+            UserInfo or UserNotFound => new RecipientEmail(null),
+            SystemStorageError s => s,
+        };
 
     public static ProjectAuthorityCommand Command(string kind, AuthenticatedUser user, string? projectId = null, string? transferId = null, bool secondFactor = false, object? payload = null) =>
         new(
@@ -116,7 +128,7 @@ public sealed class StartTransferEndpoint(RequestAuth auth, AccountStepUp stepUp
     }
 }
 
-public sealed class ListTransfersEndpoint(RequestAuth auth, TransferStore store, TimeProvider time) : EndpointWithoutRequest<IResult>
+public sealed class ListTransfersEndpoint(RequestAuth auth, AuthStore authStore, TransferStore store, TimeProvider time) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -135,7 +147,13 @@ public sealed class ListTransfersEndpoint(RequestAuth auth, TransferStore store,
 
     private async ValueTask<IResult> ListAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
-        var incoming = AccountRules.NormalizeEmail(user.Email) is { } email
+        var verified = await TransferHttp.VerifiedEmailAsync(authStore, user.UserId, cancellationToken);
+        if (verified is SystemStorageError verifyFailure)
+        {
+            return RequestAuth.StorageErrorResult(verifyFailure.Message);
+        }
+
+        var incoming = verified is RecipientEmail { Email: { } email }
             ? await store.ListToEmailAsync(email, cancellationToken)
             : (TransferListOutcome)(IReadOnlyList<ProjectTransfer>)[];
         var outgoing = await store.ListFromUserAsync(user.UserId, cancellationToken);
@@ -155,7 +173,7 @@ public sealed class ListTransfersEndpoint(RequestAuth auth, TransferStore store,
         transfer is { State: TransferStates.Pending } && transfer.ExpiresAt <= time.GetUtcNow() ? transfer with { State = TransferStates.Expired } : transfer;
 }
 
-public sealed class GetTransferEndpoint(RequestAuth auth, TransferStore store) : EndpointWithoutRequest<IResult>
+public sealed class GetTransferEndpoint(RequestAuth auth, AuthStore authStore, TransferStore store) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -173,9 +191,16 @@ public sealed class GetTransferEndpoint(RequestAuth auth, TransferStore store) :
         AccountAccess.WithUserAsync(auth, HttpContext, user => GetAsync(user, cancellationToken), cancellationToken);
 
     private async ValueTask<IResult> GetAsync(AuthenticatedUser user, CancellationToken cancellationToken) =>
+        await TransferHttp.VerifiedEmailAsync(authStore, user.UserId, cancellationToken) switch
+        {
+            RecipientEmail verified => await GetAsync(user, verified.Email, cancellationToken),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+        };
+
+    private async ValueTask<IResult> GetAsync(AuthenticatedUser user, string? verifiedEmail, CancellationToken cancellationToken) =>
         await store.GetAsync(TransferHttp.RouteId(HttpContext), cancellationToken) switch
         {
-            ProjectTransfer transfer when TransferService.IsRecipient(transfer, user.Email) => Results.Json(TransferService.ToView(transfer, user.UserId, outgoing: false), ServerJson.Options),
+            ProjectTransfer transfer when TransferService.IsRecipient(transfer, verifiedEmail) => Results.Json(TransferService.ToView(transfer, user.UserId, outgoing: false), ServerJson.Options),
             ProjectTransfer transfer when string.Equals(transfer.FromUserId, user.UserId, StringComparison.Ordinal) => Results.Json(TransferService.ToView(transfer, user.UserId, outgoing: true), ServerJson.Options),
             ProjectTransfer => TransferHttp.NotFound(),
             TransferNotFound => TransferHttp.NotFound(),
@@ -183,7 +208,7 @@ public sealed class GetTransferEndpoint(RequestAuth auth, TransferStore store) :
         };
 }
 
-public sealed class ReviewTransferEndpoint(RequestAuth auth, TransferStore store, TransferReviewBuilder reviews) : EndpointWithoutRequest<IResult>
+public sealed class ReviewTransferEndpoint(RequestAuth auth, AuthStore authStore, TransferStore store, TransferReviewBuilder reviews) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -205,10 +230,17 @@ public sealed class ReviewTransferEndpoint(RequestAuth auth, TransferStore store
         AccountAccess.WithUserAsync(auth, HttpContext, user => ReviewAsync(user, cancellationToken), cancellationToken);
 
     private async ValueTask<IResult> ReviewAsync(AuthenticatedUser user, CancellationToken cancellationToken) =>
+        await TransferHttp.VerifiedEmailAsync(authStore, user.UserId, cancellationToken) switch
+        {
+            RecipientEmail verified => await ReviewAsync(user, verified.Email, cancellationToken),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+        };
+
+    private async ValueTask<IResult> ReviewAsync(AuthenticatedUser user, string? verifiedEmail, CancellationToken cancellationToken) =>
         await store.GetAsync(TransferHttp.RouteId(HttpContext), cancellationToken) switch
         {
-            ProjectTransfer transfer when TransferService.IsRecipient(transfer, user.Email) && transfer.IsOpen => await BuildAsync(transfer, user, cancellationToken),
-            ProjectTransfer transfer when TransferService.IsRecipient(transfer, user.Email) =>
+            ProjectTransfer transfer when TransferService.IsRecipient(transfer, verifiedEmail) && transfer.IsOpen => await BuildAsync(transfer, user, cancellationToken),
+            ProjectTransfer transfer when TransferService.IsRecipient(transfer, verifiedEmail) =>
                 RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "transfer_closed", $"This transfer is already {transfer.State}."),
             ProjectTransfer => TransferHttp.NotFound(),
             TransferNotFound => TransferHttp.NotFound(),

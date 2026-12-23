@@ -169,6 +169,7 @@ public sealed partial class TransferSwitch(
             TransferStore.UpdateOperation(transfer, new Dictionary<string, object?>
             {
                 ["state"] = TransferStates.Completed,
+                ["from_user"] = transfer.FromUserId,
                 ["switched_at"] = TransferStore.Stamp(now),
                 ["ended_at"] = TransferStore.Stamp(now),
             }),

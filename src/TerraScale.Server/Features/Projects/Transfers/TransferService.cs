@@ -138,12 +138,9 @@ public sealed partial class TransferService(
         }
 
         var known = recipient is UserInfo;
-        if (!asAdmin && await UnknownRecipientLimitReachedAsync(command.ActorUserId, known, cancellationToken))
-        {
-            return ProjectRouter.Error(StatusCodes.Status429TooManyRequests, "transfer_rate_limited", $"You can offer projects to at most {MaxUnknownRecipientOffersPerDay} addresses without a TerraScale account per day. Try again tomorrow.");
-        }
-
-        var blocked = await store.IsBlockedAsync(EmailHash(toEmail), cancellationToken) ?? false;
+        var unknownLimitReached = await UnknownRecipientLimitReachedAsync(command.ActorUserId, cancellationToken);
+        var blocked = (await store.IsBlockedAsync(EmailHash(toEmail), cancellationToken) ?? false)
+            || (!asAdmin && !known && unknownLimitReached);
         var holdHours = asAdmin ? AdminHoldHours : await HoldHoursAsync(found.OwnerId, command.SecondFactor, cancellationToken);
         var cancelToken = crypto.GenerateSecretToken(CancelTokenPrefix);
         var blockToken = crypto.GenerateSecretToken(BlockTokenPrefix);
@@ -233,13 +230,8 @@ public sealed partial class TransferService(
         };
     }
 
-    private async ValueTask<bool> UnknownRecipientLimitReachedAsync(string actor, bool known, CancellationToken cancellationToken)
+    private async ValueTask<bool> UnknownRecipientLimitReachedAsync(string actor, CancellationToken cancellationToken)
     {
-        if (known)
-        {
-            return false;
-        }
-
         var sent = await store.ListFromUserAsync(actor, cancellationToken);
         if (sent is not IReadOnlyList<ProjectTransfer> list)
         {
@@ -285,9 +277,14 @@ public sealed partial class TransferService(
             return Failed(loaded);
         }
 
-        if (!IsRecipient(transfer, command.ActorEmail))
+        switch (await TransferHttp.VerifiedEmailAsync(authStore, command.ActorUserId, cancellationToken))
         {
-            return NotFound();
+            case RecipientEmail verified when IsRecipient(transfer, verified.Email):
+                break;
+            case RecipientEmail:
+                return NotFound();
+            case SystemStorageError s:
+                return ProjectRouter.Storage(s);
         }
 
         if (!transfer.IsOpen)
