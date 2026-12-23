@@ -1,0 +1,17 @@
+<div id="team-remove-host" data-dialog-loading data-on:close__capture="@RemoveMemberDialog.RemoveHostOnClose">
+    <ConfirmModal Id="team-remove-dialog"
+                  Title="Remove this member?"
+                  Target="this member"
+                  TargetKind="Member"
+                  Message="They lose access to this project immediately. Its databases, documents and files stay as they are."
+                  ConfirmLabel="Remove member"
+                  Danger="true"
+                  LoadingReason="@LoadingText"
+                  OpenOnRender="true">
+        <p class="muted" id="team-remove-revoked" role="status">@LoadingText</p>
+    </ConfirmModal>
+</div>
+
+@code {
+    private const string LoadingText = "Checking what they created here…";
+}

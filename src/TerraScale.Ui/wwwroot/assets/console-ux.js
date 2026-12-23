@@ -315,6 +315,11 @@
       return alertsOf(form).find(alert => !before.has(alert) && alert.textContent.trim() && alert.getClientRects().length > 0) || null;
     }
 
+    function lastField(form) {
+      const field = form.__tsFocusBefore;
+      return field && field.isConnected && form.contains(field) && !field.disabled ? field : null;
+    }
+
     function describedField(form, alert) {
       for (let node = alert; node && node !== form; node = node.parentElement) {
         if (!node.id) continue;
@@ -325,9 +330,46 @@
       return null;
     }
 
+    const loadingFill = { title: '.ts-dialog-title', target: '.ts-dialog-target-name', label: '[data-dialog-submit] [data-submit-label]', message: '.confirm-message' };
+
+    function loadingDialog(form, type) {
+      const slot = document.getElementById('ts-modal');
+      if (!slot) return;
+      if (type === 'started') {
+        const template = document.getElementById(form.dataset.dialogLoading);
+        if (!(template instanceof HTMLTemplateElement) || slot.children.length) return;
+        const host = template.content.firstElementChild?.cloneNode(true);
+        if (!host) return;
+        for (const [key, selector] of Object.entries(loadingFill)) {
+          const value = form.dataset['loading' + key[0].toUpperCase() + key.slice(1)];
+          const node = value ? host.querySelector(selector) : null;
+          if (node) node.textContent = value;
+        }
+        slot.append(host);
+        const dialog = host.querySelector('dialog');
+        form.__tsAfterLoading = null;
+        dialog?.addEventListener('close', () => setTimeout(() => { form.__tsAfterLoading = document.activeElement; }, 300), { once: true });
+        if (dialog && window.tsDialogs) window.tsDialogs.open(dialog);
+      } else if (type === 'finished') {
+        const hosts = [...slot.querySelectorAll(':scope > [data-dialog-loading]')];
+        for (const host of hosts) {
+          const dialog = host.querySelector('dialog');
+          if (dialog?.open) dialog.close();
+          host.remove();
+        }
+        if (!hosts.length) return;
+        setTimeout(() => {
+          const active = document.activeElement;
+          const back = form.querySelector('button[type="submit"]');
+          if (back && !back.disabled && !document.querySelector('dialog[open]') && (!active || active === document.body || active === form.__tsAfterLoading)) back.focus();
+        }, 350);
+      }
+    }
+
     document.addEventListener('datastar-fetch', e => {
       const { el, type, argsRaw } = e.detail;
       if (!(el instanceof HTMLFormElement)) return;
+      if (el.dataset.dialogLoading) loadingDialog(el, type);
       const dialog = el.closest('dialog, [data-dialog-inline], [role="dialog"], [role="alertdialog"]');
       const native = dialog instanceof HTMLDialogElement;
       if (!el.matches('.ts-slideover-form, .ts-dialog-form') && (!dialog || native)) return;
@@ -341,7 +383,7 @@
         if (el.__tsFailed && open) {
           const active = document.activeElement;
           if (!active || active === document.body || active === dialog) {
-            const field = describedField(el, alert)
+            const field = describedField(el, alert) || lastField(el)
               || el.querySelector('[aria-invalid="true"]:not([type="hidden"]), input:not([type="hidden"]):enabled, textarea:enabled, select:enabled')
               || el.querySelector('button[type="submit"]:enabled');
             field?.scrollIntoView({ block: 'nearest' });
@@ -364,6 +406,8 @@
         el.__tsFailed = false;
         el.__tsSaved = false;
         el.__tsAlerts = new Set(alertsOf(el));
+        const before = document.activeElement;
+        el.__tsFocusBefore = before && el.contains(before) && before.matches('input:not([type="hidden"]), textarea, select') ? before : null;
         if (error) error.hidden = true;
         el.setAttribute('aria-busy', 'true');
         setSubmitBusy(el, true);
@@ -379,7 +423,7 @@
           toast?.closest('.toast')?.remove();
           window.tsDialogs?.sync(dialog);
           const active = document.activeElement;
-          const field = el.querySelector('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled');
+          const field = lastField(el) || el.querySelector('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled');
           if (field && (!active || active === document.body || active === el.closest('dialog') || active.matches('button[type="submit"]') && el.contains(active))) {
             field.focus({ preventScroll: true });
           }

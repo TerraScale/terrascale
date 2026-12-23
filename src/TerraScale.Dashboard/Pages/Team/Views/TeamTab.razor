@@ -310,7 +310,10 @@
                             @if (Model.CanRemove(member))
                             {
                                 <div class="ts-row-actions">
-                                    <form method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)">
+                                    <form method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)"
+                                          data-dialog-loading="@RemoveLoadingId" data-loading-target="@(member.Email.Length > 0 ? member.Email : "this member")"
+                                          data-loading-title="@(isSelf ? "Leave this project?" : null)" data-loading-label="@(isSelf ? "Leave project" : null)"
+                                          data-loading-message="@(isSelf ? "You lose access to this project immediately. Its databases, documents and files stay as they are." : null)">
                                         <input type="hidden" name="userId" value="@member.UserId" />
                                         <input type="hidden" name="email" value="@member.Email" />
                                         <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Variant="danger" Size="sm" AriaLabel="@(isSelf ? "Leave project" : $"Remove {member.Email}")">@(isSelf ? "Leave" : "Remove")</SubmitButton>
@@ -321,6 +324,7 @@
                     </tr>
                 </Row>
             </DataTable>
+            <template id="@RemoveLoadingId"><RemoveMemberLoading /></template>
             <div class="ts-team-no-matches" role="status" style="display: none" data-show="@MembersNoMatches">
                 <span class="muted">No members match your current filter.</span>
                 <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ResetMembersFilter">Reset filters</button>
@@ -578,6 +582,7 @@
 </ConsolePage>
 
 @code {
+    private const string RemoveLoadingId = "team-remove-loading";
     private const string SectionSignal = "_teamSection";
     private const string MembersFilter = "_membersFilter";
     private const string RoleFilterSignal = "_membersRoleFilter";

@@ -58,7 +58,7 @@
         $"(${DashboardTabs.LoadingSignal} || ${DashboardTabs.TabSignal} !== '{TeamRoutes.Key}' || ${DashboardTabs.ProjectSignal} !== {DashboardJson.JsString(Preview.ProjectId)}) "
         + "&& (el.querySelector('dialog')?.close(), el.remove())";
 
-    private const string RemoveHostOnClose = "evt.target.tagName === 'DIALOG' && requestAnimationFrame(() => el.remove())";
+    internal const string RemoveHostOnClose = "evt.target.tagName === 'DIALOG' && (el.hasAttribute('data-dialog-loading') ? el.setAttribute('data-dialog-cancelled', '') : requestAnimationFrame(() => el.remove()))";
 
     private static string Label(MemberCredentialEntry entry) =>
         entry.Kind == "webhook" && Uri.TryCreate(entry.Name, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host
