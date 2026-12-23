@@ -105,6 +105,10 @@ public sealed partial class AppWeb
             string => await identity.LoginAsync(key, email, fields.GetValueOrDefault("password", ""), mode == "register", ct),
             HostingError error => (AppLoginResult)error,
         };
+        var language = Language(input);
+        var wrong = login is HostingError { Status: 400 or 401 }
+            ? WrongFields(email, fields.GetValueOrDefault("password", ""), mode == HostedAuthPage.RegisterMode, language == "pt-BR")
+            : AuthFieldErrors.None;
         fields.Clear();
         if (login is AppLogin { Ended.Count: > 0 } signedIn)
         {
@@ -114,16 +118,17 @@ public sealed partial class AppWeb
         await (login switch
         {
             AppLogin success => SetCookieAsync(context, cookie, success.Token, url),
-            HostingError error => RenderAccountAsync(context, key, mode, url, email, error),
+            HostingError error => RenderAccountAsync(context, key, mode, url, email, error, wrong),
         });
     }
 
     private async Task RenderAccountAsync(
-        HttpContext context, AppKey key, string mode, string url, string email, HostingError? error = null)
+        HttpContext context, AppKey key, string mode, string url, string email, HostingError? error = null, AuthFieldErrors? wrong = null)
     {
         var brand = branding is null ? AuthBranding.Customer : await branding(key.ProjectId, context.RequestAborted);
-        var language = context.Request.Query["lang"] == "pt-BR" ? "pt-BR" : "en";
-        var message = (language, error?.Status) switch
+        var language = Language(context.Request);
+        var fields = wrong ?? AuthFieldErrors.None;
+        var message = fields.Any ? null : (language, error?.Status) switch
         {
             ("pt-BR", 401) => "Não foi possível entrar. Confira seu e-mail e sua senha.",
             ("pt-BR", 400) => "Use um e-mail válido e uma senha de 12 a 256 caracteres. Evite sequências simples.",
@@ -146,11 +151,16 @@ public sealed partial class AppWeb
             [nameof(HostedAuthPage.Email)] = email,
             [nameof(HostedAuthPage.Routes)] = routes,
             [nameof(HostedAuthPage.Error)] = message,
+            [nameof(HostedAuthPage.Errors)] = fields,
             [nameof(HostedAuthPage.Language)] = language,
             [nameof(HostedAuthPage.Branding)] = brand,
             [nameof(HostedAuthPage.Methods)] = AuthMethods.Customer,
         }, error?.Status ?? StatusCodes.Status200OK).ExecuteAsync(context);
     }
+
+    private static AuthFieldErrors WrongFields(string email, string password, bool register, bool portuguese) => new(
+        Email: EmailField.Problem(email, portuguese),
+        Password: PasswordField.Problem(password, register, register ? AppIdentity.MinPasswordLength : null, portuguese));
 
     private static Task SetCookieAsync(HttpContext context, CookieOptions options, string? token, string url)
     {

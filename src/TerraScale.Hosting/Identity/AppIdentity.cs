@@ -42,6 +42,7 @@ public sealed partial class AppIdentity(
     AppRegistrationJob? registrationJob = null)
 {
     public const int LifetimeDays = 7;
+    public const int MinPasswordLength = 12;
     private const int MaxSessions = 5;
     private static readonly AppUser Anonymous = new("", "");
     private static readonly HostingError Rejected = new(401, "invalid_credentials", "Could not sign in with those credentials.");
@@ -337,7 +338,7 @@ public sealed partial class AppIdentity(
 
     private static bool ValidPassword(string? password, string email)
     {
-        if (password is not { Length: >= 12 and <= 256 } || string.IsNullOrWhiteSpace(password)
+        if (password is not { Length: >= MinPasswordLength and <= 256 } || string.IsNullOrWhiteSpace(password)
             || password.Equals(email, StringComparison.OrdinalIgnoreCase))
         {
             return false;
