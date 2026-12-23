@@ -14,6 +14,7 @@ import { linkToken, waitForMail } from "../mail.ts";
 import { sharedCrossRegionRelease } from "../replication-containers.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
+import { removedTenantCount, tenantsBadge } from "./tenant-count.ts";
 import { keyChangeAcrossNodes } from "./tenant-keys.ts";
 import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -750,6 +751,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const fresh = remember(await h2.post("/auth/register", { email: `split-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Split" }));
     const freshToken = str(expectJson(fresh, 201, "register on fra-1")["token"], "fresh token");
     expectJson(await h1.get("/projects", { token: freshToken, headers: { [bookmarkHeader]: bookmark } }), 200, "fra-1 session on gru-1 with bookmark");
+    await removedTenantCount([h2, h1], platformId, ownerToken);
   });
 
   await step("split platform: concurrent tenant reservations from both regions resolve to one tenant, view and console", async () => {
@@ -763,11 +765,14 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }
     const binding = { name: "ledger", template: "ledger", version: 1, regions: ["fra"] };
     await call(h2, "PUT", "/tenancy", 200, { types: [{ key: "organization", label: "Organization", databases: [binding] }], personalDatabases: false });
+    const counted = async (label: string): Promise<(string | undefined)[]> => Promise.all(nodesByName.map(async ([name, http]) => tenantsBadge(await tab(http, token, `projectId=${projectId}`, `${label} on ${name}`))));
+    await eventually("both regions show no tenants", 10_000, async () => equal(await counted("no tenants"), ["0 tenants", "0 tenants"], "tenant count"), 100);
     const request = { type: "organization", externalId: "club", displayName: "Split Club" };
     const reserved = await Promise.all(Array.from({ length: 6 }, (_, i) => call(i % 2 === 0 ? h1 : h2, "POST", "/tenants", 200, request)));
     const ids = [...new Set(reserved.map((tenant) => str(tenant["id"], "tenant.id")))];
     equal(ids.length, 1, "every region reserves the same tenant");
     const tenantId = str(ids[0], "tenant id");
+    await eventually("both regions count the new tenant", 10_000, async () => equal(await counted("one tenant"), ["1 tenant", "1 tenant"], "tenant count"), 100);
     const [gru, fra] = await Promise.all(nodesByName.map(([, http]) => call(http, "GET", `/database-directory?tenantId=${tenantId}`, 200)));
     const databases = names(obj(gru, "gru directory"), "gru directory", (item) => obj(item["database"], "database")["name"]);
     equal(databases.length, 1, "one tenant database");

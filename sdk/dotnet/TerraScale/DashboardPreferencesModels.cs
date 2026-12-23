@@ -21,7 +21,8 @@ public sealed record DatabaseCapacity(
     long? Standard = null,
     long? Tenant = null,
     long? People = null,
-    long? Personal = null);
+    long? Personal = null,
+    long? Tenants = null);
 
 public readonly union DatabaseCapacityOutcome(DatabaseCapacity, ApiFailure) : ISdkOutcome<DatabaseCapacityOutcome>
 {

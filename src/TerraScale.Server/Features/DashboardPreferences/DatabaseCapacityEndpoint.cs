@@ -12,7 +12,8 @@ public sealed record DatabaseCapacity(
     long? Standard = null,
     long? Tenant = null,
     long? People = null,
-    long? Personal = null);
+    long? Personal = null,
+    long? Tenants = null);
 
 public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore billing) : EndpointWithoutRequest<IResult>
 {
@@ -22,7 +23,7 @@ public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore bill
         AuthenticateInHandler();
         Tags("Dashboard");
         Summary("Get database capacity");
-        Description("Returns database counts and the project limit for a console session. The limit is omitted for unlimited plans, and the standard, tenant, people, and personal breakdown is included for project admins.");
+        Description("Returns database counts and the project limit for a console session. The limit is omitted for unlimited plans. Project admins also get the standard, tenant and personal database counts, and the number of people and tenants, which includes tenants without databases.");
         Produces<DatabaseCapacity>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
     }
@@ -61,7 +62,8 @@ public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore bill
                     capacity.Standard,
                     capacity.Tenant,
                     capacity.People,
-                    capacity.Personal),
+                    capacity.Personal,
+                    capacity.Tenants),
                 ServerJson.Options),
             BillingStorageError error => RequestAuth.StorageErrorResult(error.Message),
         };

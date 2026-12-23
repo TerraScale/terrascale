@@ -18,6 +18,7 @@ public sealed partial class ServerDashboardLiveSource(
         "projects",
         "api_keys",
         "databases",
+        "tenants",
         "buckets",
         "oauth_clients",
         "subscriptions",

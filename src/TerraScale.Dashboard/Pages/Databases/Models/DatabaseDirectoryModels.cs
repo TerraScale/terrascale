@@ -214,6 +214,8 @@ public sealed record DirectoryCapacity(DatabaseCapacity? Quota)
 
     public long? TenantDatabases => Quota?.Tenant;
 
+    public long? Tenants => Quota?.Tenants;
+
     public long? People => Quota?.People;
 
     public long? Personal => Quota?.Personal;

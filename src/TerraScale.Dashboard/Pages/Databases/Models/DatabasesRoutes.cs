@@ -150,7 +150,7 @@ public static class DatabasesRoutes
     public static bool Relevant(DashboardLiveEvent live)
     {
         ArgumentNullException.ThrowIfNull(live);
-        return (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases")
+        return (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases" or "tenants")
             || live.Kind is DashboardLiveKinds.BackupCompleted
             or DashboardLiveKinds.BackupFailed
             or DashboardLiveKinds.BackupRestored

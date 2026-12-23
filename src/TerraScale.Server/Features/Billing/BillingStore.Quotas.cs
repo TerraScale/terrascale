@@ -25,7 +25,8 @@ public readonly record struct ProjectDatabaseCapacity(
     long? Standard,
     long? Tenant,
     long? People,
-    long? Personal);
+    long? Personal,
+    long? Tenants);
 
 public readonly union ProjectDatabaseCapacityOutcome(ProjectDatabaseCapacity, BillingStorageError);
 
@@ -102,12 +103,13 @@ public sealed partial class BillingStore
                     counts.Standard,
                     counts.Tenant,
                     counts.People,
-                    counts.Personal),
+                    counts.Personal,
+                    counts.Tenants),
                 BillingStorageError s => s,
             }
             : await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken) switch
             {
-                long total => new ProjectDatabaseCapacity(total, limit, null, null, null, null),
+                long total => new ProjectDatabaseCapacity(total, limit, null, null, null, null, null),
                 BillingStorageError s => s,
             };
 

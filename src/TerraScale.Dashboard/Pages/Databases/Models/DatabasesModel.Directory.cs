@@ -22,7 +22,9 @@ public sealed partial record DatabasesModel
 
     private static readonly CountNoun SharedNoun = new("shared database", "shared databases");
 
-    private static readonly CountNoun TenantDatabaseNoun = new("tenant database", "tenant databases");
+    private static readonly CountNoun CustomerNoun = new("tenant", "tenants");
+
+    private static readonly CountNoun PersonOrProjectNoun = new("person or project", "people and projects");
 
     private static readonly CountNoun SchemaVersionNoun = new("schema version", "schema versions");
 
@@ -36,9 +38,13 @@ public sealed partial record DatabasesModel
             };
             if (ShowTenants)
             {
-                tabs.Add(IsPlatform
-                    ? new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", CollectionCounts.Of(Capacity.TenantDatabases), TenantDatabaseNoun, PersonalTitle)
-                    : new DirectoryTab(DatabasesViews.Tenants, TenantsLabel, "Users", CollectionCounts.Of(Capacity.TenantDatabases), TenantDatabaseNoun, Capacity.TenantDatabases is { } tenant ? Plural(tenant, "tenant database") : null));
+                tabs.Add(new DirectoryTab(
+                    DatabasesViews.Tenants,
+                    TenantsLabel,
+                    "Users",
+                    CollectionCounts.Of(Capacity.Tenants),
+                    IsPlatform ? PersonOrProjectNoun : CustomerNoun,
+                    IsPlatform ? PersonalTitle : Capacity.Tenants is { } tenants ? Plural(tenants, "tenant") : null));
             }
 
             if (!IsPlatform && (Tenancy.Readable || View == DatabasesViews.Schemas))

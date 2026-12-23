@@ -15,7 +15,8 @@ public readonly record struct ProjectDatabaseCounts(
     long Standard,
     long Tenant,
     long People,
-    long Personal);
+    long Personal,
+    long Tenants);
 
 public readonly union ProjectDatabaseCountOutcome(long, BillingStorageError);
 
@@ -146,7 +147,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
         if (_cached.TryGetValue(projectId, out var entry)
             && entry.Breakdown is { Personal: { } personal } breakdown)
         {
-            counts = new ProjectDatabaseCounts(entry.Total, breakdown.Standard, breakdown.Tenant, breakdown.People, personal);
+            counts = new ProjectDatabaseCounts(entry.Total, breakdown.Standard, breakdown.Tenant, breakdown.People, personal, breakdown.People + breakdown.NonPeople);
             return true;
         }
 
@@ -353,7 +354,7 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
         }
 
         personal = Math.Clamp(personal, 0L, tenant);
-        return new ComputedSnapshot(new ProjectDatabaseCounts(total, standard, tenant, people, personal), nonPeople);
+        return new ComputedSnapshot(new ProjectDatabaseCounts(total, standard, tenant, people, personal, people + nonPeople), nonPeople);
     }
 
     private async ValueTask<ProjectDatabaseCountOutcome> CountDatabasesForTenantsAsync(
