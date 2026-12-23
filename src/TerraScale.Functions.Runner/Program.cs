@@ -46,7 +46,7 @@ static async Task<int> Launch(IReadOnlyDictionary<string, string> options)
     var uids = Arguments.Range(options, "runner-uids");
     if (chosen == LauncherIsolation.Gvisor && (uids.Count == 0 || !RunnerIdentity.CanAssign()))
     {
-        await Console.Error.WriteLineAsync("launcher refused: gvisor isolation needs --runner-uids and CAP_SETUID with CAP_SETGID, because Landlock does not exist there").ConfigureAwait(false);
+        await Console.Error.WriteLineAsync("launcher refused: gvisor isolation needs --runner-uids and CAP_SETUID, CAP_SETGID and CAP_KILL, because Landlock does not exist there and the launcher must stop runners that run under other uids").ConfigureAwait(false);
         return 2;
     }
 

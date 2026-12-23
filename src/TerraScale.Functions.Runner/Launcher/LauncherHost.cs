@@ -6,19 +6,33 @@ using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Runner.Launcher;
 
-public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Action<string> log) : IAsyncDisposable
+public sealed class LauncherHost : IAsyncDisposable
 {
     public const int ProtocolVersion = FrameLimits.ProtocolVersion;
 
     private readonly ConcurrentDictionary<uint, RunnerProcess> runners = new();
     private readonly CancellationTokenSource stopping = new();
-    private readonly SpawnThread spawner = new(() => options.RunnerUidCount > 0 ? TerraScale.Sandbox.RunnerIdentity.ShareWithChildren() : null);
-    private readonly Lock uidGate = new();
-    private readonly HashSet<int> uidsInUse = [];
-    private readonly CpuShares shares = new(time, options.ContainerCpuMilli > 0 ? options.ContainerCpuMilli : CpuShares.ContainerCeilingMilli());
+    private readonly SpawnThread spawner;
+    private readonly UidPool uids;
+    private readonly CpuShares shares;
     private FrameChannel? server;
+    private string? signalsRefused;
     private uint nextId;
     private string? problem;
+
+    private readonly LauncherOptions options;
+    private readonly TimeProvider time;
+    private readonly Action<string> log;
+
+    public LauncherHost(LauncherOptions options, TimeProvider time, Action<string> log)
+    {
+        this.options = options;
+        this.time = time;
+        this.log = log;
+        spawner = new(() => options.RunnerUidCount > 0 ? TerraScale.Sandbox.RunnerIdentity.ShareWithChildren() : null);
+        uids = new UidPool(options.FirstRunnerUid, options.RunnerUidCount);
+        shares = new CpuShares(time, options.ContainerCpuMilli > 0 ? options.ContainerCpuMilli : CpuShares.ContainerCeilingMilli(), SignalRefused);
+    }
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -67,7 +81,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         await stopping.CancelAsync().ConfigureAwait(false);
         foreach (var runner in runners.Values)
         {
-            PosixSpawn.KillNow(runner.Pid);
+            _ = PosixSpawn.KillNow(runner.Pid);
             runner.Dispose();
         }
 
@@ -243,6 +257,12 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
     {
         var language = request.Read<SpawnMessage>() is FrameHeaderValue<SpawnMessage> spawn ? spawn.Value.Language : FunctionLanguage.JavaScript;
         var started = time.GetTimestamp();
+        if (Volatile.Read(ref signalsRefused) is { } refusal)
+        {
+            await SendAsync(Frame.Create(FrameKind.Spawned, 0, request.Id, new SpawnedMessage(false, refusal, 0)), token).ConfigureAwait(false);
+            return;
+        }
+
         var spare = runners.Values.FirstOrDefault(candidate => candidate.State == RunnerState.Spare && candidate.Language == language && !candidate.Canary);
         var runner = spare is null ? null : Claim(spare);
         runner ??= await StartAsync(language, false, 0, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
@@ -271,7 +291,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
 
     private void Replenish()
     {
-        if (server is null)
+        if (server is null || Volatile.Read(ref signalsRefused) is not null)
         {
             return;
         }
@@ -328,7 +348,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         var uid = 0;
         if (options.RunnerUidCount > 0)
         {
-            uid = TakeUid();
+            uid = uids.Take();
             if (uid == 0)
             {
                 problem = "launcher: every runner uid is in use";
@@ -347,7 +367,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         };
         if (started is not { } runner)
         {
-            ReleaseUid(uid);
+            uids.Release(uid);
             problem = "launcher: " + (spawned is SpawnFailed failed ? failed.Reason : "the runner could not be started");
             log(problem);
             return null;
@@ -644,36 +664,6 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         return TimeSpan.FromTicks((cpu - runner.IdleCpuMark) / 100) > options.IdleCpuAllowance;
     }
 
-    private int TakeUid()
-    {
-        lock (uidGate)
-        {
-            for (var offset = 0; offset < options.RunnerUidCount; offset++)
-            {
-                var candidate = options.FirstRunnerUid + offset;
-                if (uidsInUse.Add(candidate))
-                {
-                    return candidate;
-                }
-            }
-
-            return 0;
-        }
-    }
-
-    private void ReleaseUid(int uid)
-    {
-        if (uid == 0)
-        {
-            return;
-        }
-
-        lock (uidGate)
-        {
-            _ = uidsInUse.Remove(uid);
-        }
-    }
-
     private static (string Reason, string? KilledFor) Describe(KillReason? reason) => reason switch
     {
         null => ("exited", null),
@@ -690,7 +680,16 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         _ => throw new ArgumentOutOfRangeException(nameof(reason)),
     };
 
-    private static void Kill(RunnerProcess runner, KillReason reason)
+    private void SignalRefused(RunnerProcess runner, string action, int error)
+    {
+        if (Interlocked.CompareExchange(ref signalsRefused, $"the launcher could not {action} runner {runner.Id} (errno {error}); it takes no more work until the functions container restarts", null) is null)
+        {
+            problem = signalsRefused;
+            log("launcher: " + problem);
+        }
+    }
+
+    private void Kill(RunnerProcess runner, KillReason reason)
     {
         lock (runner)
         {
@@ -702,7 +701,10 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             runner.KilledFor = reason;
         }
 
-        PosixSpawn.KillNow(runner.Pid);
+        if (PosixSpawn.KillNow(runner.Pid) is var error and not 0)
+        {
+            SignalRefused(runner, "stop", error);
+        }
     }
 
     private async Task FinishAsync(RunnerProcess runner, int exitCode, CancellationToken token)
@@ -722,7 +724,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         _ = runners.TryRemove(runner.Id, out _);
         _ = runner.Ready.TrySetResult(null);
         runner.Dispose();
-        ReleaseUid(runner.Uid);
+        uids.Release(runner.Uid);
         if (previous == RunnerState.Assigned && !runner.Canary)
         {
             var (reason, killedFor) = Describe(runner.KilledFor);

@@ -6,12 +6,14 @@ namespace TerraScale.Sandbox;
 public static partial class RunnerIdentity
 {
     private const uint CapabilityVersion3 = 0x20080522;
+    private const int CapKill = 5;
     private const int CapSetGid = 6;
     private const int CapSetUid = 7;
     private const int PrCapAmbient = 47;
     private const int PrCapAmbientRaise = 2;
     private const int PrCapAmbientClearAll = 4;
     private const uint IdentityBits = (1u << CapSetGid) | (1u << CapSetUid);
+    private const uint LauncherBits = IdentityBits | (1u << CapKill);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CapabilityHeader
@@ -32,7 +34,7 @@ public static partial class RunnerIdentity
     {
         var header = new CapabilityHeader { Version = CapabilityVersion3 };
         var data = new CapabilityData[2];
-        return CapGet(ref header, data) == 0 && (data[0].Permitted & IdentityBits) == IdentityBits;
+        return CapGet(ref header, data) == 0 && (data[0].Permitted & LauncherBits) == LauncherBits && (data[0].Effective & (1u << CapKill)) != 0;
     }
 
     public static string? ShareWithChildren()
@@ -77,6 +79,12 @@ public static partial class RunnerIdentity
         if (SetResUid((uint)uid, (uint)uid, (uint)uid) != 0)
         {
             return $"identity: setresuid failed (errno {Marshal.GetLastPInvokeError()})";
+        }
+
+        var header = new CapabilityHeader { Version = CapabilityVersion3 };
+        if (CapSet(ref header, new CapabilityData[2]) != 0)
+        {
+            return $"identity: the capabilities could not be dropped (errno {Marshal.GetLastPInvokeError()})";
         }
 
         return Native.Prctl(PrCapAmbient, PrCapAmbientClearAll, 0, 0, 0) == 0 ? null : "identity: the ambient capabilities could not be cleared";

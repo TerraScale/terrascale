@@ -10,12 +10,14 @@ internal sealed class CpuShares
     private const long NanosecondsPerMilliCore = 100_000;
     private readonly Lock gate = new();
     private readonly TimeProvider time;
+    private readonly Action<RunnerProcess, string, int> refused;
     private HashSet<uint> frozen = [];
     private long periodStart;
 
-    public CpuShares(TimeProvider time, long containerCpuMilli)
+    public CpuShares(TimeProvider time, long containerCpuMilli, Action<RunnerProcess, string, int> refused)
     {
         this.time = time;
+        this.refused = refused;
         periodStart = time.GetTimestamp();
         TotalCpuMilli = Math.Max(1, containerCpuMilli);
         PerRunnerCpuMilli = Math.Max(1, TotalCpuMilli / 4);
@@ -80,7 +82,7 @@ internal sealed class CpuShares
                 {
                     runner.Frozen = true;
                     runner.FrozenAt = now;
-                    PosixSpawn.Pause(runner.Pid);
+                    Signal(runner, "freeze", PosixSpawn.Pause(runner.Pid));
                 }
                 else if (!wanted && runner.Frozen)
                 {
@@ -93,7 +95,7 @@ internal sealed class CpuShares
                     runner.Frozen = false;
                     if (!runner.Throttled)
                     {
-                        PosixSpawn.Resume(runner.Pid);
+                        Signal(runner, "continue", PosixSpawn.Resume(runner.Pid));
                     }
                 }
             }
@@ -118,7 +120,7 @@ internal sealed class CpuShares
                         runner.ThrottledNanoseconds += (long)time.GetElapsedTime(runner.ThrottledAt, now).TotalNanoseconds;
                         if (!runner.Frozen)
                         {
-                            PosixSpawn.Resume(runner.Pid);
+                            Signal(runner, "continue", PosixSpawn.Resume(runner.Pid));
                         }
                     }
 
@@ -174,7 +176,7 @@ internal sealed class CpuShares
         }
     }
 
-    private static void Throttle(RunnerProcess runner, long now)
+    private void Throttle(RunnerProcess runner, long now)
     {
         if (runner.Throttled || runner.Frozen)
         {
@@ -183,6 +185,14 @@ internal sealed class CpuShares
 
         runner.Throttled = true;
         runner.ThrottledAt = now;
-        PosixSpawn.Pause(runner.Pid);
+        Signal(runner, "throttle", PosixSpawn.Pause(runner.Pid));
+    }
+
+    private void Signal(RunnerProcess runner, string action, int error)
+    {
+        if (error != 0)
+        {
+            refused(runner, action, error);
+        }
     }
 }
