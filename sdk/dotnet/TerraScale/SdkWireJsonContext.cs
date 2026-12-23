@@ -217,6 +217,7 @@ namespace TerraScale;
 [JsonSerializable(typeof(AnalyticsTotals))]
 [JsonSerializable(typeof(AnalyticsBucket))]
 [JsonSerializable(typeof(AnalyticsEndpointStat))]
+[JsonSerializable(typeof(AnalyticsRouteStat))]
 [JsonSerializable(typeof(AnalyticsStorage))]
 [JsonSerializable(typeof(ProjectAnalytics))]
 [JsonSerializable(typeof(MetricsSummary))]

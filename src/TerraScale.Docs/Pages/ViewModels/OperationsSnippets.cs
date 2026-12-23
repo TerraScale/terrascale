@@ -33,7 +33,11 @@ internal static class OperationsSnippets
             { "bucketStart": "2026-12-03T09:00:00+00:00", "requests": 812, "errors": 4, "bytesIn": 180224, "bytesOut": 2306867, "p50Ms": 3.0, "p95Ms": 11.2, "p99Ms": 25.9 }
           ],
           "endpoints": [
-            { "endpointGroup": "queries", "requests": 9120, "errors": 3, "p95Ms": 12.4, "bytesOut": 40894464 }
+            { "endpointGroup": "queries", "requests": 9120, "errors": 3, "p95Ms": 12.4, "avgMs": 5.2, "latencySamples": 9120, "bytesOut": 40894464 }
+          ],
+          "routes": [
+            { "kind": "route", "name": "Query documents", "method": "POST", "route": "/projects/{projectId}/databases/{database}/collections/{collection}/query", "area": "Documents", "endpointGroup": "queries", "requests": 9120, "errors": 3, "p95Ms": 12.4, "avgMs": 5.2, "latencySamples": 9120, "bytesOut": 40894464 },
+            { "kind": "route", "name": "Create API key", "method": "POST", "route": "/projects/{projectId}/keys", "area": "Projects", "endpointGroup": "keys", "requests": 4, "errors": 0, "p95Ms": 0, "avgMs": 9.1, "latencySamples": 4, "bytesOut": 1840 }
           ],
           "storage": { "hotDbBytes": 1105920, "coldDbBytes": 211804, "blobBytes": 48213, "totalBytes": 1365937 }
         }

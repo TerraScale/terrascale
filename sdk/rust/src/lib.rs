@@ -15,6 +15,7 @@ mod http_error;
 pub mod live;
 pub mod models;
 pub mod models_account;
+pub mod models_analytics;
 pub mod models_tenancy;
 pub mod models_tenancy_jobs;
 pub mod pagination;
@@ -77,6 +78,7 @@ pub use live::{
 };
 pub use models::*;
 pub use models_account::*;
+pub use models_analytics::*;
 pub use models_tenancy::*;
 pub use models_tenancy_jobs::*;
 pub use vector_search::{VectorSearchHit, VectorSearchOptions, VectorSearchRequest, VectorSearchResponse, VECTOR_SEARCH_MAX_LIMIT};

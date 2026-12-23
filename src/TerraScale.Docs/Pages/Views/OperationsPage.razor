@@ -107,6 +107,7 @@
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/metrics/summary</code></td><td><code>range</code></td><td><code>MetricsSummary</code></td></tr>
 </ApiParameterTable>
 <p><code>range</code> is <code>1h</code> (default, minute resolution), <code>24h</code>, <code>7d</code> (hourly) or <code>30d</code> (daily). Any other value returns <code>400 invalid_range</code>.</p>
+<p><code>routes</code> lists traffic per endpoint: its plain <code>name</code>, HTTP <code>method</code> and <code>route</code> pattern, never the values in the path. <code>kind</code> is <code>route</code> for a named endpoint, <code>unknown_address</code> for a path that matches no route, <code>unsupported_method</code> for a method the path does not accept, <code>not_recorded</code> for requests counted before endpoints were recorded (<code>recordedFrom</code> gives the time from which they are) and <code>retired</code> for an endpoint that another server version counted. <code>p95Ms</code> needs at least 20 timed requests and is <code>0</code> below that; use <code>avgMs</code> with <code>latencySamples</code> instead. Live streams stay open, so they have no response time. <code>endpoints</code> keeps the older per-area totals by <code>endpointGroup</code>.</p>
 <CodeSnippet Title="Request: 24-hour database analytics" Language="Shell" Code="@OperationsSnippets.S05" Id="operations-code-05" />
 <CodeSnippet Title="Response: ProjectAnalytics" Language="JSON" Code="@OperationsSnippets.S06" Id="operations-code-06" />
 

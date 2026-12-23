@@ -663,6 +663,25 @@ export interface AnalyticsEndpointStat {
   readonly p95Ms: number;
   readonly bytesOut: number;
   readonly latencySamples?: number;
+  readonly avgMs?: number;
+}
+
+export type AnalyticsRouteKind = "route" | "unknown_address" | "unsupported_method" | "not_recorded" | "retired";
+
+export interface AnalyticsRouteStat {
+  readonly kind: AnalyticsRouteKind | (string & {});
+  readonly name: string;
+  readonly method?: string | null;
+  readonly route?: string | null;
+  readonly area?: string | null;
+  readonly endpointGroup: string;
+  readonly requests: number;
+  readonly errors: number;
+  readonly p95Ms: number;
+  readonly avgMs: number;
+  readonly latencySamples: number;
+  readonly bytesOut: number;
+  readonly recordedFrom?: string | null;
 }
 
 export interface AnalyticsStorage {
@@ -679,6 +698,7 @@ export interface ProjectAnalytics {
   readonly totals: AnalyticsTotals;
   readonly series: readonly AnalyticsBucket[];
   readonly endpoints: readonly AnalyticsEndpointStat[];
+  readonly routes?: readonly AnalyticsRouteStat[];
   readonly storage: AnalyticsStorage;
 }
 

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use crate::models_analytics::AnalyticsRouteStat;
 use crate::redact::{redacted_debug, Redacted};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -546,6 +547,7 @@ pub struct AnalyticsEndpointStat {
     pub errors: i64,
     pub p95_ms: f64,
     pub bytes_out: i64,
+    pub avg_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -566,6 +568,7 @@ pub struct ProjectAnalytics {
     pub totals: AnalyticsTotals,
     pub series: Vec<AnalyticsBucket>,
     pub endpoints: Vec<AnalyticsEndpointStat>,
+    pub routes: Vec<AnalyticsRouteStat>,
     pub storage: AnalyticsStorage,
 }
 

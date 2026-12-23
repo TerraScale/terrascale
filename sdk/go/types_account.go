@@ -221,6 +221,31 @@ type AnalyticsEndpointStat struct {
 	Errors        int64   `json:"errors"`
 	P95Ms         float64 `json:"p95Ms"`
 	BytesOut      int64   `json:"bytesOut"`
+	AvgMs         float64 `json:"avgMs,omitempty"`
+}
+
+const (
+	AnalyticsRouteKindRoute             = "route"
+	AnalyticsRouteKindUnknownAddress    = "unknown_address"
+	AnalyticsRouteKindUnsupportedMethod = "unsupported_method"
+	AnalyticsRouteKindNotRecorded       = "not_recorded"
+	AnalyticsRouteKindRetired           = "retired"
+)
+
+type AnalyticsRouteStat struct {
+	Kind           string  `json:"kind"`
+	Name           string  `json:"name"`
+	Method         *string `json:"method,omitempty"`
+	Route          *string `json:"route,omitempty"`
+	Area           *string `json:"area,omitempty"`
+	EndpointGroup  string  `json:"endpointGroup"`
+	Requests       int64   `json:"requests"`
+	Errors         int64   `json:"errors"`
+	P95Ms          float64 `json:"p95Ms"`
+	AvgMs          float64 `json:"avgMs"`
+	LatencySamples int64   `json:"latencySamples"`
+	BytesOut       int64   `json:"bytesOut"`
+	RecordedFrom   *string `json:"recordedFrom,omitempty"`
 }
 
 type AnalyticsStorage struct {
@@ -237,6 +262,7 @@ type ProjectAnalytics struct {
 	Totals    AnalyticsTotals         `json:"totals"`
 	Series    []AnalyticsBucket       `json:"series"`
 	Endpoints []AnalyticsEndpointStat `json:"endpoints"`
+	Routes    []AnalyticsRouteStat    `json:"routes,omitempty"`
 	Storage   AnalyticsStorage        `json:"storage"`
 }
 

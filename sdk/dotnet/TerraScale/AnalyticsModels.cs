@@ -62,6 +62,35 @@ public sealed record AnalyticsEndpointStat(
     long BytesOut)
 {
     public long? LatencySamples { get; init; }
+
+    public double? AvgMs { get; init; }
+}
+
+public sealed record AnalyticsRouteStat(
+    string Kind,
+    string Name,
+    string? Method,
+    string? Route,
+    string? Area,
+    string EndpointGroup,
+    long Requests,
+    long Errors,
+    double P95Ms,
+    double AvgMs,
+    long LatencySamples,
+    long BytesOut)
+{
+    public const string RouteKind = "route";
+
+    public const string UnknownAddressKind = "unknown_address";
+
+    public const string UnsupportedMethodKind = "unsupported_method";
+
+    public const string NotRecordedKind = "not_recorded";
+
+    public const string RetiredKind = "retired";
+
+    public DateTimeOffset? RecordedFrom { get; init; }
 }
 
 public sealed record AnalyticsStorage(long HotDbBytes, long ColdDbBytes, long BlobBytes, long TotalBytes);
@@ -85,6 +114,8 @@ public sealed record ProjectAnalytics(
     AnalyticsStorage Storage)
 {
     public AnalyticsCoverage? Coverage { get; init; }
+
+    public IReadOnlyList<AnalyticsRouteStat>? Routes { get; init; }
 }
 
 public sealed record MetricsSummary(
