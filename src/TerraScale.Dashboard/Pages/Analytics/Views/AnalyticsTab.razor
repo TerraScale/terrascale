@@ -198,7 +198,10 @@
                                     </div>
                                     @if (endpoint.Method is { } method)
                                     {
-                                        <span class="mono muted ts-analytics-endpoint-route" title="@($"{method} {endpoint.Route}")"><span class="ts-analytics-endpoint-method">@method</span> @endpoint.RouteDisplay@(endpoint.Area is { Length: > 0 } area ? $" · {area}" : null)</span>
+                                        <span class="mono muted ts-analytics-endpoint-route" title="@($"{method} {endpoint.Route}")"><span class="ts-analytics-endpoint-method">@method</span>@foreach (var segment in endpoint.RouteSegments)
+                                            {
+                                                @segment<wbr />
+                                            }@(endpoint.Area is { Length: > 0 } area ? $" · {area}" : null)</span>
                                     }
                                     @if (!endpoint.IsNotRecorded)
                                     {
@@ -241,9 +244,9 @@
                         </tr>
                     </Row>
                 </DataTable>
-                @if (Model.Endpoints.Any(static endpoint => endpoint.Latency.IsAverage))
+                @if (Model.Endpoints.Any(static endpoint => endpoint.NeedsAverageNote))
                 {
-                    <p class="muted ts-analytics-footnote" id="analytics-endpoints-avg-note">@($"avg: fewer than {EndpointRow.PercentileSamples} timed requests, so the average response time is shown instead of p95.")</p>
+                    <p class="muted ts-analytics-footnote" id="analytics-endpoints-avg-note">@EndpointRows.AverageNote</p>
                 }
             </section>
         }

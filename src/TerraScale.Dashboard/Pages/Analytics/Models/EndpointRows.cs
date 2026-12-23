@@ -27,6 +27,10 @@ public sealed record EndpointRow(
 
     public string? RouteDisplay => Route is { } route ? EndpointRows.ShortRoute(route) : null;
 
+    public bool NeedsAverageNote => LatencySamples is > 0 and < PercentileSamples;
+
+    public IEnumerable<string> RouteSegments => EndpointRows.RouteSegments(RouteDisplay);
+
     public double ErrorRate => Requests == 0 ? 0 : (double)Errors / Requests;
 
     public EndpointLatency Latency => LatencySamples switch
@@ -116,9 +120,17 @@ public static class EndpointRows
     public static string ShortRoute(string route) =>
         route.StartsWith(ProjectPrefix + "/", StringComparison.Ordinal) ? route[ProjectPrefix.Length..] : route;
 
+    public const string AverageNote = "avg is the average response time, shown until an endpoint has 20 timed requests. From then on the column shows p95: 95% of requests were at least that fast.";
+
     public static string NotRecordedLabel(DateTimeOffset? from) => from is { } date
-        ? $"Not recorded (before {date.ToUniversalTime().ToString("MMM d, HH:mm 'UTC'", CultureInfo.InvariantCulture)})"
+        ? $"Not recorded (before {SwitchTime(date)})"
         : "Not recorded";
+
+    public static IEnumerable<string> RouteSegments(string? route) =>
+        (route ?? string.Empty).Split('/').Select(static (segment, index) => index == 0 ? segment : "/" + segment);
+
+    private static string SwitchTime(DateTimeOffset date) =>
+        date.ToUniversalTime().ToString("MMM d, HH:mm 'UTC'", CultureInfo.InvariantCulture);
 
     private static EndpointRow Group(string kind, List<AnalyticsRouteStat> members)
     {
@@ -136,7 +148,7 @@ public static class EndpointRows
         (string Name, string? Hint) text = kind switch
         {
             AnalyticsRouteStat.NotRecordedKind => (NotRecordedLabel(from), from is { } date
-                ? $"Before {DashboardFormat.Date(date)} requests were counted by area only, so their endpoint cannot be named afterwards. This row leaves the list once the selected range starts after that time."
+                ? $"Before {SwitchTime(date)} requests were counted by area only, so their endpoint cannot be named afterwards. This row leaves the list once the selected range starts after that time."
                 : "A server that does not record endpoint names yet counted these requests by area only. Their names appear once every server runs the current version."),
             AnalyticsRouteStat.UnknownAddressKind => ("Unknown address", "Requests to an address that matches no API route, such as a mistyped path or a scanner."),
             AnalyticsRouteStat.UnsupportedMethodKind => ("Unsupported method", "Requests that used an HTTP method the address does not accept."),

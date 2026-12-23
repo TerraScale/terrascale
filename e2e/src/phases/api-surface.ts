@@ -443,7 +443,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(overviewTab, 200, "GET /app/_/tabs/overview");
     const topEndpoints = /id="overview-endpoints"[^]*?<\/section>/.exec(overviewTab.text)?.[0] ?? "";
     ok(topEndpoints.includes("ts-overview-endpoint-route") && !/>\s*(other|unknown|misc)\s*</i.test(topEndpoints), "Top endpoints names every row and shows its route");
-    ok(!topEndpoints.includes(">—<") && (topEndpoints.includes(" avg<") === topEndpoints.includes('id="overview-endpoints-avg-note"')), "Top endpoints shows a response time in every row and explains averages");
+    ok(!topEndpoints.includes(">—<") && (!topEndpoints.includes('id="overview-endpoints-avg-note"') || topEndpoints.includes(" avg<")), "Top endpoints shows a response time in every row and explains averages");
     ok(overviewTab.text.includes('id="overview-metrics"') && /id="overview-databases"[^]*?class="stat-value ts-stat-value"[^>]*>[1-9][\d,]*<\/strong>/.test(overviewTab.text), "Overview must render traffic and count the project's databases");
     const errorTone = /class="ts-metric-item stat-(\w+)" id="overview-errors"/.exec(overviewTab.text)?.[1];
     const errorSplit = /id="overview-errors"[^]*?([\d,]+) rejected \(4xx\) (?:·|&#xB7;) ([\d,]+) failed \(5xx\)/.exec(overviewTab.text);

@@ -172,11 +172,15 @@
                                     <EndpointListRow Endpoint="@endpoint" TotalRequests="@Traffic.Requests" />
                                 }
                             </ol>
+                            @if (!Traffic.TopEndpoints.Any(static endpoint => endpoint.NeedsAverageNote) && Traffic.MoreEndpoints.Any(static endpoint => endpoint.NeedsAverageNote))
+                            {
+                                <p class="muted ts-overview-footnote" id="overview-endpoints-avg-note">@EndpointRows.AverageNote</p>
+                            }
                         </details>
                     }
-                    @if (Traffic.AllEndpoints.Any(static endpoint => endpoint.Latency.IsAverage))
+                    @if (Traffic.TopEndpoints.Any(static endpoint => endpoint.NeedsAverageNote))
                     {
-                        <p class="muted ts-overview-footnote" id="overview-endpoints-avg-note">@($"avg: fewer than {EndpointRow.PercentileSamples} timed requests, so the average response time is shown instead of p95.")</p>
+                        <p class="muted ts-overview-footnote" id="overview-endpoints-avg-note">@EndpointRows.AverageNote</p>
                     }
                 }
             </section>
