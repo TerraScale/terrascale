@@ -5,7 +5,7 @@
             <p>Keep order notes as JSON while you enforce a range on the total. Hybrid collections check the fields you declare and accept extra JSON. <a class="link" href="/docs/data-model">Explore the data model</a></p>
             <ul class="notes">
                 <li><h3>Link orders to customers</h3><p>Use a foreign key and include the customer when you query orders.</p></li>
-                <li><h3>Update stock at checkout</h3><p>One transaction commits the order and the stock change together. If either fails, both roll back.</p></li>
+                <li><h3>Save an order with its lines</h3><p>One transaction commits the order and its lines together. If either fails, both roll back.</p></li>
             </ul>
         </div>
         <div class="frame">

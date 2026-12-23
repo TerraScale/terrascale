@@ -32,6 +32,13 @@ public static class DocsCatalog
             "Design schemaless, hybrid or strict collections with real foreign keys, versioned schemas, schema branches and isolated per-tenant databases.",
             typeof(DataModelPage)),
         new(
+            "consistency",
+            "Concurrent writes",
+            "Concurrent Writes & Last Write Wins — TerraScale Docs",
+            "Database engine",
+            "How TerraScale settles two writes to the same document: the last write wins, what conditional writes, unique fields and transactions guarantee, and patterns that work.",
+            typeof(ConsistencyPage)),
+        new(
             "querying",
             "Querying",
             "Querying, Full-Text & Vector Search — TerraScale Docs",

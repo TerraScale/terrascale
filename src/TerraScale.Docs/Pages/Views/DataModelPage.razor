@@ -161,7 +161,7 @@
     <tr><td><code>name</code></td><td>string</td><td></td><td>snake_case matching <code>^[a-z][a-z0-9_]{0,62}$</code>. <code>id</code>, <code>createdAt</code>, <code>updatedAt</code>, <code>_data</code> and <code>_extra</code> are reserved.</td></tr>
     <tr><td><code>type</code></td><td><code>FieldType</code></td><td></td><td>See the Field types table above.</td></tr>
     <tr><td><code>required</code></td><td>bool</td><td><code>false</code></td><td>Missing values fail with <code>400 validation_error</code>.</td></tr>
-    <tr><td><code>unique</code></td><td>bool</td><td><code>false</code></td><td>Adds a <code>UNIQUE</code> constraint. Duplicates fail with <code>409 unique_violation</code>.</td></tr>
+    <tr><td><code>unique</code></td><td>bool</td><td><code>false</code></td><td>Adds a <code>UNIQUE</code> constraint. A duplicate the server already holds fails with <code>409 unique_violation</code>. Two documents with the same value created at the same time through different servers can both succeed; then the one written earlier is removed. See <DocsLink Href="/docs/consistency#guarantees">last write wins</DocsLink>.</td></tr>
     <tr><td><code>refCollection</code></td><td>string</td><td><code>null</code></td><td>Required for <code>Ref</code>, forbidden for other types.</td></tr>
     <tr><td><code>onDelete</code></td><td><code>OnDeleteAction</code></td><td><code>Restrict</code></td><td><code>Restrict</code>, <code>Cascade</code> or <code>SetNull</code>.</td></tr>
     <tr><td><code>defaultValue</code></td><td>string</td><td><code>null</code></td><td>Applied when the key is missing.</td></tr>
@@ -294,7 +294,8 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Precondition mismatch behavior</strong>
-        <p>If the document changed since your read, the write fails with <code>412 precondition_failed</code> carrying the current <code>updatedAt</code> so you can re-read and retry. With a precondition header or query parameter, <code>PUT</code> only replaces an existing document and never creates one.</p>
+        <p>If the server handling your write already has a newer version than the one you read, the write fails with <code>412 precondition_failed</code> carrying the current <code>updatedAt</code> so you can re-read and retry. With a precondition header or query parameter, <code>PUT</code> only replaces an existing document and never creates one.</p>
+        <p>Two conditional writes based on the same version, sent at about the same time through different servers or regions, can both succeed. The later one then replaces the other. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink>.</p>
     </div>
 </div>
 

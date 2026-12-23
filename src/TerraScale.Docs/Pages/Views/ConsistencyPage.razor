@@ -1,0 +1,81 @@
+<h1>Concurrent writes</h1>
+<p><strong>When two writes change the same document at about the same time, the last write wins.</strong> Both clients get a success response. Shortly after, the earlier write is replaced by the later one, and neither client gets an error. This is how TerraScale is designed to work, between regions and between servers in the same region. It also applies to conditional writes and unique values.</p>
+<nav class="docs-task-links" aria-label="Concurrent writes">
+    <a href="#how-last-is-decided">How "last" is decided</a>
+    <a href="#example">See an example</a>
+    <a href="#guarantees">What each check guarantees</a>
+    <a href="#your-data">Stock, balances, bookings</a>
+    <a href="#design">Design for it</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="last-write-wins" Text="Last write wins" />
+<p>Each region can run more than one server, and every server accepts writes. A server saves the write to its own copy of the database and answers right away. It then sends the change to the other servers in its region and to the database's other regions. Until the change arrives, another server can accept a different write to the same document.</p>
+<p>When two versions of a document meet, every copy keeps the version with the later write time and drops the other. All copies end up with the same data.</p>
+<ul>
+    <li><strong>It applies everywhere.</strong> Between regions, and between servers of one region. Limiting a database to one region removes conflicts between regions, but not between servers in that region.</li>
+    <li><strong>Checks are made by the server that receives the request.</strong> <code>If-Match</code>, <code>expectedUpdatedAt</code>, unique fields, your own ids and transaction rules are checked against the data that server has at that moment. Two requests that reach different servers at nearly the same time can both pass, and then the later one wins.</li>
+    <li><strong>The whole document is replaced.</strong> Changes are not merged field by field. If one write changes <code>price</code> and another changes <code>stock</code>, only one of the two changes survives.</li>
+    <li><strong>Deletes count as writes.</strong> If an update is later than a delete, the document stays with that update. If the delete is later, the document is gone.</li>
+    <li><strong>The window is short but never zero.</strong> It lasts as long as a change takes to reach the other copies, and grows when a server or region cannot be reached. The <code>replication</code> field of <code>GET /regions</code> shows the current delay between regions.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="how-last-is-decided" Text="How &quot;last&quot; is decided" />
+<ol>
+    <li>The server that accepts a write gives it a timestamp: its clock time in milliseconds plus a counter.</li>
+    <li>A server never issues a timestamp lower than one it has already issued or received. A write made after the server has received another change is always later than that change.</li>
+    <li>The higher timestamp wins. If two timestamps are equal, a fixed order between servers decides, so every copy picks the same winner.</li>
+</ol>
+<p>"Last" means the later timestamp, not the request that arrived last. Clocks on different servers can differ slightly, so of two writes sent a few milliseconds apart, the one sent second can still lose.</p>
+
+<DocsHeadingAnchor Level="3" Id="losing-write" Text="What happens to the losing write" />
+<p>The losing write was answered with <code>200</code> or <code>201</code> and could be read back on the server that took it. When the later version arrives, it is replaced without an error. No API reports that a write was replaced. Code that already acted on the success response, such as sending an email, is not undone.</p>
+
+<DocsHeadingAnchor Level="2" Id="example" Text="Example: two people edit one product" />
+<p>Ana and Ben open product <code>p1</code>. It has <code>price: 10</code>, <code>stock: 5</code> and <code>updatedAt</code> <code>T0</code>. Ana's request reaches server A, and Ben's reaches server B in the same region.</p>
+<ol>
+    <li>Ana sends <code>PATCH {"price": 12}</code> with <code>If-Match: "T0"</code>. Server A saves it and answers <code>200</code> with <code>updatedAt</code> <code>T1</code>.</li>
+    <li>A few milliseconds later, Ben sends <code>PATCH {"stock": 4}</code> with <code>If-Match: "T0"</code>. Server B has not received Ana's change yet, so its copy still says <code>T0</code>. It saves Ben's change and answers <code>200</code> with <code>updatedAt</code> <code>T2</code>.</li>
+    <li>The servers exchange both changes. <code>T2</code> is later, so every copy keeps Ben's version: <code>price: 10</code>, <code>stock: 4</code>. Ana's price change is gone, and nobody was told.</li>
+</ol>
+<p>Had Ben sent his write after server B received Ana's change, he would have got <code>412 precondition_failed</code> and could re-read the product before trying again.</p>
+
+<DocsHeadingAnchor Level="2" Id="guarantees" Text="What each check guarantees" />
+<ApiParameterTable Caption="Guarantees of write checks" Headers="@GuaranteeHeaders">
+    <tr><td><DocsLink Href="/docs/data-model#optimistic-concurrency"><code>If-Match</code> or <code>expectedUpdatedAt</code></DocsLink></td><td>Returns <code>412</code> when the receiving server already has a newer version than the one you read, including any change made through the same server.</td><td>Two writes based on the same version that reach different servers at nearly the same time both succeed. The later one wins.</td></tr>
+    <tr><td><DocsLink Href="/docs/data-model#field-definition">Unique fields</DocsLink></td><td>Returns <code>409 unique_violation</code> for a value the receiving server already holds.</td><td>Two documents with the same value, created through different servers at nearly the same time, both get <code>201</code>. When the copies meet, the document written earlier is removed without an error. Documents that reference it with cascade delete are removed too.</td></tr>
+    <tr><td>Create with your own <code>id</code></td><td>Returns <code>409</code> when the receiving server already holds that id.</td><td>Two creates with the same id through different servers can both get <code>201</code>. One document remains, with the later content.</td></tr>
+    <tr><td><DocsLink Href="/docs/querying#transactions">Transactions</DocsLink></td><td>All operations are saved together or none are, and the rollback errors apply, on the receiving server.</td><td>After that, each document follows last write wins on its own. A write at the same time through another server can replace some documents of a committed transaction and leave the rest. Transaction operations have no version check: an <code>expectedUpdatedAt</code> field inside an operation is ignored.</td></tr>
+    <tr><td><DocsLink Href="/docs/architecture#read-your-writes-bookmarks">Bookmarks</DocsLink></td><td>A request that carries your bookmark waits until its server has your earlier writes, on any server or region. A write sent with it is always later than those writes.</td><td>Bookmarks order one client's own work. They do not stop another client from writing. If the wait times out, the request still goes ahead without that order.</td></tr>
+    <tr><td><DocsLink Href="/docs/apps#release-updates">Hosted app writes</DocsLink> and queue idempotency keys</td><td>Use the same checks as above, on the receiving server.</td><td>The same rule applies across servers. Queue delivery is at least once.</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="retries" Text="Retries" />
+<ul>
+    <li><strong>What the SDKs retry.</strong> The SDKs retry reads automatically after a transient failure, and some also retry upserts and deletes that carry no condition. They never retry creates, partial updates or conditional writes when the result is unknown. The error then says the outcome is unknown.</li>
+    <li><strong>A repeated create without an id makes a second document.</strong> Give the document your own id to avoid this.</li>
+    <li><strong>A <code>412</code> after a retry does not tell you whether your first attempt worked.</strong> Through another server, a repeated conditional write can also succeed again.</li>
+    <li><strong>A repeated upsert sends the full document again.</strong> It can replace a change someone else made between the two attempts.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="your-data" Text="What this means for your data" />
+<ul>
+    <li><strong>Stock counts.</strong> Two checkouts read <code>stock: 5</code> and each write <code>stock: 4</code>. Both succeed, with or without <code>If-Match</code>, and the count ends at 4 instead of 3. Two buyers can get the last item.</li>
+    <li><strong>Balances.</strong> A balance kept as one number loses one of two payments made at the same time. A minimum-balance rule checked before the write can let two withdrawals through that together overdraw the account.</li>
+    <li><strong>Bookings.</strong> A unique field on the slot does not stop a double booking. Both people get <code>201</code>, and the earlier booking is later removed without telling anyone.</li>
+    <li><strong>Document numbers.</strong> A counter document read and incremented by several clients can hand out the same invoice number twice. With a unique field on the number, one of the two invoices is removed.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="design" Text="Design for last write wins" />
+<p>Each of these patterns holds under last write wins, on any number of servers and regions:</p>
+<ol>
+    <li><strong>Add documents instead of changing one.</strong> Store each stock movement, payment or vote as a new document without an id, or with an id only you create, then count or sum them with a query. New documents with different ids never replace each other, as long as the collection has no unique field they share. Use this for stock counts and balances instead of <code>stock = stock - 1</code>.</li>
+    <li><strong>Give each document one writer.</strong> Per-user settings, a user's own cart or a device's state have no competing writers, so nothing is lost. Reuse one SDK client, or send <code>X-TerraScale-Bookmark</code> with each request, so that writer's own writes stay in order on any server.</li>
+    <li><strong>Let one worker of your own decide what must happen only once.</strong> Bookings, the last item in stock, overdraft limits and invoice numbers need one decision at a time. Send those requests to a single worker in your application. It processes them one by one, reuses one SDK client so it sees its own earlier writes, and is the only writer of the documents it decides on. If a read reports that the bookmark wait timed out, read again before deciding. Your application must make sure only one copy of that worker runs; TerraScale does not enforce it.</li>
+    <li><strong>Split fields that different people change.</strong> Because the whole document is replaced, keep a product's price, edited by staff, in a different document from its stock movements, written at checkout.</li>
+    <li><strong>Make retries safe with your own ids.</strong> Create the id, such as an order id, before the first attempt and reuse it on every retry. At most one document remains. A <code>409</code> on the retry means your first attempt was saved.</li>
+    <li><strong>Use <code>If-Match</code> to catch stale edits, not as a lock.</strong> It catches every change that reached the receiving server before your write, such as an edit made while a form stayed open for minutes. On <code>412</code>, re-read and show the user the latest version.</li>
+</ol>
+
+@code {
+    private static readonly string[] GuaranteeHeaders = ["Check", "Holds", "Does not hold"];
+}

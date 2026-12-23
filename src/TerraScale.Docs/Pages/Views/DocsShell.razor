@@ -422,7 +422,7 @@
 </DocumentShell>
 
 @code {
-    private static readonly string GuidesNavExpression = DocsNav.IsAnySlug("quickstart", "data-model", "querying", "free-reads", "realtime", "auth-and-billing", "files", "webhooks", "operations");
+    private static readonly string GuidesNavExpression = DocsNav.IsAnySlug("quickstart", "data-model", "consistency", "querying", "free-reads", "realtime", "auth-and-billing", "files", "webhooks", "operations");
     private static readonly string SdkNavExpression = DocsNav.IsAnySlug("sdk-dotnet", "sdk-typescript", "sdk-go", "sdk-rust");
 
     private static readonly QuickJumpItem[] QuickJumps =
@@ -466,7 +466,7 @@
 
     private bool IsHome => Page is { Slug.Length: 0 };
 
-    private bool IsGuidesSection => Page is { Slug: "quickstart" or "data-model" or "querying" or "free-reads" or "realtime" or "auth-and-billing" or "files" or "webhooks" or "operations" };
+    private bool IsGuidesSection => Page is { Slug: "quickstart" or "data-model" or "consistency" or "querying" or "free-reads" or "realtime" or "auth-and-billing" or "files" or "webhooks" or "operations" };
 
     private bool IsSdkSection => Page is { Slug: "sdk-dotnet" or "sdk-typescript" or "sdk-go" or "sdk-rust" };
 

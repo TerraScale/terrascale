@@ -29,10 +29,10 @@
 <p>A project groups access, usage and billing. A database groups collections you want to query or update together. Use separate projects for environments that need different credentials, such as staging and production.</p>
 
 <DocsHeadingAnchor Level="3" Id="storage-engine" Text="Collections and transactions" />
-<p>Choose a schema for predictable fields, schemaless documents for flexible data, or a hybrid collection for both. Relationships and transactions work within a database: a transaction applies all of its changes together or leaves the database unchanged. See <DocsLink Href="/docs/data-model">Data Model</DocsLink> and <DocsLink Href="/docs/querying">Querying</DocsLink> for examples.</p>
+<p>Choose a schema for predictable fields, schemaless documents for flexible data, or a hybrid collection for both. Relationships and transactions work within a database: a transaction applies all of its changes together or leaves the database unchanged. See <DocsLink Href="/docs/data-model">Data Model</DocsLink> and <DocsLink Href="/docs/querying">Querying</DocsLink> for examples, and <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink> for what happens when two writes change the same document.</p>
 
 <DocsHeadingAnchor Level="2" Id="multi-region-replication" Text="Multi-region replication" />
-<p>Changes written in one selected region replicate asynchronously to the database's other selected regions. Keep one base URL (<code>https://terrascale.tech</code>); wrong-region requests proxy transparently and SDKs pin directly to healthy regional endpoints.</p>
+<p>A region can run more than one server, and each one accepts writes. A change saved by one server replicates asynchronously to the other servers in its region and to the database's other selected regions. Keep one base URL (<code>https://terrascale.tech</code>); wrong-region requests proxy transparently and SDKs pin directly to healthy regional endpoints.</p>
 <p>Each region reports how long changes from every other region take to become readable there over the last five minutes, and how long the oldest change still on its way has been waiting (<code>behindMs</code>, 0 when caught up); network round trip and clock offset are reported apart under <code>transport</code>. See the <code>replication</code> field of <code>GET /regions</code> and the Replication table on <a href="https://status.terrascale.tech/">status.terrascale.tech</a>.</p>
 
 <div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
@@ -73,8 +73,8 @@
 
 <div class="ts-callout ts-callout-warn">
     <div class="ts-stack-xs">
-        <strong>Concurrent multi-region writes can overwrite without error</strong>
-        <p>If two regions update the same document concurrently, one change can overwrite the other without an error. Use a single write region for workflows that require strict ordering; within that region, <DocsLink Href="/docs/data-model#optimistic-concurrency">optimistic concurrency</DocsLink> with <code>If-Match</code> also detects a changed document.</p>
+        <strong>The last write wins</strong>
+        <p>If two writes change the same document at about the same time, through different regions or through different servers in one region, both succeed and the later one replaces the other without an error. This is by design. <code>If-Match</code>, unique fields and transaction rules are checked by the server that receives the request, against the data it has at that moment, and a single region does not change that. See <DocsLink Href="/docs/consistency">Concurrent writes</DocsLink> for how the winner is chosen and how to design for it.</p>
     </div>
 </div>
 

@@ -82,7 +82,7 @@
     <section class="docs-block" aria-labelledby="docs-architecture">
         <div class="docs-block-head">
             <h2 id="docs-architecture">Architecture and operations</h2>
-            <p class="docs-block-lead">Deep dives into multi-region replication, causal consistency, backups and event delivery.</p>
+            <p class="docs-block-lead">Deep dives into multi-region replication, concurrent writes, causal consistency, backups and event delivery.</p>
         </div>
         <div class="docs-jump-grid">
             @foreach (var jump in ArchitectureJumps)
@@ -146,6 +146,7 @@
     private static readonly JumpCard[] ArchitectureJumps =
     [
         new("Globe", "Multi-region architecture", "Selectable database regions, causal read-your-writes bookmarks and the edge Read CDN.", "/docs/architecture", true),
+        new("Clock", "Concurrent writes", "The last write wins between regions and servers. What checks guarantee and how to design for it.", "/docs/consistency", true),
         new("HardDrive", "Operations and backups", "Hot and cold storage tiering, point-in-time snapshots, restores and project analytics.", "/docs/operations", true),
         new("Webhook", "Signed webhooks", "HMAC-SHA256 verified JSON deliveries, retry backoff and 24-hour secret rotation.", "/docs/webhooks", true),
         new("Terminal", "Interactive API reference", "Explore every endpoint in Scalar, execute live requests or download OpenAPI 3.1.", DashboardUrls.ApiDocs, false),
