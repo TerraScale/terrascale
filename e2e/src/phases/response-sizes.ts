@@ -41,12 +41,13 @@ type Route = {
   readonly path: string;
   readonly minBytes: number;
   readonly json?: unknown;
+  readonly token?: string;
 };
 
 const fetchRaw = (baseUrl: string, route: Route, token: string, headers: Readonly<Record<string, string>>, label: string): Promise<Answer> => {
   const url = new URL(baseUrl);
   const body = route.json === undefined ? undefined : Buffer.from(JSON.stringify(route.json));
-  const sent: Record<string, string> = { ...headers, authorization: `Bearer ${token}` };
+  const sent: Record<string, string> = { ...headers, authorization: `Bearer ${route.token ?? token}` };
   if (body !== undefined) {
     sent["content-type"] = "application/json";
     sent["content-length"] = String(body.length);
@@ -191,6 +192,13 @@ export async function responseSizesPhase(ctx: Context, step: Step): Promise<void
     const wide = Array.from({ length: 250 }, (_, f) => ({ name: `wide_column_${String(f).padStart(3, "0")}_with_a_descriptive_name`, type: "Text", required: false, maxLength: 500 }));
     expectJson(await ctx.http.post(`${dbPath}/collections`, { name: "wide", mode: "Schema", fields: wide }, { token }), 201, "POST wide collection");
     routes.push({ label: "one wide collection", path: `${dbPath}/collections/wide`, minBytes: 15_000 });
+    const owner = await ctx.ensureSession();
+    expectJson(await ctx.http.send("PUT", `${base}/tenancy`, { token: owner.token, json: { personalDatabases: false, types: [{ key: "organization", label: "Organization", databases: [] }] } }), 200, "PUT tenancy");
+    for (let t = 0; t < 80; t += 1) {
+      const externalId = `customer-${String(t).padStart(3, "0")}`;
+      expectJson(await ctx.http.post(`${base}/tenants`, { type: "organization", externalId, displayName: `${externalId} ${"with a long display name ".repeat(4)}` }, { token: owner.token }), 200, `ensure tenant ${externalId}`);
+    }
+    routes.push({ label: "tenant list", path: `${base}/tenants?limit=200`, minBytes: 15_000, token: owner.token });
     for (let c = 0; c < 40; c += 1) {
       const fields = Array.from({ length: 24 }, (_, f) => ({ name: `column_${String(f).padStart(2, "0")}_with_a_long_name`, type: "Text", required: false }));
       expectJson(await ctx.http.post(`${dbPath}/collections`, { name: `sized_${String(c).padStart(2, "0")}`, mode: "Schema", fields }, { token }), 201, `POST sized_${c}`);
