@@ -54,7 +54,7 @@ public static class AuthViewModel
         ArgumentNullException.ThrowIfNull(next);
         var wrong = new AuthFieldErrors(
             Name: name.Trim().Length == 0 ? NameMissing : null,
-            Email: email.Length == 0 ? EmailMissing : null,
+            Email: email.Length == 0 ? EmailMissing : email.Contains('@', StringComparison.Ordinal) ? null : EmailIncomplete,
             Password: NewPasswordError(password));
         if (wrong.Any)
         {

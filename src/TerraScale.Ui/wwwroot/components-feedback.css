@@ -18,7 +18,9 @@
     background: var(--ts-line);
   }
 
-  .ts-scope-list {
+  .ts-scope-list,
+
+  .ts-scope-items {
     display: flex;
     flex-direction: column;
     gap: 8px;

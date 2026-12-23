@@ -140,6 +140,11 @@
     wrong[0].focus();
   }, true);
 
+  document.addEventListener('ts-clear-error', event => {
+    const field = fieldIn(event.target);
+    if (field) clear(field);
+  });
+
   document.addEventListener('invalid', event => {
     if (fieldIn(event.target)) event.preventDefault();
   }, true);

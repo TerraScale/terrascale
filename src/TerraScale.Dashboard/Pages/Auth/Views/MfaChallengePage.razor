@@ -12,13 +12,13 @@ else
             <AuthForm Action="@DashboardUrls.LoginMfa" Next="@Model.Next">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <div class="ts-stack stack" data-signals="{_recovery: false}">
-                    <FormField For="mfa-code" Error="@CodeError">
-                        <label class="ts-label" for="mfa-code"><span data-text="$_recovery ? 'Recovery code' : 'Code from your authenticator app'">Code from your authenticator app</span> <span class="ts-field-required" aria-hidden="true">*</span></label>
-                        <OtpCodeInput Id="mfa-code" Name="code" Autofocus="@(Model.Error is null)" AllowRecoveryCode="true" Invalid="@(CodeError is not null)" DescribedBy="@(CodeError is null ? "mfa-code-hint" : "mfa-code-error mfa-code-hint")" RequiredMessage="Enter the 6 digits from your app, or a recovery code." IncompleteMessage="Enter 6 digits, or a recovery code like ABCD-EFGH." />
-                        <p id="mfa-code-hint" class="ts-hint" data-text="$_recovery ? 'Use one of the codes you saved, like ABCD-EFGH. Each works once.' : 'The app shows a new code every 30 seconds.'">The app shows a new code every 30 seconds.</p>
-                    </FormField>
+                    <div data-effect="@Wording">
+                        <FormField Label="@AppLabel" For="mfa-code" Required="true" Hint="@AppHint" Error="@CodeError">
+                            <OtpCodeInput Id="mfa-code" Name="code" Autofocus="@(Model.Error is null)" AllowRecoveryCode="true" Invalid="@(CodeError is not null)" DescribedBy="@(CodeError is null ? "mfa-code-hint" : "mfa-code-error mfa-code-hint")" RequiredMessage="Enter the 6 digits from your app, or a recovery code." IncompleteMessage="Enter 6 digits, or a recovery code like ABCD-EFGH." />
+                        </FormField>
+                    </div>
                     <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Sign in</SubmitButton>
-                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" aria-controls="mfa-code" data-on:click="$_recovery = !$_recovery; const code = el.form.elements.code; code.inputMode = $_recovery ? 'text' : 'numeric'; code.placeholder = $_recovery ? 'ABCD-EFGH' : '000 000'; code.value = ''; code.focus()" data-text="$_recovery ? 'Use the authenticator app' : 'Use a recovery code'">Use a recovery code</button>
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" aria-controls="mfa-code" data-on:click="$_recovery = !$_recovery; const code = el.form.elements.code; code.inputMode = $_recovery ? 'text' : 'numeric'; code.placeholder = $_recovery ? 'ABCD-EFGH' : '000 000'; code.value = ''; code.dispatchEvent(new CustomEvent('ts-clear-error', { bubbles: true })); code.focus()" data-text="$_recovery ? 'Use the authenticator app' : 'Use a recovery code'">Use a recovery code</button>
                 </div>
             </AuthForm>
             <p class="ts-hint auth-center">Lost your phone and your recovery codes? <a href="@DashboardUrls.Support">Contact support</a>.</p>
@@ -29,6 +29,14 @@ else
 @code {
     [Parameter, EditorRequired]
     public MfaChallengePageModel Model { get; set; } = default!;
+
+    private const string AppLabel = "Code from your authenticator app";
+
+    private const string AppHint = "The app shows a new code every 30 seconds.";
+
+    private const string Wording =
+        "el.querySelector('label > span').textContent = $_recovery ? 'Recovery code' : '" + AppLabel + "'; "
+        + "el.querySelector('#mfa-code-hint').textContent = $_recovery ? 'Use one of the codes you saved, like ABCD-EFGH. Each works once.' : '" + AppHint + "'";
 
     private string? CodeError => Model.Fields?.Code;
 
