@@ -1,16 +1,17 @@
 (function () {
   if (!window.PublicKeyCredential || !navigator.credentials) {
     var style = document.createElement('style');
-    style.textContent = '[data-passkey-login], [data-passkey-register], [data-action-open="passkey-create"] { display: none !important; }';
+    style.textContent = '[data-passkey-group], [data-passkey-register], [data-action-open="passkey-create"] { display: none !important; }';
     document.head.appendChild(style);
     return;
   }
 
-  document.querySelectorAll('[data-passkey-login]').forEach(function (button) {
-    button.hidden = false;
-    var hint = document.getElementById('passkey-hint');
-    if (hint) hint.hidden = false;
+  document.querySelectorAll('[data-passkey-group]').forEach(function (group) {
+    group.hidden = false;
   });
+
+  var suggestion = null;
+  var suggesting = false;
 
   function b64uToBytes(value) {
     var base64 = value.replace(/-/g, '+').replace(/_/g, '/');
@@ -41,76 +42,103 @@
     el.dataset.tone = isError ? 'err' : 'info';
   }
 
+  function problem(name, text) {
+    var error = new Error(text);
+    error.name = name;
+    return error;
+  }
+
+  async function post(url, body, fallback) {
+    var res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    var json = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw problem('Refused', json.message || fallback);
+    return json;
+  }
+
+  async function signIn(next, extra) {
+    var opt = await post('/login/passkey/options', {}, 'Passkeys do not work right now. Use another method.');
+    var publicKey = {
+      challenge: b64uToBytes(opt.challenge),
+      rpId: opt.rpId,
+      timeout: opt.timeoutMs || 300000,
+      userVerification: opt.userVerification || 'preferred'
+    };
+    if (opt.allowCredentials && opt.allowCredentials.length > 0) {
+      publicKey.allowCredentials = opt.allowCredentials.map(function (c) {
+        var item = { id: b64uToBytes(c.id), type: c.type || 'public-key' };
+        if (c.transports && c.transports.length > 0) {
+          item.transports = c.transports;
+        }
+        return item;
+      });
+    }
+    var cred = await navigator.credentials.get(Object.assign({ publicKey: publicKey }, extra));
+    if (!cred || !cred.response) throw problem('NotAllowedError', '');
+    var verify = await post('/login/passkey/verify', {
+      next: next,
+      challengeId: opt.challengeId,
+      credentialId: bytesToB64u(cred.rawId),
+      clientDataJson: bytesToB64u(cred.response.clientDataJSON),
+      authenticatorData: bytesToB64u(cred.response.authenticatorData),
+      signature: bytesToB64u(cred.response.signature),
+      userHandle: cred.response.userHandle ? bytesToB64u(cred.response.userHandle) : null
+    }, 'This passkey did not work. Use another method.').catch(function (err) {
+      err.chosen = true;
+      throw err;
+    });
+    window.location.assign(verify.redirect || next);
+  }
+
+  function statusOf(err) {
+    if (err && err.name === 'Refused') return err.message;
+    if (err && err.name === 'NotAllowedError') return 'No passkey was used. Try again, or use another method.';
+    return 'The passkey did not work. Try again, or use another method.';
+  }
+
   async function runLogin(btn) {
     var statusEl = document.getElementById('passkey-login-status');
-    var next = btn.getAttribute('data-next') || '/app';
+    if (suggestion) suggestion.abort();
     btn.disabled = true;
     btn.classList.add('is-loading');
     setStatus(statusEl, '', false);
     try {
-      var optRes = await fetch('/login/passkey/options', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}'
-      });
-      var opt = await optRes.json();
-      if (!optRes.ok) {
-        setStatus(statusEl, opt.message || 'Could not start passkey sign-in.', true);
-        return;
-      }
-      var publicKey = {
-        challenge: b64uToBytes(opt.challenge),
-        rpId: opt.rpId,
-        timeout: opt.timeoutMs || 300000,
-        userVerification: opt.userVerification || 'preferred'
-      };
-      if (opt.allowCredentials && opt.allowCredentials.length > 0) {
-        publicKey.allowCredentials = opt.allowCredentials.map(function (c) {
-          var item = { id: b64uToBytes(c.id), type: c.type || 'public-key' };
-          if (c.transports && c.transports.length > 0) {
-            item.transports = c.transports;
-          }
-          return item;
-        });
-      }
-      var cred = await navigator.credentials.get({ publicKey: publicKey });
-      if (!cred || !cred.response) {
-        setStatus(statusEl, 'Passkey sign-in was cancelled.', true);
-        return;
-      }
-      var verifyRes = await fetch('/login/passkey/verify', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          next: next,
-          challengeId: opt.challengeId,
-          credentialId: bytesToB64u(cred.rawId),
-          clientDataJson: bytesToB64u(cred.response.clientDataJSON),
-          authenticatorData: bytesToB64u(cred.response.authenticatorData),
-          signature: bytesToB64u(cred.response.signature),
-          userHandle: cred.response.userHandle ? bytesToB64u(cred.response.userHandle) : null
-        })
-      });
-      var verify = await verifyRes.json();
-      if (!verifyRes.ok) {
-        setStatus(statusEl, verify.message || 'Passkey sign-in failed.', true);
-        return;
-      }
-      window.location.assign(verify.redirect || next);
+      await signIn(btn.getAttribute('data-next') || '/app', {});
     } catch (err) {
-      if (err && err.name === 'NotAllowedError') {
-        setStatus(statusEl, 'Sign-in was cancelled or no passkey was found. Try a different device or sign-in method.', true);
-      } else {
-        setStatus(statusEl, 'Passkey sign-in could not be completed.', true);
-      }
-    } finally {
+      setStatus(statusEl, statusOf(err), true);
       btn.disabled = false;
       btn.classList.remove('is-loading');
       btn.focus();
     }
   }
+
+  async function suggest(button) {
+    if (suggesting || !window.PublicKeyCredential.isConditionalMediationAvailable) return;
+    suggesting = true;
+    try {
+      if (!await window.PublicKeyCredential.isConditionalMediationAvailable()) return;
+      suggestion = new AbortController();
+      await signIn(button.getAttribute('data-next') || '/app', { mediation: 'conditional', signal: suggestion.signal });
+    } catch (err) {
+      if (err && err.name === 'Refused' && err.chosen) setStatus(document.getElementById('passkey-login-status'), err.message, true);
+    } finally {
+      suggestion = null;
+      suggesting = false;
+    }
+  }
+
+  document.addEventListener('focusin', function (evt) {
+    var button = document.querySelector('[data-passkey-login]');
+    if (button && !button.disabled && evt.target.matches && evt.target.matches('input[autocomplete~="webauthn"]')) suggest(button);
+  });
+
+  var focused = document.activeElement;
+  var loginButton = document.querySelector('[data-passkey-login]');
+  if (loginButton && focused && focused.matches('input[autocomplete~="webauthn"]')) suggest(loginButton);
 
   async function runRegister(form) {
     var statusEl = document.getElementById('account-passkey-status');
