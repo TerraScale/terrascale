@@ -92,8 +92,8 @@
                            DisabledReason="@(AtBucketLimit ? BucketLimitReason : null)"
                            SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
                 <FormField Label="Bucket name" For="files-create-bucket-name" Required="true"
-                           Hint="Start with a lowercase letter, then use lowercase letters, digits or underscores (up to 63).">
-                    <input class="ts-input mono" id="files-create-bucket-name" name="name" placeholder="avatars" required
+                           Hint="Lowercase letters, digits and underscores, starting with a letter.">
+                    <input class="ts-input mono" id="files-create-bucket-name" name="name" placeholder="e.g. avatars" required
                            pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false"
                            data-error-message="Start with a lowercase letter, then use only lowercase letters, digits or underscores (up to 63)." />
                 </FormField>

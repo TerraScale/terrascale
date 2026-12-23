@@ -31,7 +31,7 @@ else
                                    SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
                         <input type="hidden" name="db" value="@Detail.Name" />
                         <FormField Label="Label" For="backup-create-label" Hint="Optional. Helps you find this backup later.">
-                            <input class="ts-input input" id="backup-create-label" name="label" placeholder="before-migration" maxlength="120" autocomplete="off" />
+                            <input class="ts-input input" id="backup-create-label" name="label" placeholder="e.g. before-migration" maxlength="120" autocomplete="off" />
                         </FormField>
                     </SlideOverForm>
                 </RightContent>

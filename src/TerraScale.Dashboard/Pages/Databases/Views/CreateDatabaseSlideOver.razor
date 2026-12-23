@@ -14,8 +14,8 @@
                DisabledReason="@(AtLimit ? Model.Capacity.DatabaseHint : null)"
                SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("create"))">
     <input type="hidden" name="db" value="@Model.Detail?.Name" />
-    <FormField Label="Database name" For="db-create-name" Required="true" Hint="Start with a lowercase letter, then use lowercase letters, digits or underscores (up to 63).">
-        <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" data-error-message="Start with a lowercase letter, then use only lowercase letters, digits or underscores (up to 63)." autocomplete="off" spellcheck="false" />
+    <FormField Label="Database name" For="db-create-name" Required="true" Hint="Lowercase letters, digits and underscores, starting with a letter.">
+        <input class="ts-input input mono" id="db-create-name" name="name" placeholder="e.g. orders" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" data-error-message="Start with a lowercase letter, then use only lowercase letters, digits or underscores (up to 63)." autocomplete="off" spellcheck="false" />
     </FormField>
     @if (Model.Regions.Count > 1)
     {
@@ -53,14 +53,9 @@
             </fieldset>
         </details>
     }
-    else if (Model.Regions.Count == 1)
+    @if (Summary is { Length: > 0 } summary)
     {
-        var only = RegionCatalog.Resolve(Model.Regions[0].Region);
-        <p class="ts-hint">@($"Runs in {only.Name} ({only.Code.ToUpperInvariant()}).")</p>
-    }
-    @if (!AtLimit && Model.Capacity.DatabaseHint is { } hint)
-    {
-        <p class="@(Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint ts-db-capacity")" id="databases-create-capacity" role="status">@hint</p>
+        <p class="@(Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint")" id="databases-create-capacity" role="status">@summary</p>
     }
 </SlideOverForm>
 
@@ -72,6 +67,21 @@
     public bool ShowTrigger { get; set; }
 
     private bool AtLimit => Model.Capacity.AtDatabaseLimit;
+
+    private string? Placement => Model.Regions.Count == 1 ? RegionLabel(RegionCatalog.Resolve(Model.Regions[0].Region)) : null;
+
+    private string? Summary => (Placement, AtLimit ? null : Model.Capacity.DatabaseHint) switch
+    {
+        ({ } where, { } quota) => $"Runs in {where}. {quota}",
+        ({ } where, null) => $"Runs in {where}.",
+        (null, { } quota) => quota,
+        (null, null) => null,
+    };
+
+    private static string RegionLabel(RegionMeta meta) =>
+        string.Equals(meta.Name, meta.Code, StringComparison.OrdinalIgnoreCase)
+            ? meta.Code.ToUpperInvariant()
+            : $"{meta.Name} ({meta.Code.ToUpperInvariant()})";
 
     private static readonly string RegionSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
     {
