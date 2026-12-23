@@ -503,7 +503,7 @@ async function runTransfer(root: string, nodes: ClusterNode[], step: Step): Prom
       ok(str(view["rescheduleReason"], "rescheduleReason").startsWith("grew:"), "reason says the project grew");
     });
     const asked = await waitForMail(mailDir, to.email, "accept again", seen, 10_000);
-    ok(asked.text.includes("costs more"), "the receiver learns what changed");
+    ok(asked.text.includes("costs you more"), "the receiver learns what changed");
     equal(expectJson(await h1.get(`/projects/${projectId}`, { token: from.token }), 200, "project")["role"], "owner", "the project stays with the sender");
     expectJson(await h1.post(`/ownership-transfers/${id}/cancel`, {}, { token: from.token }), 200, "cancel");
   });
