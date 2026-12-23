@@ -27,7 +27,7 @@ public static class Landlock
         return version < 0 ? 0 : (int)version;
     }
 
-    public static string? Restrict(int abi, IReadOnlyList<string> readOnlyRoots, string? writableDirectory)
+    public static string? Restrict(IReadOnlyList<string> readOnlyRoots, string? writableDirectory)
     {
         var handledFs = (1UL << 16) - 1;
 

@@ -10,17 +10,26 @@ public enum SandboxProfile
     Compiler,
 }
 
+[Flags]
+public enum SandboxLayers
+{
+    None = 0,
+    Landlock = 1,
+    Seccomp = 2,
+    All = Landlock | Seccomp,
+}
+
 public sealed record SandboxPolicy(
     SandboxProfile Profile,
     IReadOnlyList<string> ReadOnlyRoots,
     string? WritableDirectory,
-    int Niceness)
+    SandboxLayers Layers = SandboxLayers.All)
 {
-    public static SandboxPolicy Runtime(int niceness = 10, params string[] extraReadOnlyRoots) =>
-        new(SandboxProfile.Runtime, [.. DefaultRoots(), .. extraReadOnlyRoots], null, niceness);
+    public static SandboxPolicy Runtime(params string[] extraReadOnlyRoots) =>
+        new(SandboxProfile.Runtime, [.. DefaultRoots(), .. extraReadOnlyRoots], null);
 
-    public static SandboxPolicy Compiler(string writableDirectory, int niceness = 10, params string[] toolRoots) =>
-        new(SandboxProfile.Compiler, [.. DefaultRoots(), .. toolRoots], writableDirectory, niceness);
+    public static SandboxPolicy Compiler(string writableDirectory, params string[] toolRoots) =>
+        new(SandboxProfile.Compiler, [.. DefaultRoots(), .. toolRoots], writableDirectory);
 
     public static string[] ToolRoots(params string[] tools)
     {
@@ -68,6 +77,8 @@ public sealed record SandboxState(
     bool NoNewPrivileges,
     bool NonDumpable,
     bool ParentDeathSignal,
+    bool LowestPriority,
+    bool FirstToBeKilled,
     string? Problem)
 {
     public bool Complete => Problem is null;
@@ -79,35 +90,46 @@ public static class ProcessSandbox
 
     public static SandboxState Apply(SandboxPolicy policy)
     {
+        ArgumentNullException.ThrowIfNull(policy);
         if (!OperatingSystem.IsLinux())
         {
-            return new SandboxState(policy.Profile, 0, false, false, false, false, false, "sandbox: Linux is required");
+            return Refused(policy, "sandbox: Linux is required");
         }
 
         if (policy.Profile == SandboxProfile.Compiler && string.IsNullOrEmpty(policy.WritableDirectory))
         {
-            return new SandboxState(policy.Profile, 0, false, false, false, false, false, "sandbox: the compiler profile needs a writable directory");
+            return Refused(policy, "sandbox: the compiler profile needs a writable directory");
         }
 
         Warm();
+        var firstToBeKilled = Priority.FirstToBeKilled();
         var deathSignal = Native.Prctl(Native.PrSetPdeathsig, Native.SigKill, 0, 0, 0) == 0;
         var nonDumpable = Native.Prctl(Native.PrSetDumpable, 0, 0, 0, 0) == 0;
         var noNewPrivileges = Native.Prctl(Native.PrSetNoNewPrivs, 1, 0, 0, 0) == 0;
-        _ = Native.SetPriority(Native.PrioProcess, 0, policy.Niceness);
+        var lowest = Priority.Lowest();
         var abi = Landlock.Version();
-        var landlockProblem = abi < MinimumLandlockAbi
-            ? $"landlock: ABI {abi} is below {MinimumLandlockAbi} (thread-synchronised enforcement and signal scoping are required)"
-            : Landlock.Restrict(abi, policy.ReadOnlyRoots, policy.WritableDirectory);
-        var seccompProblem = SeccompFilter.Install(policy.Profile);
-        var problem = (deathSignal, noNewPrivileges, nonDumpable) switch
+        var landlockProblem = !policy.Layers.HasFlag(SandboxLayers.Landlock)
+            ? "test: the landlock layer is switched off"
+            : abi < MinimumLandlockAbi
+                ? $"landlock: the kernel offers ABI {abi}, and ABI {MinimumLandlockAbi} or newer is required (Linux 7.0)"
+                : Landlock.Restrict(policy.ReadOnlyRoots, policy.WritableDirectory);
+        var seccompProblem = policy.Layers.HasFlag(SandboxLayers.Seccomp)
+            ? SeccompFilter.Install(policy.Profile)
+            : "test: the seccomp layer is switched off";
+        var problem = (deathSignal, noNewPrivileges, nonDumpable, lowest, firstToBeKilled) switch
         {
-            (false, _, _) => "prctl: parent death signal failed",
-            (_, false, _) => "prctl: no_new_privs failed",
-            (_, _, false) => "prctl: dumpable flag could not be cleared",
-            (true, true, true) => landlockProblem ?? seccompProblem,
+            (false, _, _, _, _) => "prctl: parent death signal failed",
+            (_, false, _, _, _) => "prctl: no_new_privs failed",
+            (_, _, false, _, _) => "prctl: dumpable flag could not be cleared",
+            (_, _, _, false, _) => "priority: the lowest CPU priority could not be set on every thread",
+            (_, _, _, _, false) => "memory: oom_score_adj could not be raised to 1000",
+            (true, true, true, true, true) => landlockProblem ?? seccompProblem,
         };
-        return new SandboxState(policy.Profile, abi, landlockProblem is null, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, problem);
+        return new SandboxState(policy.Profile, abi, landlockProblem is null, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, firstToBeKilled, problem);
     }
+
+    private static SandboxState Refused(SandboxPolicy policy, string problem) =>
+        new(policy.Profile, 0, false, false, false, false, false, false, false, problem);
 
     [SuppressMessage("Security", "CA5350", Justification = "Loads the SHA-1 provider before the sandbox closes the file system.")]
     private static void Warm()
