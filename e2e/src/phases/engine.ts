@@ -350,6 +350,15 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(await flagIds({ op: "In", fields: ["v"], value: [[1]] }), ["one", "onef"], "1 over groups matches numbers, not true or text");
     equal(await flagIds({ op: "NotIn", fields: ["v"], value: [[false]] }), ["one", "onef", "s1", "t", "zero"], "NotIn false over groups keeps 0");
     equal(await flagIds({ op: "In", fields: ["v"], value: [["1"]] }), ["s1"], "text over groups matches only text");
+    expectJson(await post("/collections", { name: "sx", mode: "Schemaless" }), 201, "POST sx");
+    expectJson(await post("/collections/sx/bulk/insert", { documents: Array.from({ length: 60 }, (_, n) => ({ l: `L${n % 6}`, v: `V${n % 5}`, q: n })) }), 201, "insert sx");
+    expectJson(await post("/collections/sx/indexes", { name: "by_lv", fields: ["l", "v"] }), 201, "index sx on l and v");
+    const sxGroups = [["L1", "V1"], ["L2", "V2"]];
+    const sxPlan = obj(expectJson(await post("/collections/sx/aggregate", { where: { op: "In", fields: ["l", "v"], value: sxGroups }, metrics: [{ as: "q", function: "Sum", field: "q" }], explain: true }), 200, "sx plan")["plan"], "sx.plan");
+    equal([sxPlan["access"], sxPlan["index"]], ["indexSearch", "by_lv"], "a filter over groups on untyped fields uses their index");
+    const sxSum = expectJson(await post("/collections/sx/aggregate", { where: { op: "In", fields: ["l", "v"], value: sxGroups }, metrics: [{ as: "q", function: "Sum", field: "q" }] }), 200, "sx sum");
+    const sxExpected = Array.from({ length: 60 }, (_, n) => n).filter((n) => sxGroups.some(([l, v]) => l === `L${n % 6}` && v === `V${n % 5}`)).reduce((a, n) => a + n, 0);
+    equal(field(arr(sxSum["rows"], "sx.rows")[0], "q", "sx sum"), sxExpected, "the indexed filter over groups sums the same documents");
   });
 
   await step("racing job workers on two clients claim and run a due job exactly once", async () => {

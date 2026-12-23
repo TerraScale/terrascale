@@ -30,7 +30,6 @@ internal static partial class QueryCompiler
         {
             return new QueryCompileError($"'fields' takes between 1 and {MaxTupleFields} fields.");
         }
-        var expressions = new List<string>(fields.Count * 2);
         var types = new FieldType?[fields.Count];
         var untyped = new bool[fields.Count];
         for (var i = 0; i < fields.Count; i++)
@@ -39,21 +38,14 @@ internal static partial class QueryCompiler
             {
                 return new QueryCompileError($"'fields' entry {i} must name a field once.");
             }
-            switch (SchemaCompiler.ResolveFieldExpression(schema, fields[i], alias))
-            {
-                case FieldExpression expr:
-                    expressions.Add(expr.Sql);
-                    types[i] = DeclaredType(schema, fields[i]);
-                    if (expr.Sql.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
-                    {
-                        untyped[i] = true;
-                        expressions.Add($"CASE {JsonTypePrefix}{expr.Sql[JsonExtractPrefix.Length..]} WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' WHEN 'text' THEN 't' END");
-                    }
-                    break;
-                case FieldPathError err:
-                    return new QueryCompileError($"Filter {err.Message}");
-            }
+            types[i] = DeclaredType(schema, fields[i]);
         }
+        var columns = TupleColumns(schema, fields, alias, untyped);
+        if (columns is QueryCompileError columnError)
+        {
+            return columnError;
+        }
+        var expressions = columns switch { TupleColumnList outer => outer.Expressions, QueryCompileError => [] };
         if (node.Value is not { ValueKind: JsonValueKind.Array } tuples)
         {
             return new QueryCompileError($"{node.Op} with 'fields' requires an array of value arrays, one value per field.");
@@ -74,16 +66,66 @@ internal static partial class QueryCompiler
         var json = encoded switch { CompiledSql sql => sql.Sql, QueryCompileError => string.Empty };
         var pName = counter.NextParam();
         parameters.Add((pName, json));
-        var columns = new StringBuilder();
+        var left = expressions.Count == 1 ? expressions[0] : $"({string.Join(", ", expressions)})";
+        var selected = new StringBuilder();
         for (var i = 0; i < expressions.Count; i++)
         {
-            if (i > 0) { columns.Append(", "); }
-            columns.Append("value ->> ").Append(i);
+            if (i > 0) { selected.Append(", "); }
+            selected.Append("value ->> ").Append(i);
         }
-        var left = expressions.Count == 1 ? expressions[0] : $"({string.Join(", ", expressions)})";
-        var list = $"(SELECT {columns} FROM json_each({pName}))";
-        return new CompiledSql(node.Op == FilterOperator.In ? $"({left} IN {list})" : $"COALESCE({left} NOT IN {list}, 1)");
+        var list = $"(SELECT {selected} FROM json_each({pName}))";
+        if (node.Op == FilterOperator.NotIn)
+        {
+            return new CompiledSql($"COALESCE({left} NOT IN {list}, 1)");
+        }
+        if (!untyped.Any(static flag => flag) || !HasLeadingIndex(schema, fields))
+        {
+            return new CompiledSql($"({left} IN {list})");
+        }
+        var inner = $"{alias}_g";
+        var each = $"{alias}_j";
+        var innerColumns = TupleColumns(schema, fields, inner, new bool[fields.Count]);
+        var innerExpressions = innerColumns switch { TupleColumnList found => found.Expressions, QueryCompileError => [] };
+        var outerId = SchemaCompiler.ResolveFieldExpression(schema, "id", alias);
+        var innerId = SchemaCompiler.ResolveFieldExpression(schema, "id", inner);
+        if (innerExpressions.Count != expressions.Count || outerId is not FieldExpression outerKey || innerId is not FieldExpression innerKey)
+        {
+            return new CompiledSql($"({left} IN {list})");
+        }
+        var on = string.Join(" AND ", innerExpressions.Select((expr, k) => $"{expr} = {each}.value ->> {k}"));
+        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        return new CompiledSql($"({outerKey.Sql} IN (SELECT {innerKey.Sql} FROM json_each({pName}) {each} JOIN {table} {inner} ON {on}))");
     }
+
+    private sealed record TupleColumnList(List<string> Expressions);
+
+    private readonly union TupleColumnsOutcome(TupleColumnList, QueryCompileError);
+
+    private static TupleColumnsOutcome TupleColumns(CollectionDefinition schema, IReadOnlyList<string> fields, string alias, bool[] untyped)
+    {
+        var expressions = new List<string>(fields.Count * 2);
+        for (var i = 0; i < fields.Count; i++)
+        {
+            switch (SchemaCompiler.ResolveFieldExpression(schema, fields[i], alias))
+            {
+                case FieldExpression expr:
+                    expressions.Add(expr.Sql);
+                    if (expr.Sql.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+                    {
+                        untyped[i] = true;
+                        expressions.Add($"CASE {JsonTypePrefix}{expr.Sql[JsonExtractPrefix.Length..]} WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' WHEN 'text' THEN 't' END");
+                    }
+                    break;
+                case FieldPathError err:
+                    return new QueryCompileError($"Filter {err.Message}");
+            }
+        }
+        return new TupleColumnList(expressions);
+    }
+
+    private static bool HasLeadingIndex(CollectionDefinition schema, IReadOnlyList<string> fields) =>
+        schema.Indexes.Any(index => index.Fields.Count > 0 && fields.Contains(index.Fields[0], StringComparer.Ordinal))
+        || schema.Fields.Any(field => field.Unique && fields.Contains(field.Name, StringComparer.Ordinal));
 
     private static CompileFragmentOutcome EncodeTuples(JsonElement tuples, IReadOnlyList<string> fields, FieldType?[] types, bool[] untyped)
     {
