@@ -39,6 +39,7 @@ runs:
           echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
           echo "$root" >> "$GITHUB_PATH"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          { find "$root/sdk/$version" "$root/shared/"Microsoft.{NETCore,AspNetCore}.App/"${version%%.*}."* \( -name FSharp -o -name DotnetTools -o -name Containers -o -name '*.resources.dll' \) -prune -o \( -name '*.dll' -o -name '*.so' \) -print0 | nice xargs -0 -n 16 -P 8 cat; } > /dev/null 2>&1 &
         fi
     - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
       if: steps.sdk.outputs.version == ''
