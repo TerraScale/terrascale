@@ -185,7 +185,7 @@ public sealed partial class InheritedAccess(
         {
             switch (await systemStore.RevokeApiKeyAsync(response.ProjectId, id, cancellationToken))
             {
-                case bool:
+                case ApiKeyRevoked:
                 case SystemNotFound:
                     break;
                 case SystemStorageError s:
@@ -347,7 +347,7 @@ public sealed partial class KeyRevokeWorker(DocumentEngine engine, SystemStore s
 
             switch (await systemStore.RevokeApiKeyAsync(projectId, keyId, cancellationToken))
             {
-                case bool:
+                case ApiKeyRevoked:
                 case SystemNotFound:
                     await engine.DeleteDocumentAsync(SystemStore.SystemDb, KeyRevokeSchedule.Collection, doc.Id, cancellationToken);
                     LogRevoked(logger, keyId, projectId);

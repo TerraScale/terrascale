@@ -211,7 +211,7 @@ public sealed partial class LateWriteReverter : BackgroundService
         {
             failure = await _systemStore.RevokeApiKeyAsync(late.ProjectId, late.DocumentId, cancellationToken) switch
             {
-                bool => null,
+                ApiKeyRevoked => null,
                 SystemNotFound => null,
                 SystemStorageError s => s.Message,
             };
