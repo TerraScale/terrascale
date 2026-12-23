@@ -351,7 +351,7 @@ public static class Filter
             }
             tuples[i] = FilterValue.FromArray(groups[i]);
         }
-        return new FilterNode(op, Value: FilterValue.FromArray(tuples), Fields: [.. fields]);
+        return new FilterNode(op, Value: FilterValue.FromArray(tuples)) { Fields = [.. fields] };
     }
 
     public static FilterNode And(params ReadOnlySpan<FilterNode> filters) => Group(FilterOperator.And, filters);

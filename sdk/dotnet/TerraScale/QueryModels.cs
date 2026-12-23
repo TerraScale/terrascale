@@ -59,8 +59,10 @@ public sealed record FilterNode(
     FilterValue? Value = null,
     IReadOnlyList<FilterNode>? Children = null,
     string? RelationName = null,
-    FilterNode? RelationFilter = null,
-    IReadOnlyList<string>? Fields = null);
+    FilterNode? RelationFilter = null)
+{
+    public IReadOnlyList<string>? Fields { get; init; }
+}
 
 public sealed record SortSpec(
     string Field,
