@@ -193,7 +193,7 @@ else
                     <fieldset class="ts-field ts-db-regions-fieldset" data-attr:disabled="@($"$_tenantType !== {DashboardJson.JsString(type.Key)}")" data-show="@($"$_tenantType === {DashboardJson.JsString(type.Key)}")" style="@(type.Key == FirstType ? null : "display: none")">
                         @if (type.Fields is { Count: > 0 } fields)
                         {
-                            <legend class="ts-label">@($"{type.Label} details")</legend>
+                            <legend class="ts-label ts-db-regions-legend">@($"{type.Label} details")</legend>
                             @foreach (var tenantField in fields)
                             {
                                 var fieldId = $"databases-tenant-add-{type.Key}-{tenantField.Name}";

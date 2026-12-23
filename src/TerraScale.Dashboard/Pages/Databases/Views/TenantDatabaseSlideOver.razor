@@ -27,8 +27,8 @@
             }
         </select>
     </FormField>
-    <details class="ts-dialog-more">
-        <summary>Environment, service and regions<span class="ts-dialog-more-value">@MoreValue</span></summary>
+    <details class="ts-dialog-more" data-on:input="@MoreSync" data-on:reset__window="@MoreReset">
+        <summary>Environment, service and regions<span class="ts-dialog-more-value" data-more-value>@MoreValue</span></summary>
         <div class="ts-dialog-more-body ts-stack">
             <div class="ts-db-form-pair">
                 <FormField Label="Environment" For="@($"{SlideOverId}-env")" Required="true">
@@ -49,7 +49,7 @@
             @if (Model.Regions.Count > 1)
             {
                 <fieldset class="ts-field ts-db-regions-fieldset">
-                    <legend class="ts-label">Regions</legend>
+                    <legend class="ts-label ts-db-regions-legend">Regions</legend>
                     <div class="region-picker">
                         @foreach (var peer in Model.Regions)
                         {
@@ -98,6 +98,15 @@
     private string NameHint => Used.Count == 0
         ? "Unique for this tenant in each environment and service."
         : $"Unique for this tenant in each environment and service. Already used in production, app: {string.Join(", ", Used.Take(5))}{(Used.Count > 5 ? $" and {Used.Count - 5} more" : string.Empty)}.";
+
+    private static string MoreSync =>
+        "const value = el.querySelector('[data-more-value]'); if (!value) return; "
+        + $"const env = el.querySelector('[name=environment]').value.trim() || {DashboardJson.JsString(TenancyForms.DefaultEnvironment)}; "
+        + $"const service = el.querySelector('[name=service]').value.trim() || {DashboardJson.JsString(TenancyForms.DefaultService)}; "
+        + "const regions = el.querySelectorAll('[name=regions]:checked').length; "
+        + "value.textContent = env + ' · ' + service + (regions ? ' · ' + regions + (regions === 1 ? ' region' : ' regions') : '')";
+
+    private const string MoreReset = "evt.target === el.closest('form') && requestAnimationFrame(() => el.dispatchEvent(new Event('input')))";
 
     private static string MoreValue => $"{TenancyForms.DefaultEnvironment} · {TenancyForms.DefaultService}";
 }
