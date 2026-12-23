@@ -1,9 +1,4 @@
 using System.Buffers;
-using System.Buffers.Text;
-using System.Collections.Concurrent;
-using System.Numerics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using SQLitePCL;
 using TerraScale.Engine.Query;
@@ -14,124 +9,31 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private const int MaxCachedVectorEntries = 64;
-    private const int MaxCachedVectorRows = 4096;
-    private const int MaxCachedVectorDoubles = 512 * 1024;
+    private const int MaxChangedVectorRows = 4096;
+
+    private const string VectorSequenceSql = $"""
+        SELECT COALESCE((SELECT seq FROM _ts_oplog ORDER BY seq DESC LIMIT 1), 0),
+               COALESCE((SELECT CAST(value AS INTEGER) FROM _ts_meta WHERE key = '{CompactedThroughMetaKey}'), 0);
+        """;
+
+    private static readonly string ChangedVectorRowsSql =
+        $"SELECT doc_id FROM _ts_oplog WHERE collection = ?1 AND seq > ?2 LIMIT {MaxChangedVectorRows + 1};";
 
     private readonly record struct PreparedVectorQuery(double[] UnitVector, int Limit);
 
     private readonly record struct VectorCandidate(string Id, double Score);
 
-    private readonly record struct VectorFieldSpec(string SelectSql, string WhereSql);
+    private readonly record struct VectorFieldSpec(string ColumnSql, byte[][]? Path, string SelectSql, string WhereSql);
 
     private readonly union VectorFieldOutcome(VectorFieldSpec, EngineValidationFailure);
 
-    private readonly record struct VectorCacheKey(string DatabaseKey, string Collection, string Field);
+    private readonly union VectorSyncOutcome(long, StorageFailure);
 
-    private sealed class VectorCacheEntry(
-        long epoch, int schemaVersion, long restoreEpoch, long totalArrayRows, int dimension,
-        bool allSameDimension, bool allValidSameDimension, string[] ids, double[] vectors,
-        int[]? dimensions, int[]? offsets, int[]? encodedBytes, Dictionary<string, int>? idToIndex)
-    {
-        public readonly long Epoch = epoch;
-        public readonly int SchemaVersion = schemaVersion;
-        public readonly long RestoreEpoch = restoreEpoch;
-        public readonly long TotalArrayRows = totalArrayRows;
-        public readonly int Dimension = dimension;
-        public readonly bool AllSameDimension = allSameDimension;
-        public readonly bool AllValidSameDimension = allValidSameDimension;
-        public readonly string[] Ids = ids;
-        public readonly double[] Vectors = vectors;
-        public readonly int[]? Dimensions = dimensions;
-        public readonly int[]? Offsets = offsets;
-        public readonly int[]? EncodedBytes = encodedBytes;
-        public readonly Dictionary<string, int>? IdToIndex = idToIndex;
-    }
+    private readonly union VectorRowOutcome(VectorRow, StorageFailure);
 
-    private sealed class VectorCacheBuilder
-    {
-        public readonly List<string> Ids = new(64);
-        public readonly List<int> EncodedBytes = new(64);
-        public List<int>? Dimensions;
-        public List<int>? Offsets;
-        public double[] Vectors = new double[1024];
-        public int ValueCount;
-        public int FirstDimension;
-        public bool AllSameDimension = true;
-        public bool Disabled;
+    private readonly VectorCache _vectorCache = VectorCache.CreateForMachine(timeProvider);
 
-        public void Add(string id, ReadOnlySpan<double> normalized, int encodedByteLength)
-        {
-            if (Disabled) { return; }
-            var dim = normalized.Length;
-            if (Ids.Count >= MaxCachedVectorRows || ValueCount + dim > MaxCachedVectorDoubles)
-            {
-                Disabled = true;
-                return;
-            }
-
-            if (Ids.Count == 0)
-            {
-                FirstDimension = dim;
-            }
-            else if (AllSameDimension && dim != FirstDimension)
-            {
-                AllSameDimension = false;
-                Dimensions = new List<int>(Ids.Count + 1);
-                Offsets = new List<int>(Ids.Count + 1);
-                for (var i = 0; i < Ids.Count; i++)
-                {
-                    Dimensions.Add(FirstDimension);
-                    Offsets.Add(i * FirstDimension);
-                }
-            }
-
-            var needed = ValueCount + dim;
-            if (needed > Vectors.Length)
-            {
-                var nextSize = Vectors.Length;
-                while (nextSize < needed) { nextSize *= 2; }
-                Array.Resize(ref Vectors, Math.Min(nextSize, MaxCachedVectorDoubles));
-            }
-
-            normalized.CopyTo(Vectors.AsSpan(ValueCount, dim));
-            if (!AllSameDimension)
-            {
-                Dimensions!.Add(dim);
-                Offsets!.Add(ValueCount);
-            }
-
-            ValueCount += dim;
-            Ids.Add(id);
-            EncodedBytes.Add(encodedByteLength);
-        }
-
-        public VectorCacheEntry Build(long epoch, int schemaVersion, long restoreEpoch, long totalArrayRows)
-        {
-            var count = Ids.Count;
-            var ids = count == 0 ? [] : Ids.ToArray();
-            var vectors = ValueCount == 0 ? [] : Vectors.AsSpan(0, ValueCount).ToArray();
-            var allValidSame = AllSameDimension && count == totalArrayRows;
-            int[]? encoded = null;
-            Dictionary<string, int>? idToIndex = null;
-            if (allValidSame && count > 0)
-            {
-                encoded = EncodedBytes.ToArray();
-                idToIndex = new Dictionary<string, int>(count, StringComparer.Ordinal);
-                for (var i = 0; i < count; i++) { idToIndex[ids[i]] = i; }
-            }
-
-            return new VectorCacheEntry(
-                epoch, schemaVersion, restoreEpoch, totalArrayRows,
-                AllSameDimension ? FirstDimension : 0,
-                AllSameDimension, allValidSame, ids, vectors,
-                AllSameDimension ? null : Dimensions?.ToArray(),
-                AllSameDimension ? null : Offsets?.ToArray(),
-                encoded, idToIndex);
-        }
-    }
-
-    private readonly ConcurrentDictionary<VectorCacheKey, VectorCacheEntry> _vectorCache = new();
+    public VectorCacheUsage VectorCacheUsage => _vectorCache.Usage;
 
     public ValueTask<VectorSearchOutcome> VectorSearchAsync(
         string databaseKey, string collectionName, VectorSearchRequest request, CancellationToken cancellationToken = default)
@@ -153,12 +55,13 @@ public sealed partial class DocumentEngine
             {
                 using (rawHot)
                 {
+                    var source = VectorSource.Of(rawHot.Slot);
                     if (rawHot.Slot.Catalog is { } fastCatalog && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                     {
                         var ended = false;
                         try
                         {
-                            var result = ExecuteVectorSearchRaw(databaseKey, rawHot.Slot, rawHot.Handle, rawHot.State, fastCatalog, collectionName, request, prepared, cancellationToken);
+                            var result = ExecuteVectorSearchRaw(databaseKey, source, rawHot.Handle, rawHot.State, fastCatalog, collectionName, request, prepared, cancellationToken);
                             ended = true;
                             if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<VectorSearchOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
                             if (result is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<VectorSearchOutcome>(cancellationToken); }
@@ -186,6 +89,7 @@ public sealed partial class DocumentEngine
         if (slot is null) { outcome = default; return false; }
         try
         {
+            var source = VectorSource.Of(slot);
             if (slot.Catalog is not { } catalog) { outcome = default; return false; }
             if (!catalog.TryGetCollection(collectionName, out var compiled))
             {
@@ -199,13 +103,9 @@ public sealed partial class DocumentEngine
                 return true;
             }
 
-            var key = new VectorCacheKey(databaseKey, collectionName, field);
-            if (_vectorCache.TryGetValue(key, out var entry)
-                && entry.Epoch == GetDatabaseWriteEpoch(databaseKey)
-                && entry.SchemaVersion == slot.SchemaVersion
-                && entry.RestoreEpoch == slot.RestoreEpoch)
+            if (_vectorCache.Find(new VectorCacheKey(databaseKey, collectionName, field), source, compiled)?.SnapshotAt(GetDatabaseWriteEpoch(databaseKey)) is { } snapshot)
             {
-                outcome = ScoreCachedVectors(entry, prepared);
+                outcome = ScoreSnapshot(snapshot, prepared);
                 return true;
             }
 
@@ -215,41 +115,29 @@ public sealed partial class DocumentEngine
         finally { slot.ExitReader(); }
     }
 
-    private static VectorSearchOutcome ScoreCachedVectors(VectorCacheEntry entry, PreparedVectorQuery prepared)
+    private static VectorSearchResult ScoreSnapshot(VectorSnapshot snapshot, PreparedVectorQuery prepared)
     {
-        var query = prepared.UnitVector;
-        var queryDim = query.Length;
-        var ids = entry.Ids;
-        if (ids.Length == 0 || (entry.AllSameDimension && entry.Dimension != queryDim))
-        {
-            return new VectorSearchResult(new VectorSearchResponse([]), entry.TotalArrayRows);
-        }
-
         var top = new List<VectorCandidate>(prepared.Limit + 1);
-        var vectors = entry.Vectors;
-        if (entry.AllSameDimension)
+        foreach (var row in snapshot.Rows)
         {
-            for (var i = 0; i < ids.Length; i++)
-            {
-                var rawScore = DotSimd(query, vectors.AsSpan(i * queryDim, queryDim));
-                if (!double.IsFinite(rawScore)) { continue; }
-                OfferId(top, prepared.Limit, ids[i], Math.Clamp(rawScore, -1d, 1d) + 0d);
-            }
-        }
-        else
-        {
-            var dims = entry.Dimensions!;
-            var offsets = entry.Offsets!;
-            for (var i = 0; i < ids.Length; i++)
-            {
-                if (dims[i] != queryDim) { continue; }
-                var rawScore = DotSimd(query, vectors.AsSpan(offsets[i], queryDim));
-                if (!double.IsFinite(rawScore)) { continue; }
-                OfferId(top, prepared.Limit, ids[i], Math.Clamp(rawScore, -1d, 1d) + 0d);
-            }
+            OfferRow(top, row, prepared);
         }
 
-        return BuildVectorSearchResult(top, entry.TotalArrayRows);
+        return BuildVectorSearchResult(top, snapshot.Rows.Length);
+    }
+
+    private static void OfferRow(List<VectorCandidate> top, VectorRow row, PreparedVectorQuery prepared)
+    {
+        if (row.Unit is not { } unit || unit.Length != prepared.UnitVector.Length)
+        {
+            return;
+        }
+
+        var score = VectorJson.Dot(prepared.UnitVector, unit);
+        if (double.IsFinite(score))
+        {
+            OfferId(top, prepared.Limit, row.Id, Math.Clamp(score, -1d, 1d) + 0d);
+        }
     }
 
     public static string? ValidateVectorRequest(VectorSearchRequest? request)
@@ -336,18 +224,19 @@ public sealed partial class DocumentEngine
     private async ValueTask<VectorSearchOutcome> LoadAndVectorSearchAsync(
         string databaseKey, DbLeaseSlot? slot, ReadScope scope, string collectionName, VectorSearchRequest request, PreparedVectorQuery prepared, CancellationToken cancellationToken)
     {
+        VectorSource? source = slot is null ? null : VectorSource.Of(slot);
         var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
         {
             StorageFailure f => f,
             CompiledSchemaCatalog catalog => ExecuteVectorSearchRaw(
-                databaseKey, slot, SqliteRaw.GetHandle(scope.Conn), SqliteAdapter.GetPooledHandleState(SqliteRaw.GetHandle(scope.Conn)),
+                databaseKey, source, SqliteRaw.GetHandle(scope.Conn), SqliteAdapter.GetPooledHandleState(SqliteRaw.GetHandle(scope.Conn)),
                 catalog, collectionName, request, prepared, cancellationToken),
         };
     }
 
     private VectorSearchOutcome ExecuteVectorSearchRaw(
-        string databaseKey, DbLeaseSlot? slot, sqlite3 db, RawHandleState? state, CompiledSchemaCatalog catalog,
+        string databaseKey, VectorSource? source, sqlite3 db, RawHandleState? state, CompiledSchemaCatalog catalog,
         string collectionName, VectorSearchRequest request, PreparedVectorQuery prepared, CancellationToken cancellationToken)
     {
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
@@ -358,62 +247,245 @@ public sealed partial class DocumentEngine
             VectorFieldSpec fieldSpec => QueryCompiler.CompileWhere(schema, request.Where, catalog.Schemas, "t0") switch
             {
                 QueryCompileError error => new EngineValidationFailure(error.Message),
-                CompiledWhere where => ExecuteCompiledVectorSearch(databaseKey, slot, db, state, compiled, fieldSpec, where, request, prepared, cancellationToken),
+                CompiledWhere where => ExecuteCompiledVectorSearch(databaseKey, source, db, state, compiled, fieldSpec, where, request, prepared, cancellationToken),
             },
         };
     }
 
     private VectorSearchOutcome ExecuteCompiledVectorSearch(
-        string databaseKey, DbLeaseSlot? slot, sqlite3 db, RawHandleState? state, CompiledCollection compiled,
+        string databaseKey, VectorSource? source, sqlite3 db, RawHandleState? state, CompiledCollection compiled,
         VectorFieldSpec fieldSpec, CompiledWhere where, VectorSearchRequest request, PreparedVectorQuery prepared, CancellationToken cancellationToken)
     {
-        var cacheKey = new VectorCacheKey(databaseKey, compiled.Schema.Name, request.Field);
-        if (slot is not null
-            && _vectorCache.TryGetValue(cacheKey, out var cached)
-            && cached.Epoch == GetDatabaseWriteEpoch(databaseKey)
-            && cached.SchemaVersion == slot.SchemaVersion
-            && cached.RestoreEpoch == slot.RestoreEpoch)
+        cancellationToken.ThrowIfCancellationRequested();
+        var writeEpoch = GetDatabaseWriteEpoch(databaseKey);
+        var ownsTransaction = raw.sqlite3_get_autocommit(db) != 0;
+        var cache = ownsTransaction && source is { } origin
+            ? _vectorCache.FindOrPrepare(new VectorCacheKey(databaseKey, compiled.Schema.Name, request.Field), origin, compiled)
+            : null;
+        if (request.Where is null && cache?.SnapshotAt(writeEpoch) is { } snapshot)
         {
-            if (request.Where is null) { return ScoreCachedVectors(cached, prepared); }
-            if (cached.AllValidSameDimension && cached.Dimension == prepared.UnitVector.Length && cached.IdToIndex is not null && cached.EncodedBytes is not null)
+            return ScoreSnapshot(snapshot, prepared);
+        }
+
+        if (ownsTransaction && !TryBeginDeferredRaw(db, state, out var beginFailure))
+        {
+            return beginFailure;
+        }
+
+        try
+        {
+            var scan = new VectorScan(db, state, compiled, fieldSpec, request, prepared, where, cache, writeEpoch);
+            return SyncVectorCache(scan, cancellationToken) switch
             {
-                return ScanFilteredCachedVectors(db, state, compiled, fieldSpec, where, request.Field, prepared, cached, cancellationToken);
-            }
+                StorageFailure failure => failure,
+                long sequence => ScanVectors(scan, sequence, cancellationToken),
+            };
         }
-
-        var canPopulateCache = request.Where is null && slot is not null;
-        var epochBefore = canPopulateCache ? GetDatabaseWriteEpoch(databaseKey) : 0L;
-        var schemaVerBefore = canPopulateCache ? slot!.SchemaVersion : 0;
-        var restoreEpochBefore = canPopulateCache ? slot!.RestoreEpoch : 0L;
-        var cacheBuilder = canPopulateCache ? new VectorCacheBuilder() : null;
-
-        var table = compiled.QuotedTable;
-        var sql = request.Where is null
-            ? $"SELECT t0.id, {fieldSpec.SelectSql} FROM {table} t0 WHERE {fieldSpec.WhereSql} LIMIT {VectorSearchLimits.MaxCandidates + 1};"
-            : $"SELECT t0.id, {fieldSpec.SelectSql} FROM {table} t0 WHERE ({where.Sql}) AND {fieldSpec.WhereSql} LIMIT {VectorSearchLimits.MaxCandidates + 1};";
-
-        var outcome = ScanVectors(db, state, sql, where, request.Field, prepared, cacheBuilder, cancellationToken);
-        if (canPopulateCache
-            && cacheBuilder is { Disabled: false }
-            && outcome is VectorSearchResult res
-            && GetDatabaseWriteEpoch(databaseKey) == epochBefore
-            && slot!.SchemaVersion == schemaVerBefore
-            && slot.RestoreEpoch == restoreEpochBefore)
+        finally
         {
-            StoreVectorCacheEntry(cacheKey, cacheBuilder.Build(epochBefore, schemaVerBefore, restoreEpochBefore, res.RowsRead));
+            if (ownsTransaction) { SqliteRaw.RollbackQuietlyRaw(db, state); }
         }
-
-        return outcome;
     }
 
-    private void StoreVectorCacheEntry(VectorCacheKey key, VectorCacheEntry entry)
+    private sealed record VectorScan(
+        sqlite3 Db, RawHandleState? State, CompiledCollection Compiled, VectorFieldSpec Field, VectorSearchRequest Request,
+        PreparedVectorQuery Prepared, CompiledWhere Where, VectorFieldCache? Cache, long WriteEpoch);
+
+    private readonly record struct VectorLogPosition(long Sequence, long CompactedThrough);
+
+    private readonly union VectorLogPositionOutcome(VectorLogPosition, StorageFailure);
+
+    private static VectorSyncOutcome SyncVectorCache(VectorScan scan, CancellationToken cancellationToken)
     {
-        if (_vectorCache.Count >= MaxCachedVectorEntries && !_vectorCache.ContainsKey(key))
+        if (scan.Cache is not { } cache)
         {
-            _vectorCache.Clear();
+            return 0L;
         }
-        _vectorCache[key] = entry;
+
+        return ReadVectorLogPosition(scan, cancellationToken) switch
+        {
+            StorageFailure failure => failure,
+            VectorLogPosition position => DropChangedVectors(scan, cache, position, cancellationToken),
+        };
     }
+
+    private static VectorLogPositionOutcome ReadVectorLogPosition(VectorScan scan, CancellationToken cancellationToken)
+    {
+        var opened = RawStatement.Open(scan.Db, scan.State, VectorSequenceSql);
+        if (opened is StorageFailure failure) { return failure; }
+        using var statement = opened switch { RawStatement value => value, StorageFailure => null };
+        var rc = statement!.Step();
+        return rc == raw.SQLITE_ROW
+            ? new VectorLogPosition(statement.Int64(0), statement.Int64(1))
+            : statement.Error(rc, cancellationToken);
+    }
+
+    private static VectorSyncOutcome DropChangedVectors(VectorScan scan, VectorFieldCache cache, VectorLogPosition position, CancellationToken cancellationToken)
+    {
+        var sequence = position.Sequence;
+        var known = cache.Sequence;
+        if (sequence <= known)
+        {
+            return sequence;
+        }
+
+        if (cache.IsEmpty || position.CompactedThrough > known)
+        {
+            cache.Restart(sequence);
+            return sequence;
+        }
+
+        var opened = RawStatement.Open(scan.Db, scan.State, ChangedVectorRowsSql);
+        if (opened is StorageFailure failure) { return failure; }
+        using var changes = opened switch { RawStatement value => value, StorageFailure => null };
+        changes!.Bind(1, scan.Compiled.Schema.Name);
+        changes.Bind(2, known);
+        var changedIds = new List<string>();
+        int rc;
+        while ((rc = changes.Step()) == raw.SQLITE_ROW)
+        {
+            if (changes.IsNull(0) || changedIds.Count == MaxChangedVectorRows)
+            {
+                cache.Restart(sequence);
+                return sequence;
+            }
+
+            changedIds.Add(Encoding.UTF8.GetString(changes.Bytes(0)));
+        }
+
+        if (rc != raw.SQLITE_DONE)
+        {
+            return changes.Error(rc, cancellationToken);
+        }
+
+        cache.Advance(sequence, changedIds);
+        return sequence;
+    }
+
+    private static VectorSearchOutcome ScanVectors(VectorScan scan, long sequence, CancellationToken cancellationToken)
+    {
+        var readsContent = scan.Cache is null || scan.Cache.IsEmpty;
+        var filter = scan.Request.Where is null ? string.Empty : $" WHERE ({scan.Where.Sql})";
+        var content = readsContent ? $", {scan.Field.ColumnSql}" : string.Empty;
+        var opened = RawStatement.Open(scan.Db, scan.State, $"SELECT t0.id, t0._updated_at{content} FROM {scan.Compiled.QuotedTable} t0{filter};");
+        if (opened is StorageFailure failure) { return failure; }
+        using var rows = opened switch { RawStatement value => value, StorageFailure => null };
+        rows!.Bind(scan.Where.Parameters);
+        if (readsContent)
+        {
+            return ScoreVectorRows(scan, rows, null, sequence, cancellationToken);
+        }
+
+        var loaderOpened = RawStatement.Open(scan.Db, scan.State, $"SELECT {scan.Field.ColumnSql} FROM {scan.Compiled.QuotedTable} t0 WHERE t0.id = ?1;");
+        if (loaderOpened is StorageFailure loaderFailure) { return loaderFailure; }
+        using var loader = loaderOpened switch { RawStatement value => value, StorageFailure => null };
+        return ScoreVectorRows(scan, rows, loader, sequence, cancellationToken);
+    }
+
+    private static VectorSearchOutcome ScoreVectorRows(
+        VectorScan scan, RawStatement rows, RawStatement? loader, long sequence, CancellationToken cancellationToken)
+    {
+        var cache = scan.Cache;
+        var scratch = ArrayPool<double>.Shared.Rent(VectorSearchLimits.MaxDimensions);
+        try
+        {
+            var top = new List<VectorCandidate>(scan.Prepared.Limit + 1);
+            var complete = scan.Request.Where is null && cache is not null ? new List<VectorRow>() : null;
+            var scanNumber = cache?.NextScan() ?? 0;
+            var kept = 0;
+            var candidates = 0L;
+            var bytes = 0L;
+            int rc;
+            while ((rc = rows.Step()) == raw.SQLITE_ROW)
+            {
+                var stamped = RowStamp.TryRead(rows.Bytes(1), out var stamp);
+                if (cache is null || !stamped || !cache.TryGet(rows.Bytes(0), stamp, sequence, out var row))
+                {
+                    var id = Encoding.UTF8.GetString(rows.Bytes(0));
+                    var parsed = loader is null
+                        ? ParseVectorRow(scan, id, stamp, sequence, rows, 2, scratch, cancellationToken)
+                        : LoadVectorRow(scan, loader, id, stamp, sequence, scratch, cancellationToken);
+                    if (parsed is StorageFailure failure) { return failure; }
+                    row = parsed switch { VectorRow value => value, StorageFailure => null };
+                    if (stamped && cache?.TryStore(row!) is true) { kept++; }
+                    else if (row!.IsArray) { complete = null; }
+                }
+                else { kept++; }
+
+                row!.MarkSeen(scanNumber);
+                if (!row.IsArray) { continue; }
+                candidates++;
+                bytes += row.EncodedBytes;
+                if (candidates > VectorSearchLimits.MaxCandidates) { return CandidateBudgetExceeded(scan.Request.Field); }
+                if (bytes > VectorSearchLimits.MaxScannedBytes) { return ByteBudgetExceeded(scan.Request.Field); }
+                complete?.Add(row);
+                OfferRow(top, row, scan.Prepared);
+            }
+
+            if (rc != raw.SQLITE_DONE) { return rows.Error(rc, cancellationToken); }
+            if (complete is not null)
+            {
+                cache!.DropUnseen(scanNumber, kept);
+                cache.Publish(new VectorSnapshot(scan.WriteEpoch, [.. complete]));
+            }
+
+            return BuildVectorSearchResult(top, candidates);
+        }
+        finally { ArrayPool<double>.Shared.Return(scratch); }
+    }
+
+    private static VectorRowOutcome LoadVectorRow(
+        VectorScan scan, RawStatement loader, string id, RowStamp stamp, long sequence, double[] scratch, CancellationToken cancellationToken)
+    {
+        loader.Bind(1, id);
+        var rc = loader.Step();
+        var loaded = rc == raw.SQLITE_ROW
+            ? ParseVectorRow(scan, id, stamp, sequence, loader, 0, scratch, cancellationToken)
+            : loader.Error(rc, cancellationToken);
+        loader.Reset();
+        return loaded;
+    }
+
+    private static VectorRowOutcome ParseVectorRow(
+        VectorScan scan, string id, RowStamp stamp, long sequence, RawStatement source, int column, double[] scratch, CancellationToken cancellationToken)
+    {
+        if (source.IsNull(column)) { return VectorRow.WithoutArray(id, stamp, sequence); }
+        var content = source.Bytes(column);
+        if (scan.Field.Path is not { } path)
+        {
+            return VectorJson.StartsArray(content)
+                ? BuildVectorRow(id, stamp, sequence, content, content.Length, scratch)
+                : VectorRow.WithoutArray(id, stamp, sequence);
+        }
+
+        if (!VectorJson.TryLocate(content, path, out var isArray, out var array))
+        {
+            return ExtractVectorRow(scan, id, stamp, sequence, scratch, cancellationToken);
+        }
+
+        return isArray
+            ? BuildVectorRow(id, stamp, sequence, array, VectorJson.MinifiedLength(array), scratch)
+            : VectorRow.WithoutArray(id, stamp, sequence);
+    }
+
+    private static VectorRowOutcome ExtractVectorRow(
+        VectorScan scan, string id, RowStamp stamp, long sequence, double[] scratch, CancellationToken cancellationToken)
+    {
+        var opened = RawStatement.Open(
+            scan.Db, scan.State, $"SELECT {scan.Field.SelectSql} FROM {scan.Compiled.QuotedTable} t0 WHERE t0.id = ?1 AND {scan.Field.WhereSql};");
+        if (opened is StorageFailure failure) { return failure; }
+        using var statement = opened switch { RawStatement value => value, StorageFailure => null };
+        statement!.Bind(1, id);
+        var rc = statement.Step();
+        if (rc == raw.SQLITE_DONE) { return VectorRow.WithoutArray(id, stamp, sequence); }
+        return rc == raw.SQLITE_ROW
+            ? BuildVectorRow(id, stamp, sequence, statement.Bytes(0), statement.Bytes(0).Length, scratch)
+            : statement.Error(rc, cancellationToken);
+    }
+
+    private static VectorRow BuildVectorRow(string id, RowStamp stamp, long sequence, ReadOnlySpan<byte> array, int encodedBytes, double[] scratch) =>
+        new(id, stamp, sequence, isArray: true, encodedBytes,
+            VectorJson.TryParseUnit(array, scratch.AsSpan(0, VectorSearchLimits.MaxDimensions), out var count) ? scratch.AsSpan(0, count).ToArray() : null);
 
     private static VectorFieldOutcome VectorFieldSql(CollectionDefinition schema, string fieldPath)
     {
@@ -429,7 +501,7 @@ public sealed partial class DocumentEngine
             if (field.Type != FieldType.Json) { return new EngineValidationFailure($"Field '{root}' must be a Json field to hold a vector."); }
             var column = $"t0.{Identifiers.Quote(Identifiers.FieldColumn(field.Name))}";
             return rest is null
-                ? new VectorFieldSpec(column, $"{column} IS NOT NULL AND substr(ltrim({column}, char(32, 9, 10, 13)), 1, 1) = '['")
+                ? new VectorFieldSpec(column, null, column, $"{column} IS NOT NULL AND substr(ltrim({column}, char(32, 9, 10, 13)), 1, 1) = '['")
                 : JsonArraySpec(column, rest);
         }
 
@@ -440,201 +512,10 @@ public sealed partial class DocumentEngine
 
     private static VectorFieldSpec JsonArraySpec(string column, string path) =>
         new(
+            column,
+            Array.ConvertAll(path.Split('.'), Encoding.UTF8.GetBytes),
             $"CASE WHEN json_valid({column}) THEN {column} -> '$.{path}' END",
             $"{column} IS NOT NULL AND json_valid({column}) AND json_type({column}, '$.{path}') = 'array'");
-
-    private static VectorSearchOutcome ScanFilteredCachedVectors(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, VectorFieldSpec fieldSpec, CompiledWhere where,
-        string field, PreparedVectorQuery prepared, VectorCacheEntry cached, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var sql = $"SELECT t0.id FROM {compiled.QuotedTable} t0 WHERE ({where.Sql}) AND {fieldSpec.WhereSql} LIMIT {VectorSearchLimits.MaxCandidates + 1};";
-        var skipClear = where.Parameters.Count == 0;
-        var useFastStep = state is { HasProgressHandler: false };
-        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: skipClear) is { } prepErr)
-        {
-            return prepErr is SqliteBusy busy ? StorageFailure.Busy(busy.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
-        }
-
-        var healthy = false;
-        var wasReset = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            var added = false;
-            try
-            {
-                if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                if (where.Parameters.Count > 0) { SqliteRaw.BindNamedParameters(stmt, pStmt, where.Parameters); }
-                var top = new List<VectorCandidate>(prepared.Limit + 1);
-                var query = prepared.UnitVector;
-                var dim = query.Length;
-                var vectors = cached.Vectors;
-                var idToIndex = cached.IdToIndex!;
-                var encodedBytes = cached.EncodedBytes!;
-                var rows = 0L;
-                var bytes = 0L;
-                int rc;
-                while ((rc = pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
-                {
-                    rows++;
-                    if (rows > VectorSearchLimits.MaxCandidates)
-                    {
-                        if (pStmt != 0) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
-                        healthy = true;
-                        return CandidateBudgetExceeded(field);
-                    }
-
-                    var id = Encoding.UTF8.GetString(pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, 0) : raw.sqlite3_column_blob(stmt, 0));
-                    if (!idToIndex.TryGetValue(id, out var idx)) { continue; }
-                    bytes += encodedBytes[idx];
-                    if (bytes > VectorSearchLimits.MaxScannedBytes)
-                    {
-                        if (pStmt != 0) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
-                        healthy = true;
-                        return ByteBudgetExceeded(field);
-                    }
-
-                    var rawScore = DotSimd(query, vectors.AsSpan(idx * dim, dim));
-                    if (!double.IsFinite(rawScore)) { continue; }
-                    OfferId(top, prepared.Limit, id, Math.Clamp(rawScore, -1d, 1d) + 0d);
-                }
-
-                if (rc == raw.SQLITE_DONE && pStmt != 0) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
-                if (rc != raw.SQLITE_DONE)
-                {
-                    if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
-                    var mapped = SqliteRaw.MapError(db, rc);
-                    return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
-                }
-
-                healthy = true;
-                return BuildVectorSearchResult(top, rows);
-            }
-            finally { if (added) { stmt.DangerousRelease(); } }
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
-    }
-
-    private static VectorSearchOutcome ScanVectors(
-        sqlite3 db, RawHandleState? state, string sql, CompiledWhere where, string field,
-        PreparedVectorQuery prepared, VectorCacheBuilder? cacheBuilder, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var skipClear = where.Parameters.Count == 0;
-        var useFastStep = state is { HasProgressHandler: false };
-        if (state is { IsExclusiveHot: true } && skipClear)
-        {
-            if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr)
-            {
-                return bErr is SqliteBusy busy ? StorageFailure.Busy(busy.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr));
-            }
-
-            var resetDone = false;
-            try
-            {
-                return ScanVectorsLoop(db, stmt, pStmt, where, field, prepared, cacheBuilder, useFastStep, cancellationToken, out resetDone);
-            }
-            finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
-        }
-
-        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: skipClear) is { } prepErr)
-        {
-            return prepErr is SqliteBusy busy ? StorageFailure.Busy(busy.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
-        }
-
-        var healthy = false;
-        var wasReset = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            var added = false;
-            try
-            {
-                if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                var outcome = ScanVectorsLoop(db, stmt, pStmt, where, field, prepared, cacheBuilder, useFastStep, cancellationToken, out wasReset);
-                healthy = wasReset;
-                return outcome;
-            }
-            finally { if (added) { stmt.DangerousRelease(); } }
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
-    }
-
-    private static VectorSearchOutcome ScanVectorsLoop(
-        sqlite3 db, sqlite3_stmt stmt, nint pStmt, CompiledWhere where, string field,
-        PreparedVectorQuery prepared, VectorCacheBuilder? cacheBuilder, bool useFastStep,
-        CancellationToken cancellationToken, out bool resetDone)
-    {
-        resetDone = false;
-        if (where.Parameters.Count > 0) { SqliteRaw.BindNamedParameters(stmt, pStmt, where.Parameters); }
-
-        var query = prepared.UnitVector;
-        var queryDim = query.Length;
-        var expectedDim = cacheBuilder is null ? queryDim : 0;
-        var scratchLen = expectedDim == 0 ? VectorSearchLimits.MaxDimensions : queryDim;
-        var doubleScratch = ArrayPool<double>.Shared.Rent(scratchLen);
-        var doubleSpan = doubleScratch.AsSpan(0, scratchLen);
-        try
-        {
-            var top = new List<VectorCandidate>(prepared.Limit + 1);
-            var rows = 0L;
-            var bytes = 0L;
-            int rc;
-            while ((rc = pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
-            {
-                rows++;
-                if (rows > VectorSearchLimits.MaxCandidates)
-                {
-                    resetDone = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
-                    return CandidateBudgetExceeded(field);
-                }
-
-                var encoded = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, 1) : raw.sqlite3_column_blob(stmt, 1);
-                bytes += encoded.Length;
-                if (bytes > VectorSearchLimits.MaxScannedBytes)
-                {
-                    resetDone = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
-                    return ByteBudgetExceeded(field);
-                }
-
-                if (!TryParseJsonVector(encoded, expectedDim, doubleSpan, out var count, out var sumSq, out var maxAbs)) { continue; }
-                var normSpan = doubleSpan[..count];
-                if (!TryNormalizeInPlace(normSpan, sumSq, maxAbs)) { continue; }
-
-                string? rowId = null;
-                if (cacheBuilder is { Disabled: false })
-                {
-                    rowId = Encoding.UTF8.GetString(pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, 0) : raw.sqlite3_column_blob(stmt, 0));
-                    cacheBuilder.Add(rowId, normSpan, encoded.Length);
-                }
-
-                if (count != queryDim) { continue; }
-                var rawScore = DotSimd(query, normSpan);
-                if (!double.IsFinite(rawScore)) { continue; }
-                var score = Math.Clamp(rawScore, -1d, 1d) + 0d;
-                if (top.Count == prepared.Limit && score < top[^1].Score) { continue; }
-                rowId ??= Encoding.UTF8.GetString(pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, 0) : raw.sqlite3_column_blob(stmt, 0));
-                OfferId(top, prepared.Limit, rowId, score);
-            }
-
-            if (rc == raw.SQLITE_DONE)
-            {
-                resetDone = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
-                return BuildVectorSearchResult(top, rows);
-            }
-
-            if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
-            var mapped = SqliteRaw.MapError(db, rc);
-            return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
-        }
-        finally
-        {
-            ArrayPool<double>.Shared.Return(doubleScratch);
-        }
-    }
 
     private static VectorSearchBudgetExceeded CandidateBudgetExceeded(string field) =>
         new($"More than {VectorSearchLimits.MaxCandidates} documents have an array in '{field}' and match the filter. Narrow the filter with where.");
@@ -662,111 +543,4 @@ public sealed partial class DocumentEngine
 
     private static bool Ranks(VectorCandidate candidate, VectorCandidate other) =>
         candidate.Score > other.Score || (candidate.Score == other.Score && string.CompareOrdinal(candidate.Id, other.Id) < 0);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsJsonWhitespace(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r';
-
-    private static bool TryParseJsonVector(
-        ReadOnlySpan<byte> encoded, int expectedDim, Span<double> dest, out int count, out double sumSq, out double maxAbs)
-    {
-        count = 0;
-        sumSq = 0d;
-        maxAbs = 0d;
-        var pos = 0;
-        var len = encoded.Length;
-        while (pos < len && IsJsonWhitespace(encoded[pos])) { pos++; }
-        if (pos >= len || encoded[pos] != (byte)'[') { return false; }
-        pos++;
-        while (pos < len && IsJsonWhitespace(encoded[pos])) { pos++; }
-        if (pos >= len || encoded[pos] == (byte)']') { return false; }
-
-        while (true)
-        {
-            if (pos >= len) { return false; }
-            var ch = encoded[pos];
-            if ((uint)(ch - (byte)'0') > 9u && ch != (byte)'-') { return false; }
-            if (!Utf8Parser.TryParse(encoded.Slice(pos), out double value, out var consumed) || consumed == 0 || !double.IsFinite(value))
-            {
-                return false;
-            }
-            if ((expectedDim > 0 && count >= expectedDim) || count >= dest.Length) { return false; }
-            dest[count++] = value;
-            var abs = Math.Abs(value);
-            if (abs > maxAbs) { maxAbs = abs; }
-            sumSq += value * value;
-            pos += consumed;
-            while (pos < len && IsJsonWhitespace(encoded[pos])) { pos++; }
-            if (pos >= len) { return false; }
-            var sep = encoded[pos++];
-            if (sep == (byte)',')
-            {
-                while (pos < len && IsJsonWhitespace(encoded[pos])) { pos++; }
-                continue;
-            }
-            if (sep == (byte)']')
-            {
-                while (pos < len && IsJsonWhitespace(encoded[pos])) { pos++; }
-                return pos == len && (expectedDim == 0 || count == expectedDim) && maxAbs > 0d;
-            }
-            return false;
-        }
-    }
-
-    private static bool TryNormalizeInPlace(Span<double> values, double sumSq, double maxAbs)
-    {
-        if (maxAbs <= 0d || !double.IsFinite(maxAbs)) { return false; }
-        if (sumSq > 0d && double.IsFinite(sumSq))
-        {
-            var invNorm = 1d / Math.Sqrt(sumSq);
-            if (double.IsFinite(invNorm))
-            {
-                for (var i = 0; i < values.Length; i++) { values[i] *= invNorm; }
-                return true;
-            }
-        }
-
-        var scaledSum = 0d;
-        for (var i = 0; i < values.Length; i++)
-        {
-            var s = values[i] / maxAbs;
-            scaledSum += s * s;
-        }
-        if (scaledSum <= 0d || !double.IsFinite(scaledSum)) { return false; }
-        var invSqrtScaled = 1d / Math.Sqrt(scaledSum);
-        for (var i = 0; i < values.Length; i++) { values[i] = (values[i] / maxAbs) * invSqrtScaled; }
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static double DotSimd(ReadOnlySpan<double> a, ReadOnlySpan<double> b)
-    {
-        var len = a.Length;
-        var i = 0;
-        var sum = 0d;
-        if (Vector.IsHardwareAccelerated && len >= Vector<double>.Count)
-        {
-            var va = MemoryMarshal.Cast<double, Vector<double>>(a);
-            var vb = MemoryMarshal.Cast<double, Vector<double>>(b)[..va.Length];
-            var acc0 = Vector<double>.Zero;
-            var acc1 = Vector<double>.Zero;
-            var v = 0;
-            var limit = va.Length - 1;
-            for (; v < limit; v += 2)
-            {
-                acc0 += va[v] * vb[v];
-                acc1 += va[v + 1] * vb[v + 1];
-            }
-            if (v < va.Length)
-            {
-                acc0 += va[v] * vb[v];
-            }
-            sum = Vector.Sum(acc0 + acc1);
-            i = va.Length * Vector<double>.Count;
-        }
-        for (; i < len; i++)
-        {
-            sum += a[i] * b[i];
-        }
-        return sum;
-    }
 }
