@@ -7,7 +7,7 @@
                 @Tab(tab)
             }
         </SubTabBar>
-        @if (Model.View == DatabasesViews.Standard)
+        @if (Model.View == DatabasesViews.Standard && Model.CanCreateDatabase)
         {
             <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" data-shortcut="N" aria-keyshortcuts="n" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
                 @UiIcons.Svg("Plus", 14)

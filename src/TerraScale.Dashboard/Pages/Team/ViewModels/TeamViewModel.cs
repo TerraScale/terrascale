@@ -198,8 +198,23 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     private static string RemovedMessage(RemovedMemberResponse removed)
     {
         var revoked = removed.RevokedCredentials;
-        return $"The member no longer has access to this project. Revoked {DashboardFormat.Count(revoked.ApiKeys)} API key(s) and deleted {DashboardFormat.Count(revoked.OAuthClients)} OAuth application(s) and {DashboardFormat.Count(revoked.Webhooks)} webhook(s) they created; pending invites they sent no longer work.";
+        string[] created =
+        [
+            .. Counted(revoked.ApiKeys, "API key", "API keys"),
+            .. Counted(revoked.OAuthClients, "OAuth app", "OAuth apps"),
+            .. Counted(revoked.Webhooks, "webhook", "webhooks"),
+        ];
+        var removedItems = created.Length switch
+        {
+            0 => string.Empty,
+            1 => $" Removed what they created: {created[0]}.",
+            _ => $" Removed what they created: {string.Join(", ", created[..^1])} and {created[^1]}.",
+        };
+        return $"The member no longer has access to this project.{removedItems} Invites they sent no longer work.";
     }
+
+    private static IEnumerable<string> Counted(long count, string one, string many) =>
+        count > 0 ? [$"{DashboardFormat.Count(count)} {(count == 1 ? one : many)}"] : [];
 
     private static InviteAcceptFailed FailedAccept(DashboardError error) =>
         new(error, error.StatusCode is >= 400 and < 600 ? error.StatusCode : StatusCodes.Status400BadRequest);
