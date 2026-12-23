@@ -36,6 +36,9 @@ jobs:
       - uses: ./.github/actions/compile-cache
 
       - name: Verify policies, Release build with analyzers, SDK and CLI packages
+        env:
+          DOTNET_TieredPGO: '0'
+          DOTNET_TC_CallCountingDelayMs: '0'
         run: bash scripts/verify.sh --skip-sdks
 
   e2e:
@@ -57,7 +60,7 @@ jobs:
           sdk_pid=$!
           (cd e2e && bun install --frozen-lockfile) &
           e2e_pid=$!
-          dotnet build TerraScale.slnx -c Release -warnaserror -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
+          DOTNET_TieredPGO=0 DOTNET_TC_CallCountingDelayMs=0 dotnet build TerraScale.slnx -c Release -warnaserror -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           wait "$sdk_pid"
           wait "$e2e_pid"
           (cd e2e && bun run e2e)
@@ -162,7 +165,7 @@ jobs:
           podman pull --quiet --platform "linux/$ARCH" "$base" &
           base_pid=$!
           if [[ "$CACHE_HIT" != true ]]; then
-            bash .github/scripts/publish-native.sh
+            DOTNET_TieredPGO=0 DOTNET_TC_CallCountingDelayMs=0 bash .github/scripts/publish-native.sh
           fi
           mkdir "$RUNNER_TEMP/runtime"
           cp -a "$RUNNER_TEMP/publish" "$RUNNER_TEMP/runtime/out"
