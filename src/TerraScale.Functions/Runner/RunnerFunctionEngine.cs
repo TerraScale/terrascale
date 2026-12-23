@@ -334,6 +334,7 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
             "cpu" => new LimitExceeded("cpu", (long)budget.Cpu.TotalMilliseconds, (long)usage.Cpu.TotalMilliseconds),
             "memory" => new LimitExceeded("memory", budget.MemoryBytes, exited.PeakResidentBytes),
             "wall_clock" => new LimitExceeded("wall_clock", (long)budget.WallClock.TotalMilliseconds, (long)usage.Wall.TotalMilliseconds),
+            "stack" => new LimitExceeded("stack", budget.MaxStackBytes, budget.MaxStackBytes),
             _ when exited?.Reason == "pressure" => new Cancelled("the server was short of memory for functions and stopped this runner; the call can be retried"),
             _ => new Cancelled("the runner stopped: " + (exited?.Reason ?? "it was lost") + (exited?.ExitCode is { } code ? $" (exit code {code})" : "")),
         };
