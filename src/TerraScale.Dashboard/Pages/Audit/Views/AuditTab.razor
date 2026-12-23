@@ -211,23 +211,23 @@
                                NextOnClick="@(Model.NextCursor is { Length: > 0 } nextClick ? DashboardNav.InTab(Model.FragmentUrl(nextClick)) : null)" />
             }
 
-            <dialog class="ts-slideover ts-dialog-has-context ts-audit-inspector" id="audit-event-inspector" aria-labelledby="audit-inspector-title">
-                <div class="ts-slideover-panel">
-                    <header class="ts-slideover-header">
-                        <span class="ts-slideover-icon ts-audit-inspector-icon is-info" data-inspector-icon aria-hidden="true">@UiIcons.Svg("ScrollText", 18)</span>
-                        <div class="ts-slideover-heading">
-                            <div class="ts-slideover-title-row">
-                                <h2 class="ts-slideover-title" id="audit-inspector-title" data-inspector-sentence>Event details</h2>
+            <dialog class="ts-dialog ts-dialog-panel ts-slideover ts-dialog-has-context ts-audit-inspector" id="audit-event-inspector" tabindex="-1" data-preserve-attr="open" aria-modal="true" aria-labelledby="audit-inspector-title" aria-describedby="audit-inspector-time" data-dialog>
+                <div class="ts-dialog-frame ts-slideover-panel">
+                    <header class="ts-dialog-header ts-slideover-header">
+                        <span class="ts-dialog-icon ts-slideover-icon ts-audit-inspector-icon is-info" data-inspector-icon aria-hidden="true">@UiIcons.Svg("ScrollText", 18)</span>
+                        <div class="ts-dialog-heading ts-slideover-heading">
+                            <div class="ts-dialog-title-row ts-slideover-title-row">
+                                <h2 class="ts-dialog-title ts-slideover-title" id="audit-inspector-title" data-inspector-sentence>Event details</h2>
                                 <span class="badge badge-info mono" data-inspector-action></span>
                             </div>
-                            <p class="ts-slideover-desc mono tabular-nums" data-inspector-time></p>
+                            <p class="ts-dialog-desc ts-slideover-desc mono tabular-nums" id="audit-inspector-time" data-inspector-time></p>
                         </div>
-                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-slideover-close aria-label="Close event inspector">
+                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-dialog-close" data-dialog-close data-slideover-close aria-label="Close event details">
                             @UiIcons.Svg("X", 16)
                         </button>
                     </header>
                     <div class="ts-dialog-split">
-                        <div class="ts-slideover-body">
+                        <div class="ts-dialog-body ts-slideover-body" data-dialog-body>
                             <dl class="ts-audit-detail-grid">
                                 <div class="ts-audit-detail-row">
                                     <dt class="ts-label">Action</dt>
@@ -299,8 +299,13 @@
                             </div>
                         </aside>
                     </div>
-                    <footer class="ts-slideover-footer">
-                        <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-slideover-close>Close</button>
+                    <footer class="ts-dialog-footer ts-slideover-footer">
+                        <div class="ts-dialog-actions">
+                            <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-dialog-close data-slideover-close data-dialog-cancel>
+                                <span>Close</span>
+                                <kbd class="ts-btn-kbd" aria-hidden="true">Esc</kbd>
+                            </button>
+                        </div>
                     </footer>
                 </div>
             </dialog>
@@ -348,17 +353,17 @@
         + "const ipRow = dlg.querySelector('[data-inspector-ip-row]'); if (ipRow) { ipRow.hidden = !d.auditIp; set('[data-inspector-field=\"ip\"]', d.auditIp); } "
         + "let metaObj = null; try { metaObj = d.auditMeta ? JSON.parse(d.auditMeta) : null; } catch {} "
         + "const metaRow = dlg.querySelector('[data-inspector-meta-row]'); if (metaRow) { metaRow.hidden = !metaObj; if (metaObj) set('[data-inspector-field=\"meta\"]', JSON.stringify(metaObj, null, 2)); } "
-        + "const payload = JSON.stringify({ id: d.auditId || '', projectId: document.querySelector('[data-tab=\"audit\"]')?.dataset.project || '', createdAt: d.auditIso || '', action: d.action || '', actor: { id: d.auditActorId || '', type: d.auditActorType || '', label: d.auditActor || '' }, target: { type: d.auditTargetType || '', id: d.auditTargetId || '' }, ipAddress: d.auditIp || null, metadata: metaObj }, null, 2); "
+        + "const payload = JSON.stringify({ id: d.auditId || '', projectId: document.querySelector('[data-tab=\"audit\"][data-project]')?.dataset.project || '', createdAt: d.auditIso || '', action: d.action || '', actor: { id: d.auditActorId || '', type: d.auditActorType || '', label: d.auditActor || '' }, target: { type: d.auditTargetType || '', id: d.auditTargetId || '' }, ipAddress: d.auditIp || null, metadata: metaObj }, null, 2); "
         + "set('[data-inspector-json]', payload); "
         + "const setCopy = (k, v) => { const b = dlg.querySelector('[data-inspector-copy=\"' + k + '\"]'); if (b) { b.dataset.copyValue = v || ''; b.setAttribute('data-copy-value', v || ''); } }; "
         + "setCopy('targetId', d.auditTargetId); setCopy('eventId', d.auditId); setCopy('json', payload); "
-        + "if (!dlg.open) dlg.showModal(); dlg.querySelector('[data-slideover-close]')?.focus(); })()";
+        + "window.tsDialogs ? window.tsDialogs.open(dlg) : dlg.showModal(); })()";
 
     private const string ExportJsonExpression =
         "(() => { const items = [...document.querySelectorAll('#audit-timeline [data-audit-entry]')].filter(n => n.style.display !== 'none').map(n => ({ id: n.dataset.auditId || '', createdAt: n.dataset.auditIso || '', action: n.dataset.action || '', actor: n.dataset.auditActor || '', actorType: n.dataset.auditActorType || '', actorId: n.dataset.auditActorId || '', targetType: n.dataset.auditTargetType || '', targetId: n.dataset.auditTargetId || '', ipAddress: n.dataset.auditIp || null, metadata: n.dataset.auditMeta ? JSON.parse(n.dataset.auditMeta) : null })); "
         + "const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json;charset=utf-8' }); "
         + "const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; "
-        + "a.download = 'terrascale-audit-' + (document.querySelector('[data-tab=\"audit\"]')?.dataset.project || 'log') + '.json'; "
+        + "a.download = 'terrascale-audit-' + (document.querySelector('[data-tab=\"audit\"][data-project]')?.dataset.project || 'log') + '.json'; "
         + "document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); })()";
 
     private const string ExportCsvExpression =
@@ -367,7 +372,7 @@
         + "const rows = [...document.querySelectorAll('#audit-timeline [data-audit-entry]')].filter(n => n.style.display !== 'none').map(n => [n.dataset.auditId, n.dataset.auditIso, n.dataset.action, n.dataset.auditActor, n.dataset.auditActorType, n.dataset.auditActorId, n.dataset.auditTargetType, n.dataset.auditTargetId, n.dataset.auditIp].map(esc).join(',')); "
         + "const blob = new Blob([[cols.join(','), ...rows].join('\\r\\n')], { type: 'text/csv;charset=utf-8' }); "
         + "const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; "
-        + "a.download = 'terrascale-audit-' + (document.querySelector('[data-tab=\"audit\"]')?.dataset.project || 'log') + '.csv'; "
+        + "a.download = 'terrascale-audit-' + (document.querySelector('[data-tab=\"audit\"][data-project]')?.dataset.project || 'log') + '.csv'; "
         + "document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); })()";
 
     [Parameter, EditorRequired]
