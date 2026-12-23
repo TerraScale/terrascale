@@ -1,8 +1,5 @@
 @inject DashboardAssets StaticAssets
 @{
-    var loadSiteStyles = IncludeSiteStyles
-        || string.Equals(BodyClass, "legal-page", StringComparison.Ordinal)
-        || string.Equals(BodyClass, "site-page", StringComparison.Ordinal);
     var isNoIndex = NoIndex ?? (BodyClass is "app-page" or "auth-page");
     var canonicalOrigin = CanonicalUrl is { Length: > 0 } && Uri.TryCreate(CanonicalUrl, UriKind.Absolute, out var parsedCanonical)
         ? parsedCanonical
@@ -86,11 +83,6 @@
     @foreach (var sheet in IncludeCoreStyles ? DashboardAssets.CoreStylesheets : TokenStylesheets)
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
-    }
-    @if (loadSiteStyles)
-    {
-        <link rel="stylesheet" href="@StaticAssets["site.css"]" />
-        <link rel="stylesheet" href="@StaticAssets["site-legal.css"]" />
     }
     @if (Scripts)
     {
@@ -241,9 +233,6 @@
 
     [Parameter]
     public string? BodyClass { get; set; }
-
-    [Parameter]
-    public bool IncludeSiteStyles { get; set; }
 
     [Parameter]
     public bool IncludeCoreStyles { get; set; } = true;
