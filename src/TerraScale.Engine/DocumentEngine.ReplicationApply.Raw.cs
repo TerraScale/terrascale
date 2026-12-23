@@ -21,7 +21,7 @@ public sealed partial class DocumentEngine
     private readonly union CleanBatchOutcome(CleanBatchApplied, CleanBatchFallback, StorageFailure);
 
     private const string RawOpExistsSql = "SELECT 1 FROM _ts_oplog WHERE op_id = ?1 LIMIT 1;";
-    private const string RawDocVersionSql = "SELECT hlc, origin_node FROM _ts_doc_versions WHERE collection = ?1 AND doc_id = ?2 LIMIT 1;";
+    private const string RawDocVersionSql = "SELECT hlc, origin_node, deleted FROM _ts_doc_versions WHERE collection = ?1 AND doc_id = ?2 LIMIT 1;";
     private const string RawUpsertDocVersionSql = """
         INSERT INTO _ts_doc_versions (collection, doc_id, hlc, origin_node, deleted)
         VALUES (?1, ?2, ?3, ?4, ?5)
@@ -488,7 +488,8 @@ public sealed partial class DocumentEngine
         if (rc == raw.SQLITE_ROW)
         {
             var existingHlc = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, 0) : raw.sqlite3_column_int64(stmt, 0);
-            if (entry.Hlc < existingHlc) { incomingWins = false; }
+            var existingDeleted = (pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, 2) : raw.sqlite3_column_int64(stmt, 2)) != 0;
+            if (existingDeleted || entry.Hlc < existingHlc) { incomingWins = false; }
             else if (entry.Hlc == existingHlc)
             {
                 var existingOrigin = pStmt != 0

@@ -381,26 +381,12 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default) =>
         ExportSnapshotAsync(databaseKey, destinationFilePath, durable: true, cancellationToken);
 
-    public async ValueTask<ExportSnapshotOutcome> ExportSnapshotAsync(
+    public ValueTask<ExportSnapshotOutcome> ExportSnapshotAsync(
         string databaseKey,
         string destinationFilePath,
         bool durable,
-        CancellationToken cancellationToken = default)
-    {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey))
-        {
-            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
-        }
-
-        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            DatabaseNotLocal => new SnapshotNotFound(databaseKey),
-            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, durable, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
+        CancellationToken cancellationToken = default) =>
+        ExportSnapshotAsync(databaseKey, destinationFilePath, durable, scrubSql: null, cancellationToken);
 
     public async ValueTask<ImportSnapshotOutcome> ImportSnapshotAsync(
         string databaseKey,

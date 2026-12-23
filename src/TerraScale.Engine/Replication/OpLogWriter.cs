@@ -670,7 +670,12 @@ internal static class OpLogWriter
 
     public static ValueTask<SqliteWriteOutcome> ClearDocVersionsAsync(
         SqliteConnection conn, SqliteTransaction tx, string collection, CancellationToken cancellationToken) =>
-        SqliteAdapter.ExecuteAsync(conn, tx, "DELETE FROM _ts_doc_versions WHERE collection = @collection;", [("@collection", collection)], cancellationToken);
+        SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            $"DELETE FROM _ts_doc_versions WHERE collection = @collection; {OpLogApplier.ForgetCollectionDeleteEffectsSql}",
+            [("@collection", collection)],
+            cancellationToken);
 
     public static ValueTask<SqliteWriteOutcome> RecordOriginHlcAsync(
         SqliteConnection conn, SqliteTransaction tx, string originNode, long hlc, string now, CancellationToken cancellationToken) =>

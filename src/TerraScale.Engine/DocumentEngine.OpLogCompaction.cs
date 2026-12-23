@@ -329,6 +329,13 @@ public sealed partial class DocumentEngine
         }
 
         longest = pruned.GateHold > longest ? pruned.GateHold : longest;
+        var effects = await PruneDeleteEffectsDueAsync(databaseKey, plan, cancellationToken).ConfigureAwait(false);
+        if (effects is not CompactionBatch expired)
+        {
+            return MapBatchStop(effects);
+        }
+
+        longest = expired.GateHold > longest ? expired.GateHold : longest;
         var more = survey.Candidates.Count >= (long)batchSize * plan.MaxBatches;
         var frontier = survey.OldestRetained is { } retained && retained.Seq <= survey.Window.Horizon ? retained.Seq - 1 : survey.Window.Horizon;
         return new OpLogCompactionPass(

@@ -431,7 +431,7 @@ public static class ServicesExtension
             services.AddSingleton<RegionProxyClient>();
             services.AddSingleton<ReplicatedBlobSync>();
             services.AddSingleton(OpLogCompactionConfig.Load());
-            services.AddSingleton<OpLogCompactionReport>();
+            services.AddSingleton<OpLogCompactionReport>().AddSingleton<CascadeSplitReport>();
             services.AddSingleton<ReplicationCoordinator>();
             services.AddSingleton<ReplicationLatencyTracker>();
             services.AddSingleton<IServerInitializer>(static sp => sp.GetRequiredService<ReplicationLatencyTracker>());

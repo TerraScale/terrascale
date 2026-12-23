@@ -207,6 +207,8 @@ public readonly record struct CausalBookmark(string OriginNode, long Seq, long H
 public readonly record struct RemoteOpApplied(string OpId, long LocalSeq, long Hlc)
 {
     public bool ChangedOtherRows { get; init; }
+
+    internal DeleteUndone? Undone { get; init; }
 }
 
 public readonly record struct RemoteOpDuplicate(string OpId);

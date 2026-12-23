@@ -5,6 +5,7 @@ using TerraScale.Ui.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Functions.Hosting;
 using TerraScale.Engine;
+using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Realtime;
@@ -175,6 +176,10 @@ public sealed class InternalMetricsEndpoint(
             ApplyDelayP95Ms = lag?.DelayP95Ms,
             Regions = lag?.Regions ?? [],
             UnacknowledgedDatabases = coordinator?.UnacknowledgedDatabases ?? 0,
+            RestoredCascadeChildren = DeleteUndoCounters.RestoredChildren,
+            UnrestoredCascadeChildren = DeleteUndoCounters.SkippedChildren,
+            SplitCascadeChildren = services.GetService<CascadeSplitReport>()?.Children ?? 0,
+            SplitCascadeDatabases = services.GetService<CascadeSplitReport>()?.Databases ?? 0,
         };
     }
 

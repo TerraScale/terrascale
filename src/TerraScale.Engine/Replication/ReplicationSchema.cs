@@ -23,6 +23,24 @@ internal static class ReplicationSchema
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_seq ON _ts_oplog (collection, seq);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_doc ON _ts_oplog (collection, doc_id, hlc);
         CREATE INDEX IF NOT EXISTS idx_ts_oplog_collection_ddl ON _ts_oplog (collection, kind, {OpLogApplier.MarkedDdlSql}, hlc, origin_node) WHERE {OpLogApplier.DdlKindsSql};
+        CREATE TABLE IF NOT EXISTS _ts_delete_effects (
+            parent_collection TEXT NOT NULL,
+            parent_id TEXT NOT NULL,
+            delete_hlc INTEGER NOT NULL,
+            delete_origin TEXT NOT NULL,
+            child_collection TEXT NOT NULL,
+            child_id TEXT NOT NULL,
+            field TEXT NOT NULL,
+            depth INTEGER NOT NULL,
+            ref_id TEXT,
+            snapshot TEXT,
+            child_hlc INTEGER NOT NULL,
+            child_origin TEXT NOT NULL,
+            mark_hlc INTEGER NOT NULL,
+            mark_origin TEXT NOT NULL,
+            stamp TEXT,
+            PRIMARY KEY (parent_collection, parent_id, delete_hlc, delete_origin, child_collection, child_id, field)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS _ts_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL

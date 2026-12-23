@@ -291,7 +291,10 @@ internal static partial class OpLogApplier
 
             return await StageVersionedAsync(
                 conn, tx, entry, docId,
-                isNewDoc => WriteElementSettlingOrphansAsync(conn, tx, catalog.Schemas, compiled, entry, id, createdAt, updatedAt, data, now, isNewDoc, watermarks, cancellationToken),
+                async previous => await UndoAfterWriteAsync(
+                    conn, tx, catalog.Schemas, entry, docId, previous, createdAt, now,
+                    await WriteElementSettlingOrphansAsync(conn, tx, catalog.Schemas, compiled, entry, id, createdAt, updatedAt, data, now, previous is null, watermarks, cancellationToken).ConfigureAwait(false),
+                    cancellationToken).ConfigureAwait(false),
                 now, cancellationToken).ConfigureAwait(false);
         }
     }
@@ -353,9 +356,9 @@ internal static partial class OpLogApplier
         return settled switch
         {
             DocumentSnapshotPayload retry => await WriteSettlingOrphansAsync(conn, tx, schemas, compiled.Schema, entry, retry, now, cancellationToken).ConfigureAwait(false),
-            ParentResurrected parent => MarkOtherRowsChanged(
+            ParentResurrected parent => WithResurrection(
                 await WriteSettlingOrphansAsync(conn, tx, schemas, compiled.Schema, entry, parent.Child, now, cancellationToken).ConfigureAwait(false),
-                true),
+                parent.Undone),
             ApplyRemoteOpOutcome outcome when outcome is RemoteOpDeferred => written,
             ApplyRemoteOpOutcome outcome => outcome,
         };
@@ -394,17 +397,28 @@ internal static partial class OpLogApplier
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageVersionedAsync(
-        SqliteConnection conn, SqliteTransaction tx, OpLogEntry entry, string docId, Func<bool, ValueTask<ApplyRemoteOpOutcome>> applyWinner, string now, CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, OpLogEntry entry, string docId, Func<DocVersionRecord?, ValueTask<ApplyRemoteOpOutcome>> applyWinner, string now, CancellationToken cancellationToken)
     {
         var version = await ReadDocVersionAsync(conn, tx, entry.Collection, docId, cancellationToken).ConfigureAwait(false);
         return version switch
         {
             DocVersionRecord existing when !IncomingWins(entry, existing) =>
-                await RecordSupersededAsync(conn, tx, entry, existing.Hlc, existing.OriginNode, now, cancellationToken).ConfigureAwait(false),
-            DocVersionRecord => await applyWinner(false).ConfigureAwait(false),
-            DocVersionMissing => await applyWinner(true).ConfigureAwait(false),
+                await SupersedeVersionedAsync(conn, tx, entry, existing, now, cancellationToken).ConfigureAwait(false),
+            DocVersionRecord existing => await applyWinner(existing).ConfigureAwait(false),
+            DocVersionMissing => await applyWinner(null).ConfigureAwait(false),
             StorageFailure f => f,
         };
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> SupersedeVersionedAsync(
+        SqliteConnection conn, SqliteTransaction tx, OpLogEntry entry, DocVersionRecord existing, string now, CancellationToken cancellationToken)
+    {
+        if (existing.Deleted && await NoteTurnedAwayAsync(conn, tx, entry, existing, cancellationToken).ConfigureAwait(false) is { } failure)
+        {
+            return failure;
+        }
+
+        return await RecordSupersededAsync(conn, tx, entry, existing.Hlc, existing.OriginNode, now, cancellationToken).ConfigureAwait(false);
     }
 
     internal static bool IncomingWins(OpLogEntry entry, DocVersionRecord existing) =>

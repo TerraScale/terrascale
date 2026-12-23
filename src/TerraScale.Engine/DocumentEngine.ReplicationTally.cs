@@ -74,6 +74,24 @@ public sealed partial class DocumentEngine
             }
         }
 
+        private void NoteUndone(OpLogEntry entry, long localSeq, DeleteUndone undone)
+        {
+            DeleteUndoCounters.Add(undone);
+            if (undone.Collections.Count == 0 || _announce is not { } announce)
+            {
+                return;
+            }
+
+            Announce(final: false);
+            var invalidations = new List<OpLogEntry>(undone.Collections.Count);
+            foreach (var collection in undone.Collections)
+            {
+                invalidations.Add(entry with { Seq = localSeq, Kind = CommittedOpBatch.CollectionInvalidated, Collection = collection, DocId = null, Payload = "{}" });
+            }
+
+            announce(invalidations, new HashSet<long> { localSeq });
+        }
+
         public List<string> ResolvedOpIds => _resolvedOpIds;
 
         public List<OpLogEntry> AppliedEntries => _appliedEntries;
@@ -200,6 +218,10 @@ public sealed partial class DocumentEngine
         {
             AppliedCount++;
             AddApplied(entry with { Seq = applied.LocalSeq }, applied.ChangedOtherRows);
+            if (applied.Undone is { } undone)
+            {
+                NoteUndone(entry, applied.LocalSeq, undone);
+            }
             _resolvedOpIds.Add(entry.OpId);
             if (!IsDocumentKind(entry.Kind))
             {

@@ -180,11 +180,20 @@ internal static partial class SqliteAdapter
         }
     }
 
+    public static ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
+        SqliteConnection source,
+        string destinationPath,
+        TimeProvider timeProvider,
+        bool durable,
+        CancellationToken cancellationToken) =>
+        BackupSteppedAsync(source, destinationPath, timeProvider, durable, scrubSql: null, cancellationToken);
+
     public static async ValueTask<SqliteBackupOutcome> BackupSteppedAsync(
         SqliteConnection source,
         string destinationPath,
         TimeProvider timeProvider,
         bool durable,
+        string? scrubSql,
         CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(destinationPath);
@@ -211,6 +220,13 @@ internal static partial class SqliteAdapter
                 if (stepped is { } failure)
                 {
                     return failure;
+                }
+
+                if (scrubSql is not null)
+                {
+                    using var scrub = destination.CreateCommand();
+                    scrub.CommandText = $"PRAGMA secure_delete = ON; {scrubSql}";
+                    await scrub.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 using var pragma = destination.CreateCommand();

@@ -210,7 +210,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                 return new BackupStorageFailure("Insufficient free disk space for a safe database snapshot.");
             }
 
-            var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, durable: false, cancellationToken);
+            var exported = await _engine.ExportCustomerBackupAsync(databaseKey, rawPath, cancellationToken);
             return exported switch
             {
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>

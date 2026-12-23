@@ -23,12 +23,13 @@ internal static partial class OpLogApplier
     {
         var current = snapshot;
         var resurrected = false;
+        DeleteUndone? undone = null;
         for (var attempt = 0; attempt <= schema.Fields.Count; attempt++)
         {
             var written = await WriteSnapshotAsync(conn, tx, schemas, schema, entry, current, now, 0, cancellationToken).ConfigureAwait(false);
             if (written is not RemoteOpDeferred)
             {
-                return MarkOtherRowsChanged(written, resurrected);
+                return resurrected ? WithResurrection(written, undone) : written;
             }
 
             var settled = await SettleOrphanAsync(conn, tx, schemas, schema, entry, current, now, cancellationToken).ConfigureAwait(false);
@@ -40,6 +41,7 @@ internal static partial class OpLogApplier
                 case ParentResurrected parent:
                     current = parent.Child;
                     resurrected = true;
+                    undone = parent.Undone;
                     continue;
                 case ApplyRemoteOpOutcome outcome when outcome is RemoteOpDeferred:
                     return written;
@@ -51,7 +53,7 @@ internal static partial class OpLogApplier
         return new RemoteOpDeferred(entry.OpId, "Foreign key references could not be settled.");
     }
 
-    private readonly record struct ParentResurrected(DocumentSnapshotPayload Child);
+    private readonly record struct ParentResurrected(DocumentSnapshotPayload Child, DeleteUndone? Undone);
 
     private readonly union OrphanSettlement(DocumentSnapshotPayload, ParentResurrected, ApplyRemoteOpOutcome);
 
@@ -120,12 +122,36 @@ internal static partial class OpLogApplier
     {
         if (field.OnDelete == OnDeleteAction.SetNull)
         {
-            return WithNulledField(snapshot, field.Name);
+            var stamp = TryNormalizeTimestamp(snapshot.UpdatedAt, out var normalized) ? normalized : snapshot.UpdatedAt;
+            var keptRef = await NoteOrphanAsync(
+                conn, tx, parentSchema.Name, parentId, parent, entry, field.Name, parentId, null,
+                new DocVersionRecord(entry.Hlc, entry.OriginNode), stamp, cancellationToken).ConfigureAwait(false);
+            return keptRef is { } refFailure ? (ApplyRemoteOpOutcome)refFailure : WithNulledField(snapshot, field.Name);
         }
 
         if (field.OnDelete == OnDeleteAction.Restrict && IncomingWins(entry, parent))
         {
             return await ResurrectParentAsync(conn, tx, schemas, parentSchema, entry, parent, parentId, snapshot, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (field.OnDelete == OnDeleteAction.Restrict
+            && await EnsureDeletedParentHeaderAsync(conn, tx, parentSchema.Name, parentId, parent, cancellationToken).ConfigureAwait(false) is { } headerFailure)
+        {
+            return (ApplyRemoteOpOutcome)headerFailure;
+        }
+
+        if (field.OnDelete is OnDeleteAction.Cascade or OnDeleteAction.Restrict)
+        {
+            var (markHlc, markOrigin) = Later(entry.Hlc, entry.OriginNode, parent.Hlc, parent.OriginNode);
+            var payload = System.Text.Encoding.UTF8.GetString(
+                EngineJson.SerializeDocumentSnapshotUtf8(snapshot.Id, snapshot.CreatedAt, snapshot.UpdatedAt, snapshot.Data).Utf8Json);
+            var kept = await NoteOrphanAsync(
+                conn, tx, parentSchema.Name, parentId, parent, entry, string.Empty, null, payload,
+                new DocVersionRecord(markHlc, markOrigin), null, cancellationToken).ConfigureAwait(false);
+            if (kept is { } keptFailure)
+            {
+                return (ApplyRemoteOpOutcome)keptFailure;
+            }
         }
 
         return await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false);
@@ -203,7 +229,7 @@ internal static partial class OpLogApplier
         var restored = await WriteSnapshotAsync(conn, tx, schemas, parentSchema, candidate, parentSnapshot, now, 1, cancellationToken).ConfigureAwait(false);
         return restored switch
         {
-            RemoteOpApplied => await SupersedeParentDeletesAsync(conn, tx, parentSchema, parentId, childSnapshot, cancellationToken).ConfigureAwait(false),
+            RemoteOpApplied => await UndoAndSupersedeParentDeletesAsync(conn, tx, schemas, parentSchema, parentId, parent, parentSnapshot.CreatedAt, childSnapshot, now, cancellationToken).ConfigureAwait(false),
             RemoteOpSuperseded => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
             RemoteOpInvalid => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
             RemoteOpDuplicate => await SupersedeOrphanAsync(conn, tx, entry, parent, now, cancellationToken).ConfigureAwait(false),
@@ -246,14 +272,25 @@ internal static partial class OpLogApplier
         };
     }
 
-    private static async ValueTask<OrphanSettlement> SupersedeParentDeletesAsync(
+    private static async ValueTask<OrphanSettlement> UndoAndSupersedeParentDeletesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition parentSchema,
         string parentId,
+        DocVersionRecord tombstone,
+        string createdAt,
         DocumentSnapshotPayload childSnapshot,
+        string now,
         CancellationToken cancellationToken)
     {
+        var undo = await UndoOverruledDeleteAsync(conn, tx, schemas, parentSchema.Name, parentId, tombstone, createdAt, 0, now, cancellationToken).ConfigureAwait(false);
+        if (undo is StorageFailure undoFailure)
+        {
+            return (ApplyRemoteOpOutcome)undoFailure;
+        }
+
+        var undone = undo is DeleteUndone done ? done : DeleteUndone.None;
         var superseded = await SqliteAdapter.ExecuteAsync(
             conn,
             tx,
@@ -261,7 +298,7 @@ internal static partial class OpLogApplier
             [("@collection", parentSchema.Name), ("@docId", parentId), ("@delete", OpLogKinds.DocumentDelete)],
             cancellationToken).ConfigureAwait(false);
         return superseded is int
-            ? new ParentResurrected(childSnapshot)
+            ? new ParentResurrected(childSnapshot, undone)
             : (ApplyRemoteOpOutcome)new StorageFailure("Restored parent delete op could not be superseded.");
     }
 
@@ -276,6 +313,7 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken)
     {
         var losers = new List<(string Collection, string Id)>();
+        var loserEdges = new List<(CollectionDefinition Child, string Field)>();
         foreach (var child in catalog.Schemas.Values)
         {
             for (var f = 0; f < child.Fields.Count; f++)
@@ -299,6 +337,11 @@ internal static partial class OpLogApplier
                         {
                             if (IncomingWins(entry, new DocVersionRecord(rows[i].Hlc, rows[i].OriginNode)))
                             {
+                                if (i == 0)
+                                {
+                                    loserEdges.Add((child, field.Name));
+                                }
+
                                 losers.Add((child.Name, rows[i].Id));
                                 continue;
                             }
@@ -309,6 +352,12 @@ internal static partial class OpLogApplier
                         break;
                 }
             }
+        }
+
+        if (loserEdges.Count > 0
+            && await CaptureRestrictLosersAsync(conn, tx, parentSchema, parentId, entry, loserEdges, cancellationToken).ConfigureAwait(false) is { } captureFailure)
+        {
+            return captureFailure;
         }
 
         for (var i = 0; i < losers.Count; i++)

@@ -9,6 +9,7 @@ public sealed partial class OpLogCompactionWorker(
     PeerDiscovery discovery,
     OpLogCompactionConfig config,
     OpLogCompactionReport report,
+    CascadeSplitReport splits,
     TimeProvider timeProvider,
     ILogger<OpLogCompactionWorker> logger) : BackgroundService
 {
@@ -201,6 +202,7 @@ public sealed partial class OpLogCompactionWorker(
         var scanned = now - scan.LastFullScan >= config.FullRescanEvery ? 0 : scan.ScannedThrough;
         var plan = new OpLogCompactionPlan(scan.RestoreEpoch, resolution.Holds, now - config.Retention, now - config.DeletedRetention, scanned, config.BatchSize, config.MaxBatches, config.BatchPause);
         var outcome = await engine.CompactOpLogAsync(databaseKey, plan, cancellationToken);
+        await CountSplitsOnceAsync(databaseKey, cancellationToken);
         _ = outcome switch
         {
             OpLogCompactionPass pass => HandleCompacted(databaseKey, pass, resolution.Stale, scan, scanned == 0 ? now : scan.LastFullScan, now, advances),
@@ -433,9 +435,11 @@ public sealed partial class OpLogCompactionWorker(
             _due.Remove(databaseKey);
             _scans.Remove(databaseKey);
             _holdAdvances.Remove(databaseKey);
+            _splitsCounted.Remove(databaseKey);
         }
 
         report.Forget(databaseKey);
+        splits.Forget(databaseKey);
     }
 
     private void Restart(string databaseKey)
@@ -443,6 +447,7 @@ public sealed partial class OpLogCompactionWorker(
         lock (_lock)
         {
             _scans.Remove(databaseKey);
+            _splitsCounted.Remove(databaseKey);
             _due[databaseKey] = timeProvider.GetUtcNow() + config.Interval;
         }
     }

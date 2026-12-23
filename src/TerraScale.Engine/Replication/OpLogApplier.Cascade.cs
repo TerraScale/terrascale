@@ -57,6 +57,14 @@ internal static partial class OpLogApplier
         List<string>? removedChildren = null)
     {
         if (!children.ContainsKey(parentCollection)) { return 0; }
+        var effects = new DeleteEffects(parentCollection, parentId, deleteHlc, deleteOrigin);
+        var header = await SqliteAdapter.ExecuteAsync(
+            conn, tx, DeleteEffectSql.Header(Identifiers.Quote(Identifiers.CollectionTable(parentCollection))), effects.Parameters(), cancellationToken).ConfigureAwait(false);
+        if (header is not int)
+        {
+            return header;
+        }
+
         var visited = new HashSet<CascadeRow> { new(parentCollection, parentId) };
         var frontier = new List<CascadeRow> { new(parentCollection, parentId) };
         var cleaned = 0;
@@ -70,6 +78,12 @@ internal static partial class OpLogApplier
                 {
                     if (!edge.Cascade)
                     {
+                        var prior = await SqliteAdapter.ExecuteAsync(conn, tx, edge.CaptureSetNullSql, effects.Parameters(edge, parent.Id, depth + 1), cancellationToken).ConfigureAwait(false);
+                        if (prior is not int)
+                        {
+                            return prior;
+                        }
+
                         if (await refresh.CollectAsync(conn, tx, edge, parent.Id, cancellationToken).ConfigureAwait(false) is { } failure)
                         {
                             return failure;
@@ -77,19 +91,14 @@ internal static partial class OpLogApplier
                         continue;
                     }
 
-                    var rows = await SqliteAdapter.QueryAsync(
-                        conn,
-                        tx,
-                        edge.ChildrenSql,
-                        [("@parent", parent.Id)],
-                        static reader => reader.GetString(0),
-                        cancellationToken).ConfigureAwait(false);
-                    var error = rows switch
-                    {
-                        IReadOnlyList<string> ids => AddUnvisited(edge.Child.Name, ids, visited, next),
-                        SqliteBusy b => b,
-                        SqliteStorageFailure s => (SqliteWriteOutcome?)s,
-                    };
+                    var error = edge.CaptureCascadeSql is { } captureSql
+                        ? await CaptureCascadeAsync(conn, tx, edge, captureSql, parent.Id, depth + 1, visited, next, effects, cancellationToken).ConfigureAwait(false)
+                        : await ReadCascadeChildrenAsync(conn, tx, edge, parent.Id, cancellationToken).ConfigureAwait(false) switch
+                        {
+                            IReadOnlyList<(string Id, string Snapshot, long Hlc, string Origin)> found => AddUnvisited(edge.Child.Name, found, depth + 1, visited, next, effects),
+                            SqliteBusy b => b,
+                            SqliteStorageFailure s => (SqliteWriteOutcome?)s,
+                        };
                     if (error is { } failed)
                     {
                         return failed;
@@ -140,10 +149,30 @@ internal static partial class OpLogApplier
             frontier = next;
         }
 
-        return cleaned;
+        var saved = await effects.SaveAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+        return saved is int ? cleaned : saved;
     }
 
-    private static SqliteWriteOutcome? AddUnvisited(string collection, IReadOnlyList<string> ids, HashSet<CascadeRow> visited, List<CascadeRow> next)
+    private static async ValueTask<SqliteWriteOutcome?> CaptureCascadeAsync(
+        SqliteConnection conn, SqliteTransaction tx, DeleteChildEdge edge, string captureSql, string parentId, int depth,
+        HashSet<CascadeRow> visited, List<CascadeRow> next, DeleteEffects effects, CancellationToken cancellationToken)
+    {
+        var captured = await SqliteAdapter.ExecuteAsync(conn, tx, captureSql, effects.Parameters(edge, parentId, depth), cancellationToken).ConfigureAwait(false);
+        if (captured is not int)
+        {
+            return captured;
+        }
+
+        var rows = await SqliteAdapter.QueryAsync(conn, tx, edge.ChildrenSql, [("@parent", parentId)], static reader => reader.GetString(0), cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<string> ids => AddUnvisitedIds(edge.Child.Name, ids, visited, next),
+            SqliteBusy b => b,
+            SqliteStorageFailure s => s,
+        };
+    }
+
+    private static SqliteWriteOutcome? AddUnvisitedIds(string collection, IReadOnlyList<string> ids, HashSet<CascadeRow> visited, List<CascadeRow> next)
     {
         for (var i = 0; i < ids.Count; i++)
         {
@@ -151,6 +180,23 @@ internal static partial class OpLogApplier
             if (visited.Add(row))
             {
                 next.Add(row);
+            }
+        }
+
+        return null;
+    }
+
+    private static SqliteWriteOutcome? AddUnvisited(
+        string collection, IReadOnlyList<(string Id, string Snapshot, long Hlc, string Origin)> rows, int depth,
+        HashSet<CascadeRow> visited, List<CascadeRow> next, DeleteEffects effects)
+    {
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = new CascadeRow(collection, rows[i].Id);
+            if (visited.Add(row))
+            {
+                next.Add(row);
+                effects.Cascade(collection, rows[i].Id, depth, rows[i].Snapshot, rows[i].Hlc, rows[i].Origin);
             }
         }
 

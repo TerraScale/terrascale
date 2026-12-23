@@ -83,6 +83,14 @@ public sealed record ReplicationSaturation(
     public IReadOnlyList<RegionReplicationLag> Regions { get; init; } = [];
 
     public int UnacknowledgedDatabases { get; init; }
+
+    public long RestoredCascadeChildren { get; init; }
+
+    public long UnrestoredCascadeChildren { get; init; }
+
+    public long SplitCascadeChildren { get; init; }
+
+    public int SplitCascadeDatabases { get; init; }
 }
 
 public sealed record TieringSaturation(bool Enabled, long PendingS3Tasks);

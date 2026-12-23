@@ -122,6 +122,8 @@ internal static class FtsIndex
             };
         }
 
+        public void Track(CollectionDefinition child, IReadOnlyList<long> found) => Add(child, found);
+
         private SqliteWriteOutcome? Add(CollectionDefinition child, IReadOnlyList<long> found)
         {
             if (found.Count == 0) { return null; }

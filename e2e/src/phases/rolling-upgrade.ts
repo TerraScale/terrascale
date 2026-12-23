@@ -73,6 +73,39 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     await site.node.waitReady(startLimitMs);
   };
 
+  const binaryOf = (site: Site): string => (site.build === "this build" ? current : previous);
+  let undoRound = 0;
+  const document = async (site: Site, collection: string, id: string): Promise<Record<string, unknown> | undefined> => {
+    const res = await site.http.get(`${database}/collections/${collection}/documents/${id}`, { token });
+    return res.status === 200 ? obj(expectJson(res, 200, id)["data"], id) : undefined;
+  };
+  const overruledDelete = async (deleter: Site, editor: Site): Promise<void> => {
+    undoRound += 1;
+    const team = `team-${undoRound}`;
+    expectJson(await deleter.http.post(`${database}/collections/teams/documents`, { id: team, n: 1 }, { token }), 201, `team ${team}`);
+    expectJson(await deleter.http.post(`${database}/collections/members/documents`, { id: `${team}-member`, team_id: team }, { token }), 201, "member");
+    expectJson(await deleter.http.post(`${database}/collections/tags/documents`, { id: `${team}-tag`, team_id: team }, { token }), 201, "tag");
+    const seen = Date.now() + 30_000;
+    while ((await document(editor, "tags", `${team}-tag`))?.["team_id"] !== team && Date.now() < seen) await delay(150);
+    await editor.node?.stop();
+    expectJson(await deleter.http.delete(`${database}/collections/teams/documents/${team}`, { token }), 200, `delete ${team} on ${deleter.name}`);
+    await deleter.node?.stop();
+    await boot(editor, binaryOf(editor));
+    expectJson(await editor.http.send("PATCH", `${database}/collections/teams/documents/${team}`, { token, json: { n: 2 } }), 200, `edit ${team} on ${editor.name}`);
+    await boot(deleter, binaryOf(deleter));
+    for (const site of sites) {
+      const deadline = Date.now() + 30_000;
+      let state = "";
+      do {
+        const [kept, member, tag] = await Promise.all([document(site, "teams", team), document(site, "members", `${team}-member`), document(site, "tags", `${team}-tag`)]);
+        state = `team n=${String(kept?.["n"])}, member ${member === undefined ? "missing" : "kept"}, tag team_id=${String(tag?.["team_id"])}`;
+        if (state === `team n=2, member kept, tag team_id=${team}`) break;
+        await delay(150);
+      } while (Date.now() < deadline);
+      equal(state, `team n=2, member kept, tag team_id=${team}`, `a delete on ${deleter.build} overruled by an edit on ${editor.build}, seen on ${site.name}`);
+    }
+  };
+
   const step: Step = (name, body) => runStep(name, async () => {
     try {
       await body();
@@ -86,6 +119,7 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
   const password = "correct-horse-battery-staple";
   let token = "";
   let orders = "";
+  let database = "";
   let bucket = "";
   const sessions = new Map<string, string>();
   const written = new Map<string, number>();
@@ -198,7 +232,12 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
     expectStatus(await first.http.post("/auth/verify-email", { token: linkToken(mail, "/verify-email") }, { token }), 200, "verify");
     const projectId = str(expectJson(await first.http.post("/projects", { name: "upgrade" }, { token }), 201, "project")["id"], "project id");
     expectJson(await first.http.post(`/projects/${projectId}/databases`, { name: "main" }, { token }), 201, "database");
-    orders = `/projects/${projectId}/databases/main/collections/orders`;
+    database = `/projects/${projectId}/databases/main`;
+    orders = `${database}/collections/orders`;
+    expectJson(await first.http.post(`${database}/collections`, { name: "teams", mode: "Schemaless" }, { token }), 201, "teams");
+    for (const [name, onDelete] of [["members", "Cascade"], ["tags", "SetNull"]] as const) {
+      expectJson(await first.http.post(`${database}/collections`, { name, mode: "Schema", fields: [{ name: "team_id", type: "Ref", refCollection: "teams", onDelete }] }, { token }), 201, name);
+    }
     expectJson(await first.http.post(`/projects/${projectId}/databases/main/collections`, { name: "orders", mode: "Schemaless" }, { token }), 201, "collection");
     bucket = `/projects/${projectId}/buckets/kept`;
     expectJson(await first.http.post(`/projects/${projectId}/buckets`, { name: "kept" }, { token }), 201, "bucket");
@@ -209,10 +248,14 @@ async function run(root: string, nodes: ClusterNode[], runStep: Step, previous: 
 
   await step("this build on one node and the live server on the other exchange every write, delete, file and session", async () => {
     await replace(first, current, "half");
+    await overruledDelete(first, second);
+    await settled("half, after a delete was overruled");
   });
 
   await step("this build on both nodes keeps everything", async () => {
     await replace(second, current, "full");
+    await overruledDelete(second, first);
+    await settled("full, after a delete was overruled");
   });
 
   await step("a node rolled back to the live server reads what this build wrote and works beside it", async () => {

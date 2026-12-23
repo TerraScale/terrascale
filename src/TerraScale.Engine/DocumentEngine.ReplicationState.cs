@@ -275,10 +275,33 @@ public sealed partial class DocumentEngine
             ? watermark.LastSeq >= bookmark.Seq && watermark.MaxHlc >= bookmark.Hlc
             : bookmark.Hlc > 0 ? watermark.MaxHlc == bookmark.Hlc : bookmark.Seq == 0;
 
+    private async ValueTask<ExportSnapshotOutcome> ExportSnapshotAsync(
+        string databaseKey,
+        string destinationFilePath,
+        bool durable,
+        string? scrubSql,
+        CancellationToken cancellationToken)
+    {
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            DatabaseNotLocal => new SnapshotNotFound(databaseKey),
+            SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, durable, scrubSql, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     private async ValueTask<ExportSnapshotOutcome> RunExportSnapshotAsync(
         SqliteConnection conn,
         string destinationFilePath,
         bool durable,
+        string? scrubSql,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -290,7 +313,7 @@ public sealed partial class DocumentEngine
             {
                 OpLogStats s => epoch switch
                 {
-                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, durable, cancellationToken).ConfigureAwait(false),
+                    long restoreEpoch => await BackupSnapshotAsync(conn, destinationFilePath, s, restoreEpoch, durable, scrubSql, cancellationToken).ConfigureAwait(false),
                     StorageFailure f => f,
                 },
                 StorageFailure f => f,
@@ -306,9 +329,10 @@ public sealed partial class DocumentEngine
         OpLogStats stats,
         long restoreEpoch,
         bool durable,
+        string? scrubSql,
         CancellationToken cancellationToken)
     {
-        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, durable, cancellationToken).ConfigureAwait(false);
+        var backup = await SqliteAdapter.BackupSteppedAsync(conn, destinationFilePath, timeProvider, durable, scrubSql, cancellationToken).ConfigureAwait(false);
         return backup switch
         {
             SqliteBackupCompleted done => new SnapshotExported(done.FilePath, done.SizeBytes, stats.LastSeq, stats.MaxHlc, restoreEpoch),

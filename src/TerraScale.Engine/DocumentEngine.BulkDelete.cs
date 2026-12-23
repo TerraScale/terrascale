@@ -269,13 +269,19 @@ public sealed partial class DocumentEngine
         if (!compiled.HasCascadeChildren && !needReinstate)
         {
             var db = SqliteRaw.GetHandle(conn);
-            if (!compiled.HasDeleteChildren) { return ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out _, cancellationToken); }
+            if (!compiled.HasDeleteChildren || rows.Count == 0) { return ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out _, cancellationToken); }
+
+            var stampedAt = NextWriteTimestamp(databaseKey, db);
+            var stamp = (stampedAt, Clock.NextBatch(rows.Count, stampedAt.ToUnixTimeMilliseconds()));
+            var ids = rows.Select(static row => row.Id).ToList();
+            var captured = await OpLogApplier.CaptureBulkSetNullAsync(conn, tx, compiled, ids, stamp.Item2, nodeId, cancellationToken).ConfigureAwait(false);
+            if (captured is not int) { return new BulkApplied(MapBulkWriteError(captured), []); }
 
             var refresh = new FtsIndex.PendingRefresh();
-            var failure = await refresh.CollectBulkAsync(conn, tx, compiled, rows.Select(static row => row.Id), cancellationToken).ConfigureAwait(false);
+            var failure = await refresh.CollectBulkAsync(conn, tx, compiled, ids, cancellationToken).ConfigureAwait(false);
             if (failure is { } error) { return new BulkApplied(MapBulkWriteError(error), []); }
 
-            var result = ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out _, cancellationToken);
+            var result = ApplyBulkDeleteFastRaw(db, databaseKey, compiled, rows, out _, cancellationToken, stamp);
             if (result.Outcome is not BulkWriteResponse) { return result; }
 
             var refreshed = await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false);
@@ -314,7 +320,8 @@ public sealed partial class DocumentEngine
         CompiledCollection compiled,
         IReadOnlyList<BulkIdRow> rows,
         out DateTimeOffset utcNow,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        (DateTimeOffset At, long FirstHlc)? stamped = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -337,8 +344,8 @@ public sealed partial class DocumentEngine
             }
         }
 
-        utcNow = NextWriteTimestamp(databaseKey, db);
-        var firstHlc = rows.Count > 0 ? Clock.NextBatch(rows.Count, utcNow.ToUnixTimeMilliseconds()) : 0L;
+        utcNow = stamped is { } given ? given.At : NextWriteTimestamp(databaseKey, db);
+        var firstHlc = stamped is { } fixedStamp ? fixedStamp.FirstHlc : rows.Count > 0 ? Clock.NextBatch(rows.Count, utcNow.ToUnixTimeMilliseconds()) : 0L;
         var pending = new List<PendingOp>(rows.Count);
         var deleted = new List<string>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
