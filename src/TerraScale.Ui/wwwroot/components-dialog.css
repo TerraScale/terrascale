@@ -27,6 +27,7 @@
     overflow: hidden;
     overscroll-behavior: contain;
     text-align: start;
+    white-space: normal;
   }
 
   dialog:is(.ts-dialog, .ts-slideover):not([open]) { display: none; }
@@ -388,6 +389,13 @@
   }
 
   .ts-dialog-discard[hidden] { display: none; }
+
+  [data-dialog-inline] .ts-dialog-discard {
+    padding-top: 12px;
+    border-top: 1px solid var(--ts-line);
+  }
+
+  [data-dialog-inline] .ts-dialog-discard:has(+ :is(.modal-footer, .ts-modal-footer)) { padding: 16px 20px; }
 
   .ts-dialog-discard-text {
     display: flex;

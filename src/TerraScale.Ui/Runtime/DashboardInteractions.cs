@@ -99,7 +99,7 @@ public static class DashboardConfirm
     public static readonly string Blocked = $"${BusySignal} || ${TypedSignal} !== '' && ${EntrySignal}.trim() !== ${TypedSignal}";
 
     private static readonly string RestoreFocus =
-        "const back = pending?.submitter; "
+        "const back = [pending?.submitter, pending?.opener].find(item => item && item.isConnected && item.getClientRects().length); "
         + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
 
     private static readonly string Close = $"${OpenSignal} = false; ${BusySignal} = false; window.__tsConfirmForm = null; window.__tsPending = null";
@@ -130,7 +130,7 @@ public static class DashboardConfirm
 
     public static readonly string Dismiss =
         $"if (!${BusySignal}) {{ ${OpenSignal} = false; const pending = window.__tsPending; window.__tsPending = null; window.__tsConfirmForm = null; "
-        + "const back = pending?.submitter, dialog = pending?.form?.closest('dialog.action-dialog'); "
+        + "const back = [pending?.submitter, pending?.opener].find(item => item && item.isConnected && item.getClientRects().length), dialog = pending?.form?.closest('dialog.action-dialog'); "
         + "if (dialog?.isConnected) { dialog.returnValue = ''; dialog.showModal(); } "
         + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus()); }}";
 
@@ -150,7 +150,7 @@ public static class DashboardConfirm
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(postExpression);
         return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {postExpression}) : "
-            + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, target: ({Target})(el) }}, "
+            + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, opener: document.activeElement && document.activeElement !== document.body ? document.activeElement : null, target: ({Target})(el) }}, "
             + $"{Fill(DashboardJson.JsString(title), DashboardJson.JsString(message), label, danger, DashboardJson.JsString(target ?? string.Empty), typed, busyLabel, targetKind)}))";
     }
 

@@ -18,7 +18,7 @@
                 data-attr:data-disabled-reason="@(DisabledReasonExpression is { Length: > 0 } ? DisabledReasonExpression : null)"
                 data-busy-label="@(BusyLabel is { Length: > 0 } ? BusyLabel : string.Empty)"
                 data-attr:disabled="@DisabledExpression"
-                data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} === true ? 'true' : 'false'" : null)"
+                data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} ? 'true' : 'false'" : null)"
                 @attributes="SubmitAttributes">
             @if (SubmitIcon?.Trim() is { Length: > 0 } icon)
             {
@@ -94,7 +94,7 @@
         ({ } both, { } other) => $"{both} || {other}",
     };
 
-    private string? BusyCondition => BusySignal is { Length: > 0 } signal ? $"${signal} === true" : null;
+    private string? BusyCondition => BusySignal is { Length: > 0 } signal ? $"${signal}" : null;
 
     private string? CustomCondition => SubmitDisabledExpression is { Length: > 0 } expression ? $"!!({expression})" : null;
 

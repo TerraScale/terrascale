@@ -252,6 +252,21 @@
     dialog.removeAttribute('data-scrolled');
     dialog.removeAttribute('data-more-below');
     for (const field of dialog.querySelectorAll('[data-dialog-invalid]')) clearFieldError(field);
+    const top = topDialog();
+    if (top && top !== dialog) {
+      const above = states.get(top);
+      if (above && state && (!above.opener?.isConnected || dialog.contains(above.opener))) {
+        above.opener = state.opener;
+        above.openerId = state.openerId;
+        above.sectionId = state.sectionId;
+      }
+      queueMicrotask(() => {
+        if (top.contains(document.activeElement) && document.activeElement !== top) return;
+        const back = above?.lastInside;
+        (back?.isConnected && top.contains(back) && shown(back) ? back : initialTarget(top))?.focus({ preventScroll: true });
+      });
+      return;
+    }
     queueMicrotask(() => returnFocus(dialog, state, 12));
   }
 
@@ -469,7 +484,12 @@
     : null;
 
   document.addEventListener('focusin', e => {
-    if (!e.target.closest?.(openSelector)) lastFocus = e.target;
+    const owner = e.target.closest?.(openSelector);
+    if (!owner) lastFocus = e.target;
+    else {
+      const state = states.get(owner);
+      if (state && e.target !== owner) state.lastInside = e.target;
+    }
   }, true);
 
   document.addEventListener('pointerdown', e => {
