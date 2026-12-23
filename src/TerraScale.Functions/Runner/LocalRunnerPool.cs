@@ -72,7 +72,7 @@ public sealed class LocalRunnerPool(LauncherLink link, RunnerPoolOptions options
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         if (!link.Connected)
         {
-            return new RunnerUnavailable("functions_unavailable", link.Problem ?? "the functions container is not connected", TimeSpan.FromSeconds(2));
+            return new RunnerUnavailable("functions_unavailable", link.Problem ?? "the functions launcher is not connected", TimeSpan.FromSeconds(2));
         }
 
         if (CurrentCanary is not { Passed: true })

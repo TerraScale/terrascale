@@ -1,0 +1,29 @@
+<SlideOverForm Id="@FunctionsListModel.CreateDrawerId"
+               FormId="@FunctionsListModel.CreateFormId"
+               Title="Create function"
+               Description="A function holds one or more handlers. You write and deploy its code next."
+               Icon="Zap"
+               TriggerLabel="Create function"
+               TriggerIcon="Plus"
+               TriggerShortcut="N"
+               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+               Action="@Model.CreateUrl"
+               SubmitLabel="Create function"
+               BusyLabel="Creating function…"
+               SubmitExpression="@ConsoleActions.Submit(Model.CreateUrl)">
+    <ChildContent>
+        <div class="ts-stack stack">
+            <FormField Label="Name" For="function-create-name" Hint="@FunctionsRoutes.NameRule" Required="true">
+                <ChildContent>
+                    <input id="function-create-name" class="ts-input input mono" name="name" maxlength="63" pattern="@FunctionsRoutes.NamePattern" placeholder="send-welcome" autocomplete="off" required />
+                </ChildContent>
+            </FormField>
+            <p class="ts-hint">New functions get no access to data. You choose the databases it may use in its Settings.</p>
+        </div>
+    </ChildContent>
+</SlideOverForm>
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionsListModel Model { get; set; } = default!;
+}

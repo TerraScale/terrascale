@@ -405,6 +405,12 @@
     background: var(--ts-fill-teal);
   }
 
+  .ts-bu-rail-seg-code {
+    display: block;
+    height: 100%;
+    background: var(--ts-cat-slate);
+  }
+
   .ts-bu-rail-stats {
     display: flex;
     flex-direction: column;
@@ -467,6 +473,10 @@
 
   .ts-bu-rail-dot.is-backups {
     background: var(--ts-fill-teal);
+  }
+
+  .ts-bu-rail-dot.is-code {
+    background: var(--ts-cat-slate);
   }
 
   #usage-projects-table th,

@@ -13,7 +13,6 @@ public sealed partial class LauncherHost : IAsyncDisposable
     private readonly ConcurrentDictionary<uint, RunnerProcess> runners = new();
     private readonly CancellationTokenSource stopping = new();
     private readonly SpawnThread spawner;
-    private readonly UidPool uids;
     private readonly CpuShares shares;
     private FrameChannel? server;
     private string? signalsRefused;
@@ -32,8 +31,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
         this.options = options;
         this.time = time;
         this.log = log;
-        spawner = new(() => options.RunnerUidCount > 0 ? TerraScale.Sandbox.RunnerIdentity.ShareWithChildren() : null);
-        uids = new UidPool(options.FirstRunnerUid, options.RunnerUidCount, ProcessClock.UidInUse);
+        spawner = new();
         shares = new CpuShares(time, options.ContainerCpuMilli > 0 ? options.ContainerCpuMilli : CpuShares.ContainerCeilingMilli(), SignalRefused);
     }
 
@@ -41,12 +39,6 @@ public sealed partial class LauncherHost : IAsyncDisposable
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopping.Token);
         var token = linked.Token;
-        if (await spawner.Prepared.ConfigureAwait(false) is { } refused)
-        {
-            log("launcher refused: " + refused);
-            return;
-        }
-
         var watch = Task.Run(() => WatchAsync(token), token);
         while (!token.IsCancellationRequested)
         {
@@ -111,7 +103,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
         listener.Bind(new UnixDomainSocketEndPoint(options.SocketPath));
         if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(options.SocketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+            File.SetUnixFileMode(options.SocketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
         listener.Listen(1);
@@ -142,7 +134,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
                 return false;
             }
 
-            if (!await channel.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(ProtocolVersion, "launcher", BuildIdentity.Current, options.Isolation == LauncherIsolation.Gvisor ? "gvisor" : "runc", options.RoundTripEngine, options.RunnerUidCount > 0)), token).ConfigureAwait(false))
+            if (!await channel.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(ProtocolVersion, "launcher", BuildIdentity.Current, HelloMessage.KernelIsolation, options.RoundTripEngine)), token).ConfigureAwait(false))
             {
                 return false;
             }
@@ -275,7 +267,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
         runner ??= await StartAsync(language, false, 0, connected, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
         var micros = (long)time.GetElapsedTime(started).TotalMicroseconds;
         var answer = runner is null
-            ? new SpawnedMessage(false, problem ?? "the functions container is full", micros)
+            ? new SpawnedMessage(false, problem ?? "the functions launcher is full", micros)
             : new SpawnedMessage(true, null, micros);
         runner?.LastActivity = time.GetTimestamp();
         await SendAsync(Frame.Create(FrameKind.Spawned, runner?.Id ?? 0, request.Id, answer), token).ConfigureAwait(false);
@@ -332,7 +324,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
             return null;
         }
 
-        var arguments = new List<string> { canary ? "canary" : "run", "--language", language.ToString().ToLowerInvariant(), "--isolation", options.Isolation == LauncherIsolation.Gvisor ? "gvisor" : "runc" };
+        var arguments = new List<string> { canary ? "canary" : "run", "--language", language.ToString().ToLowerInvariant() };
         if (options.RoundTripEngine)
         {
             arguments.Add("--round-trip-engine");
@@ -352,29 +344,14 @@ public sealed partial class LauncherHost : IAsyncDisposable
             environment.Add("DOTNET_ROOT=" + root);
         }
 
-        var uid = 0;
-        if (options.RunnerUidCount > 0)
-        {
-            uid = uids.Take();
-            if (uid == 0)
-            {
-                problem = "launcher: every runner uid is in use";
-                log(problem);
-                return null;
-            }
-
-            arguments.AddRange(["--uid", uid.ToString(CultureInfo.InvariantCulture), "--gid", uid.ToString(CultureInfo.InvariantCulture)]);
-        }
-
         var spawned = await spawner.StartAsync(() => PosixSpawn.Start(options.RunnerPath, arguments, environment, AppContext.BaseDirectory)).ConfigureAwait(false);
         RunnerProcess? started = spawned switch
         {
-            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, process.ErrorPipe, process.Pidfd, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Uid = uid, Generation = connected },
+            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, process.ErrorPipe, process.Pidfd, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Generation = connected },
             SpawnFailed => null,
         };
         if (started is not { } runner)
         {
-            uids.Release(uid);
             problem = "launcher: " + (spawned is SpawnFailed failed ? failed.Reason : "the runner could not be started");
             log(problem);
             return null;
@@ -433,14 +410,6 @@ public sealed partial class LauncherHost : IAsyncDisposable
                 if (ready.Value.Problem is { } refused)
                 {
                     problem = "sandbox refused: " + refused;
-                    log("launcher: " + problem);
-                    _ = runner.Ready.TrySetResult(null);
-                    return false;
-                }
-
-                if (runner.Uid > 0 && TerraScale.Sandbox.RunnerIdentity.OwnerOf(runner.Pid) != runner.Uid)
-                {
-                    problem = $"sandbox refused: runner {runner.Pid} does not run as its own uid {runner.Uid}";
                     log("launcher: " + problem);
                     _ = runner.Ready.TrySetResult(null);
                     return false;
@@ -569,7 +538,7 @@ public sealed partial class LauncherHost : IAsyncDisposable
 
     private void SignalRefused(RunnerProcess runner, string action, int error)
     {
-        if (Interlocked.CompareExchange(ref signalsRefused, $"the launcher could not {action} runner {runner.Id} (errno {error}); it takes no more work until the functions container restarts", null) is null)
+        if (Interlocked.CompareExchange(ref signalsRefused, $"the launcher could not {action} runner {runner.Id} (errno {error}); it takes no more work until the functions launcher restarts", null) is null)
         {
             problem = signalsRefused;
             log("launcher: " + problem);
@@ -612,7 +581,6 @@ public sealed partial class LauncherHost : IAsyncDisposable
         _ = Interlocked.Add(ref retiredCpu, runner.LastProcessCpu);
         _ = runner.Ready.TrySetResult(null);
         runner.Dispose();
-        uids.Release(runner.Uid);
         if (previous == RunnerState.Assigned && !runner.Canary)
         {
             var (reason, killedFor) = Describe(runner.KilledFor);

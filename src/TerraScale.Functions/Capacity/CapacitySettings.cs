@@ -1,0 +1,117 @@
+using System.Globalization;
+
+namespace TerraScale.Functions.Capacity;
+
+public sealed record CapacityOptions
+{
+    public const string TestVariable = "TS_FUNCTIONS_CAPACITY_TEST";
+
+    public TimeSpan Tick { get; init; } = TimeSpan.FromSeconds(1);
+
+    public TimeSpan GuardWindow { get; init; } = TimeSpan.FromSeconds(30);
+
+    public TimeSpan GuardRestore { get; init; } = TimeSpan.FromMinutes(1);
+
+    public TimeSpan LimitsResend { get; init; } = TimeSpan.FromSeconds(10);
+
+    public TimeSpan RatioWindow { get; init; } = TimeSpan.FromMinutes(15);
+
+    public string PressurePath { get; init; } = "/sys/fs/cgroup/memory.pressure";
+
+    public bool TestHooks { get; init; }
+
+    public CapacityLimits Limits { get; init; } = CapacityLimits.Default;
+
+    public static CapacityOptions FromEnvironment(bool production)
+    {
+        if (production || Environment.GetEnvironmentVariable(TestVariable)?.Trim() is not ("1" or "true" or "on"))
+        {
+            return new CapacityOptions();
+        }
+
+        return new CapacityOptions
+        {
+            TestHooks = true,
+            GuardWindow = Seconds("TS_FUNCTIONS_GUARD_WINDOW_SECONDS", 30),
+            GuardRestore = Seconds("TS_FUNCTIONS_GUARD_RESTORE_SECONDS", 60),
+            PressurePath = Environment.GetEnvironmentVariable("TS_FUNCTIONS_PRESSURE_PATH") is { Length: > 0 } path ? path : "/sys/fs/cgroup/memory.pressure",
+            Limits = TestLimits(),
+        };
+    }
+
+    private static CapacityLimits TestLimits()
+    {
+        var limits = CapacityLimits.Default;
+        var margin = limits.Margin;
+        var asked = limits with
+        {
+            Slots = Whole("TS_FUNCTIONS_CAPACITY_SLOTS") is { } slots ? (int)Math.Min(slots, int.MaxValue) : limits.Slots,
+            CpuMilli = Whole("TS_FUNCTIONS_CAPACITY_CPU_MILLI") ?? limits.CpuMilli,
+            Margin = margin with
+            {
+                P95Ratio = Number("TS_FUNCTIONS_GUARD_P95_RATIO") ?? margin.P95Ratio,
+                P99Ratio = Number("TS_FUNCTIONS_GUARD_P99_RATIO") ?? margin.P99Ratio,
+                P95FloorMs = Number("TS_FUNCTIONS_GUARD_P95_FLOOR_MS") ?? margin.P95FloorMs,
+                P99FloorMs = Number("TS_FUNCTIONS_GUARD_P99_FLOOR_MS") ?? margin.P99FloorMs,
+                PressurePercent = Number("TS_FUNCTIONS_GUARD_PRESSURE_PERCENT") ?? margin.PressurePercent,
+            },
+        };
+        return asked.Check() switch
+        {
+            CapacityLimits valid => valid,
+            CapacityLimitsRefused refused => throw new InvalidOperationException($"The functions capacity test values are not valid: {refused.Message}."),
+        };
+    }
+
+    private static long? Whole(string variable) =>
+        long.TryParse(Environment.GetEnvironmentVariable(variable), NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    private static double? Number(string variable) =>
+        double.TryParse(Environment.GetEnvironmentVariable(variable), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    private static TimeSpan Seconds(string variable, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(variable), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds is > 0 and <= 3600
+            ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.FromSeconds(fallback);
+}
+
+public sealed record AppliedLimits(CapacityLimits Limits, DateTimeOffset? ChangedAt, string? ChangedBy, bool Stored);
+
+public sealed class CapacitySettings(CapacityOptions options)
+{
+    public AppliedLimits Current { get; } = new(options.Limits, null, options.TestHooks ? "test environment" : null, false);
+}
+
+public sealed class PressureReader(CapacityOptions options)
+{
+    public double? SomeAvg10()
+    {
+        try
+        {
+            foreach (var line in File.ReadLines(options.PressurePath))
+            {
+                if (!line.StartsWith("some ", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                foreach (var field in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (field.StartsWith("avg10=", StringComparison.Ordinal)
+                        && double.TryParse(field.AsSpan(6), NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+                    {
+                        return value;
+                    }
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return null;
+    }
+}

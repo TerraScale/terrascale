@@ -1,0 +1,75 @@
+<DataTable TItem="FunctionVersionSummary" Items="@Data.Versions" Id="function-versions" Flush="true" Caption="Versions"
+           EmptyTitle="No versions yet" EmptyMessage="Each deploy adds a version. Write the code and choose Deploy." EmptyIcon="Layers">
+    <Header>
+        <tr><th scope="col">Version</th><th scope="col">State</th><th scope="col">Created</th><th scope="col">By</th><th scope="col">Message</th><th scope="col" class="ts-num">Size</th><th scope="col">Active in</th><th scope="col"><span class="sr-only">Actions</span></th></tr>
+    </Header>
+    <Row Context="version">
+        <tr id="@($"version-{version.Number}")">
+            <td class="tabular-nums"><a href="@Model.Url(FunctionsView.Versions, (FunctionsRoutes.VersionQuery, version.Id))" data-on:click="@DashboardNav.Page">v@(version.Number)</a></td>
+            <td><StatusPill Label="@FunctionsRoutes.VersionStateLabel(version.State)" Tone="@FunctionsRoutes.VersionStateTone(version.State)" /></td>
+            <td>@DashboardFormat.Date(version.CreatedAt)</td>
+            <td>@version.CreatedBy.Label</td>
+            <td>@version.Message</td>
+            <td class="ts-num tabular-nums">@DashboardFormat.Bytes(version.SizeBytes)</td>
+            <td>@string.Join(", ", version.ActiveIn)</td>
+            <td>
+                @if (Model.CanDeploy && version.State == FunctionVersionState.Ready && !version.ActiveIn.Contains(Model.Environment, StringComparer.Ordinal))
+                {
+                    <form action="#" method="post" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl(FunctionsRoutes.ActivateAction), ActivateQuestion(version), $"Activate v{version.Number}?", "Activate", danger: false)">
+                        <input type="hidden" name="@FunctionsRoutes.ViewQuery" value="@FunctionsRoutes.ViewKey(FunctionsView.Versions)" />
+                        <input type="hidden" name="fn" value="@Model.Name" />
+                        <input type="hidden" name="env" value="@Model.Environment" />
+                        <input type="hidden" name="version" value="@version.Id" />
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@(IsOlder(version) ? "Roll back" : "Activate")</button>
+                    </form>
+                }
+            </td>
+        </tr>
+    </Row>
+</DataTable>
+@if (Data.Selected is { } selected)
+{
+    <section class="ts-flat-section" id="version-detail" aria-labelledby="version-detail-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="version-detail-title">Version @selected.Number</h2>
+            <StatusPill Label="@FunctionsRoutes.VersionStateLabel(selected.State)" Tone="@FunctionsRoutes.VersionStateTone(selected.State)" />
+        </header>
+        @if (selected.SchemaMismatch is { Count: > 0 } mismatches)
+        {
+            <div class="ts-callout ts-callout-warn" role="status"><div class="stack-xs"><strong class="ts-callout-title">Built against an older schema</strong>
+                @foreach (var mismatch in mismatches)
+                {
+                    <span class="ts-callout-message">@mismatch.Database: built against schema @mismatch.BuiltAgainst, now @mismatch.Current.</span>
+                }
+            </div></div>
+        }
+        @if (selected.Diagnostics.Count > 0)
+        {
+            <ul class="stack-xs" id="version-diagnostics">
+                @foreach (var diagnostic in selected.Diagnostics)
+                {
+                    <li><Badge Text="@diagnostic.Severity.ToString()" Tone="@(diagnostic.Severity == FunctionBuildSeverity.Error ? DashboardTones.Danger : DashboardTones.Warn)" /> <span class="mono">@diagnostic.Code</span> @diagnostic.Message @(diagnostic.File is { } file ? $"({file}:{diagnostic.Line})" : string.Empty)</li>
+                }
+            </ul>
+        }
+        <KeyValueMetaRow AriaLabel="Build">
+            <div class="ts-kv-item"><dt class="stat-label">Built by</dt><dd>@(selected.Build.Origin == FunctionBuildOrigin.Console ? "Console" : $"CLI {selected.Build.CliVersion}")</dd></div>
+            <div class="ts-kv-item"><dt class="stat-label">Toolchain</dt><dd class="mono">@string.Join(", ", selected.Build.Toolchain.Select(static tool => $"{tool.Key} {tool.Value}"))</dd></div>
+            <div class="ts-kv-item"><dt class="stat-label">Output digest</dt><dd><CopyPill Value="@selected.Build.OutputDigest" Display="@selected.Build.OutputDigest[..Math.Min(12, selected.Build.OutputDigest.Length)]" Label="output digest" /></dd></div>
+        </KeyValueMetaRow>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public VersionsData Data { get; set; } = default!;
+
+    private bool IsOlder(FunctionVersionSummary version) =>
+        Model.EnvironmentState?.Active is { } active && version.Number < active.Number;
+
+    private string ActivateQuestion(FunctionVersionSummary version) =>
+        $"Calls in {Model.Environment} switch to v{version.Number} at once. Calls already running finish on their version.";
+}

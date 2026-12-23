@@ -534,6 +534,7 @@ export interface ProjectUsage {
   readonly subscriptionStatus: string;
   readonly effectivePlanSlug: string;
   readonly objectBytes: number;
+  readonly functionCodeBytes?: number;
   readonly databaseBytes: number;
   readonly backupBytes: number;
 }

@@ -355,7 +355,7 @@ public sealed partial class FileCatalogStore
     {
         Interlocked.Increment(ref _projectStatsEpoch);
         Interlocked.Increment(ref _catalogCacheEpoch);
-        if (_projectStatsCache.TryGetValue(bucket.ProjectId, out var stats))
+        if (!IsInternalBucket(bucket.Name) && _projectStatsCache.TryGetValue(bucket.ProjectId, out var stats))
         {
             _projectStatsCache[bucket.ProjectId] = stats with { BucketCount = stats.BucketCount + 1 };
         }
@@ -376,9 +376,14 @@ public sealed partial class FileCatalogStore
         Interlocked.Increment(ref _catalogCacheEpoch);
         if (_projectStatsCache.TryGetValue(record.ProjectId, out var stats))
         {
-            _projectStatsCache[record.ProjectId] = wasExisting
-                ? stats with { TotalBytes = Math.Max(0L, stats.TotalBytes - previousSizeBytes + record.SizeBytes) }
-                : stats with { ObjectCount = stats.ObjectCount + 1, TotalBytes = stats.TotalBytes + record.SizeBytes };
+            var delta = record.SizeBytes - (wasExisting ? previousSizeBytes : 0L);
+            var internalBucket = IsInternalBucket(record.BucketName);
+            _projectStatsCache[record.ProjectId] = stats with
+            {
+                ObjectCount = wasExisting || internalBucket ? stats.ObjectCount : stats.ObjectCount + 1,
+                TotalBytes = Math.Max(0L, stats.TotalBytes + delta),
+                FunctionCodeBytes = internalBucket ? Math.Max(0L, stats.FunctionCodeBytes + delta) : stats.FunctionCodeBytes,
+            };
         }
 
         var nameKey = new ObjectNameKey(record.ProjectId, record.BucketName, record.Key);
@@ -407,10 +412,12 @@ public sealed partial class FileCatalogStore
         Interlocked.Increment(ref _catalogCacheEpoch);
         if (_projectStatsCache.TryGetValue(projectId, out var stats))
         {
+            var internalBucket = IsInternalBucket(bucketName);
             _projectStatsCache[projectId] = stats with
             {
-                ObjectCount = Math.Max(0L, stats.ObjectCount - 1),
+                ObjectCount = internalBucket ? stats.ObjectCount : Math.Max(0L, stats.ObjectCount - 1),
                 TotalBytes = Math.Max(0L, stats.TotalBytes - sizeBytes),
+                FunctionCodeBytes = internalBucket ? Math.Max(0L, stats.FunctionCodeBytes - sizeBytes) : stats.FunctionCodeBytes,
             };
         }
 

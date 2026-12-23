@@ -36,12 +36,6 @@ public sealed record LauncherOptions(
 
     public bool RoundTripEngine { get; init; }
 
-    public LauncherIsolation Isolation { get; init; } = LauncherIsolation.Gvisor;
-
-    public int FirstRunnerUid { get; init; }
-
-    public int RunnerUidCount { get; init; }
-
     public long ContainerMemoryLimitBytes { get; init; }
 
     public double MemoryPressureShare { get; init; } = 0.85;
@@ -53,10 +47,4 @@ public sealed record LauncherOptions(
     public TimeSpan IdleCpuWindow { get; init; } = TimeSpan.FromSeconds(5);
 
     public TimeSpan IdleCpuAllowance { get; init; } = TimeSpan.FromMilliseconds(500);
-}
-
-public enum LauncherIsolation
-{
-    Gvisor,
-    Runc,
 }

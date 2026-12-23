@@ -1,0 +1,45 @@
+@if (!Model.CanInvoke)
+{
+    <EmptyState Icon="ShieldCheck" Flush="true" Title="Testing needs the Member role" Message="Members, admins and owners can run handlers here. Ask a project admin for access." />
+}
+else if (Data.Version is null || Data.Handlers.Count == 0)
+{
+    <EmptyState Icon="Play" Flush="true" Title="Nothing to test yet" Message="@($"Write the code and choose Save and test.")" />
+}
+else
+{
+    <p class="muted">Runs v@(Data.Version.Number)@(Data.Version.ActiveIn.Contains(Model.Environment, StringComparer.Ordinal) ? $", the version active in {Model.Environment}" : ", which does not serve calls yet").</p>
+    <form class="ts-stack stack" id="function-test-form" action="#" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl(FunctionsRoutes.TestAction))">
+        <input type="hidden" name="fn" value="@Model.Name" />
+        <input type="hidden" name="env" value="@Model.Environment" />
+        <input type="hidden" name="version" value="@Data.Version.Id" />
+        <FormField Label="Handler" For="function-test-handler" Required="true">
+            <ChildContent>
+                <select id="function-test-handler" class="ts-select select" name="handler">
+                    @foreach (var handler in Data.Handlers)
+                    {
+                        <option value="@handler" selected="@(handler == Data.Handler)">@handler</option>
+                    }
+                </select>
+            </ChildContent>
+        </FormField>
+        <FormField Label="Arguments" For="function-test-event" Hint="JSON passed to the handler as its second argument." Required="true">
+            <ChildContent>
+                <textarea id="function-test-event" class="ts-input input mono" name="event" rows="8" spellcheck="false">@Data.Event</textarea>
+            </ChildContent>
+        </FormField>
+        <label class="ts-row" style="gap: 8px">
+            <input type="checkbox" name="dryRun" value="true" checked />
+            <span>Dry run: undo every database write when the handler finishes</span>
+        </label>
+        <div><button type="submit" class="ts-btn ts-btn-primary btn btn-primary">@UiIcons.Svg("Play", 15) Run</button></div>
+    </form>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public TestData Data { get; set; } = default!;
+}

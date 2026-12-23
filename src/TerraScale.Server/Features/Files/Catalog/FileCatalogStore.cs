@@ -268,15 +268,18 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandText =
                     """
-                    SELECT bucket_count, object_count, total_bytes
-                    FROM project_storage_stats
-                    WHERE project_id = @projectId
+                    SELECT s.bucket_count - (SELECT COUNT(*) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'),
+                        s.object_count - (SELECT COALESCE(SUM(b.object_count), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'),
+                        s.total_bytes,
+                        (SELECT COALESCE(SUM(b.total_bytes), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_')
+                    FROM project_storage_stats s
+                    WHERE s.project_id = @projectId
                     LIMIT 1;
                     """;
                 cmd.Parameters.AddWithValue("@projectId", projectId);
                 await using var reader = await cmd.ExecuteReaderAsync(ct);
                 var stats = await reader.ReadAsync(ct)
-                    ? new ProjectFileStats(projectId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2))
+                    ? new ProjectFileStats(projectId, Math.Max(0, reader.GetInt64(0)), Math.Max(0, reader.GetInt64(1)), reader.GetInt64(2), reader.GetInt64(3))
                     : new ProjectFileStats(projectId, 0, 0, 0);
                 StoreProjectStatsOnRead(stats, epoch);
                 return stats;
@@ -324,7 +327,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                 {
                     var count = Math.Min(StatsChunkSize, projectIds.Count - offset);
                     await using var cmd = conn.CreateCommand();
-                    var sb = new StringBuilder("SELECT project_id, bucket_count, object_count, total_bytes FROM project_storage_stats WHERE project_id IN (");
+                    var sb = new StringBuilder("SELECT s.project_id, s.bucket_count - (SELECT COUNT(*) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'), s.object_count - (SELECT COALESCE(SUM(b.object_count), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_'), s.total_bytes, (SELECT COALESCE(SUM(b.total_bytes), 0) FROM buckets b WHERE b.project_id = s.project_id AND substr(b.name, 1, 1) = '_') FROM project_storage_stats s WHERE s.project_id IN (");
                     for (var i = 0; i < count; i++)
                     {
                         if (i > 0)
@@ -343,7 +346,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
                     while (await reader.ReadAsync(ct))
                     {
                         var id = reader.GetString(0);
-                        found[id] = new ProjectFileStats(id, reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+                        found[id] = new ProjectFileStats(id, Math.Max(0, reader.GetInt64(1)), Math.Max(0, reader.GetInt64(2)), reader.GetInt64(3), reader.GetInt64(4));
                     }
                 }
 

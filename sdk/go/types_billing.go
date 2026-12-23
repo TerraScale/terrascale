@@ -84,6 +84,7 @@ type ProjectUsage struct {
 	SubscriptionStatus string     `json:"subscriptionStatus"`
 	EffectivePlanSlug  string     `json:"effectivePlanSlug"`
 	ObjectBytes        int64      `json:"objectBytes"`
+	FunctionCodeBytes  int64      `json:"functionCodeBytes,omitempty"`
 	DatabaseBytes      int64      `json:"databaseBytes"`
 	BackupBytes        int64      `json:"backupBytes"`
 }
@@ -141,6 +142,7 @@ type AccountUsage struct {
 	ObjectsCount              int64          `json:"objectsCount"`
 	APIKeysCount              int64          `json:"apiKeysCount"`
 	ObjectBytes               int64          `json:"objectBytes"`
+	FunctionCodeBytes         int64          `json:"functionCodeBytes,omitempty"`
 	DatabaseBytes             int64          `json:"databaseBytes"`
 	BackupBytes               int64          `json:"backupBytes"`
 	StorageBytes              int64          `json:"storageBytes"`

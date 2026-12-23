@@ -20,7 +20,7 @@ internal static class EngineCatalog
 
         return language switch
         {
-            FunctionLanguage.JavaScript => null,
+            FunctionLanguage.JavaScript => new JavaScript.JintFunctionEngine(),
             FunctionLanguage.CSharp => null,
             _ => throw new ArgumentOutOfRangeException(nameof(language)),
         };

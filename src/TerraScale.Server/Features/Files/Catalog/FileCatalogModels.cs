@@ -40,7 +40,8 @@ public sealed record ProjectFileStats(
     string ProjectId,
     long BucketCount,
     long ObjectCount,
-    long TotalBytes);
+    long TotalBytes,
+    long FunctionCodeBytes = 0);
 
 public sealed record CommitObjectInput(
     string ProjectId,

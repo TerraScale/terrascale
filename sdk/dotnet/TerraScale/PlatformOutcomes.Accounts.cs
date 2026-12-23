@@ -80,6 +80,11 @@ public readonly union RotateApiKeyOutcome(CreatedApiKeyResponse, ApiFailure) : I
     static RotateApiKeyOutcome ISdkOutcome<RotateApiKeyOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
+public readonly union AddFunctionsAccessOutcome(ApiKeyInfo, ApiFailure) : ISdkOutcome<AddFunctionsAccessOutcome>
+{
+    static AddFunctionsAccessOutcome ISdkOutcome<AddFunctionsAccessOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
 public readonly union GetDatabaseOutcome(DatabaseDetails, ApiFailure) : ISdkOutcome<GetDatabaseOutcome>
 {
     static GetDatabaseOutcome ISdkOutcome<GetDatabaseOutcome>.FromFailure(ApiFailure failure) => failure;

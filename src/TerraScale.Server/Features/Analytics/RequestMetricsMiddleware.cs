@@ -493,6 +493,7 @@ public static class EndpointGroups
     public const string Databases = "databases";
     public const string Files = "files";
     public const string Realtime = "realtime";
+    public const string Functions = "functions";
     public const string Backups = "backups";
     public const string Webhooks = "webhooks";
     public const string Analytics = "analytics";
@@ -525,7 +526,7 @@ public static class EndpointGroups
     };
 
     public static bool IsBillable(string group) =>
-        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime;
+        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime or Functions;
 
     public static string ClassifySection(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {

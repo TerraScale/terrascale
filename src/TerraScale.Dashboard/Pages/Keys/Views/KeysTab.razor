@@ -102,7 +102,7 @@
                                     @foreach (var preset in KeysRoutes.ScopePresets)
                                     {
                                         var isDefault = string.Equals(preset.Id, KeysRoutes.DefaultPresetId, StringComparison.Ordinal);
-                                        <button type="button" class="@($"ts-keys-preset is-{preset.Accent}")" data-preserve-attr="aria-pressed" data-scopes="@preset.Scopes" data-label="@preset.Label" aria-pressed="@(isDefault ? "true" : "false")" data-on:click="@KeysRoutes.ApplyPresetScript">
+                                        <button type="button" class="@($"ts-keys-preset is-{preset.Accent}")" data-preserve-attr="aria-pressed" data-scopes="@Model.ScopesOf(preset)" data-label="@preset.Label" aria-pressed="@(isDefault ? "true" : "false")" data-on:click="@KeysRoutes.ApplyPresetScript">
                                             <strong>@preset.Label</strong>
                                             <span>@preset.Summary</span>
                                         </button>
@@ -111,10 +111,10 @@
                             </div>
                             <div class="ts-keys-section" id="keys-api-scopes">
                                 <details class="ts-dialog-more" id="keys-api-more">
-                                    <summary>Customize permissions<span class="ts-dialog-more-value"><span data-more-count>@KeysRoutes.DefaultApiKeyScopes.Count</span> of @KeysRoutes.GranularApiKeyScopes.Count scopes</span></summary>
+                                    <summary>Customize permissions<span class="ts-dialog-more-value"><span data-more-count>@KeysRoutes.DefaultApiKeyScopes.Count</span> of @Model.ScopeCount scopes</span></summary>
                                     <div class="ts-dialog-more-body">
                                         <div class="ts-keys-matrix">
-                                            @foreach (var domain in KeysRoutes.ScopeDomains)
+                                            @foreach (var domain in Model.ScopeDomains)
                                             {
                                                 var activeInDomain = domain.Scopes.Count(static s => KeysRoutes.IsDefaultScope(s.Value));
                                                 var dangerInDomain = domain.Scopes.Any(static s => s.Danger && KeysRoutes.IsDefaultScope(s.Value));
@@ -156,7 +156,7 @@
                             <div class="ts-keys-summary-stats">
                                 <div class="ts-keys-summary-stat">
                                     <strong class="tabular-nums" data-summary-count>@KeysRoutes.DefaultApiKeyScopes.Count</strong>
-                                    <span>of @KeysRoutes.GranularApiKeyScopes.Count scopes</span>
+                                    <span>of @Model.ScopeCount scopes</span>
                                 </div>
                                 <span class="ts-keys-summary-expiry">@UiIcons.Svg("Clock", 13) <span data-summary-expiry>@KeysRoutes.DefaultExpiryLabel</span></span>
                             </div>
@@ -169,7 +169,7 @@
                             </div>
                             <p class="ts-keys-summary-empty" data-summary-empty hidden>No permissions selected. Choose a preset or toggle scopes on the left.</p>
                             <div class="ts-keys-summary-groups">
-                                @foreach (var domain in KeysRoutes.ScopeDomains)
+                                @foreach (var domain in Model.ScopeDomains)
                                 {
                                     var domainActive = domain.Scopes.Any(static s => KeysRoutes.IsDefaultScope(s.Value));
                                     <div class="ts-keys-summary-group" data-summary-domain="@domain.Id" hidden="@(!domainActive)">

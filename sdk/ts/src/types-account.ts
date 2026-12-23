@@ -180,6 +180,7 @@ export interface AccountUsage {
   readonly objectsCount: number;
   readonly apiKeysCount: number;
   readonly objectBytes: number;
+  readonly functionCodeBytes?: number;
   readonly databaseBytes: number;
   readonly backupBytes: number;
   readonly storageBytes: number;

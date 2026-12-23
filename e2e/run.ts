@@ -10,7 +10,10 @@ import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { containersPhase } from "./src/phases/containers.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
-import { functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
+import { functionsCapacityPhase } from "./src/phases/functions-capacity.ts";
+import { functionsApiPhase } from "./src/phases/functions-api.ts";
+import { functionsJavaScriptPhase } from "./src/phases/functions-javascript.ts";
+import { functionsRuntimeCallsPhase, functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
 import { livePhase } from "./src/phases/live.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
@@ -48,6 +51,10 @@ const phases = {
   apps: appsPhase,
   containers: containersPhase,
   functions_runtime: functionsRuntimePhase,
+  functions_runtime_calls: functionsRuntimeCallsPhase,
+  functions_api: functionsApiPhase,
+  functions_javascript: functionsJavaScriptPhase,
+  functions_capacity: functionsCapacityPhase,
   replication: replicationPhase,
   bookmark_race: bookmarkRacePhase,
   retirement: retirementPhase,

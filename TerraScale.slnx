@@ -12,6 +12,7 @@
     <Project Path="src/TerraScale.Server/TerraScale.Server.csproj" />
     <Project Path="src/TerraScale.AppHost/TerraScale.AppHost.csproj" />
     <Project Path="src/TerraScale.Functions/TerraScale.Functions.csproj" />
+    <Project Path="src/TerraScale.Functions.JavaScript/TerraScale.Functions.JavaScript.csproj" />
     <Project Path="src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj" />
     <Project Path="src/TerraScale.Sandbox/TerraScale.Sandbox.csproj" />
     <Project Path="src/TerraScale.Sandbox.Probe/TerraScale.Sandbox.Probe.csproj" />

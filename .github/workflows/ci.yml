@@ -185,7 +185,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [main, apps, replication, alerts]
+        part: [main, functions, apps, replication, alerts]
     runs-on: ubuntu-24.04
     env:
       TS_SINGLE_FILE_ANALYSIS: 'false'
@@ -245,7 +245,7 @@ jobs:
           runner=src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj
           projects=(src/TerraScale.Server/TerraScale.Server.csproj)
           [[ $PART != apps ]] || projects+=(tools/TerraScale.Cli/TerraScale.Cli.csproj)
-          [[ $PART != main ]] || projects+=("$runner")
+          [[ $PART != functions ]] || projects+=("$runner")
           for project in "${projects[@]}"; do
             [[ -f ${project%/*}/obj/project.assets.json ]] || RESTORED=false
           done
@@ -300,6 +300,7 @@ jobs:
           APPS: apps,app_payments
           REPLICATION: replication,retirement,tiering_backups
           ALERTS: usage_alerts,response_sizes,slow_uploads
+          FUNCTIONS: functions_runtime,functions_runtime_calls,functions_api,functions_javascript,functions_capacity
           UPGRADE: beside_live
           LIVE_SERVER: ${{ matrix.part == 'upgrade' && format('{0}/live-server/TerraScale.Server', runner.temp) || '' }}
         run: |
@@ -309,7 +310,8 @@ jobs:
           fi
           [[ -z $LIVE_SERVER ]] || export TS_PREVIOUS_SERVER_BIN=$LIVE_SERVER
           case "$PART" in
-            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$UPGRADE" ;;
+            main) bun run e2e --except "$APPS,$REPLICATION,$ALERTS,$FUNCTIONS,$UPGRADE" ;;
+            functions) bun run e2e --filter "$FUNCTIONS" ;;
             apps) bun run e2e --filter "$APPS" ;;
             replication) bun run e2e --filter "$REPLICATION" ;;
             alerts) bun run e2e --filter "$ALERTS" ;;

@@ -25,6 +25,7 @@ public static class PlatformGates
     public const string Apps = "apps";
     public const string Containers = "containers";
     public const string Registry = "registry";
+    public const string Functions = "functions";
 
     public static IReadOnlyList<PlatformGateDefinition> All { get; } =
     [
@@ -38,8 +39,14 @@ public static class PlatformGates
         new(Registry, "Registry", "Hosting", "Archive", "Pushing and pulling private images. Requires Containers.", EnabledWhenMissing: false, OwnerRetains: true, Requires: Containers),
     ];
 
+    public static IReadOnlyList<PlatformGateDefinition> WithFunctions { get; } =
+    [
+        .. All,
+        new(Functions, "Functions", "Hosting", "Zap", "Writing, deploying and calling functions. The Functions section stays hidden while this is off.", EnabledWhenMissing: false, OwnerRetains: true),
+    ];
+
     public static PlatformGateDefinition? Find(string? key) =>
-        All.FirstOrDefault(gate => string.Equals(gate.Key, key, StringComparison.Ordinal));
+        WithFunctions.FirstOrDefault(gate => string.Equals(gate.Key, key, StringComparison.Ordinal));
 
     public static bool EnabledWhenMissing(string key, bool fallback) => Find(key)?.EnabledWhenMissing ?? fallback;
 

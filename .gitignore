@@ -16,3 +16,4 @@ artifacts/
 sdk/swift/Tests/TerraScaleTests/DocsSnippets/
 sdk/kotlin/src/test/kotlin/docs/
 sdk/dart/tool/docs/
+src/TerraScale.Dashboard/wwwroot/functions-sdk/

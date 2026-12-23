@@ -1,0 +1,80 @@
+using TerraScale.Functions.Hosting;
+using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Functions.Api;
+
+public sealed record FunctionsDenied(IResult Result, bool Transient = false);
+
+public readonly union FunctionsAccessOutcome(FunctionCaller, FunctionsDenied);
+
+public sealed class FunctionsAccess(FunctionsSettings settings, RequestAuth auth, FeatureGateStore features, BillingStore billing)
+{
+    public bool Enabled => settings.Enabled;
+
+    public static IResult NotFound() => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "not_found", "Not found.");
+
+    public async ValueTask<bool> StillAllowedAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        RequestAuth.InvalidateCallerCache(context);
+        var outcome = await AuthorizeAsync(context, cancellationToken);
+        RequestAuth.ClearAuthorizedProject(context);
+        return outcome switch
+        {
+            FunctionCaller => true,
+            FunctionsDenied denied => denied.Transient,
+        };
+    }
+
+    public async ValueTask<FunctionsAccessOutcome> AuthorizeAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (!settings.Enabled)
+        {
+            return new FunctionsDenied(NotFound());
+        }
+
+        var projectId = DatabaseAccess.RouteValue(context, "projectId");
+        var access = await auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
+        if (access is not AuthorizedProjectAccess granted)
+        {
+            return access switch
+            {
+                AccessDenied denied => new FunctionsDenied(RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message), Realtime.RealtimeEndpointSupport.StillAuthorized(denied)),
+                AuthorizedProjectAccess => new FunctionsDenied(NotFound()),
+            };
+        }
+
+        var project = granted.Project;
+        switch (await PlatformFeatures.CheckAsync(features, PlatformFeatures.Functions, project.OwnerId, cancellationToken))
+        {
+            case PlatformFeatureEnabled:
+                break;
+            case PlatformFeatureDisabled:
+                return new FunctionsDenied(NotFound());
+            case SystemStorageError:
+                return new FunctionsDenied(RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "feature_unavailable", "Feature availability could not be checked."), true);
+        }
+
+        var plan = await billing.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, cancellationToken) switch
+        {
+            QuotaAvailable available => available.PlanSlug,
+            PlanLimitExceeded exceeded => exceeded.PlanSlug,
+            BillingStorageError => null,
+        };
+        if (plan is null)
+        {
+            return new FunctionsDenied(new FunctionProblem(StatusCodes.Status503ServiceUnavailable, "quota_unavailable", "The project's plan could not be read right now.", TimeSpan.FromSeconds(5)).ToResult(), true);
+        }
+
+        return await auth.ResolveCallerAsync(context, cancellationToken) switch
+        {
+            AuthenticatedUser user => new FunctionCaller(project.Id, project.OwnerId, new CreatorRecord("user", user.UserId, user.Name is { Length: > 0 } name ? name : "Signed-in user"), null, project.Role, plan),
+            AuthenticatedApiKey key => new FunctionCaller(project.Id, project.OwnerId, new CreatorRecord("key", key.KeyId, key.Name), key.Scopes, null, plan),
+            UnauthorizedCaller => new FunctionsDenied(RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", "Sign in or use an API key.")),
+        };
+    }
+}

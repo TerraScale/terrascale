@@ -37,7 +37,7 @@ public sealed partial class DocumentEngine
     public ValueTask<BulkWriteOutcome> UpdateManyAsync(string databaseKey, string collectionName, BulkUpdateRequest request, CancellationToken cancellationToken = default) =>
         UpdateManyAsync(databaseKey, collectionName, request, null, cancellationToken);
 
-    public async ValueTask<BulkWriteOutcome> UpdateManyAsync(string databaseKey, string collectionName, BulkUpdateRequest request, Func<int, bool>? tryReserve, CancellationToken cancellationToken)
+    private async ValueTask<BulkWriteOutcome> UpdateManyCoreAsync(string databaseKey, string collectionName, BulkUpdateRequest request, Func<int, bool>? tryReserve, CancellationToken cancellationToken)
     {
         if (request?.Where is null) { return new EngineValidationFailure("Bulk update requires a 'where' filter."); }
         if (request.Set is not { ValueKind: JsonValueKind.Object } patch) { return new EngineValidationFailure("Bulk update requires a 'set' object."); }
@@ -48,7 +48,7 @@ public sealed partial class DocumentEngine
     public ValueTask<BulkWriteOutcome> DeleteManyAsync(string databaseKey, string collectionName, BulkDeleteRequest request, CancellationToken cancellationToken = default) =>
         DeleteManyAsync(databaseKey, collectionName, request, null, cancellationToken);
 
-    public async ValueTask<BulkWriteOutcome> DeleteManyAsync(string databaseKey, string collectionName, BulkDeleteRequest request, Func<int, bool>? tryReserve, CancellationToken cancellationToken)
+    private async ValueTask<BulkWriteOutcome> DeleteManyCoreAsync(string databaseKey, string collectionName, BulkDeleteRequest request, Func<int, bool>? tryReserve, CancellationToken cancellationToken)
     {
         if (request?.Where is null) { return new EngineValidationFailure("Bulk delete requires a 'where' filter."); }
         if (!Identifiers.IsValidName(collectionName)) { return new CollectionNotFound(collectionName ?? string.Empty); }

@@ -74,6 +74,7 @@ public sealed class InternalMetricsEndpoint(
                 uploads.RefusedTotal))
         {
             Functions = FunctionsRegistration.Health(services),
+            FunctionsCapacity = FunctionCapacityRegistration.Report(services),
         };
         return Results.Json(report, ServerJson.Options, statusCode: StatusCodes.Status200OK);
     }

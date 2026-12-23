@@ -3,7 +3,10 @@ using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Protocol;
 
-public sealed record HelloMessage(int Version, string Role, string Build, string? Isolation = null, bool TestEngine = false, bool RunnerUids = false);
+public sealed record HelloMessage(int Version, string Role, string Build, string? Isolation = null, bool TestEngine = false)
+{
+    public const string KernelIsolation = "kernel";
+}
 
 public sealed record SpawnMessage(FunctionLanguage Language);
 

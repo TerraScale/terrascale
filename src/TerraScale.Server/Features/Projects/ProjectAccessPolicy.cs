@@ -31,6 +31,9 @@ public static class ProjectAccessPolicy
     private const string Bucket = "/buckets/{bucket}";
     private const string App = "/apps/{app}";
     private const string Container = "/containers/{service}";
+    private const string Function = "/functions/{function}";
+    private const string Handler = Function + "/handlers/{handler}";
+    private const string FunctionEnvironment = Function + "/environments/{environment}";
 
     private const ProjectRole Viewer = ProjectRole.Viewer;
     private const ProjectRole Member = ProjectRole.Member;
@@ -99,6 +102,34 @@ public static class ProjectAccessPolicy
         new(Post, App + "/users/{userId}/disable", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
         new(Post, App + "/users/{userId}/enable", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
         new(Post, App + "/users/{userId}/revoke-sessions", Admin, ApiKeyScopes.AuthUsersWrite, ApiKeyScopes.AppsDeploy),
+        new(Get, "/functions", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Post, "/functions", Admin, ApiKeyScopes.FunctionsDeploy),
+        new(Get, Function, Viewer, ApiKeyScopes.FunctionsRead),
+        new(Patch, Function, Admin, ApiKeyScopes.FunctionsManage),
+        new(Delete, Function, Admin, ApiKeyScopes.FunctionsManage),
+        new(Post, Function + "/restore", Admin, ApiKeyScopes.FunctionsManage),
+        new(Get, Function + "/versions", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Post, Function + "/versions", Admin, ApiKeyScopes.FunctionsDeploy),
+        new(Get, Function + "/versions/{version}", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Get, Function + "/versions/{version}/source", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Get, FunctionEnvironment, Viewer, ApiKeyScopes.FunctionsRead),
+        new(Post, FunctionEnvironment + "/activate", Admin, ApiKeyScopes.FunctionsDeploy),
+        new(Patch, FunctionEnvironment, Admin, ApiKeyScopes.FunctionsDeploy),
+        new(Post, Handler + "/call", Member, ApiKeyScopes.FunctionsInvoke),
+        new(Post, Handler + "/test", Member, ApiKeyScopes.FunctionsInvoke),
+        new(Get, Function + "/invocations", Member, ApiKeyScopes.FunctionsLogs),
+        new(Get, Function + "/invocations/{invocation}", Member, ApiKeyScopes.FunctionsLogs),
+        new(Get, Function + "/logs/stream", Member, ApiKeyScopes.FunctionsLogs),
+        new(Get, Function + "/metrics", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Get, Function + "/issues", Member, ApiKeyScopes.FunctionsLogs),
+        new(Get, "/function-environments", Viewer, ApiKeyScopes.FunctionsRead),
+        new(Post, "/function-environments", Admin, ApiKeyScopes.FunctionsManage),
+        new(Patch, "/function-environments/{environment}", Admin, ApiKeyScopes.FunctionsManage),
+        new(Delete, "/function-environments/{environment}", Admin, ApiKeyScopes.FunctionsManage),
+        new(Get, "/function-secrets", Admin, ApiKeyScopes.FunctionsSecrets),
+        new(Put, "/function-secrets/{environment}/{name}", Admin, ApiKeyScopes.FunctionsSecrets),
+        new(Delete, "/function-secrets/{environment}/{name}", Admin, ApiKeyScopes.FunctionsSecrets),
+        new(Post, "/keys/{keyId}/functions-access", Admin, SessionOnly),
         new(Get, "/app-domains", Owner, SessionOnly),
         new(Post, "/app-domains", Owner, SessionOnly),
         new(Post, "/app-domains/{id}/verify", Owner, SessionOnly),

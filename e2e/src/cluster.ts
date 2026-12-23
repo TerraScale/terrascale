@@ -38,6 +38,10 @@ export class ClusterNode {
     this.internalUrl = spec.internalPort === undefined ? undefined : `http://127.0.0.1:${spec.internalPort}`;
   }
 
+  get pid(): number | undefined {
+    return this.#exited === undefined ? this.#child?.pid : undefined;
+  }
+
   get exited(): ExitResult | undefined {
     return this.#exited;
   }

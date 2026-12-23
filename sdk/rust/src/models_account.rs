@@ -421,6 +421,7 @@ pub struct ProjectUsage {
     pub subscription_status: String,
     pub effective_plan_slug: String,
     pub object_bytes: i64,
+    pub function_code_bytes: i64,
     pub database_bytes: i64,
     pub backup_bytes: i64,
 }
@@ -494,6 +495,7 @@ pub struct AccountUsage {
     pub objects_count: i64,
     pub api_keys_count: i64,
     pub object_bytes: i64,
+    pub function_code_bytes: i64,
     pub database_bytes: i64,
     pub backup_bytes: i64,
     pub storage_bytes: i64,

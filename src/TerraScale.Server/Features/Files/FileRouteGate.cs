@@ -22,6 +22,13 @@ public sealed class FileRouteGate(RequestDelegate next, FileCatalogStore catalog
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context.Request.RouteValues["bucket"] is string bucket
+            && FileCatalogStore.IsInternalBucket(bucket)
+            && context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is not null)
+        {
+            return new ApiErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", $"Bucket '{bucket}' not found.").ExecuteAsync(context);
+        }
+
         if (catalog.LocalWritesSealed
             && !HttpMethods.IsGet(context.Request.Method)
             && !HttpMethods.IsHead(context.Request.Method)

@@ -1,0 +1,74 @@
+@{
+    var other = Function.Grants.Where(grant => grant.Kind != FunctionGrantKind.Database || !Data.Databases.Contains(grant.Name, StringComparer.Ordinal)).ToList();
+}
+<section class="ts-flat-section" id="function-grants" aria-labelledby="function-grants-title">
+    <header class="ts-flat-head"><h2 class="ts-flat-title" id="function-grants-title">Data access</h2></header>
+    <p class="muted">A function reaches only the databases chosen here, for example with ctx.db.query("main", "orders").</p>
+    @if (Data.DatabasesError is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.Url(FunctionsView.Settings)" />
+    }
+    else if (Data.Databases.Count == 0)
+    {
+        <p class="muted">This project has no databases yet.</p>
+    }
+    else
+    {
+        <form class="ts-stack stack" id="function-grants-form" action="#" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl(FunctionsRoutes.DataAccessAction))">
+            <input type="hidden" name="@FunctionsRoutes.ViewQuery" value="@FunctionsRoutes.ViewKey(FunctionsView.Settings)" />
+            <input type="hidden" name="fn" value="@Model.Name" />
+            @foreach (var database in Data.Databases)
+            {
+                var access = AccessTo(database);
+                <FormField Label="@database" For="@($"function-access-{database}")">
+                    <select id="@($"function-access-{database}")" class="ts-select select" name="@(FunctionsRoutes.DataAccessField + database)" disabled="@(!Model.CanManage)">
+                        <option value="" selected="@(access is null)">No access</option>
+                        <option value="read" selected="@(access == FunctionGrantAccess.Read)">Read</option>
+                        <option value="write" selected="@(access == FunctionGrantAccess.Write)">Read and write</option>
+                    </select>
+                </FormField>
+            }
+            @if (Model.CanManage)
+            {
+                <div><button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Save access</button></div>
+            }
+        </form>
+    }
+    @if (other.Count > 0)
+    {
+        <ul class="stack-xs">
+            @foreach (var grant in other)
+            {
+                <li><Badge Text="@grant.Kind.ToString()" /> <span class="mono">@grant.Name</span> <span class="muted">@grant.Access.ToString().ToLowerInvariant()</span></li>
+            }
+        </ul>
+    }
+</section>
+@if (Model.CanManage)
+{
+    <section class="ts-flat-section" id="function-delete" aria-labelledby="function-delete-title">
+        <header class="ts-flat-head"><h2 class="ts-flat-title" id="function-delete-title">Delete function</h2></header>
+        <p class="muted">Calls to it stop at once, and its versions and history are removed after 7 days.</p>
+        <form action="#" method="post" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl(FunctionsRoutes.DeleteAction), $"Type {Model.Name} to delete this function.", $"Delete {Model.Name}?", "Delete function", typed: Model.Name)">
+            <input type="hidden" name="fn" value="@Model.Name" />
+            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">@UiIcons.Svg("Trash2", 14) Delete function</button>
+        </form>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public FunctionDetail Function { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SettingsData Data { get; set; } = default!;
+
+    private FunctionGrantAccess? AccessTo(string database)
+    {
+        var held = Function.Grants.Where(grant => grant.Kind == FunctionGrantKind.Database && string.Equals(grant.Name, database, StringComparison.Ordinal)).Select(static grant => grant.Access).ToList();
+        return held.Contains(FunctionGrantAccess.Write) ? FunctionGrantAccess.Write : held.Contains(FunctionGrantAccess.Read) ? FunctionGrantAccess.Read : null;
+    }
+}

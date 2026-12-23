@@ -11,7 +11,7 @@ public sealed partial class DocumentEngine
 {
     private const int MaxQueryLimit = 1000;
 
-    public ValueTask<GetDocumentOutcome> GetDocumentAsync(
+    private ValueTask<GetDocumentOutcome> GetDocumentCoreAsync(
         string databaseKey, string collectionName, string id,
         IReadOnlyList<IncludeSpec>? include = null, IReadOnlyList<string>? select = null, CancellationToken cancellationToken = default)
     {
@@ -41,7 +41,7 @@ public sealed partial class DocumentEngine
         return GetDocumentSlowAsync(databaseKey, collectionName, id, include, select, cancellationToken);
     }
 
-    public ValueTask<DirectJsonReadOutcome> WriteDocumentJsonAsync(
+    private ValueTask<DirectJsonReadOutcome> WriteDocumentJsonCoreAsync(
         string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
         IReadOnlyList<IncludeSpec>? include = null, IReadOnlyList<string>? select = null, CancellationToken cancellationToken = default)
     {
@@ -186,7 +186,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    public ValueTask<QueryDocumentsOutcome> QueryAsync(
+    private ValueTask<QueryDocumentsOutcome> QueryCoreAsync(
         string databaseKey, string collectionName, QueryRequest request, CancellationToken cancellationToken = default)
     {
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
@@ -221,7 +221,7 @@ public sealed partial class DocumentEngine
         return QuerySlowAsync(databaseKey, collectionName, request, singleStatement, cancellationToken);
     }
 
-    public ValueTask<DirectJsonReadOutcome> WriteQueryJsonAsync(
+    private ValueTask<DirectJsonReadOutcome> WriteQueryJsonCoreAsync(
         string databaseKey, string collectionName, QueryRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken = default)
     {
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }

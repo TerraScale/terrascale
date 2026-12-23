@@ -1,0 +1,70 @@
+@using System.Text.Json
+@inject DashboardAssets StaticAssets
+<section class="ts-fn-editor" id="function-editor" data-fn-editor data-ignore-morph
+         data-fn-files="@FilesJson"
+         data-codemirror="@StaticAssets["vendor/codemirror/codemirror.js"]"
+         data-esbuild="@StaticAssets["vendor/esbuild/esbuild.js"]"
+         data-esbuild-wasm="@StaticAssets["vendor/esbuild/esbuild.wasm"]"
+         data-sdk="@StaticAssets["functions-sdk/index.js"]"
+         data-manifest="@StaticAssets["functions-sdk/manifest.js"]"
+         aria-labelledby="function-editor-title">
+    <header class="ts-flat-head">
+        <div class="stack-xs">
+            <h2 class="ts-flat-title" id="function-editor-title">Code</h2>
+            <span class="muted">@BaseLabel</span>
+        </div>
+        <div class="ts-row">
+            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-fn-build>@UiIcons.Svg("Check", 14) <span>Check</span></button>
+        </div>
+    </header>
+    <div class="ts-fn-editor-body">
+        <nav class="ts-fn-editor-files" aria-label="Source files">
+            <ul class="ts-fn-file-list" data-fn-file-list></ul>
+            <div class="ts-fn-file-add">
+                <label class="sr-only" for="function-new-file">New file path</label>
+                <input id="function-new-file" class="ts-input input mono ts-input-sm" data-fn-new-path placeholder="lib/orders.js" autocomplete="off" spellcheck="false" maxlength="256" />
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-fn-add aria-label="Add file">@UiIcons.Svg("Plus", 14)</button>
+            </div>
+        </nav>
+        <div class="ts-fn-editor-surface" data-fn-surface>
+            <p class="muted" data-fn-loading>Loading the editor…</p>
+        </div>
+    </div>
+    <p class="ts-fn-status" data-fn-status role="status" aria-live="polite"></p>
+    <ol class="ts-fn-problems" data-fn-problems hidden aria-label="Build problems"></ol>
+    <form class="ts-fn-deploy" id="function-deploy-form" data-fn-deploy action="#" method="post" enctype="multipart/form-data"
+          data-indicator="@DeployBusy"
+          data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl(FunctionsRoutes.DeployAction))">
+        <input type="hidden" name="fn" value="@Model.Name" />
+        <input type="hidden" name="env" value="@Model.Environment" />
+        <input type="hidden" name="roles" value="" />
+        <input type="file" name="manifest" hidden tabindex="-1" aria-hidden="true" />
+        <input type="file" name="source" multiple hidden tabindex="-1" aria-hidden="true" />
+        <input type="file" name="build" multiple hidden tabindex="-1" aria-hidden="true" />
+        <FormField Label="Message" For="function-deploy-message" Hint="Shown in the version history.">
+            <input id="function-deploy-message" class="ts-input input" name="message" maxlength="200" autocomplete="off" placeholder="What changed" />
+        </FormField>
+        <input type="hidden" name="activate" value="true" />
+        <div class="ts-row">
+            <SubmitButton Busy="@DeployBusy" Icon="Rocket" BusyLabel="Working…">Deploy</SubmitButton>
+            <button type="submit" class="ts-btn ts-btn-secondary btn btn-secondary" data-fn-test data-attr:disabled="@($"${DeployBusy}")">@UiIcons.Svg("Play", 15) Save and test</button>
+        </div>
+    </form>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<FunctionSourceEntry> Files { get; set; } = [];
+
+    [Parameter]
+    public FunctionVersionSummary? Base { get; set; }
+
+    private string FilesJson => JsonSerializer.Serialize(Files.Select(static file => new { path = file.Path, text = file.Text }), DashboardJson.Options);
+
+    private string DeployBusy => DashboardBusy.Signal(FunctionsRoutes.Key, Model.ProjectId, Model.Name, "deploy");
+
+    private string BaseLabel => Base is { } version ? $"Editing the sources of v{version.Number}" : "A new function starts from this example";
+}

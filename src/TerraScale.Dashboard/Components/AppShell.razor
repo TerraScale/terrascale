@@ -23,6 +23,10 @@
         <script src="@StaticAssets["assets/asset-version.js"]" defer></script>
         <link rel="stylesheet" href="@StaticAssets["schema-editor.css"]" />
         <link rel="stylesheet" href="@StaticAssets["schema-editor-review.css"]" />
+        @if (User.Products.Functions)
+        {
+            <link rel="stylesheet" href="@StaticAssets["functions.css"]" />
+        }
         <script src="@StaticAssets["console-shell.js"]" defer></script>
         <script src="@StaticAssets["console-navigation.js"]" defer></script>
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
@@ -35,6 +39,10 @@
         <script src="@StaticAssets["assets/name-fix.js"]" defer></script>
         <script src="@StaticAssets["files.js"]" defer></script>
         <script src="@StaticAssets["explorer.js"]" defer></script>
+        @if (User.Products.Functions)
+        {
+            <script type="module" src="@StaticAssets["functions-editor.js"]"></script>
+        }
         <script src="@StaticAssets["billing-usage.js"]" defer></script>
     </HeadContent>
     <ChildContent>

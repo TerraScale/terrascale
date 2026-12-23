@@ -17,7 +17,7 @@ public sealed partial class DocumentEngine
 
     private readonly record struct FtsQuery(string Expression, int Tokens);
 
-    public ValueTask<QueryDocumentsOutcome> SearchAsync(
+    private ValueTask<QueryDocumentsOutcome> SearchCoreAsync(
         string databaseKey, string collectionName, SearchRequest request, CancellationToken cancellationToken = default)
     {
         if (request is null) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure("Search query cannot be empty.")); }
@@ -90,7 +90,7 @@ public sealed partial class DocumentEngine
         return SearchSlowAsync(databaseKey, collectionName, request, ftsQuery.Expression, singleStatement, cancellationToken);
     }
 
-    public ValueTask<DirectJsonReadOutcome> WriteSearchJsonAsync(
+    private ValueTask<DirectJsonReadOutcome> WriteSearchJsonCoreAsync(
         string databaseKey, string collectionName, SearchRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken = default)
     {
         if (request is null) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Search query cannot be empty.")); }

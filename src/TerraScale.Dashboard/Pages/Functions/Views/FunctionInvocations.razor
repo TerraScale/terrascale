@@ -1,0 +1,75 @@
+<DataTable TItem="FunctionInvocationSummary" Items="@Data.Items" Id="function-invocations" Flush="true" Caption="Invocations"
+           EmptyTitle="No invocations yet" EmptyMessage="Invocations appear here as soon as a handler runs. Use Test to run one now." EmptyIcon="Activity">
+    <Header>
+        <tr><th scope="col">Started</th><th scope="col">Handler</th><th scope="col">Trigger</th><th scope="col">Version</th><th scope="col">Status</th><th scope="col" class="ts-num">Wall</th><th scope="col" class="ts-num">CPU</th></tr>
+    </Header>
+    <Row Context="invocation">
+        <tr id="@($"invocation-{invocation.Id}")">
+            <td><a href="@Model.Url(FunctionsView.Invocations, (FunctionsRoutes.InvocationQuery, invocation.Id))" data-on:click="@DashboardNav.Page">@DashboardFormat.Time(invocation.StartedAt)</a></td>
+            <td class="mono">@invocation.Handler</td>
+            <td>@FunctionsRoutes.TriggerLabel(invocation.Trigger)@(invocation.Attempt > 1 ? $", attempt {invocation.Attempt}" : string.Empty)</td>
+            <td class="tabular-nums">v@(invocation.Version.Number)</td>
+            <td><StatusPill Label="@FunctionsRoutes.StatusLabel(invocation.Status)" Tone="@FunctionsRoutes.StatusTone(invocation.Status)" /></td>
+            <td class="ts-num tabular-nums">@invocation.WallMs ms</td>
+            <td class="ts-num tabular-nums">@invocation.CpuMs ms</td>
+        </tr>
+    </Row>
+</DataTable>
+@if (Data.NextCursor is { } next)
+{
+    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Url(FunctionsView.Invocations, ("cursor", next))" data-on:click="@DashboardNav.Page">Older invocations</a>
+}
+@if (Data.SelectedError is { } error)
+{
+    <ErrorBanner Error="@error" RetryUrl="@Model.Url(FunctionsView.Invocations)" />
+}
+else if (Data.Selected is { } selected)
+{
+    <section class="ts-flat-section" id="invocation-detail" aria-labelledby="invocation-detail-title">
+        <header class="ts-flat-head">
+            <h2 class="ts-flat-title" id="invocation-detail-title">Invocation <span class="mono">@selected.Id</span></h2>
+            <StatusPill Label="@FunctionsRoutes.StatusLabel(selected.Status)" Tone="@FunctionsRoutes.StatusTone(selected.Status)" />
+        </header>
+        <KeyValueMetaRow AriaLabel="Invocation usage">
+            <div class="ts-kv-item"><dt class="stat-label">Wall</dt><dd class="tabular-nums">@selected.WallMs ms</dd></div>
+            <div class="ts-kv-item"><dt class="stat-label">CPU</dt><dd class="tabular-nums">@selected.CpuMs ms</dd></div>
+            <div class="ts-kv-item"><dt class="stat-label">Peak memory</dt><dd class="tabular-nums">@DashboardFormat.Bytes(selected.PeakMemoryBytes)</dd></div>
+            <div class="ts-kv-item"><dt class="stat-label">Host calls</dt><dd class="tabular-nums">@selected.HostCalls</dd></div>
+            <div class="ts-kv-item"><dt class="stat-label">Reads and writes</dt><dd class="tabular-nums">@selected.Usage.ReadUnits / @selected.Usage.WriteUnits</dd></div>
+        </KeyValueMetaRow>
+        @if (selected.Error is { } failure)
+        {
+            <div class="ts-callout ts-callout-danger" role="status">
+                <div class="stack-xs">
+                    <strong class="ts-callout-title">@failure.Type</strong>
+                    <span class="ts-callout-message">@failure.Message</span>
+                    @foreach (var frame in failure.Frames.Where(static frame => frame.IsUserCode))
+                    {
+                        <span class="mono">@frame.Function at @frame.File:@frame.Line</span>
+                    }
+                </div>
+            </div>
+        }
+        <CodeSnippet Title="Event (secrets hidden)" Language="json" Code="@FunctionsViewModel.Indent(selected.Event)" />
+        @if (selected.Output is { } output)
+        {
+            <CodeSnippet Title="@(selected.Truncated ? "Output (first 64 KiB)" : "Output")" Language="json" Code="@FunctionsViewModel.Indent(output)" />
+        }
+        @if (selected.Logs.Count > 0)
+        {
+            <CodeSnippet Title="Logs" Language="text" Code="@string.Join('\n', selected.Logs.Select(static line => $"{DashboardFormat.Time(line.At)} {line.Level.ToString().ToLowerInvariant()} {line.Message}"))" />
+        }
+        @if (Model.CanInvoke)
+        {
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Url(FunctionsView.Test, (FunctionsRoutes.VersionQuery, selected.Version.Id), (FunctionsRoutes.InvocationQuery, selected.Id))" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Play", 14) Run again in Test</a>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public InvocationsData Data { get; set; } = default!;
+}

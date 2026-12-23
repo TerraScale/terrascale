@@ -43,12 +43,12 @@ public sealed partial class FunctionsSupervisor(
 
     private async ValueTask<CanaryReport> RunCanaryAsync(long generation, CancellationToken cancellationToken)
     {
-        var targets = new CanaryMessage(settings.CanaryFiles, [], settings.CanaryAddresses);
+        var targets = new CanaryMessage(settings.CanaryFiles, [Environment.ProcessId], settings.CanaryAddresses);
         var result = await link.CanaryAsync(targets, settings.CanaryTimeout, cancellationToken).ConfigureAwait(false);
         if (result is null)
         {
             LogCanaryMissing(logger);
-            return new CanaryReport(false, generation, time.GetUtcNow(), [new CanaryFinding("self-test", false, "the functions container did not answer the self-test")]);
+            return new CanaryReport(false, generation, time.GetUtcNow(), [new CanaryFinding("self-test", false, "the functions launcher did not answer the self-test")]);
         }
 
         var findings = result.Probes.Select(static probe => new CanaryFinding(probe.Probe, probe.Blocked, probe.Detail)).ToArray();
@@ -79,6 +79,6 @@ public sealed partial class FunctionsSupervisor(
     [LoggerMessage(EventId = 8512, Level = LogLevel.Critical, Message = "Functions self-test probe {Probe} was not blocked: {Detail}")]
     private static partial void LogCanaryOpen(ILogger logger, string probe, string detail);
 
-    [LoggerMessage(EventId = 8513, Level = LogLevel.Critical, Message = "Functions self-test got no answer from the functions container; functions stay unavailable")]
+    [LoggerMessage(EventId = 8513, Level = LogLevel.Critical, Message = "Functions self-test got no answer from the functions launcher; functions stay unavailable")]
     private static partial void LogCanaryMissing(ILogger logger);
 }

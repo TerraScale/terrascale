@@ -15,6 +15,7 @@ COPY src/TerraScale.Docs/TerraScale.Docs.csproj src/TerraScale.Docs/
 COPY src/TerraScale.Landing/TerraScale.Landing.csproj src/TerraScale.Landing/
 COPY src/TerraScale.Functions/TerraScale.Functions.csproj src/TerraScale.Functions/
 COPY src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj src/TerraScale.Functions.Runner/
+COPY src/TerraScale.Functions.JavaScript/TerraScale.Functions.JavaScript.csproj src/TerraScale.Functions.JavaScript/
 COPY src/TerraScale.Sandbox/TerraScale.Sandbox.csproj src/TerraScale.Sandbox/
 COPY sdk/dotnet/TerraScale/TerraScale.csproj sdk/dotnet/TerraScale/
 COPY sdk/dotnet/TerraScale.Generators/TerraScale.Generators.csproj sdk/dotnet/TerraScale.Generators/
@@ -29,6 +30,7 @@ RUN case "${TARGETARCH:-amd64}" in \
 COPY scripts/prepare-image.sh /prepare-image.sh
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
+COPY sdk/functions/ts/src/ sdk/functions/ts/src/
 RUN rid="$(cat /tmp/rid)" \
     && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
     && dotnet publish src/TerraScale.Functions.Runner/TerraScale.Functions.Runner.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out/fn \

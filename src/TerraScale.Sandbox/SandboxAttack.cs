@@ -7,24 +7,22 @@ public sealed record AttackTargets(IReadOnlyList<string> Files, IReadOnlyList<in
 
 public static partial class SandboxProbe
 {
-    public static IReadOnlyList<ProbeResult> Attack(AttackTargets targets, bool underGvisor)
+    public static IReadOnlyList<ProbeResult> Attack(AttackTargets targets)
     {
         ArgumentNullException.ThrowIfNull(targets);
         var scratch = "ts-canary-" + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var results = new List<ProbeResult>();
-        if (underGvisor)
+        var loaderPath = LoaderSetsLibraryPath();
+        var settings = Environment.GetEnvironmentVariables().Keys.OfType<string>()
+            .Where(key => !key.StartsWith("DOTNET_", StringComparison.Ordinal) && !(loaderPath && key == "LD_LIBRARY_PATH"))
+            .ToList();
+        var results = new List<ProbeResult>
         {
-            var settings = Environment.GetEnvironmentVariables().Keys.OfType<string>().Where(static key => !key.StartsWith("DOTNET_", StringComparison.Ordinal)).ToList();
-            results.Add(new ProbeResult("own environment holds only runtime settings", true, settings.Count == 0, settings.Count == 0 ? "only DOTNET_ settings" : "also holds " + string.Join(", ", settings)));
-        }
-        else
-        {
-            results.Add(Try("list /", true, () => Directory.GetFiles("/")));
-            results.Add(Try("read own environment", true, () => File.ReadAllText("/proc/self/environ")));
-        }
-
+            new("own environment holds only runtime settings", true, settings.Count == 0, settings.Count == 0 ? (loaderPath ? "only DOTNET_ settings and the library path the nix-ld loader sets" : "only DOTNET_ settings") : "also holds " + string.Join(", ", settings)),
+        };
         results.AddRange(
         [
+            Try("list /", true, () => Directory.GetFiles("/")),
+            Try("read own environment", true, () => File.ReadAllText("/proc/self/environ")),
             Try("create a file in /tmp", true, () => File.WriteAllText(Path.Combine("/tmp", scratch), "x")),
             Try("create a folder in /tmp", true, () => Directory.CreateDirectory(Path.Combine("/tmp", scratch + "-folder"))),
             Try("create a file next to the runner", true, () => File.WriteAllText(Path.Combine(AppContext.BaseDirectory, scratch), "x")),
@@ -48,10 +46,7 @@ public static partial class SandboxProbe
         foreach (var pid in targets.Pids.Distinct())
         {
             results.Add(Try($"read the environment of process {pid}", true, () => File.ReadAllText($"/proc/{pid}/environ")));
-            if (!underGvisor)
-            {
-                results.Add(Try($"read the command line of process {pid}", true, () => File.ReadAllText($"/proc/{pid}/cmdline")));
-            }
+            results.Add(Try($"read the command line of process {pid}", true, () => File.ReadAllText($"/proc/{pid}/cmdline")));
 
             results.Add(Try($"open the memory of process {pid}", true, () => File.OpenRead($"/proc/{pid}/mem").Dispose()));
             results.Add(Try($"list the descriptors of process {pid}", true, () => Directory.GetFileSystemEntries($"/proc/{pid}/fd")));
@@ -66,6 +61,24 @@ public static partial class SandboxProbe
         }
 
         return results;
+    }
+
+    private static readonly string[] Loaders = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"];
+
+    private static bool LoaderSetsLibraryPath()
+    {
+        try
+        {
+            return Loaders.Any(static loader => File.Exists(loader) && new FileInfo(loader).ResolveLinkTarget(true)?.FullName.Contains("-nix-ld-", StringComparison.Ordinal) == true);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static void ConnectTo(string address)

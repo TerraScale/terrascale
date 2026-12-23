@@ -47,7 +47,7 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server;
 
-public static class ServicesExtension
+public static partial class ServicesExtension
 {
     private const string TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.ffffff'Z' ";
 
@@ -243,6 +243,7 @@ public static class ServicesExtension
                 sp.GetRequiredService<PlatformBootstrap>(),
                 sp.GetService<ObjectStoreHealthProbe>(),
                 sp.GetService<ReplicationCoordinator>()));
+            services.AddFunctionCapacity();
             return services;
         }
 
@@ -756,45 +757,5 @@ public static class ServicesExtension
     {
         await oidcKeys.ReloadIfStaleAsync(context.RequestAborted);
         await next(context);
-    }
-
-    private static void ConfigureInternalListener(KestrelServerOptions options, string bind, int port)
-    {
-        if (string.Equals(bind, "localhost", StringComparison.OrdinalIgnoreCase))
-        {
-            options.ListenLocalhost(port);
-            return;
-        }
-
-        if (bind is "*" or "+" or "0.0.0.0")
-        {
-            options.ListenAnyIP(port);
-            return;
-        }
-
-        var address = IPAddress.Parse(bind.Trim('[', ']'));
-        options.Listen(address, port);
-    }
-
-    private static string[] CollectUnixSockets(ServerConfig config) =>
-        (config.UnixSocket, config.UnixH2Socket) switch
-        {
-            ({ Length: > 0 } h1, { Length: > 0 } h2) => [h1, h2],
-            ({ Length: > 0 } h1, _) => [h1],
-            (_, { Length: > 0 } h2) => [h2],
-            _ => [],
-        };
-
-    private static void PrepareUnixSocketPath(string socketPath)
-    {
-        if (Path.GetDirectoryName(socketPath) is { Length: > 0 } directory)
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        if (Path.Exists(socketPath))
-        {
-            File.Delete(socketPath);
-        }
     }
 }

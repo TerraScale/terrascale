@@ -7,6 +7,7 @@ using TerraScale.Endpoints;
 using TerraScale.Functions.Hosting;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
+using TerraScale.Server.Features.Functions;
 using TerraScale.Server.Features.Projects;
 using TerraScale.Server.Features.Projects.Transfers;
 using TerraScale.Server.Infrastructure;
@@ -79,7 +80,8 @@ builder.Services
     .AddTerraScaleContainerUsage()
     .AddTerraScaleMail()
     .AddTerraScaleServerDashboard(config, security)
-    .AddTerraScaleFunctions(FunctionsSettings.FromEnvironment(config.DataDirectory, [config.Port, config.InternalPort ?? 0], config.IsProduction));
+    .AddTerraScaleFunctions(FunctionsSettings.FromEnvironment(config.DataDirectory, [config.Port, config.InternalPort ?? 0], [config.UnixSocket, config.UnixH2Socket], config.IsProduction))
+    .AddTerraScaleFunctionsApi(config);
 
 var app = builder.Build();
 

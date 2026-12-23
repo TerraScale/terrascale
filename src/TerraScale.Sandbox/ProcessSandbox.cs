@@ -13,23 +13,12 @@ public enum SandboxLayers
     All = Landlock | Seccomp,
 }
 
-public enum SandboxIsolation
-{
-    Kernel,
-    Gvisor,
-}
-
 public sealed record SandboxPolicy(
     IReadOnlyList<string> ReadOnlyRoots,
     SandboxLayers Layers = SandboxLayers.All)
 {
-    public SandboxIsolation Isolation { get; init; } = SandboxIsolation.Kernel;
-
     public static SandboxPolicy Runtime(params string[] extraReadOnlyRoots) =>
         new([.. DefaultRoots(), .. extraReadOnlyRoots]);
-
-    public static SandboxPolicy RuntimeUnderGvisor() =>
-        new([], SandboxLayers.Seccomp) { Isolation = SandboxIsolation.Gvisor };
 
     private static readonly string[] SystemLibraries = ["/usr/lib", "/lib", "/lib64", "/usr/lib64"];
 
@@ -62,8 +51,6 @@ public sealed record SandboxState(
     bool FirstToBeKilled,
     string? Problem)
 {
-    public bool Gvisor { get; init; }
-
     public bool Complete => Problem is null;
 }
 
@@ -80,17 +67,14 @@ public static class ProcessSandbox
         }
 
         Warm();
-        var killProblem = policy.Isolation == SandboxIsolation.Gvisor ? null : Priority.FirstToBeKilled();
+        var killProblem = Priority.FirstToBeKilled();
         var firstToBeKilled = killProblem is null;
         var deathSignal = Native.Prctl(Native.PrSetPdeathsig, Native.SigKill, 0, 0, 0) == 0;
         var nonDumpable = Native.Prctl(Native.PrSetDumpable, 0, 0, 0, 0) == 0;
         var noNewPrivileges = Native.Prctl(Native.PrSetNoNewPrivs, 1, 0, 0, 0) == 0;
         var lowest = Priority.Lowest();
         var abi = Landlock.Version();
-        var gvisor = Gvisor.Detected();
-        var landlockProblem = policy.Isolation == SandboxIsolation.Gvisor
-            ? gvisor ? null : "gvisor: the runner is not running under gVisor, so the gVisor policy without Landlock is refused"
-            : !policy.Layers.HasFlag(SandboxLayers.Landlock)
+        var landlockProblem = !policy.Layers.HasFlag(SandboxLayers.Landlock)
             ? "test: the landlock layer is switched off"
             : abi < MinimumLandlockAbi
                 ? $"landlock: the kernel offers ABI {abi}, and ABI {MinimumLandlockAbi} or newer is required (Linux 7.0)"
@@ -107,8 +91,7 @@ public static class ProcessSandbox
             (_, _, _, _, false) => killProblem,
             (true, true, true, true, true) => landlockProblem ?? seccompProblem,
         };
-        var landlock = policy.Isolation == SandboxIsolation.Kernel && landlockProblem is null;
-        return new SandboxState(abi, landlock, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, policy.Isolation == SandboxIsolation.Kernel && firstToBeKilled, problem) { Gvisor = gvisor };
+        return new SandboxState(abi, landlockProblem is null, seccompProblem is null, noNewPrivileges, nonDumpable, deathSignal, lowest, firstToBeKilled, problem);
     }
 
     public static string? Steady() => OperatingSystem.IsLinux() ? SeccompFilter.InstallSteady() : "sandbox: Linux is required";

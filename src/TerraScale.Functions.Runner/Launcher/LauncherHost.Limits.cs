@@ -50,7 +50,7 @@ public sealed partial class LauncherHost
             return;
         }
 
-        if (threads > TerraScale.Sandbox.RunnerIdentity.MaxThreads)
+        if (threads > TerraScale.Sandbox.RunnerLimits.MaxThreads)
         {
             Kill(runner, KillReason.Threads);
             return;

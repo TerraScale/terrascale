@@ -126,6 +126,7 @@ public sealed record CreateApiKeyRequest(string Name)
 
     public DateTimeOffset? ExpiresAt { get; init; }
 
+    public bool LegacyFullAccess { get; init; }
     public ApiKeyTenants? Tenants { get; init; }
 
     public bool? ProjectDatabases { get; init; }
@@ -135,6 +136,7 @@ public sealed record UpdateApiKeyRequest
 {
     public IReadOnlyList<string>? Scopes { get; init; }
 
+    public bool LegacyFullAccess { get; init; }
     public ApiKeyTenants? Tenants { get; init; }
 
     public bool? ProjectDatabases { get; init; }
@@ -173,6 +175,7 @@ public sealed record ApiKeyInfo(string Id, string ProjectId, string Name, string
 
     public DateTimeOffset? LastUsedAt { get; init; }
 
+    public bool LegacyFullAccess { get; init; }
     public ApiKeyTenants? Tenants { get; init; }
 
     public bool ProjectDatabases { get; init; } = true;

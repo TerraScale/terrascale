@@ -9,6 +9,14 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <FunctionsSdkFile Include="../../sdk/functions/ts/src/index.js;../../sdk/functions/ts/src/manifest.js" />
+    <Content Remove="wwwroot/functions-sdk/**" />
+    <Content Include="@(FunctionsSdkFile->'wwwroot/functions-sdk/%(Filename)%(Extension)')" />
+  </ItemGroup>
+  <Target Name="CopyFunctionsSdk" BeforeTargets="BeforeBuild;ResolveProjectStaticWebAssets">
+    <Copy SourceFiles="@(FunctionsSdkFile)" DestinationFolder="wwwroot/functions-sdk" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
     <ProjectReference Include="../../sdk/dotnet/TerraScale/TerraScale.csproj" PrivateAssets="compile" />
     <ProjectReference Include="../TerraScale.Endpoints/TerraScale.Endpoints.csproj" />
     <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />

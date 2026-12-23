@@ -150,11 +150,22 @@ public enum ApiKeyScopes : ulong
     AuthUsersRead = 1UL << 16,
     AuthUsersWrite = 1UL << 17,
     AuthClientsManage = 1UL << 18,
+    FunctionsRead = 1UL << 19,
+    FunctionsInvoke = 1UL << 20,
+    FunctionsDeploy = 1UL << 21,
+    FunctionsLogs = 1UL << 22,
+    FunctionsSecrets = 1UL << 23,
+    FunctionsManage = 1UL << 24,
+    Functions = FunctionsRead | FunctionsInvoke | FunctionsDeploy | FunctionsLogs | FunctionsSecrets | FunctionsManage,
+    FunctionsAdmin = FunctionsInvoke | FunctionsDeploy | FunctionsLogs | FunctionsSecrets | FunctionsManage,
     Read = DbRead | AppsRead | FilesRead | LiveRead | MetricsRead,
     Write = DbWrite | FilesWrite,
     Admin = DbAdmin | Backups | AppsInvoke | AppsDeploy | AppsLogs | FilesAdmin | WebhooksManage | TenancyManage | AuditRead
         | AuthUsersRead | AuthUsersWrite | AuthClientsManage,
     All = Read | Write | Admin,
+    ReadWithFunctions = Read | FunctionsRead,
+    AdminWithFunctions = Admin | FunctionsAdmin,
+    AllWithFunctions = All | Functions,
 }
 
 public readonly record struct AuthenticatedApiKey(string KeyId, string ProjectId, string Name, ApiKeyScopes Scopes, string? Prefix = null)

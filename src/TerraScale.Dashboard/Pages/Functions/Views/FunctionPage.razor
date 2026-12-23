@@ -1,0 +1,89 @@
+<ConsolePage data-tab="@FunctionsRoutes.Key" data-project="@Model.ProjectId" data-function="@Model.Name">
+    <PageHeader Eyebrow="Functions" Title="@Model.Name" Id="function-header">
+        <Badges>
+            @if (Model.Function is { } function)
+            {
+                <StatusPill Label="@FunctionsRoutes.HealthLabel(function.Health)" Tone="@FunctionsRoutes.HealthTone(function.Health)" />
+                @if (Model.Environment != FunctionsRoutes.Production)
+                {
+                    <Badge Text="@Model.Environment" Tone="@DashboardTones.Info" />
+                }
+            }
+        </Badges>
+        <Actions>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@FunctionsRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("ArrowLeft", 14) <span>All functions</span>
+            </a>
+            @if (Model.Function is not null && Model.CanInvoke)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Url(FunctionsView.Test)" data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg("Play", 14) <span>Test</span>
+                </a>
+            }
+            @if (Model.Function is not null && Model.CanDeploy)
+            {
+                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.Url(FunctionsView.Code)" data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg("FileCode", 14) <span>Edit code</span>
+                </a>
+            }
+        </Actions>
+    </PageHeader>
+    @if (Model.Error is { StatusCode: StatusCodes.Status404NotFound })
+    {
+        <EmptyState Icon="Zap" Flush="true" Title="@($"There is no function named {Model.Name}")" Message="It may have been deleted or renamed. Go back to the list to see every function in this project." />
+    }
+    else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
+    {
+        <EmptyState Icon="ShieldCheck" Flush="true" Title="You can't see this function" Message="Reading functions needs the Viewer role, or an API key with functions:read." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.Url(Model.View)" />
+    }
+    else if (Model.Function is { } function)
+    {
+        <SubTabBar AriaLabel="Function views" Id="function-views">
+            @foreach (var view in FunctionsRoutes.Views)
+            {
+                var active = view == Model.View;
+                <a class="@(active ? "ts-subtab is-active" : "ts-subtab")" id="@($"function-view-{FunctionsRoutes.ViewKey(view)}")" href="@Model.Url(view)" aria-current="@(active ? "page" : null)" data-on:click="@DashboardNav.Page">
+                    <span>@FunctionsRoutes.ViewLabel(view)</span>
+                </a>
+            }
+        </SubTabBar>
+        @switch (Model.Data)
+        {
+            case OverviewData overview:
+                <FunctionOverview Model="@Model" Function="@function" Data="@overview" />
+                break;
+            case InvocationsData invocations:
+                <FunctionInvocations Model="@Model" Data="@invocations" />
+                break;
+            case VersionsData versions:
+                <FunctionVersions Model="@Model" Data="@versions" />
+                break;
+            case SettingsData settings:
+                <FunctionSettings Model="@Model" Function="@function" Data="@settings" />
+                break;
+            case MetricsData metrics:
+                <FunctionMetricsPanel Model="@Model" Data="@metrics" />
+                break;
+            case CodeData source:
+                <FunctionCode Model="@Model" Function="@function" Data="@source" />
+                break;
+            case TestData test:
+                <FunctionTest Model="@Model" Data="@test" />
+                break;
+            case NoViewData:
+                break;
+            case ViewFailed failed:
+                <ErrorBanner Error="@failed.Error" RetryUrl="@Model.Url(Model.View)" />
+                break;
+        }
+    }
+</ConsolePage>
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+}

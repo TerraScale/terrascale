@@ -1,0 +1,109 @@
+<ConsolePage data-tab="@FunctionsRoutes.Key" data-project="@Model.ProjectId">
+    <PageHeader Eyebrow="Build" Title="Functions" Count="@Count" Noun="@Noun" Id="functions-header">
+        <Badges>
+            @if (Model.Error is null && !Model.CanDeploy)
+            {
+                <StatusPill Label="Read-only" Tone="@DashboardTones.Muted" ShowDot="false" />
+            }
+        </Badges>
+        <Actions>
+            @if (Model.Error is null)
+            {
+                <div class="ts-row" style="gap: 8px">
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-shortcut="R" aria-keyshortcuts="r" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">
+                        @UiIcons.Svg("RefreshCw", 14) <span>Refresh</span> <kbd class="ts-btn-kbd" aria-hidden="true">R</kbd>
+                    </button>
+                    @if (Model.CanDeploy)
+                    {
+                        <FunctionCreateForm Model="@Model" />
+                    }
+                </div>
+            }
+        </Actions>
+    </PageHeader>
+    @if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
+    {
+        <EmptyState Icon="ShieldCheck" Flush="true" Title="You can't see this project's functions" Message="Reading functions needs the Viewer role, or an API key with functions:read. Ask a project admin." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else if (Model.Functions.Count == 0 && !Model.Filter.IsActive)
+    {
+            <EmptyState Icon="Zap" Flush="true" Title="No functions yet" Message="Write JavaScript that runs next to your data and call it over HTTPS with an API key.">
+                @if (Model.CanDeploy)
+                {
+                    <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="@FunctionsListModel.CreateDrawerId" aria-haspopup="dialog" aria-controls="@FunctionsListModel.CreateDrawerId">
+                        @UiIcons.Svg("Plus", 15) Create function
+                    </button>
+                }
+            </EmptyState>
+    }
+    else
+    {
+        <MetricSummaryBar AriaLabel="Functions in the last 24 hours">
+            <div class="ts-metric-item" id="functions-invocations-stat">
+                <span class="ts-label">Invocations, 24 h</span>
+                <strong class="tabular-nums">@DashboardFormat.Count(Model.Invocations24h)</strong>
+            </div>
+            <div class="ts-metric-item" id="functions-errors-stat">
+                <span class="ts-label">Errors, 24 h</span>
+                <strong class="tabular-nums">@DashboardFormat.Count(Model.Errors24h)</strong>
+            </div>
+            <div class="ts-metric-item" id="functions-failing-stat">
+                <span class="ts-label">Failing</span>
+                <strong class="tabular-nums">@DashboardFormat.Count(Model.Failing)</strong>
+            </div>
+        </MetricSummaryBar>
+        @if (Model.Filter.Database.Length > 0)
+        {
+            <div class="ts-row" id="functions-database-filter">
+                <span class="muted">Functions that use</span>
+                <Badge Tone="@DashboardTones.Info" Mono="true" Text="@Model.Filter.Database" />
+                <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@FunctionsRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Show all functions</a>
+            </div>
+        }
+        <DataTable TItem="FunctionSummary" Items="@Model.Functions" Id="functions-table" Flush="true" Caption="Functions"
+                   EmptyTitle="No functions match these filters" EmptyMessage="Clear the filters to see every function." EmptyIcon="Filter">
+            <Header>
+                <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">Handlers</th>
+                    <th scope="col">Production</th>
+                    <th scope="col">Health</th>
+                    <th scope="col" class="ts-num">Invocations, 24 h</th>
+                    <th scope="col" class="ts-num">Errors</th>
+                </tr>
+            </Header>
+            <Row Context="function">
+                <tr id="@($"function-row-{function.Name}")">
+                    <td><a class="mono" href="@FunctionsRoutes.FunctionUrl(Model.ProjectId, function.Name)" data-on:click="@DashboardNav.Page">@function.Name</a></td>
+                    <td class="mono">@string.Join(", ", function.Handlers.Select(static handler => handler.Name))</td>
+                    <td class="tabular-nums">@(function.Production.Version is { } version ? $"v{version.Number}" : "Not deployed")</td>
+                    <td>
+                        @if (function.DeletedAt is not null)
+                        {
+                            <StatusPill Label="Deleted" Tone="@DashboardTones.Muted" ShowDot="false" />
+                        }
+                        else
+                        {
+                            <StatusPill Label="@FunctionsRoutes.HealthLabel(function.Health)" Tone="@FunctionsRoutes.HealthTone(function.Health)" />
+                        }
+                    </td>
+                    <td class="ts-num tabular-nums">@DashboardFormat.Count(function.Invocations24h)</td>
+                    <td class="ts-num tabular-nums">@DashboardFormat.Count(function.Errors24h)</td>
+                </tr>
+            </Row>
+        </DataTable>
+    }
+</ConsolePage>
+
+@code {
+    private static readonly CountNoun Noun = new("function", "functions");
+
+    [Parameter, EditorRequired]
+    public FunctionsListModel Model { get; set; } = default!;
+
+    private CollectionCount? Count => Model.Error is null ? CollectionCounts.Page(Model.Functions.Count, Model.NextCursor is not null) : null;
+}

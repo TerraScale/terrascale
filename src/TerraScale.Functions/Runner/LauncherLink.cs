@@ -6,7 +6,7 @@ using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Runner;
 
-public sealed partial class LauncherLink(string socketPath, int socketOwner, bool production, TimeProvider time, ILogger<LauncherLink> logger) : IAsyncDisposable
+public sealed partial class LauncherLink(string? socketPath, string? socketProblem, Func<string?> launcherProblem, bool production, TimeProvider time, ILogger<LauncherLink> logger) : IAsyncDisposable
 {
     private static readonly TimeSpan MinimumBackoff = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaximumBackoff = TimeSpan.FromSeconds(5);
@@ -25,7 +25,7 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
     public long Generation => Interlocked.Read(ref generation);
 
-    public string? Problem { get; private set; } = "the functions container has not connected yet";
+    public string? Problem { get; private set; } = "the functions launcher has not connected yet";
 
     public StatusMessage? LastStatus { get; private set; }
 
@@ -66,21 +66,21 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
         var reply = await RequestAsync(Frame.Create(FrameKind.Spawn, 0, Interlocked.Increment(ref nextRequest), new SpawnMessage(language)), timeout, cancellationToken).ConfigureAwait(false);
         if (reply is null)
         {
-            return new RunnerUnavailable("functions_unavailable", Problem ?? "the functions container did not answer in time", TimeSpan.FromSeconds(2));
+            return new RunnerUnavailable("functions_unavailable", Problem ?? "the functions launcher did not answer in time", TimeSpan.FromSeconds(2));
         }
 
         if (reply.Read<SpawnedMessage>() is not FrameHeaderValue<SpawnedMessage> { Value.Started: true } || reply.Runner == 0)
         {
             var refused = reply.Read<SpawnedMessage>() is FrameHeaderValue<SpawnedMessage> answer ? answer.Value : null;
             return refused is { Unavailable: true }
-                ? new RunnerUnavailable("functions_unavailable", refused.Problem ?? "the functions container takes no more work", TimeSpan.FromSeconds(5))
+                ? new RunnerUnavailable("functions_unavailable", refused.Problem ?? "the functions launcher takes no more work", TimeSpan.FromSeconds(5))
                 : new RunnerUnavailable("functions_busy", refused?.Problem ?? "no runner could be started", TimeSpan.FromSeconds(1));
         }
 
         var runner = new RemoteRunner(this, reply.Runner, projectId, language);
         if (!runners.TryAdd(reply.Runner, runner))
         {
-            return new RunnerUnavailable("functions_unavailable", "the functions container assigned a runner id twice", TimeSpan.FromSeconds(2));
+            return new RunnerUnavailable("functions_unavailable", "the functions launcher assigned a runner id twice", TimeSpan.FromSeconds(2));
         }
 
         return runner;
@@ -144,11 +144,11 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
             await ReadLoopAsync(connected, token).ConfigureAwait(false);
             channel = null;
             connected.Dispose();
-            Problem = "the functions container disconnected";
+            Problem = "the functions launcher disconnected";
             LogDisconnected(logger);
             foreach (var runner in runners.Values)
             {
-                runner.Deliver(Frame.Create(FrameKind.Exited, runner.Id, 0, new ExitedMessage("the functions container disconnected", null, null, 0, 0)));
+                runner.Deliver(Frame.Create(FrameKind.Exited, runner.Id, 0, new ExitedMessage("the functions launcher disconnected", null, null, 0, 0)));
             }
 
             runners.Clear();
@@ -161,9 +161,15 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
     private async Task<FrameChannel?> ConnectAsync(CancellationToken token)
     {
-        if (SocketOwner.Problem(socketPath, socketOwner) is { } ownership)
+        if (socketPath is null)
         {
-            Problem = ownership;
+            Problem = socketProblem ?? "the functions socket folder is missing";
+            return null;
+        }
+
+        if (SocketOwner.Problem(socketPath, SocketOwner.EffectiveUid()) is { } ownership)
+        {
+            Problem = launcherProblem() ?? ownership;
             return null;
         }
 
@@ -175,7 +181,7 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
         catch (SocketException error)
         {
             socket.Dispose();
-            Problem = $"the functions container is not reachable at {socketPath} ({error.SocketErrorCode})";
+            Problem = launcherProblem() ?? $"the functions launcher is not reachable at {socketPath} ({error.SocketErrorCode})";
             return null;
         }
         catch (OperationCanceledException)
@@ -209,7 +215,7 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
         }
 
         candidate.Dispose();
-        Problem = "the functions container did not answer the hello";
+        Problem = "the functions launcher did not answer the hello";
         return null;
     }
 
@@ -217,7 +223,7 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
     {
         if (!string.Equals(hello.Build, BuildIdentity.Current, StringComparison.Ordinal))
         {
-            return $"the functions container runs build {hello.Build} and this server runs build {BuildIdentity.Current}; functions stay unavailable until both run the same build";
+            return $"the functions launcher runs build {hello.Build} and this server runs build {BuildIdentity.Current}; functions stay unavailable until both run the same build";
         }
 
         if (!production)
@@ -227,12 +233,12 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
         if (hello.TestEngine)
         {
-            return "the functions container runs the test engine, which a production server refuses";
+            return "the functions launcher runs the test engine, which a production server refuses";
         }
 
-        return hello is { Isolation: "gvisor", RunnerUids: true }
+        return hello.Isolation == HelloMessage.KernelIsolation
             ? null
-            : $"the functions container runs with {hello.Isolation ?? "unknown"} isolation{(hello.RunnerUids ? "" : " without per-runner uids")}; a production server needs gvisor with per-runner uids";
+            : $"the functions launcher runs with {hello.Isolation ?? "unknown"} isolation; a production server needs kernel isolation";
     }
 
     private async Task ReadLoopAsync(FrameChannel current, CancellationToken token)
@@ -326,16 +332,16 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
         }
     }
 
-    [LoggerMessage(EventId = 8501, Level = LogLevel.Information, Message = "Functions container connected")]
+    [LoggerMessage(EventId = 8501, Level = LogLevel.Information, Message = "Functions launcher connected")]
     private static partial void LogConnected(ILogger logger);
 
-    [LoggerMessage(EventId = 8502, Level = LogLevel.Warning, Message = "Functions container disconnected; calls answer functions_unavailable until it is back")]
+    [LoggerMessage(EventId = 8502, Level = LogLevel.Warning, Message = "Functions launcher disconnected; calls answer functions_unavailable until it is back")]
     private static partial void LogDisconnected(ILogger logger);
 
-    [LoggerMessage(EventId = 8503, Level = LogLevel.Error, Message = "Functions container sent a malformed frame: {Reason}")]
+    [LoggerMessage(EventId = 8503, Level = LogLevel.Error, Message = "Functions launcher sent a malformed frame: {Reason}")]
     private static partial void Violation(ILogger logger, string reason);
 
-    [LoggerMessage(EventId = 8504, Level = LogLevel.Warning, Message = "Functions container sent an unexpected {Kind} frame")]
+    [LoggerMessage(EventId = 8504, Level = LogLevel.Warning, Message = "Functions launcher sent an unexpected {Kind} frame")]
     private static partial void UnexpectedFrame(ILogger logger, FrameKind kind);
 
     [LoggerMessage(EventId = 8506, Level = LogLevel.Error, Message = "Security: functions runner {Runner} of project {ProjectId} was killed by its system call filter")]

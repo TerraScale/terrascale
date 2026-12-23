@@ -24,6 +24,8 @@ public sealed record SaturationReport(
     ObjectUploadSaturation ObjectUploads)
 {
     public RunnerPoolHealth? Functions { get; init; }
+
+    public TerraScale.Functions.Capacity.FunctionCapacityReport? FunctionsCapacity { get; init; }
 }
 
 public sealed record ProcessSaturation(

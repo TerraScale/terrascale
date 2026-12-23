@@ -36,7 +36,7 @@ public sealed partial class DocumentEngine
 
     private static readonly AggregateRequest EmptyCountAggregateRequest = new();
 
-    public ValueTask<CountDocumentsOutcome> CountDocumentsAsync(
+    private ValueTask<CountDocumentsOutcome> CountDocumentsCoreAsync(
         string databaseKey, string collectionName, FilterNode? where = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<CountDocumentsOutcome>(new EngineValidationFailure("Aggregate request and collection are required.")); }
@@ -130,7 +130,7 @@ public sealed partial class DocumentEngine
         return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
     }
 
-    public ValueTask<AggregateDocumentsOutcome> AggregateAsync(
+    private ValueTask<AggregateDocumentsOutcome> AggregateCoreAsync(
         string databaseKey, string collectionName, AggregateRequest request, CancellationToken cancellationToken = default)
     {
         if (request is null || string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<AggregateDocumentsOutcome>(new EngineValidationFailure("Aggregate request and collection are required.")); }
@@ -164,7 +164,7 @@ public sealed partial class DocumentEngine
         return AggregateSlowAsync(databaseKey, collectionName, request, cancellationToken);
     }
 
-    public ValueTask<DirectJsonReadOutcome> WriteAggregateJsonAsync(
+    private ValueTask<DirectJsonReadOutcome> WriteAggregateJsonCoreAsync(
         string databaseKey, string collectionName, AggregateRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken = default)
     {
         if (request is null || string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Aggregate request and collection are required.")); }

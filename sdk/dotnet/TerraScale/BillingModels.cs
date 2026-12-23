@@ -103,6 +103,8 @@ public sealed record ProjectUsage(
 
     public long BackupBytes { get; init; }
 
+    public long FunctionCodeBytes { get; init; }
+
     public bool PlanOverride { get; init; }
 
     public int? RequestAlertPercent { get; init; }
@@ -141,6 +143,7 @@ public sealed record AccountUsage(
     public StorageBudget? StorageBudget { get; init; }
 
     public string? SpendingCapsBlockedReason { get; init; }
+    public long FunctionCodeBytes { get; init; }
 }
 
 public sealed record RequestBudget(

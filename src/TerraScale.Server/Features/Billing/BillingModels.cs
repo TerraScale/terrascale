@@ -161,6 +161,7 @@ public sealed record ProjectUsageResponse(
     public bool PlanOverride { get; init; }
     public int? RequestAlertPercent { get; init; }
     public int? StorageAlertPercent { get; init; }
+    public long FunctionCodeBytes { get; init; }
 }
 
 public sealed record SetProjectPlanRequest(string PlanSlug, string? Note = null);
@@ -197,6 +198,7 @@ public sealed record AccountUsageResponse(
     PlanLimits Limits,
     IReadOnlyList<ProjectUsageResponse> Items)
 {
+    public long FunctionCodeBytes { get; init; }
     public long MonthlyRowsRead { get; init; }
     public long MonthlyRowsWritten { get; init; }
     public long MonthlyFrames { get; init; }

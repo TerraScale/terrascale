@@ -147,6 +147,10 @@ public static class ApiErrorCodes
     public const string EmailUnavailable = "email_unavailable";
     public const string WebhooksUnavailable = "webhooks_unavailable";
     public const string FeatureUnavailable = "feature_unavailable";
+    public const string FunctionsBusy = "functions_busy";
+    public const string FunctionsProjectBusy = "functions_project_busy";
+    public const string FunctionsUnavailable = "functions_unavailable";
+    public const string FunctionOutcomeUnknown = "function_outcome_unknown";
     public const string StorageUnavailable = "storage_unavailable";
     public const string WebhookNotFound = "webhook_not_found";
     public const string WebhookLimitExceeded = "webhook_limit_exceeded";
@@ -427,6 +431,8 @@ public static class ApiFailureExtensions
         };
     }
 
+    internal static bool NotStarted(string code) => code is ApiErrorCodes.FunctionsBusy or ApiErrorCodes.FunctionsUnavailable;
+
     internal static bool NeverRetryable(string code) => code is ApiErrorCodes.QueryTimeout
         or ApiErrorCodes.FeatureUnavailable
         or ApiErrorCodes.BillingNotConfigured
@@ -454,8 +460,8 @@ public static class ApiFailureExtensions
         409 or 412 => new Conflict(code, message, requestId, status) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
-        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code)) { Region = region, Failover = failover },
-        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !NeverRetryable(code)) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
+        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code) && !NotStarted(code)) { Region = region, Failover = failover },
+        >= 500 => new ServerFailure(status, code, message, requestId, code == ApiErrorCodes.FunctionOutcomeUnknown || (!idempotent && status is 502 or 504 && !NeverRetryable(code))) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         < 500 => new UnexpectedResponse(status, code, message, requestId) { Region = region, Failover = failover },
     };
 

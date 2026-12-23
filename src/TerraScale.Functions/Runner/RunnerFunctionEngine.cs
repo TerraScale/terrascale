@@ -130,7 +130,7 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
                                 RunnerKill.IdleCpu => new FunctionPrepareUnavailable("runner_lost", "the runner was stopped while preparing the function", TimeSpan.FromSeconds(1)),
                                 RunnerKill.WallClock or RunnerKill.Cpu when frozen > 0 || Throttled(runner) => new FunctionPrepareUnavailable("prepare_time", "the server was busy while the function was prepared", TimeSpan.FromSeconds(2)),
                                 { } kill => Failed("compile_" + RunnerKills.Name(kill), $"preparing the function exceeded its {RunnerKills.Name(kill).Replace('_', ' ')} limit"),
-                                null => Failed("runner_fault", $"protocol violation: the functions container sent the unknown kill reason {name}"),
+                                null => Failed("runner_fault", $"protocol violation: the functions launcher sent the unknown kill reason {name}"),
                             },
                         };
                     default:
@@ -394,7 +394,7 @@ public sealed class RunnerFunctionEngine(FunctionLanguage language, FunctionEngi
         var usage = Usage(gate, started, cpuNanoseconds);
         if (exited?.KilledFor is { } name && RunnerKills.Parse(name) is null)
         {
-            return new FunctionFailed(new EngineFault($"protocol violation: the functions container sent the unknown kill reason {name}") { OutcomeUnknown = touched }, usage, gate.Logs);
+            return new FunctionFailed(new EngineFault($"protocol violation: the functions launcher sent the unknown kill reason {name}") { OutcomeUnknown = touched }, usage, gate.Logs);
         }
 
         FunctionFailure failure = (exited?.KilledFor is { } known ? RunnerKills.Parse(known) : null) switch

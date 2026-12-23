@@ -32,7 +32,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     public DocumentEngine(string dataDirectory, TimeProvider timeProvider)
         : this(dataDirectory, timeProvider, "local") { }
 
-    public ValueTask<WriteDocumentOutcome> InsertDocumentAsync(
+    private ValueTask<WriteDocumentOutcome> InsertDocumentCoreAsync(
         string databaseKey,
         string collectionName,
         JsonElement payload,
@@ -86,7 +86,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    public ValueTask<WriteDocumentOutcome> UpdateDocumentAsync(
+    private ValueTask<WriteDocumentOutcome> UpdateDocumentCoreAsync(
         string databaseKey,
         string collectionName,
         string id,
@@ -143,7 +143,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    public ValueTask<WriteDocumentOutcome> UpsertDocumentAsync(
+    private ValueTask<WriteDocumentOutcome> UpsertDocumentCoreAsync(
         string databaseKey, string collectionName, string id, JsonElement payload, CancellationToken cancellationToken = default)
     {
         if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
@@ -180,7 +180,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return outcome.Value;
     }
 
-    public ValueTask<DeleteDocumentOutcome> DeleteDocumentAsync(
+    private ValueTask<DeleteDocumentOutcome> DeleteDocumentCoreAsync(
         string databaseKey, string collectionName, string id, CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<DeleteDocumentOutcome>(cancellationToken); }
@@ -216,7 +216,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return outcome.Value;
     }
 
-    public ValueTask<TransactionOutcome> ExecuteTransactionAsync(
+    private ValueTask<TransactionOutcome> ExecuteTransactionCoreAsync(
         string databaseKey,
         TransactionRequest request,
         CancellationToken cancellationToken = default)

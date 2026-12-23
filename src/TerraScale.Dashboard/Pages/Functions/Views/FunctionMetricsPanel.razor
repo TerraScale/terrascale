@@ -1,0 +1,38 @@
+<MetricSummaryBar AriaLabel="Metrics totals">
+    <div class="ts-metric-item"><span class="ts-label">Invocations</span><strong class="tabular-nums">@DashboardFormat.Count(Data.Metrics.Totals.Invocations)</strong></div>
+    <div class="ts-metric-item"><span class="ts-label">Errors</span><strong class="tabular-nums">@DashboardFormat.Count(Data.Metrics.Totals.Errors)</strong></div>
+    <div class="ts-metric-item"><span class="ts-label">p95</span><strong class="tabular-nums">@Data.Metrics.Totals.P95Ms ms</strong></div>
+</MetricSummaryBar>
+<nav class="ts-row" style="gap: 6px" aria-label="Time range">
+    @foreach (var range in Ranges)
+    {
+        var active = range == Data.Range;
+        <a class="@(active ? "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-active" : "ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm")" aria-current="@(active ? "page" : null)" href="@Model.Url(FunctionsView.Metrics, (FunctionsRoutes.RangeQuery, FunctionsQuery.RangeKey(range)))" data-on:click="@DashboardNav.Page">@FunctionsQuery.RangeKey(range)</a>
+    }
+</nav>
+<section class="ts-flat-section" id="function-breakdown">
+    <header class="ts-flat-head"><h2 class="ts-flat-title">By version</h2></header>
+    <DataTable TItem="FunctionBreakdownItem" Items="@Data.Metrics.Breakdown.Version" Flush="true" Caption="Invocations by version"
+               EmptyTitle="No invocations yet" EmptyMessage="Nothing ran in this time range." EmptyIcon="Activity">
+        <Header>
+            <tr><th scope="col">Version</th><th scope="col" class="ts-num">Invocations</th><th scope="col" class="ts-num">Errors</th></tr>
+        </Header>
+        <Row Context="item">
+            <tr>
+                <td class="tabular-nums">v@(item.Key)</td>
+                <td class="ts-num tabular-nums">@DashboardFormat.Count(item.Invocations)</td>
+                <td class="ts-num tabular-nums">@DashboardFormat.Count(item.Errors)</td>
+            </tr>
+        </Row>
+    </DataTable>
+</section>
+
+@code {
+    private static readonly FunctionMetricsRange[] Ranges = [FunctionMetricsRange.Hour, FunctionMetricsRange.Day, FunctionMetricsRange.Week, FunctionMetricsRange.Month];
+
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public MetricsData Data { get; set; } = default!;
+}

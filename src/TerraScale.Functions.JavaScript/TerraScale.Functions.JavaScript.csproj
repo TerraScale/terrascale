@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TerraScale.Functions/TerraScale.Functions.csproj" />
+    <PackageReference Include="Jint" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Prelude/web.js" LogicalName="web.js" />
+    <EmbeddedResource Include="Prelude/context.js" LogicalName="context.js" />
+    <EmbeddedResource Include="../../sdk/functions/ts/src/manifest.js" LogicalName="manifest.js" Link="Prelude/manifest.js" />
+  </ItemGroup>
+</Project>

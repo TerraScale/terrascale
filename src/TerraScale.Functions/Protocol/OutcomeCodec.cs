@@ -17,6 +17,7 @@ public static class OutcomeCodec
     {
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(usage);
+        usage = usage with { PeakMemoryBytes = outcome.PeakMemoryBytes ?? usage.PeakMemoryBytes };
         var offset = Math.Clamp(outcome.BodyOffset, 0, payload.Length);
         return outcome.Kind switch
         {

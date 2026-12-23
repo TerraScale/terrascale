@@ -1,0 +1,105 @@
+@inject DashboardOptions Options
+@{
+    var state = Model.EnvironmentState;
+}
+@if (state?.Active is null)
+{
+    <EmptyState Icon="Upload" Flush="true" Title="Not deployed yet" Message="@($"Nothing runs in {Model.Environment} until you deploy a version.")">
+        @if (Model.CanDeploy)
+        {
+            <a class="ts-btn ts-btn-primary btn btn-primary" href="@Model.Url(FunctionsView.Code)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("FileCode", 15) Open the editor</a>
+        }
+    </EmptyState>
+}
+else
+{
+    <MetricSummaryBar AriaLabel="Last 24 hours">
+        <div class="ts-metric-item"><span class="ts-label">Invocations, 24 h</span><strong class="tabular-nums">@(Data.Totals is { } totals ? DashboardFormat.Count(totals.Invocations) : "—")</strong></div>
+        <div class="ts-metric-item"><span class="ts-label">Errors, 24 h</span><strong class="tabular-nums">@(Data.Totals is { } errors ? DashboardFormat.Count(errors.Errors) : "—")</strong></div>
+        <div class="ts-metric-item"><span class="ts-label">p95</span><strong class="tabular-nums">@(Data.Totals is { } latency ? $"{latency.P95Ms} ms" : "—")</strong></div>
+    </MetricSummaryBar>
+    <section class="ts-flat-section" id="function-versions-summary">
+        <header class="ts-flat-head"><h2 class="ts-flat-title">Versions in @Model.Environment</h2></header>
+        <KeyValueMetaRow AriaLabel="Versions">
+            <div class="ts-kv-item"><dt class="stat-label">Active</dt><dd class="tabular-nums">v@(state.Active.Number)</dd></div>
+            @if (state.Candidate is { } candidate)
+            {
+                <div class="ts-kv-item"><dt class="stat-label">Gradual rollout</dt><dd>@(candidate.HaltedAt is null ? $"v{candidate.Version.Number} gets {candidate.Percent}% of calls" : $"v{candidate.Version.Number} halted: {candidate.HaltReason}")</dd></div>
+            }
+        </KeyValueMetaRow>
+    </section>
+    <DataTable TItem="FunctionHandlerState" Items="@state.Handlers" Id="function-handlers" Flush="true" Caption="Handlers" EmptyTitle="No handlers" EmptyMessage="The active version exports no handlers.">
+        <Header>
+            <tr><th scope="col">Handler</th><th scope="col">Last run</th><th scope="col">Status</th></tr>
+        </Header>
+        <Row Context="handler">
+            <tr>
+                <td class="mono">@handler.Name</td>
+                <td>@(handler.LastRunAt is { } last ? DashboardFormat.Date(last) : "Never")</td>
+                <td>
+                    @if (handler.Paused)
+                    {
+                        <StatusPill Label="Paused" Tone="@DashboardTones.Warn" />
+                    }
+                    else if (handler.LastStatus is { } status)
+                    {
+                        <StatusPill Label="@FunctionsRoutes.StatusLabel(status)" Tone="@FunctionsRoutes.StatusTone(status)" />
+                    }
+                </td>
+            </tr>
+        </Row>
+    </DataTable>
+    @if (state.Handlers is [{ Name: { } first }, ..])
+    {
+        <section class="ts-flat-section" id="function-call">
+            <header class="ts-flat-head"><h2 class="ts-flat-title">Call it</h2></header>
+            <p class="muted">Use an API key of this project with functions:invoke. The JSON body becomes the second argument of the handler.</p>
+            <CodeSnippet Title="curl" Language="bash" Code="@Curl(first)" />
+        </section>
+    }
+    @if (Data.Issues.Count > 0)
+    {
+        <section class="ts-flat-section" id="function-issues">
+            <header class="ts-flat-head"><h2 class="ts-flat-title">Open issues</h2><CountBadge Count="@CollectionCounts.Of(Function.Issues.Open)" Noun="@IssueNoun" /></header>
+            <ul class="stack-xs">
+                @foreach (var issue in Data.Issues)
+                {
+                    <li><strong>@issue.Type</strong> <span class="muted">@issue.Message</span> <span class="tabular-nums muted">@DashboardFormat.Count(issue.Count) times, last @DashboardFormat.Date(issue.LastSeenAt)</span></li>
+                }
+            </ul>
+        </section>
+    }
+    @if (Data.Failures.Count > 0)
+    {
+        <section class="ts-flat-section" id="function-failures">
+            <header class="ts-flat-head"><h2 class="ts-flat-title">Last failures</h2><a href="@Model.Url(FunctionsView.Invocations, ("status", "failed"))" data-on:click="@DashboardNav.Page">See all</a></header>
+            <ul class="stack-xs">
+                @foreach (var failure in Data.Failures)
+                {
+                    <li><a class="mono" href="@Model.Url(FunctionsView.Invocations, (FunctionsRoutes.InvocationQuery, failure.Id))" data-on:click="@DashboardNav.Page">@failure.Handler</a> <span class="muted">@failure.ErrorMessage</span> <span class="muted">@DashboardFormat.Date(failure.StartedAt)</span></li>
+                }
+            </ul>
+        </section>
+    }
+}
+
+@code {
+    private static readonly CountNoun IssueNoun = new("issue", "issues");
+
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public FunctionDetail Function { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public OverviewData Data { get; set; } = default!;
+
+    private string Curl(string handler) =>
+        $"""
+        curl -X POST "{Options.PublicUri.AbsoluteUri.TrimEnd('/')}/projects/{Model.ProjectId}/functions/{Model.Name}/handlers/{handler}/call" \\
+          -H "Authorization: Bearer {QuickConnectSnippets.KeyPlaceholder}" \\
+          -H "Content-Type: application/json" \\
+          -d '{"{}"}'
+        """.Replace("\\\\", "\\", StringComparison.Ordinal);
+}

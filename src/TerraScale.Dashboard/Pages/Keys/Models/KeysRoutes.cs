@@ -160,6 +160,20 @@ public static partial class KeysRoutes
             ]),
     ];
 
+    public static readonly ScopeDomainGroup FunctionsDomain = new(
+        "database-functions",
+        "Database functions",
+        "Zap",
+        [
+            new(ApiKeyScopes.FunctionsRead, "Read", "teal", "Reads functions and their versions."),
+            new(ApiKeyScopes.FunctionsInvoke, "Call & test", "cobalt", "Calls and tests functions."),
+            new(ApiKeyScopes.FunctionsLogs, "Calls & logs", "cobalt", "Reads past calls and what functions logged."),
+            new(ApiKeyScopes.FunctionsDeploy, "Deploy", "amber", "Uploads versions and chooses the one that runs.", Danger: true),
+            new(ApiKeyScopes.FunctionsManage, "Data access", "amber", "Changes what functions may reach, and deletes them.", Danger: true),
+        ]);
+
+    public static readonly IReadOnlyList<ScopeDomainGroup> ScopeDomainsWithFunctions = [.. ScopeDomains, FunctionsDomain];
+
     public static readonly IReadOnlyList<ScopePillOption> ApiKeyScopePillOptions =
     [
         .. ScopeDomains.SelectMany(static domain => domain.Scopes.Select(
@@ -349,7 +363,7 @@ public static partial class KeysRoutes
         + "const picker = d.querySelector('[data-scope-picker]'); if (picker) { picker.dispatchEvent(new Event('change')); } "
         + "});";
 
-    private static readonly HashSet<string> ValidScopes = new(ApiKeyScopeOptions, StringComparer.Ordinal);
+    private static readonly HashSet<string> ValidScopes = new([.. ApiKeyScopeOptions, .. FunctionsDomain.Scopes.Select(static scope => scope.Value)], StringComparer.Ordinal);
 
     private static readonly HashSet<string> DefaultScopeSet = new(DefaultApiKeyScopes, StringComparer.Ordinal);
 

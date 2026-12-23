@@ -52,6 +52,11 @@
                 parts.Add("Their hosted apps will stop serving requests. Stored apps and data are preserved.");
             }
 
+            if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Functions)
+            {
+                parts.Add("Their functions stop answering calls. Code, versions and data are preserved.");
+            }
+
             if (Gate.DefaultEnabled && Gate.Key == PlatformGates.Containers)
             {
                 parts.Add("Those owners also lose Registry access. Running containers stay online.");

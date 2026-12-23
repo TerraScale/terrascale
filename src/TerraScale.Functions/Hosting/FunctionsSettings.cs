@@ -2,40 +2,40 @@ namespace TerraScale.Functions.Hosting;
 
 public sealed record FunctionsSettings(
     bool Enabled,
-    string SocketPath,
-    int SocketOwner,
+    SocketFolderOutcome Socket,
+    string RunnerPath,
     bool Production,
+    bool TestEngine,
     IReadOnlyList<string> CanaryFiles,
     IReadOnlyList<string> CanaryAddresses)
 {
     public const string EnabledVariable = "TS_FUNCTIONS";
 
-    public const string SocketVariable = "TS_FUNCTIONS_SOCKET";
+    public const string RunnerVariable = "TS_FUNCTIONS_RUNNER";
 
-    public const string SocketOwnerVariable = "TS_FUNCTIONS_SOCKET_UID";
-
-    public const int DefaultSocketOwner = 1655;
+    public const string TestEngineVariable = "TS_FUNCTIONS_TEST_ENGINE";
 
     public const string CanaryAddressesVariable = "TS_FUNCTIONS_CANARY_ADDRESSES";
 
-    public const string DefaultSocketPath = "/run/ts-fn/launcher.sock";
+    public static string DefaultRunnerPath => Path.Combine(AppContext.BaseDirectory, "fn", "ts-fn-runner");
 
     public TimeSpan CanaryTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan CanaryInterval { get; init; } = TimeSpan.FromHours(6);
 
-    public static FunctionsSettings FromEnvironment(string dataDirectory, IReadOnlyList<int> serverPorts, bool production)
+    public static FunctionsSettings FromEnvironment(string dataDirectory, IReadOnlyList<int> serverPorts, IReadOnlyList<string?> serverSockets, bool production)
     {
-        var enabled = Environment.GetEnvironmentVariable(EnabledVariable)?.Trim().ToLowerInvariant() is "1" or "true" or "on";
-        if (!enabled)
+        if (!On(EnabledVariable))
         {
-            return new FunctionsSettings(false, DefaultSocketPath, DefaultSocketOwner, production, [], []);
+            return new FunctionsSettings(false, new SocketFolderRefused("functions are off"), DefaultRunnerPath, production, false, [], []);
         }
 
-        var socket = Environment.GetEnvironmentVariable(SocketVariable)?.Trim() is { Length: > 0 } configured ? configured : DefaultSocketPath;
-        var owner = int.TryParse(Environment.GetEnvironmentVariable(SocketOwnerVariable), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var uid) ? uid : DefaultSocketOwner;
-        return new FunctionsSettings(enabled, socket, owner, production, CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts));
+        var runner = Environment.GetEnvironmentVariable(RunnerVariable)?.Trim() is { Length: > 0 } configured ? Path.GetFullPath(configured) : DefaultRunnerPath;
+        return new FunctionsSettings(true, SocketFolder.Prepare(dataDirectory), runner, production, !production && On(TestEngineVariable), CanaryFilesFor(dataDirectory), CanaryAddressesFor(serverPorts, serverSockets));
     }
+
+    private static bool On(string variable) =>
+        Environment.GetEnvironmentVariable(variable)?.Trim().ToLowerInvariant() is "1" or "true" or "on";
 
     private static string[] CanaryFilesFor(string dataDirectory)
     {
@@ -65,9 +65,10 @@ public sealed record FunctionsSettings(
         return [.. files.Distinct(StringComparer.Ordinal)];
     }
 
-    private static string[] CanaryAddressesFor(IReadOnlyList<int> serverPorts)
+    private static string[] CanaryAddressesFor(IReadOnlyList<int> serverPorts, IReadOnlyList<string?> serverSockets)
     {
         var addresses = serverPorts.Where(static port => port is > 0 and < 65536).Distinct().Select(static port => $"tcp:127.0.0.1:{port}").ToList();
+        addresses.AddRange(serverSockets.OfType<string>().Where(static socket => socket.Length > 0).Select(static socket => "unix:" + Path.GetFullPath(socket)));
         if (Environment.GetEnvironmentVariable(CanaryAddressesVariable) is { Length: > 0 } extra)
         {
             addresses.AddRange(extra.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));

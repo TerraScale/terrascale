@@ -1,0 +1,47 @@
+@if (Model.CanDeploy && EditableFiles is { } files)
+{
+    <FunctionEditor Model="@Model" Files="@files" Base="@Data.Version" />
+}
+else if (Data.Version is null)
+{
+    <EmptyState Icon="FileCode" Flush="true" Title="No code deployed" Message="@($"Deploy a version to {Model.Environment} to see its code here.")" />
+}
+else if (Data.SourcesError is { StatusCode: StatusCodes.Status404NotFound } || Data.Version is { HasSources: false })
+{
+    <EmptyState Icon="FileCode" Flush="true" Title="Sources were not uploaded" Message="This version was deployed without its sources." />
+}
+else if (Data.SourcesError is { } error)
+{
+    <ErrorBanner Error="@error" RetryUrl="@Model.Url(FunctionsView.Code)" />
+}
+else if (Data.Sources is { } sources)
+{
+    <p class="muted">v@(Data.Version.Number), @sources.Files.Count files</p>
+    @foreach (var file in sources.Files.OrderBy(static file => file.Path, StringComparer.Ordinal))
+    {
+        <CodeSnippet Title="@file.Path" Language="@LanguageOf(file.Path)" Code="@file.Text" />
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FunctionPageModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public FunctionDetail Function { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CodeData Data { get; set; } = default!;
+
+    private IReadOnlyList<FunctionSourceEntry>? EditableFiles =>
+        Data.Version is null ? FunctionStarters.Files : Data.Sources?.Files;
+
+    private static string LanguageOf(string path) => Path.GetExtension(path) switch
+    {
+        ".ts" or ".tsx" => "typescript",
+        ".js" or ".mjs" => "javascript",
+        ".cs" => "csharp",
+        ".json" => "json",
+        _ => "text",
+    };
+}

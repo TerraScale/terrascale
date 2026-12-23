@@ -10,8 +10,8 @@
     var storageLimit = StorageLimit(account);
     var storageRatio = Ratio(account.StorageBytes, storageLimit);
     var storageTone = ToneFor(storageRatio);
-    var (dbPct, filesPct, backupsPct) = StorageSegments(account.DatabaseBytes, account.ObjectBytes, account.BackupBytes, account.StorageBytes, storageLimit);
-    var dbFallbackBytes = account.DatabaseBytes == 0 && account.ObjectBytes == 0 && account.BackupBytes == 0 ? account.StorageBytes : account.DatabaseBytes;
+    var (dbPct, filesPct, backupsPct, codePct) = StorageSegments(account.DatabaseBytes, account.ObjectBytes, account.BackupBytes, account.FunctionCodeBytes, account.StorageBytes, storageLimit);
+    var dbFallbackBytes = account.DatabaseBytes == 0 && account.ObjectBytes == 0 && account.BackupBytes == 0 && account.FunctionCodeBytes == 0 ? account.StorageBytes : account.DatabaseBytes;
     var projectsRatio = Ratio(account.ProjectsCount, account.Limits.MaxProjects);
     var projectsTone = ToneFor(projectsRatio);
     <section class="ts-flat-section" id="usage-account-panel" data-bu-usage-panel="account" hidden="@isProjectScope">
@@ -79,6 +79,10 @@
                             {
                                 <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(backupsPct, account.BackupBytes)"></span>
                             }
+                            @if (codePct > 0d || account.FunctionCodeBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-code" style="@SegmentStyle(codePct, account.FunctionCodeBytes)"></span>
+                            }
                         </div>
                     }
                     else
@@ -96,12 +100,20 @@
                             {
                                 <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(backupsPct, account.BackupBytes)"></span>
                             }
+                            @if (codePct > 0d || account.FunctionCodeBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-code" style="@SegmentStyle(codePct, account.FunctionCodeBytes)"></span>
+                            }
                         </div>
                     }
                     <div class="ts-bu-rail-legend">
                         <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Databases <span class="mono tabular-nums">@Bytes(account.DatabaseBytes)</span></span>
                         <span><span class="ts-bu-rail-dot is-files" aria-hidden="true"></span> Files <span class="mono tabular-nums">@Bytes(account.ObjectBytes)</span></span>
                         <span><span class="ts-bu-rail-dot is-backups" aria-hidden="true"></span> Backups <span class="mono tabular-nums">@Bytes(account.BackupBytes)</span></span>
+                        @if (account.FunctionCodeBytes > 0)
+                        {
+                            <span><span class="ts-bu-rail-dot is-code" aria-hidden="true"></span> Function code <span class="mono tabular-nums">@Bytes(account.FunctionCodeBytes)</span></span>
+                        }
                     </div>
                 </div>
                 <div class="ts-bu-rail-stats" title="@($"{account.StorageBytes:N0} bytes")">
@@ -191,8 +203,8 @@
             : usage.Limits.MaxStorageBytes;
     var projectStorageRatio = Ratio(usage.StorageBytes, projectStorageCap);
     var projectStorageTone = ToneFor(projectStorageRatio);
-    var (pDbPct, pFilesPct, pBackupsPct) = StorageSegments(usage.DatabaseBytes, usage.ObjectBytes, usage.BackupBytes, usage.StorageBytes, projectStorageCap);
-    var pDbFallbackBytes = usage.DatabaseBytes == 0 && usage.ObjectBytes == 0 && usage.BackupBytes == 0 ? usage.StorageBytes : usage.DatabaseBytes;
+    var (pDbPct, pFilesPct, pBackupsPct, pCodePct) = StorageSegments(usage.DatabaseBytes, usage.ObjectBytes, usage.BackupBytes, usage.FunctionCodeBytes, usage.StorageBytes, projectStorageCap);
+    var pDbFallbackBytes = usage.DatabaseBytes == 0 && usage.ObjectBytes == 0 && usage.BackupBytes == 0 && usage.FunctionCodeBytes == 0 ? usage.StorageBytes : usage.DatabaseBytes;
     var projectStorageSummary = ProjectStorageSummary(usage.StorageBytes, projectStorageCap, project.Owned && !usage.PlanOverride ? Model.Billing.Account : null);
     <section class="ts-flat-section" id="usage-project-panel" data-bu-usage-panel="project" hidden="@(!isProjectScope)">
         <header class="ts-flat-head">
@@ -345,6 +357,10 @@
                             {
                                 <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(pBackupsPct, usage.BackupBytes)"></span>
                             }
+                            @if (pCodePct > 0d || usage.FunctionCodeBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-code" style="@SegmentStyle(pCodePct, usage.FunctionCodeBytes)"></span>
+                            }
                         </div>
                     }
                     else
@@ -362,12 +378,20 @@
                             {
                                 <span class="ts-bu-rail-seg-backups" style="@SegmentStyle(pBackupsPct, usage.BackupBytes)"></span>
                             }
+                            @if (pCodePct > 0d || usage.FunctionCodeBytes > 0)
+                            {
+                                <span class="ts-bu-rail-seg-code" style="@SegmentStyle(pCodePct, usage.FunctionCodeBytes)"></span>
+                            }
                         </div>
                     }
                     <div class="ts-bu-rail-legend">
                         <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Databases <span class="mono tabular-nums">@Bytes(usage.DatabaseBytes)</span></span>
                         <span><span class="ts-bu-rail-dot is-files" aria-hidden="true"></span> Files <span class="mono tabular-nums">@Bytes(usage.ObjectBytes)</span></span>
                         <span><span class="ts-bu-rail-dot is-backups" aria-hidden="true"></span> Backups <span class="mono tabular-nums">@Bytes(usage.BackupBytes)</span></span>
+                        @if (usage.FunctionCodeBytes > 0)
+                        {
+                            <span><span class="ts-bu-rail-dot is-code" aria-hidden="true"></span> Function code <span class="mono tabular-nums">@Bytes(usage.FunctionCodeBytes)</span></span>
+                        }
                     </div>
                 </div>
                 <div class="ts-bu-rail-stats" title="@($"{usage.StorageBytes:N0} bytes")">
@@ -442,33 +466,36 @@
             : "Storage breakdown · Unlimited";
     }
 
-    private static (double Db, double Files, double Backups) StorageSegments(
+    private static (double Db, double Files, double Backups, double Code) StorageSegments(
         long dbBytes,
         long fileBytes,
         long backupBytes,
+        long codeBytes,
         long totalBytes,
         long limitBytes)
     {
         var db = Math.Max(0L, dbBytes);
         var files = Math.Max(0L, fileBytes);
         var backups = Math.Max(0L, backupBytes);
-        var partsSum = db + files + backups;
+        var code = Math.Max(0L, codeBytes);
+        var partsSum = db + files + backups + code;
         if (partsSum == 0L)
         {
             if (totalBytes <= 0L)
             {
-                return (0d, 0d, 0d);
+                return (0d, 0d, 0d, 0d);
             }
 
             var fallbackTotal = limitBytes > 0L ? Math.Clamp((double)totalBytes / limitBytes * 100d, 0d, 100d) : 100d;
-            return (fallbackTotal, 0d, 0d);
+            return (fallbackTotal, 0d, 0d, 0d);
         }
 
         var denominator = limitBytes > 0L ? Math.Max((double)limitBytes, partsSum) : partsSum;
         return (
             Math.Clamp(db / denominator * 100d, 0d, 100d),
             Math.Clamp(files / denominator * 100d, 0d, 100d),
-            Math.Clamp(backups / denominator * 100d, 0d, 100d));
+            Math.Clamp(backups / denominator * 100d, 0d, 100d),
+            Math.Clamp(code / denominator * 100d, 0d, 100d));
     }
 
     private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);

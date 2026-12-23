@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Pages.Functions.Models;
 using Microsoft.AspNetCore.Http.HttpResults;
 using TerraScale.Dashboard.Components;
 using TerraScale.Dashboard.Pages.Setup.Models;
@@ -43,6 +44,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
 
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
+            DashboardUser user when tab.Key == FunctionsRoutes.Key && !user.Products.Functions => Results.Redirect(DashboardUrls.AppHome + HttpContext.Request.QueryString.Value),
             DashboardUser user => await RenderAsync(user, tab, cancellationToken),
             DashboardAnonymous anonymous => Results.Redirect(DashboardUrls.LoginFor(DashboardUrls.CurrentPathAndQuery(HttpContext), anonymous.SessionEnded)),
             DashboardUnavailable unavailable => RenderMessage(ShellViewModel.UnavailableMessage(unavailable, DashboardUrls.CurrentPathAndQuery(HttpContext)), StatusCodes.Status503ServiceUnavailable),

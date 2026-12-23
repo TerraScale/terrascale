@@ -31,6 +31,9 @@ using TerraScale.Dashboard.Pages.Explorer.Views;
 using TerraScale.Dashboard.Pages.Files.Models;
 using TerraScale.Dashboard.Pages.Files.ViewModels;
 using TerraScale.Dashboard.Pages.Files.Views;
+using TerraScale.Dashboard.Pages.Functions.Models;
+using TerraScale.Dashboard.Pages.Functions.ViewModels;
+using TerraScale.Dashboard.Pages.Functions.Views;
 using TerraScale.Dashboard.Pages.Health.Models;
 using TerraScale.Dashboard.Pages.Health.Views;
 using TerraScale.Dashboard.Pages.Keys.Models;
@@ -205,6 +208,16 @@ public sealed class WorkspaceTabRenderer(
                     var html = await razor.RenderAsync<FilesTab>(
                         DashboardResponses.Parameters((nameof(FilesTab.Model), model)),
                         cancellationToken);
+                    return (html, null);
+                }
+
+            case FunctionsRoutes.Key:
+                {
+                    var html = await FunctionsViewModel.LoadAsync(scope, view, cancellationToken) switch
+                    {
+                        FunctionPageModel page => await razor.RenderAsync<FunctionPage>(DashboardResponses.Parameters((nameof(FunctionPage.Model), page)), cancellationToken),
+                        FunctionsListModel list => await razor.RenderAsync<FunctionsList>(DashboardResponses.Parameters((nameof(FunctionsList.Model), list)), cancellationToken),
+                    };
                     return (html, null);
                 }
 

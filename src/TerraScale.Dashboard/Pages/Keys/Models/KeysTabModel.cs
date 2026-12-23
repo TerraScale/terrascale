@@ -14,6 +14,16 @@ public sealed record KeysTabModel(
 
     public bool TenantLimits { get; init; }
 
+    public bool Functions { get; init; }
+
+    public IReadOnlyList<ScopeDomainGroup> ScopeDomains => Functions ? KeysRoutes.ScopeDomainsWithFunctions : KeysRoutes.ScopeDomains;
+
+    public int ScopeCount => ScopeDomains.Sum(static domain => domain.Scopes.Count);
+
+    public string ScopesOf(ScopePreset preset) => Functions && string.Equals(preset.Scopes, KeysRoutes.FullAccessPresetScopes, StringComparison.Ordinal)
+        ? string.Join(' ', [preset.Scopes, .. KeysRoutes.FunctionsDomain.Scopes.Select(static scope => scope.Value)])
+        : preset.Scopes;
+
     public string UpdateKeyTenantsUrl => KeysRoutes.ActionUrl("api-keys/tenants", ProjectId);
 
     public bool NeedsAdminRole => ApiKeysError is { NeedsAdminRole: true };

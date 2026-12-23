@@ -12,7 +12,7 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    public ValueTask<TransactionOutcome> InsertBatchUtf8Async(
+    private ValueTask<TransactionOutcome> InsertBatchUtf8CoreAsync(
         string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, CancellationToken cancellationToken = default)
     {
         if (payloadsUtf8 is null || payloadsUtf8.Count == 0) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure("Transaction must contain at least one operation.")); }

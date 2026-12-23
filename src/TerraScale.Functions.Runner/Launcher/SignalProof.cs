@@ -11,7 +11,7 @@ internal static class SignalProof
 
     public static async Task<IReadOnlyList<CanaryProbe>> RunAsync(RunnerProcess runner, Action<RunnerProcess> kill, TimeProvider time)
     {
-        var who = runner.Uid > 0 ? $"the canary runner under uid {runner.Uid}" : "the canary runner";
+        const string who = "the canary runner";
         var probes = new List<CanaryProbe>();
         var start = ProcessClock.ProcessCpuNanoseconds(runner.Pid);
         await Task.Delay(Sample, time).ConfigureAwait(false);

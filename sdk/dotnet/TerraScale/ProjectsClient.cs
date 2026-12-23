@@ -193,6 +193,13 @@ public sealed partial class ProjectsClient
             static body => body,
             cancellationToken);
 
+    public Task<AddFunctionsAccessOutcome> AddFunctionsAccessAsync(string projectId, string keyId, CancellationToken cancellationToken = default) =>
+        _transport.PostEmptyAsync<ApiKeyInfo, AddFunctionsAccessOutcome>(
+            $"{ProjectPath(projectId)}/keys/{SdkPath.Segment(keyId)}/functions-access",
+            SdkWireJsonContext.Default.ApiKeyInfo,
+            static body => body,
+            cancellationToken);
+
     public Task<ListPageOutcome<DatabaseInfo>> ListDatabasesAsync(string projectId, PageOptions page, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<DatabaseInfo>, ListPageOutcome<DatabaseInfo>>(
             WithPage($"{ProjectPath(projectId)}/databases", page),

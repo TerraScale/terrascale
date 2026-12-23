@@ -107,8 +107,6 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
 
     public long Generation { get; init; }
 
-    public int Uid { get; init; }
-
     public bool Canary { get; init; }
 
     public long CanaryRequest { get; init; }

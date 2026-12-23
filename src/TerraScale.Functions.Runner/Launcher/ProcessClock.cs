@@ -28,39 +28,6 @@ internal static class ProcessClock
         return state < 0 ? '?' : (char)state;
     }
 
-    public static bool UidInUse(int uid)
-    {
-        var text = uid.ToString(CultureInfo.InvariantCulture);
-        foreach (var directory in Directory.EnumerateDirectories("/proc"))
-        {
-            if (!int.TryParse(Path.GetFileName(directory), NumberStyles.None, CultureInfo.InvariantCulture, out _))
-            {
-                continue;
-            }
-
-            string? line;
-            try
-            {
-                line = File.ReadLines(Path.Combine(directory, "status")).FirstOrDefault(static entry => entry.StartsWith("Uid:", StringComparison.Ordinal));
-            }
-            catch (IOException)
-            {
-                continue;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return true;
-            }
-
-            if (line is not null && line[4..].Split('\t', ' ', StringSplitOptions.RemoveEmptyEntries).Contains(text, StringComparer.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     public static long Threads(int pid) => Read($"/proc/{pid}/stat", static text =>
     {
         var close = text.LastIndexOf(')');

@@ -35,7 +35,7 @@ public sealed partial class DocumentEngine
 
     public VectorCacheUsage VectorCacheUsage => _vectorCache.Usage;
 
-    public ValueTask<VectorSearchOutcome> VectorSearchAsync(
+    private ValueTask<VectorSearchOutcome> VectorSearchCoreAsync(
         string databaseKey, string collectionName, VectorSearchRequest request, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<VectorSearchOutcome>(new EngineValidationFailure("Collection name is required.")); }

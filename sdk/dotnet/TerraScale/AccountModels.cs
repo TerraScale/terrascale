@@ -123,6 +123,18 @@ public static class ApiKeyScopes
 
     public const string FnLogs = "fn:logs";
 
+    public const string FunctionsRead = "functions:read";
+
+    public const string FunctionsInvoke = "functions:invoke";
+
+    public const string FunctionsDeploy = "functions:deploy";
+
+    public const string FunctionsLogs = "functions:logs";
+
+    public const string FunctionsSecrets = "functions:secrets";
+
+    public const string FunctionsManage = "functions:manage";
+
     public const string FilesRead = "files:read";
 
     public const string FilesWrite = "files:write";

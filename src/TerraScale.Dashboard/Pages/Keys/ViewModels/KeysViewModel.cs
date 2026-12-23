@@ -23,6 +23,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
         {
             UnverifiedEmail = scope.User.Info.EmailVerified ? null : scope.User.Email,
             TenantLimits = await limits,
+            Functions = scope.User.Products.Functions,
         };
     }
 

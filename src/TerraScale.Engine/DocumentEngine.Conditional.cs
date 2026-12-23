@@ -61,7 +61,7 @@ public sealed partial class DocumentEngine
 
     private readonly union PreconditionCheck(StoredDocument, DocumentNotFound, PreconditionFailed, StorageFailure);
 
-    public ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalAsync(
+    private ValueTask<ConditionalWriteOutcome> UpdateDocumentConditionalCoreAsync(
         string databaseKey,
         string collectionName,
         string id,
@@ -133,7 +133,7 @@ public sealed partial class DocumentEngine
         return outcome.Value;
     }
 
-    public ValueTask<ConditionalDeleteOutcome> DeleteDocumentConditionalAsync(
+    private ValueTask<ConditionalDeleteOutcome> DeleteDocumentConditionalCoreAsync(
         string databaseKey,
         string collectionName,
         string id,
@@ -219,7 +219,7 @@ public sealed partial class DocumentEngine
             PreconditionFailed => new StorageFailure("Precondition check ended in an inconsistent state."),
         };
 
-    public async ValueTask<ConditionalTransactionOutcome> ExecuteTransactionConditionalAsync(
+    private async ValueTask<ConditionalTransactionOutcome> ExecuteTransactionConditionalCoreAsync(
         string databaseKey,
         TransactionRequest request,
         IReadOnlyList<string?> expectedUpdatedAt,

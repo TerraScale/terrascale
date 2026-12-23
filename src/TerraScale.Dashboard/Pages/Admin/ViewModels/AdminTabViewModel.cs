@@ -74,7 +74,7 @@ internal static class AdminTabViewModel
         {
             IReadOnlyList<FeatureGate> items => model with
             {
-                Gates = Merge(items),
+                Gates = Merge(items, scope.User.Products.Functions),
                 OtherGateCount = items.Count(static item => PlatformGates.Find(item.Key) is null),
             },
             ApiFailure failure => model with { Error = DashboardErrorMapper.Map(failure) },
@@ -177,8 +177,8 @@ internal static class AdminTabViewModel
                 ApiFailure failure => failure,
             };
 
-    private static IReadOnlyList<AdminGate> Merge(IReadOnlyList<FeatureGate> items) =>
-        [.. PlatformGates.All.Select(definition => items.FirstOrDefault(item => string.Equals(item.Key, definition.Key, StringComparison.Ordinal)) switch
+    private static IReadOnlyList<AdminGate> Merge(IReadOnlyList<FeatureGate> items, bool functions) =>
+        [.. (functions ? PlatformGates.WithFunctions : PlatformGates.All).Select(definition => items.FirstOrDefault(item => string.Equals(item.Key, definition.Key, StringComparison.Ordinal)) switch
         {
             { } saved => new AdminGate(definition, true, saved.Enabled, saved.Overrides),
             null => new AdminGate(definition, false, definition.EnabledWhenMissing, []),
