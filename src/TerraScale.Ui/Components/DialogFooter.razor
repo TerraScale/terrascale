@@ -96,7 +96,7 @@
 
     private string? BusyCondition => BusySignal is { Length: > 0 } signal ? $"${signal}" : null;
 
-    private string? CustomCondition => SubmitDisabledExpression is { Length: > 0 } expression ? $"!!({expression})" : null;
+    private string? CustomCondition => SubmitDisabledExpression is { Length: > 0 } expression ? $"!!({expression}) || el.form?.getAttribute('aria-busy') === 'true'" : null;
 
     [Parameter]
     public bool ConfirmDiscard { get; set; }

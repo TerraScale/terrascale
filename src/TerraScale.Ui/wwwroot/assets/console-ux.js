@@ -293,7 +293,13 @@
         delete button.dataset.idleLabel;
       }
       if (busy && document.activeElement === button) button.closest('dialog, [data-dialog-inline]')?.focus({ preventScroll: true });
-      button.disabled = busy;
+      if (busy) {
+        if (!button.disabled) button.dataset.busyDisabled = '';
+        button.disabled = true;
+      } else if (button.dataset.busyDisabled !== undefined) {
+        delete button.dataset.busyDisabled;
+        button.disabled = false;
+      }
       button.classList.toggle('is-loading', busy);
       if (busy) button.setAttribute('aria-busy', 'true');
       else button.removeAttribute('aria-busy');
