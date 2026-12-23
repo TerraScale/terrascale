@@ -34,7 +34,14 @@ public sealed partial class DocumentEngine
             SELECT DISTINCT parent_collection, parent_id, delete_hlc, delete_origin FROM _ts_delete_effects WHERE delete_hlc < @floor LIMIT @limit);
         """;
 
+    private const string OldestDeleteEffectSql = "SELECT COALESCE(MIN(delete_hlc), 0) FROM _ts_delete_effects;";
+
     private readonly ConcurrentDictionary<string, DateTimeOffset> _deleteEffectsPrunedAt = new(StringComparer.Ordinal);
+
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _deleteEffectsExpireAt = new(StringComparer.Ordinal);
+
+    private DateTimeOffset? DeleteEffectsExpireAt(string databaseKey) =>
+        _deleteEffectsExpireAt.TryGetValue(databaseKey, out var at) ? at : null;
 
     private async ValueTask<CompactionBatchOutcome> PruneDeleteEffectsDueAsync(string databaseKey, OpLogCompactionPlan plan, CancellationToken cancellationToken)
     {
@@ -63,9 +70,19 @@ public sealed partial class DocumentEngine
 
             removed += done.Removed;
             longest = done.GateHold > longest ? done.GateHold : longest;
-            if (done.Removed == 0)
+            if (done.Removed < batchSize)
             {
                 _deleteEffectsPrunedAt[databaseKey] = now;
+                var oldestHlc = done.MaxRemovedSeq;
+                if (oldestHlc > 0)
+                {
+                    _deleteEffectsExpireAt[databaseKey] = DateTimeOffset.FromUnixTimeMilliseconds(oldestHlc >> HlcLogicalBits) + DeleteEffectsRetention;
+                }
+                else
+                {
+                    _deleteEffectsExpireAt.TryRemove(databaseKey, out _);
+                }
+
                 break;
             }
         }
@@ -76,6 +93,17 @@ public sealed partial class DocumentEngine
     private static async ValueTask<CompactionBatchOutcome> PruneDeleteEffectsBatchAsync(SqliteConnection conn, SqliteTransaction tx, long floor, int limit, CancellationToken cancellationToken)
     {
         var pruned = await SqliteAdapter.ExecuteAsync(conn, tx, PruneDeleteEffectsSql, [("@floor", floor), ("@limit", limit)], cancellationToken).ConfigureAwait(false);
+        if (pruned is int count && count < limit)
+        {
+            var oldest = await SqliteAdapter.QueryAsync(conn, tx, OldestDeleteEffectSql, [], static reader => reader.GetInt64(0), cancellationToken).ConfigureAwait(false);
+            return oldest switch
+            {
+                IReadOnlyList<long> rows => new CompactionBatch(count, rows.Count > 0 ? rows[0] : 0, TimeSpan.Zero),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+        }
+
         return pruned switch
         {
             int rows => new CompactionBatch(rows, 0, TimeSpan.Zero),

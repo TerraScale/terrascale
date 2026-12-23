@@ -6,7 +6,7 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Replication;
 
-internal readonly record struct DeleteUndone(int Restored, int Skipped, IReadOnlyCollection<string> Collections)
+internal readonly record struct DeleteUndone(int Restored, int Skipped, IReadOnlyCollection<string> Collections, bool Waiting = false)
 {
     public static DeleteUndone None => new(0, 0, []);
 }
@@ -372,42 +372,66 @@ internal static partial class OpLogApplier
         var skipped = 0;
         var collections = new HashSet<string>(StringComparer.Ordinal);
         var refresh = new FtsIndex.PendingRefresh();
-        for (var i = 0; i < effects.Count; i++)
+        var pending = effects;
+        while (pending.Count > 0)
         {
-            var row = effects[i];
-            if (!schemas.TryGetValue(row.ChildCollection, out var schema))
+            var waiting = new List<EffectRow>();
+            var moved = false;
+            for (var i = 0; i < pending.Count; i++)
             {
-                skipped++;
-                continue;
+                var row = pending[i];
+                var step = await RestoreEffectAsync(conn, tx, schemas, row, depth, now, refresh, cancellationToken).ConfigureAwait(false);
+                switch (step)
+                {
+                    case DeleteUndone { Waiting: true }:
+                        waiting.Add(row);
+                        break;
+                    case DeleteUndone done:
+                        restored += done.Restored;
+                        skipped += done.Skipped;
+                        moved |= done.Restored > 0;
+                        if (done.Restored > 0) { collections.Add(row.ChildCollection); }
+                        collections.UnionWith(done.Collections);
+                        break;
+                    case StorageFailure failure:
+                        return failure;
+                }
             }
 
-            var current = await ReadDocVersionAsync(conn, tx, row.ChildCollection, row.ChildId, cancellationToken).ConfigureAwait(false);
-            if (current is StorageFailure readFailure) { return readFailure; }
-            var version = current switch { DocVersionRecord found => found, DocVersionMissing => (DocVersionRecord?)null, StorageFailure => null };
-            if (version is not { } marked || marked.Hlc != row.MarkHlc || !string.Equals(marked.OriginNode, row.MarkOrigin, StringComparison.Ordinal))
+            if (!moved)
             {
-                continue;
+                skipped += waiting.Count;
+                break;
             }
 
-            var step = row.Field.Length == 0
-                ? await RestoreCascadedAsync(conn, tx, schemas, schema, row, marked, depth, now, cancellationToken).ConfigureAwait(false)
-                : await RestoreRefAsync(conn, tx, schema, row, marked, refresh, cancellationToken).ConfigureAwait(false);
-            switch (step)
-            {
-                case DeleteUndone done:
-                    restored += done.Restored;
-                    skipped += done.Skipped;
-                    if (done.Restored > 0) { collections.Add(row.ChildCollection); }
-                    collections.UnionWith(done.Collections);
-                    break;
-                case StorageFailure failure:
-                    return failure;
-            }
+            pending = waiting;
         }
 
         var reindexed = await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false);
         if (EffectFailure(reindexed, "Restored references could not be searched again.") is { } reindexFailure) { return reindexFailure; }
         return new DeleteUndone(restored, skipped, collections);
+    }
+
+    private static async ValueTask<DeleteUndoOutcome> RestoreEffectAsync(
+        SqliteConnection conn, SqliteTransaction tx, Dictionary<string, CollectionDefinition> schemas, EffectRow row,
+        int depth, string now, FtsIndex.PendingRefresh refresh, CancellationToken cancellationToken)
+    {
+        if (!schemas.TryGetValue(row.ChildCollection, out var schema))
+        {
+            return new DeleteUndone(0, 1, []);
+        }
+
+        var current = await ReadDocVersionAsync(conn, tx, row.ChildCollection, row.ChildId, cancellationToken).ConfigureAwait(false);
+        if (current is StorageFailure readFailure) { return readFailure; }
+        var version = current switch { DocVersionRecord found => found, DocVersionMissing => (DocVersionRecord?)null, StorageFailure => null };
+        if (version is not { } marked || marked.Hlc != row.MarkHlc || !string.Equals(marked.OriginNode, row.MarkOrigin, StringComparison.Ordinal))
+        {
+            return DeleteUndone.None;
+        }
+
+        return row.Field.Length == 0
+            ? await RestoreCascadedAsync(conn, tx, schemas, schema, row, marked, depth, now, cancellationToken).ConfigureAwait(false)
+            : await RestoreRefAsync(conn, tx, schema, row, marked, refresh, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<DeleteUndoOutcome> RestoreCascadedAsync(
@@ -427,14 +451,21 @@ internal static partial class OpLogApplier
                 : DeleteUndone.None;
         }
 
-        if (EngineJson.ParseDocumentSnapshot(payload) is not DocumentSnapshotPayload snapshot)
+        if (EngineJson.ParseDocumentSnapshot(payload) is not DocumentSnapshotPayload parsed)
         {
             return new DeleteUndone(0, 1, []);
         }
 
+        var snapshot = WithoutDroppedFields(schema, parsed);
+
         var replay = new OpLogEntry(0, $"undo:{row.ChildCollection}/{row.ChildId}:{row.ChildHlc.ToString(CultureInfo.InvariantCulture)}", row.ChildOrigin, row.ChildHlc, OpLogKinds.DocumentUpsert, row.ChildCollection, row.ChildId, payload, now);
         var written = await WriteSnapshotAsync(conn, tx, schemas, schema, replay, snapshot, now, 1, cancellationToken).ConfigureAwait(false);
         if (written is StorageFailure writeFailure) { return writeFailure; }
+        if (written is RemoteOpDeferred)
+        {
+            return new DeleteUndone(0, 0, [], Waiting: true);
+        }
+
         if (written is not RemoteOpApplied)
         {
             return new DeleteUndone(0, 1, []);
@@ -485,6 +516,25 @@ internal static partial class OpLogApplier
     {
         if (DeleteChildEdge.RefreshesSearch(field)) { refresh.Track(schema, rowids); }
         return new DeleteUndone(1, 0, []);
+    }
+
+    private static DocumentSnapshotPayload WithoutDroppedFields(CollectionDefinition schema, DocumentSnapshotPayload snapshot)
+    {
+        if (schema.Mode != CollectionMode.Schema || snapshot.Data.Keys.All(key => schema.Fields.Any(f => string.Equals(f.Name, key, StringComparison.Ordinal))))
+        {
+            return snapshot;
+        }
+
+        var kept = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var (key, value) in snapshot.Data)
+        {
+            if (schema.Fields.Any(f => string.Equals(f.Name, key, StringComparison.Ordinal)))
+            {
+                kept[key] = value;
+            }
+        }
+
+        return snapshot with { Data = kept };
     }
 
     private static bool SameInstant(string stored, string incoming) =>

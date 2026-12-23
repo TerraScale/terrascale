@@ -352,7 +352,10 @@ public sealed partial class DocumentEngine
             survey.State.LastWriteAt,
             more || pruned.Removed >= (long)batchSize * plan.MaxBatches,
             batches,
-            longest);
+            longest)
+        {
+            DeleteEffectsExpireAt = DeleteEffectsExpireAt(databaseKey),
+        };
     }
 
     private async ValueTask<CompactionBatchOutcome> RunCompactionWriteAsync(

@@ -35,8 +35,8 @@ internal static class DeleteEffectSql
 
     private static string? Snapshot(CollectionDefinition child)
     {
-        if (child.Mode != CollectionMode.Schemaless
-            && (child.Fields.Count > CompiledCollection.MaxSqlJsonObjectFields || CompiledCollection.ContainsRealField(child.Fields)))
+        if (child.Mode == CollectionMode.Hybrid
+            || (child.Mode == CollectionMode.Schema && (child.Fields.Count > CompiledCollection.MaxSqlJsonObjectFields || CompiledCollection.ContainsRealField(child.Fields))))
         {
             return null;
         }
@@ -47,11 +47,6 @@ internal static class DeleteEffectSql
         {
             case CollectionMode.Schemaless:
                 sb.Append("CASE WHEN json_valid(t0._data) AND json_type(t0._data) = 'object' THEN json(t0._data) ELSE json('{}') END");
-                break;
-            case CollectionMode.Hybrid:
-                sb.Append("json_patch(");
-                CompiledCollection.AppendJsonObjectFieldsSql(sb, child.Fields, null);
-                sb.Append(", CASE WHEN json_valid(t0._extra) AND json_type(t0._extra) = 'object' THEN t0._extra ELSE '{}' END)");
                 break;
             case CollectionMode.Schema:
                 CompiledCollection.AppendJsonObjectFieldsSql(sb, child.Fields, null);

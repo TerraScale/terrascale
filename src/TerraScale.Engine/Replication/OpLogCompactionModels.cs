@@ -38,7 +38,10 @@ public sealed record OpLogCompactionPass(
     DateTimeOffset? LastWriteAt,
     bool MoreWork,
     int Batches,
-    TimeSpan LongestGateHold);
+    TimeSpan LongestGateHold)
+{
+    public DateTimeOffset? DeleteEffectsExpireAt { get; init; }
+}
 
 public readonly record struct OpLogCompactionCold(string DatabaseKey);
 

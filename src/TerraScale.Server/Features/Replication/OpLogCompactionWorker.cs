@@ -308,9 +308,13 @@ public sealed partial class OpLogCompactionWorker(
             OpLogHeldByPeer => now + (PeerHeldRecheck > config.Interval && !holdAdvancedDuringPass ? PeerHeldRecheck : config.Interval),
             OpLogHeldByConsumer => now + config.Interval,
             OpLogHeldByRetention => Later(pass.OldestRetainedAt is { } oldest ? oldest + config.Retention : now, now + config.Interval),
-            OpLogNotHeld => pass.LastWriteAt + config.DeletedRetention + config.Interval is { } settled && settled > now ? settled : null,
+            OpLogNotHeld => Earlier(
+                pass.LastWriteAt + config.DeletedRetention + config.Interval is { } settled && settled > now ? settled : null,
+                pass.DeleteEffectsExpireAt is { } expires ? Later(expires + config.Interval, now + config.Interval) : null),
         };
     }
+
+    private static DateTimeOffset? Earlier(DateTimeOffset? a, DateTimeOffset? b) => a is { } x && b is { } y ? (x < y ? x : y) : a ?? b;
 
     private static DateTimeOffset Later(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
 
