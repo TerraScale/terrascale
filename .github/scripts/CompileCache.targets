@@ -10,9 +10,13 @@
       <_CacheInputsFile>$(IntermediateOutputPath)ci-compile.inputs</_CacheInputsFile>
     </PropertyGroup>
     <ItemGroup>
-      <_CacheInputs Include="$(MSBuildProjectFullPath);$(ProjectAssetsFile);$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)../../Directory.*.props;$(MSBuildThisFileDirectory)../../.editorconfig;$(MSBuildThisFileDirectory)../../BannedSymbols.txt" />
+      <_CacheInputs Include="$(MSBuildProjectFullPath);$(ProjectAssetsFile);$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)../../Directory.*.props;$(MSBuildThisFileDirectory)../../Directory.*.targets;$(MSBuildThisFileDirectory)../../.editorconfig;$(MSBuildThisFileDirectory)../../BannedSymbols.txt" />
       <_CacheInputs Include="@(Compile);@(AdditionalFiles);@(RazorComponent);@(RazorGenerate);@(_CoreCompileResourceInputs);@(EmbeddedFiles);@(EditorConfigFiles);@(CustomAdditionalCompileInputs)" />
-      <_CacheInputs Include="@(ReferencePathWithRefAssemblies);@(Analyzer)" />
+      <_CacheReferences Include="@(ReferencePathWithRefAssemblies);@(Analyzer)" />
+      <_PinnedReferences Include="@(_CacheReferences)" Condition="'$(NuGetPackageRoot)' != '' and $([System.String]::Copy('%(FullPath)').StartsWith('$(NuGetPackageRoot)'))" />
+      <_PinnedReferences Include="@(_CacheReferences)" Condition="'$(NetCoreRoot)' != '' and $([System.String]::Copy('%(FullPath)').StartsWith('$(NetCoreRoot)'))" />
+      <_CacheReferences Remove="@(_PinnedReferences)" />
+      <_CacheInputs Include="@(_CacheReferences)" />
       <_CacheOutputs Include="@(IntermediateAssembly)" Slot="assembly" />
       <_CacheOutputs Include="@(IntermediateRefAssembly)" Slot="reference" />
       <_CacheOutputs Include="@(_DebugSymbolsIntermediatePath)" Slot="symbols" />
@@ -23,7 +27,7 @@
     <GetFileHash Files="@(_CacheInputs->DistinctWithCase())" Algorithm="SHA256">
       <Output TaskParameter="Items" ItemName="_HashedInputs" />
     </GetFileHash>
-    <WriteLinesToFile File="$(_CacheInputsFile)" Overwrite="true" Lines="$(NETCoreSdkVersion)|$(MSBuildVersion)|$(RuntimeIdentifier)|$(RunAnalyzers)|$(RunAnalyzersDuringBuild)|$(EnforceCodeStyleInBuild)|$(Optimize)|$(DebugType)|$(DefineConstants)|$(LangVersion)|$(Nullable)|$(TreatWarningsAsErrors)|$(NoWarn)|$(PathMap);@(_HashedInputs->'%(FullPath)|%(FileHash)');@(_CacheOutputs->'%(Identity)|%(Slot)')" />
+    <WriteLinesToFile File="$(_CacheInputsFile)" Overwrite="true" Lines="$(NETCoreSdkVersion)|$(MSBuildVersion)|$(RuntimeIdentifier)|$(RunAnalyzers)|$(RunAnalyzersDuringBuild)|$(EnforceCodeStyleInBuild)|$(Optimize)|$(DebugType)|$(DefineConstants)|$(LangVersion)|$(Nullable)|$(TreatWarningsAsErrors)|$(NoWarn)|$(PathMap);@(_PinnedReferences->'%(FullPath)');@(_HashedInputs->'%(FullPath)|%(FileHash)');@(_CacheOutputs->'%(Identity)|%(Slot)')" />
     <GetFileHash Files="$(_CacheInputsFile)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="_InputsHash" />
     </GetFileHash>
