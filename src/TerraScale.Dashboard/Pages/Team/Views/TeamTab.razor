@@ -13,17 +13,17 @@
                 <SlideOverForm Id="team-invite-drawer"
                                FormId="@TeamRoutes.InviteFormId"
                                Title="Invite member"
-                               Description="Invites expire after 7 days. Re-inviting an email replaces its previous link."
+                               Description="We email them a link that works for 7 days. Inviting the same email again replaces the old link."
                                Icon="UserPlus"
-                               Badge="Expires in 7d"
-                               ContextTitle="Role permissions"
+                               ContextTitle="What this role can do"
                                TriggerLabel="Invite member"
                                TriggerIcon="UserPlus"
                                TriggerShortcut="I"
                                TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                Action="@Model.InviteUrl"
-                               SubmitLabel="Send invite"
-                               BusyLabel="Sending…"
+                               Size="DialogSize.Panel"
+                               SubmitLabel="Invite member"
+                               BusyLabel="Inviting member…"
                                SubmitExpression="@ConsoleActions.Submit(Model.InviteUrl)">
                     <ChildContent>
                         <div class="ts-stack stack">
@@ -32,7 +32,7 @@
                                     <input id="team-invite-email" class="ts-input input" type="email" name="email" maxlength="@TeamRoutes.MaxEmailLength" placeholder="teammate@example.com" autocomplete="email" required />
                                 </ChildContent>
                             </FormField>
-                            <FormField Label="Role" For="team-invite-role" Hint="Choose the lowest level of access needed for this teammate." Required="true">
+                            <FormField Label="Role" For="team-invite-role" Hint="Pick the least access they need. You can change it later." Required="true">
                                 <ChildContent>
                                     <select id="team-invite-role" class="ts-select select" name="role" data-bind="@InviteRoleSignal">
                                         @foreach (var role in Model.AssignableRoles)
@@ -44,7 +44,7 @@
                             </FormField>
                             <div class="ts-team-invite-note">
                                 @UiIcons.Svg("ShieldCheck", 15)
-                                <p>The invitee must sign in with the exact email address entered above. Credentials they create are tracked in the audit log and automatically revoked if they are removed.</p>
+                                <p>They must sign in with this exact email address. Keys and apps they create are recorded in the audit log and revoked if you remove them.</p>
                             </div>
                         </div>
                     </ChildContent>
@@ -448,7 +448,7 @@
                                     }
                                     @if (Model.CanRevoke(invite))
                                     {
-                                        <form method="post" action="@Model.RevokeInviteUrl" data-indicator="@Model.Busy("revoke", invite.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeInviteUrl, $"The invite link for {invite.Email} stops working immediately.", "Revoke this invite?", "Revoke invite")">
+                                        <form method="post" action="@Model.RevokeInviteUrl" data-indicator="@Model.Busy("revoke", invite.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeInviteUrl, "The invite link stops working immediately. You can invite this email again later.", "Revoke this invite?", "Revoke invite", target: invite.Email, targetKind: "Invite", busyLabel: "Revoking invite…")">
                                             <input type="hidden" name="inviteId" value="@invite.Id" />
                                             <SubmitButton Busy="@Model.Busy("revoke", invite.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke invite for {invite.Email}")">Revoke</SubmitButton>
                                         </form>
