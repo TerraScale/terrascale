@@ -16,7 +16,10 @@
     <span class="mono tabular-nums ts-overview-endpoint-num" title="Requests">@DashboardFormat.Compact(Endpoint.Requests)</span>
     <span class="@($"mono tabular-nums ts-overview-endpoint-num {(Endpoint.Errors == 0 ? "muted" : "text-warn")}")" title="Errors">@(Endpoint.Errors > 0 ? $"{DashboardFormat.Compact(Endpoint.Errors)} err" : "0 err")</span>
     <span class="mono tabular-nums muted ts-overview-endpoint-num ts-overview-endpoint-latency" title="@latency.Title">@latency.Text</span>
-    <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
+    @if (!Endpoint.IsNotRecorded)
+    {
+        <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
+    }
     @if (Endpoint.Hint is { } hint)
     {
         <details class="ts-overview-endpoint-why">

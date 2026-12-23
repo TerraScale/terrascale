@@ -23,6 +23,8 @@ public sealed record EndpointRow(
 
     public bool IsNamed => Method is not null;
 
+    public bool IsNotRecorded => string.Equals(Key, AnalyticsRouteStat.NotRecordedKind, StringComparison.Ordinal);
+
     public string? RouteDisplay => Route is { } route ? EndpointRows.ShortRoute(route) : null;
 
     public double ErrorRate => Requests == 0 ? 0 : (double)Errors / Requests;
@@ -52,6 +54,8 @@ public sealed record EndpointLatency(string Text, string Title, bool IsAverage);
 public static class EndpointRows
 {
     private const string ProjectPrefix = "/projects/{projectId}";
+
+    private const string AreaWithoutName = "Project settings, team, apps, tenants and sign-in";
 
     public static IReadOnlyList<EndpointRow> From(ProjectAnalytics? analytics)
     {
@@ -103,8 +107,11 @@ public static class EndpointRows
         }
 
         rows.Sort(static (a, b) => b.Requests != a.Requests ? b.Requests.CompareTo(a.Requests) : string.CompareOrdinal(a.Key, b.Key));
-        return rows;
+        return NotRecordedLast(rows);
     }
+
+    public static IReadOnlyList<EndpointRow> NotRecordedLast(IEnumerable<EndpointRow> rows) =>
+        [.. rows.Where(static row => !row.IsNotRecorded), .. rows.Where(static row => row.IsNotRecorded)];
 
     public static string ShortRoute(string route) =>
         route.StartsWith(ProjectPrefix + "/", StringComparison.Ordinal) ? route[ProjectPrefix.Length..] : route;
@@ -124,7 +131,7 @@ public static class EndpointRows
         var from = members.Select(static member => member.RecordedFrom).Where(static value => value is not null).Max();
         var parts = members
             .OrderByDescending(static member => member.Requests)
-            .Select(static member => new EndpointPart(member.Area ?? "No area", null, null, member.Requests, member.Errors))
+            .Select(static member => new EndpointPart(member.Area ?? AreaWithoutName, null, null, member.Requests, member.Errors))
             .ToArray();
         (string Name, string? Hint) text = kind switch
         {

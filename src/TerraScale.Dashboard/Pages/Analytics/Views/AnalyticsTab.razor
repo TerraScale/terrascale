@@ -200,9 +200,12 @@
                                     {
                                         <span class="mono muted ts-analytics-endpoint-route" title="@($"{method} {endpoint.Route}")"><span class="ts-analytics-endpoint-method">@method</span> @endpoint.RouteDisplay@(endpoint.Area is { Length: > 0 } area ? $" · {area}" : null)</span>
                                     }
-                                    <div class="ts-sharebar">
-                                        <div class="ts-sharebar-fill chart-1" style="@($"width: {SharePct(endpoint.Requests, Model.Requests)}%")"></div>
-                                    </div>
+                                    @if (!endpoint.IsNotRecorded)
+                                    {
+                                        <div class="ts-sharebar">
+                                            <div class="ts-sharebar-fill chart-1" style="@($"width: {SharePct(endpoint.Requests, Model.Requests)}%")"></div>
+                                        </div>
+                                    }
                                     @if (endpoint.Hint is { } hint)
                                     {
                                         <details class="ts-analytics-endpoint-why">

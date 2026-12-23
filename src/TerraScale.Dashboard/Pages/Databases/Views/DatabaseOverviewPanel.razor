@@ -222,7 +222,11 @@
                     <h4 class="ts-flat-title" id="database-top-title">Requests by endpoint</h4>
                     <span class="muted mono">@Detail.Range</span>
                 </header>
-                <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="No requests in this range." />
+                <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="@(NotRecorded is null ? "No requests in this range." : "No requests named by endpoint in this range.")" />
+                @if (NotRecorded is { } notRecorded)
+                {
+                    <p class="muted ts-hint" id="database-top-not-recorded">@($"{notRecorded.Name}: {DashboardFormat.Compact(notRecorded.Requests)} {(notRecorded.Requests == 1 ? "request was" : "requests were")} counted by area only, so they cannot be shown by endpoint.")</p>
+                }
             </section>
         </div>
     </section>
@@ -297,13 +301,15 @@
     }
 
     private IReadOnlyList<BreakdownBarItem> EndpointBreakdown => Requests > 0
-        ? [.. EndpointRows.From(Detail.Analytics).Take(5).Select(endpoint => new BreakdownBarItem(
+        ? [.. EndpointRows.From(Detail.Analytics).Where(static endpoint => !endpoint.IsNotRecorded).Take(5).Select(endpoint => new BreakdownBarItem(
             endpoint.Name,
             DashboardFormat.Compact(endpoint.Requests),
             Share(endpoint.Requests, Requests),
             EndpointDetail(endpoint),
             DashboardTones.Accent))]
         : [];
+
+    private EndpointRow? NotRecorded => Requests > 0 ? EndpointRows.From(Detail.Analytics).FirstOrDefault(static endpoint => endpoint.IsNotRecorded) : null;
 
     private static string? EndpointDetail(EndpointRow endpoint) => (endpoint.Method, endpoint.Errors) switch
     {

@@ -168,10 +168,10 @@ public sealed record AnalyticsTabModel(
 
     public IReadOnlyList<EndpointRow> Endpoints => Sort switch
     {
-        "errors" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.Errors)],
-        "rate" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.ErrorRate)],
-        "p95" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.SortLatency)],
-        "bytes" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.BytesOut)],
+        "errors" => EndpointRows.NotRecordedLast(EndpointRows.From(Analytics).OrderByDescending(static e => e.Errors)),
+        "rate" => EndpointRows.NotRecordedLast(EndpointRows.From(Analytics).OrderByDescending(static e => e.ErrorRate)),
+        "p95" => EndpointRows.NotRecordedLast(EndpointRows.From(Analytics).OrderByDescending(static e => e.SortLatency)),
+        "bytes" => EndpointRows.NotRecordedLast(EndpointRows.From(Analytics).OrderByDescending(static e => e.BytesOut)),
         _ => EndpointRows.From(Analytics),
     };
 
