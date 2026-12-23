@@ -46,6 +46,40 @@ class LiveStream {
   }
 }
 
+export async function readsBesideScans(url: string, nodes: readonly ServerNode[], seed: Seed, operations: number): Promise<Result> {
+  const base = `/projects/${seed.projectId}/databases/shop/collections`;
+  const scan = await Connection.open(url);
+  let stop = false;
+  const background = (async (): Promise<void> => {
+    for (let index = 0; !stop; index++) {
+      const reply = await scan.send(encodeRequest({
+        method: "POST",
+        path: `${base}/events/query`,
+        token: seed.token,
+        json: { where: { "meta.device": "desktop", amount: { gte: index % 500 } }, sort: [{ field: "amount", direction: "Desc" }], limit: 20 },
+      }));
+      if (reply.status !== 200) {
+        throw new Error(`background scan ${reply.status} ${reply.body.toString("utf8", 0, 300)}`);
+      }
+    }
+  })();
+  try {
+    return await measure(url, nodes, {
+      name: "reads_beside_scan",
+      concurrency: 8,
+      warmup: Math.ceil(operations / 4),
+      operations,
+      status: 200,
+      digest: (reply) => reply.body,
+      request: (index) => encodeRequest({ method: "GET", path: `${base}/events/documents?limit=50&offset=${(index * 7) % 2_500}`, token: seed.token }),
+    });
+  } finally {
+    stop = true;
+    await background;
+    scan.close();
+  }
+}
+
 export async function liveFanout(url: string, nodes: readonly ServerNode[], seed: Seed, streamCount: number, writes: number, readUrl = url, name = "live_update"): Promise<Result> {
   const base = `/projects/${seed.projectId}/databases/shop`;
   const streams = await Promise.all(Array.from({ length: streamCount }, (_, index) =>

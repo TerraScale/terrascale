@@ -9,7 +9,7 @@ import { loads } from "./lib/loads.ts";
 import { measure, median, type Result } from "./lib/measure.ts";
 import { freePorts, ServerNode } from "./lib/node.ts";
 import { billing, seedData, type Seed } from "./lib/seed.ts";
-import { consolePages, firstRequests, idle, liveFanout, replicatedReads, type Idle } from "./lib/special.ts";
+import { consolePages, firstRequests, idle, liveFanout, readsBesideScans, replicatedReads, type Idle } from "./lib/special.ts";
 
 const root = import.meta.dirname;
 
@@ -167,6 +167,9 @@ async function round(label: string, binary: string, seedDirectory: string): Prom
       if (wants(load.group, load.name)) {
         report(await measure(node.url, current.nodes, { ...load, warmup: Math.ceil(load.warmup * Math.min(1, scale)), operations: Math.ceil(load.operations * scale) }));
       }
+    }
+    if (wants("mixed")) {
+      report(await readsBesideScans(node.url, current.nodes, seed, Math.ceil(6_000 * scale)));
     }
     if (wants("live")) {
       report(await liveFanout(node.url, current.nodes, seed, 25, Math.ceil(300 * scale)));

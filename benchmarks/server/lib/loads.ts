@@ -1,7 +1,7 @@
 import { encodeRequest, type Reply } from "./client.ts";
 import type { Load } from "./measure.ts";
 import { Random, vocabulary, words } from "./random.ts";
-import { article, articleId, authorId, category, countries, event, eventId, kinds, sizes, tenantName, vector, type Seed } from "./seed.ts";
+import { article, articleId, authorId, category, countries, event, eventId, kinds, sizes, tenantName, vector, vectorId, type Seed } from "./seed.ts";
 
 const body = (reply: Reply): Buffer => reply.body;
 
@@ -72,6 +72,23 @@ export function loads(seed: Seed): NamedLoad[] {
     {
       group: "search", name: "search_vector", concurrency: 2, warmup: 10, operations: 40, ...read,
       request: (i) => send("POST", `${base}/embeddings/vector-search`, { field: "embedding", vector: vectors[i % vectors.length], limit: 10 }),
+    },
+    {
+      group: "search", name: "search_vector_filtered", concurrency: 2, warmup: 10, operations: 40, ...read,
+      request: (i) => send("POST", `${base}/embeddings/vector-search`, { field: "embedding", vector: vectors[i % vectors.length], where: { kind: i % 4 }, limit: 10 }),
+    },
+    {
+      group: "search", name: "search_vector_before_vectors", concurrency: 2, warmup: 10, operations: 40, ...read,
+      request: (i) => send("POST", `${base}/articles/vector-search`, { field: "embedding", vector: vectors[i % vectors.length], limit: 10 }),
+    },
+    {
+      group: "search", name: "search_vector_between_writes", concurrency: 1, warmup: 12, operations: 80, status: 200,
+      digest: (reply) => (reply.body.includes("\"items\"") ? reply.body : ""),
+      request: (i) => i % 4 === 0
+        ? send("PATCH", `${base}/embeddings/documents/${vectorId(shuffled(i, sizes.vectors))}`, { embedding: vector(i + 2_000_000) })
+        : i % 4 === 2
+          ? send("PATCH", `${base}/articles/documents/${articleId(shuffled(i, sizes.articles))}`, { views: i })
+          : send("POST", `${base}/embeddings/vector-search`, { field: "embedding", vector: vectors[i % vectors.length], limit: 10 }),
     },
     {
       group: "write", name: "insert_sequential", concurrency: 1, warmup: 300, operations: 600, status: 201,
