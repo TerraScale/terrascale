@@ -1,27 +1,32 @@
 <section class="ts-flat-section" id="admin-lookup" aria-labelledby="admin-lookup-heading">
     <header class="ts-flat-head">
         <h2 class="ts-flat-title" id="admin-lookup-heading">Check an owner</h2>
-        <form class="ts-row" method="get" action="@DashboardTabs.PageUrl(AdminTabModel.Tab, null)" data-on:submit__prevent="@AdminTabModel.LookupNavigate">
-            @if (Model.SelectedKey.Length > 0)
-            {
-                <input type="hidden" name="@AdminTabModel.GateQuery" value="@Model.SelectedKey" />
-            }
-            <label class="sr-only" for="admin-lookup-owner">Owner ID</label>
-            <input id="admin-lookup-owner" class="ts-input input mono" name="@AdminTabModel.OwnerQuery" value="@Model.LookupOwner" placeholder="Owner user ID" autocomplete="off" spellcheck="false" maxlength="128" aria-invalid="@(Model.LookupError is null ? null : "true")" aria-describedby="@(Model.LookupError is null ? null : "admin-lookup-error")" />
-            <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Search", 14) <span>Check</span></button>
-            @if (Model.LookupOwner.Length > 0)
+        <form class="ts-row" method="post" action="@Model.FindOwnerUrl" data-indicator="@Model.Busy("find")" data-on:submit__prevent="@ConsoleActions.Submit(Model.FindOwnerUrl)">
+            <label class="sr-only" for="admin-lookup-owner">Email address or user ID</label>
+            <input id="admin-lookup-owner" class="ts-input input" name="@AdminTabModel.OwnerQuery" value="@Shown" placeholder="Email address or user ID" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="320" aria-invalid="@(Model.LookupProblem is null ? null : "true")" aria-describedby="@(Model.LookupProblem is null ? null : "admin-lookup-problem")" />
+            <SubmitButton Busy="@Model.Busy("find")" Variant="secondary" Size="sm" Icon="Search" BusyLabel="Looking…">Check</SubmitButton>
+            @if (Model.LookupInput.Length > 0)
             {
                 <a href="@AdminTabModel.Page(Model.SelectedKey)" data-on:click="@AdminTabModel.Navigate(Model.SelectedKey)" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Clear</a>
             }
         </form>
     </header>
-    @if (Model.LookupError is { } error)
+    @if (Model.LookupProblem is { } problem)
     {
-        <p class="ts-field-error" id="admin-lookup-error" role="alert">@error</p>
+        <p class="ts-field-error" id="admin-lookup-problem" role="alert">@problem</p>
     }
-    else if (Model.LookupOwner.Length > 0)
+    @if (Model.FoundOwner is { } owner)
     {
-        <DataTable TItem="AdminDecision" Items="@Decisions" Id="admin-lookup-table" Flush="true" Caption="@($"Effective gates for {Model.LookupOwner}")" EmptyTitle="No gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">
+        <div class="ts-row" id="admin-lookup-account" role="status">
+            <strong>@(owner.Name.Length > 0 ? owner.Name : owner.Email)</strong>
+            <span class="ts-break">@owner.Email</span>
+            @if (!owner.EmailVerified)
+            {
+                <Badge Tone="@DashboardTones.Warn" Text="Email not confirmed" />
+            }
+            <CopyPill Value="@owner.Id" Label="user ID" />
+        </div>
+        <DataTable TItem="AdminDecision" Items="@Decisions" Id="admin-lookup-table" Flush="true" Caption="@($"What {AdminTabModel.Label(owner)} can use")" EmptyTitle="No gates" EmptyMessage="Reload the page to load the built-in gates." EmptyIcon="ShieldCheck">
             <Header>
                 <th>Gate</th>
                 <th>Result</th>
@@ -45,6 +50,8 @@
 @code {
     [Parameter, EditorRequired]
     public AdminTabModel Model { get; set; } = default!;
+
+    private string Shown => Model.FoundOwner?.Email ?? Model.LookupInput;
 
     private IReadOnlyList<AdminDecision> Decisions => [.. Model.Gates.Select(gate => Model.Decide(gate, Model.LookupOwner))];
 }

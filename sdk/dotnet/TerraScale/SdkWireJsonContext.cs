@@ -49,6 +49,8 @@ namespace TerraScale;
 [JsonSerializable(typeof(FeatureGate))]
 [JsonSerializable(typeof(FeatureOverride))]
 [JsonSerializable(typeof(ItemsResponse<FeatureGate>))]
+[JsonSerializable(typeof(FindAccountsRequest))]
+[JsonSerializable(typeof(ItemsResponse<UserInfo>))]
 [JsonSerializable(typeof(FeatureEvaluation))]
 [JsonSerializable(typeof(SetFeatureRequest))]
 [JsonSerializable(typeof(LoginPageSettings))]

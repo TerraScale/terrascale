@@ -30,6 +30,15 @@ public sealed class DashboardForm(IFormCollection? form)
         return result;
     }
 
+    public DashboardForm With(string name, string value)
+    {
+        var values = form is null
+            ? new Dictionary<string, Microsoft.Extensions.Primitives.StringValues>(StringComparer.OrdinalIgnoreCase)
+            : form.ToDictionary(static item => item.Key, static item => item.Value, StringComparer.OrdinalIgnoreCase);
+        values[name] = value;
+        return new DashboardForm(new FormCollection(values));
+    }
+
     public static async ValueTask<DashboardForm> ReadAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);

@@ -21,6 +21,7 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public const string OwnerQuery = "owner";
     public const string AuditQuery = "audit";
     public const string Action = "gates/change";
+    public const string FindOwnerAction = "owners/find";
     public const string ProjectPlanAction = "project-plans/change";
     public const string OverrideForm = "feature-override";
     public const string ProjectPlanForm = "admin-project-plan-form";
@@ -52,7 +53,27 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
 
     public bool ShowAudit { get; init; }
 
-    public string? LookupError { get; init; }
+    public string LookupInput { get; init; } = LookupOwner;
+
+    public string? LookupProblem { get; init; }
+
+    public IReadOnlyDictionary<string, UserInfo> Accounts { get; init; } = System.Collections.Frozen.FrozenDictionary<string, UserInfo>.Empty;
+
+    public bool AccountsKnown { get; init; } = true;
+
+    public UserInfo? FoundOwner => AccountOf(LookupOwner);
+
+    public UserInfo? AccountOf(string ownerId) => Accounts.GetValueOrDefault(ownerId);
+
+    public string OwnerLabel(string ownerId) => AccountOf(ownerId) is { } account ? Label(account) : ownerId;
+
+    public static string Label(UserInfo account)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return account.Name.Length > 0 && !string.Equals(account.Name, account.Email, StringComparison.OrdinalIgnoreCase)
+            ? $"{account.Name} ({account.Email})"
+            : account.Email;
+    }
 
     public IReadOnlyList<AuditLogEntry> Audit { get; init; } = [];
 
@@ -93,9 +114,15 @@ public sealed record AdminTabModel(string ProjectId, string OwnerId, string Sele
     public static string Navigate(string? key = null, string? owner = null) =>
         DashboardNav.InTab(WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Tab, null), (GateQuery, key), (OwnerQuery, owner)));
 
-    public static string LookupNavigate { get; } = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(Tab, null));
+    public string FindOwnerUrl => ConsoleActions.Url(Tab, FindOwnerAction, null, (GateQuery, SelectedKey));
 
     public string Busy(string action, string? target = null) => DashboardBusy.Signal(Tab, SelectedKey, action, target);
+
+    public static string? AuditOwner(AuditLogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return entry.Metadata is { } metadata && metadata.TryGetValue("tenant_id", out var owner) && owner.Length > 0 ? owner : null;
+    }
 
     public static string ControlId(string prefix, string value) => $"{prefix}-{DashboardBusy.Signal(prefix, value)}";
 

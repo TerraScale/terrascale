@@ -10,10 +10,14 @@ public readonly record struct AdminDenied;
 
 public readonly union AdminAccessOutcome(AdminOwner, AdminDenied, ApiFailure);
 
+public readonly union FindOwnerOutcome(UserInfo, ConsoleInvalid, ApiFailure);
+
 internal static class AdminTabViewModel
 {
     private const string AuditPrefix = "feature.,project_plan.";
     private const int OwnerIdMaxLength = 128;
+    private const int OwnerInputMaxLength = 320;
+    private const int AccountBatch = 500;
     private const int MaxNoteLength = 200;
 
     internal static async ValueTask<AdminAccessOutcome> AuthorizeAsync(DashboardTabScope scope, string platformProjectId, CancellationToken cancellationToken)
@@ -42,11 +46,11 @@ internal static class AdminTabViewModel
         var selected = view[AdminTabModel.GateQuery];
         var showAudit = string.Equals(view[AdminTabModel.AuditQuery], "1", StringComparison.Ordinal) && selected.Length == 0;
         var lookup = view[AdminTabModel.OwnerQuery];
-        lookup = lookup.Length > OwnerIdMaxLength ? lookup[..OwnerIdMaxLength] : lookup;
-        var empty = new AdminTabModel(platformProjectId, string.Empty, selected, lookup)
+        lookup = lookup.Length > OwnerInputMaxLength ? lookup[..OwnerInputMaxLength] : lookup;
+        var empty = new AdminTabModel(platformProjectId, string.Empty, selected, string.Empty)
         {
             ShowAudit = showAudit,
-            LookupError = lookup.Length > 0 ? ValidateOwner(lookup)?.Message : null,
+            LookupInput = lookup,
         };
         return await AuthorizeAsync(scope, platformProjectId, cancellationToken) switch
         {
@@ -88,12 +92,74 @@ internal static class AdminTabViewModel
             },
             ApiFailure => model,
         };
-        return await auditTask switch
+        model = await auditTask switch
         {
             ItemPage<AuditLogEntry> page => model with { Audit = page.Items },
             ApiFailure failure => model with { AuditError = DashboardErrorMapper.Map(failure) },
         };
+        return await WithAccountsAsync(scope, model, cancellationToken);
     }
+
+    private static async ValueTask<AdminTabModel> WithAccountsAsync(DashboardTabScope scope, AdminTabModel model, CancellationToken cancellationToken)
+    {
+        var found = new Dictionary<string, UserInfo>(StringComparer.Ordinal);
+        var owners = model.Gates.SelectMany(static gate => gate.Overrides).Select(static item => item.TenantId)
+            .Concat(model.Audit.Select(AdminTabModel.AuditOwner).OfType<string>())
+            .Where(static owner => owner.Length > 0)
+            .Distinct(StringComparer.Ordinal);
+        foreach (var batch in owners.Chunk(AccountBatch))
+        {
+            switch (await scope.Client.Auth.FindAccountsAsync(batch, cancellationToken))
+            {
+                case IReadOnlyList<UserInfo> accounts:
+                    Add(found, accounts);
+                    break;
+                case ApiFailure:
+                    model = model with { AccountsKnown = false };
+                    break;
+            }
+        }
+
+        if (model.LookupInput.Length > 0)
+        {
+            model = await FindOwnerAsync(scope.Client, model.LookupInput, cancellationToken) switch
+            {
+                UserInfo owner => With(found, model, owner),
+                ConsoleInvalid invalid => model with { LookupProblem = invalid.Message },
+                ApiFailure failure => model with { LookupProblem = DashboardErrorMapper.Map(failure).Message },
+            };
+        }
+
+        return model with { Accounts = found };
+    }
+
+    private static AdminTabModel With(Dictionary<string, UserInfo> found, AdminTabModel model, UserInfo owner)
+    {
+        Add(found, [owner]);
+        return model with { LookupOwner = owner.Id };
+    }
+
+    private static void Add(Dictionary<string, UserInfo> found, IReadOnlyList<UserInfo> accounts)
+    {
+        foreach (var account in accounts)
+        {
+            found[account.Id] = account;
+        }
+    }
+
+    private static async ValueTask<FindOwnerOutcome> FindOwnerAsync(TerraScaleClient sdk, string input, CancellationToken cancellationToken) =>
+        input.Length == 0
+            ? new ConsoleInvalid("Owner required", "Enter the email address or the user ID of the account.")
+            : await sdk.Auth.FindAccountsAsync([input], cancellationToken) switch
+            {
+                IReadOnlyList<UserInfo> { Count: > 0 } accounts => accounts[0],
+                IReadOnlyList<UserInfo> => new ConsoleInvalid(
+                    "No account found",
+                    input.Contains('@', StringComparison.Ordinal)
+                        ? $"No account uses the email address {input}. Check the spelling, or enter the user ID."
+                        : $"No account has the user ID {input}. Check it, or enter the email address."),
+                ApiFailure failure => failure,
+            };
 
     private static IReadOnlyList<AdminGate> Merge(IReadOnlyList<FeatureGate> items) =>
         [.. PlatformGates.All.Select(definition => items.FirstOrDefault(item => string.Equals(item.Key, definition.Key, StringComparison.Ordinal)) switch
@@ -127,10 +193,19 @@ internal static class AdminTabViewModel
                 return new ConsoleInvalid("Signups has no overrides", "Signups applies to everyone. Change its default instead.");
             }
 
-            if (ValidateOwner(form["tenantId"]) is { } invalid)
+        }
+
+        if (operation == "override")
+        {
+            return await FindOwnerAsync(scope.Client, form["tenantId"], cancellationToken) switch
             {
-                return invalid;
-            }
+                UserInfo owner => Naming(
+                    await FeatureGatesViewModel.ChangeAsync(scope.Client, platformProjectId, form.With("tenantId", owner.Id), cancellationToken),
+                    definition,
+                    owner),
+                ConsoleInvalid invalid => invalid,
+                ApiFailure failure => new ConsoleApiFailed(failure),
+            };
         }
 
         if (operation == "reset")
@@ -143,7 +218,7 @@ internal static class AdminTabViewModel
             };
         }
 
-        return operation is "default" or "override" or "inherit"
+        return operation is "default" or "inherit"
             ? await FeatureGatesViewModel.ChangeAsync(scope.Client, platformProjectId, form, cancellationToken)
             : new ConsoleInvalid("Unknown change", "Reload the admin page and try again.");
     }
@@ -222,13 +297,18 @@ internal static class AdminTabViewModel
         };
     }
 
-    private static ConsoleInvalid? ValidateOwner(string ownerId) =>
-        ownerId.Length switch
+    private static ConsoleCommandOutcome Naming(ConsoleCommandOutcome outcome, PlatformGateDefinition gate, UserInfo owner) =>
+        outcome switch
         {
-            0 => new ConsoleInvalid("Owner ID required", "Enter the user ID of the account owner."),
-            > OwnerIdMaxLength => new ConsoleInvalid("Owner ID too long", $"Owner IDs are at most {OwnerIdMaxLength} characters."),
-            _ when !char.IsAsciiLetterOrDigit(ownerId[0]) || !ownerId.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-') =>
-                new ConsoleInvalid("Check the owner ID", "Owner IDs start with a letter or number and use letters, numbers, dots, underscores, hyphens or colons."),
-            _ => null,
+            ConsoleApplied applied => applied with
+            {
+                Message = applied.Message
+                    .Replace(owner.Id, AdminTabModel.Label(owner), StringComparison.Ordinal)
+                    .Replace($"{gate.Key} is ", $"{gate.Label} is ", StringComparison.Ordinal),
+            },
+            ConsoleRevealed revealed => revealed,
+            ConsoleInvalid invalid => invalid,
+            ConsoleApiFailed failed => failed,
+            ConsoleRedirected redirected => redirected,
         };
 }

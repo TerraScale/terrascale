@@ -50,8 +50,8 @@
                 <form class="stack" id="@AdminTabModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
                     <input type="hidden" name="operation" value="override" />
                     <input type="hidden" name="key" value="@Gate.Key" />
-                    <FormField Label="Owner ID" For="admin-override-owner" Required="true">
-                        <input id="admin-override-owner" class="ts-input input mono" name="tenantId" value="@Model.LookupOwner" placeholder="usr_…" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" />
+                    <FormField Label="Owner" For="admin-override-owner" Required="true" Hint="Email address or user ID of the account.">
+                        <input id="admin-override-owner" class="ts-input input" name="tenantId" value="@(Model.FoundOwner?.Email ?? string.Empty)" placeholder="name@example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="320" aria-describedby="admin-override-owner-hint" />
                     </FormField>
                     <SwitchControl Name="enabled"
                                    Id="admin-override-enabled"
@@ -96,7 +96,7 @@
             </div>
             @if (Gate.Overrides.Count > 0)
             {
-                <TableFilter Signal="@Model.OverrideFilter" TableId="admin-overrides" Placeholder="Search owner IDs…" Label="Search owner overrides" Id="admin-overrides-filter" Total="@Gate.Overrides.Count" Noun="@OverrideNoun" />
+                <TableFilter Signal="@Model.OverrideFilter" TableId="admin-overrides" Placeholder="Search name, email or ID…" Label="Search owner overrides" Id="admin-overrides-filter" Total="@Gate.Overrides.Count" Noun="@OverrideNoun" />
             }
         </header>
         <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="admin-overrides" Flush="true" Caption="Owner overrides" EmptyTitle="No owner overrides" EmptyMessage="@($"Every owner follows the default. {Gate.Definition.Label} is {(Gate.DefaultEnabled ? "on" : "off")} for everyone.")" EmptyIcon="Sliders">
@@ -104,15 +104,25 @@
                 <a class="ts-btn ts-btn-secondary ts-btn-sm" href="#admin-override-owner">Add owner override</a>
             </EmptyActions>
             <Header>
-                <th>Owner ID</th>
+                <th>Owner</th>
                 <th>Override</th>
                 <th><span class="sr-only">Actions</span></th>
             </Header>
             <Row Context="item">
-                <tr data-filter-text="@DashboardFilter.Text(item.TenantId)" data-show="@DashboardFilter.Show(Model.OverrideFilter)">
-                    <td data-label="Owner ID">
+                <tr data-filter-text="@DashboardFilter.Text(item.TenantId, Model.AccountOf(item.TenantId)?.Name, Model.AccountOf(item.TenantId)?.Email)" data-show="@DashboardFilter.Show(Model.OverrideFilter)">
+                    <td data-label="Owner">
                         <div class="ts-row">
-                            <a class="mono ts-break" href="@AdminTabModel.Page(Gate.Key, item.TenantId)" data-on:click="@AdminTabModel.Navigate(Gate.Key, item.TenantId)" title="Check this owner">@item.TenantId</a>
+                            <div class="stack-xs">
+                                @if (Model.AccountOf(item.TenantId) is { } account)
+                                {
+                                    <a class="ts-break" href="@AdminTabModel.Page(Gate.Key, item.TenantId)" data-on:click="@AdminTabModel.Navigate(Gate.Key, item.TenantId)" title="Check this owner">@AdminTabModel.Label(account)</a>
+                                }
+                                else
+                                {
+                                    <span>@(Model.AccountsKnown ? "Account not found" : "Name could not be loaded")</span>
+                                }
+                                <span class="mono muted ts-break">@item.TenantId</span>
+                            </div>
                             @if (string.Equals(item.TenantId, Model.OwnerId, StringComparison.Ordinal))
                             {
                                 <Badge Tone="@DashboardTones.Info" Text="You" />
@@ -138,7 +148,7 @@
                                 <input type="hidden" name="operation" value="inherit" />
                                 <input type="hidden" name="key" value="@Gate.Key" />
                                 <input type="hidden" name="tenantId" value="@item.TenantId" />
-                                <SubmitButton Busy="@Model.Busy("inherit", item.TenantId)" Variant="ghost" Size="sm" AriaLabel="@($"Remove override for {item.TenantId}")">Use default</SubmitButton>
+                                <SubmitButton Busy="@Model.Busy("inherit", item.TenantId)" Variant="ghost" Size="sm" AriaLabel="@($"Remove override for {Model.OwnerLabel(item.TenantId)}")">Use default</SubmitButton>
                             </form>
                         </div>
                     </td>
@@ -183,7 +193,7 @@
             $"{action} {Gate.Definition.Label} for this owner?",
             action,
             danger: item.Enabled && AdminDefaultSwitch.StopsRunningWork(Gate.Key),
-            target: item.TenantId,
+            target: Model.OwnerLabel(item.TenantId),
             targetKind: "Owner",
             busyLabel: item.Enabled ? "Turning off…" : "Turning on…");
     }
@@ -195,7 +205,7 @@
             "Use the default for this owner?",
             "Use default",
             danger: item.Enabled && !Gate.DefaultEnabled && AdminDefaultSwitch.StopsRunningWork(Gate.Key),
-            target: item.TenantId,
+            target: Model.OwnerLabel(item.TenantId),
             targetKind: "Owner",
             busyLabel: "Removing override…");
 }

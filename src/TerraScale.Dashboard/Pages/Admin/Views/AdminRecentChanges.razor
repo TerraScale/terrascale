@@ -44,7 +44,7 @@
     [Parameter, EditorRequired]
     public AdminTabModel Model { get; set; } = default!;
 
-    private static string Describe(AuditLogEntry entry)
+    private string Describe(AuditLogEntry entry)
     {
         if (string.Equals(entry.Action, "project_plan.set", StringComparison.Ordinal))
         {
@@ -57,14 +57,14 @@
             return "Plan override removed";
         }
 
-        var owner = entry.Metadata is { } metadata && metadata.TryGetValue("tenant_id", out var tenant) && tenant.Length > 0 ? tenant : null;
+        var owner = AdminTabModel.AuditOwner(entry) is { } id ? Model.OwnerLabel(id) : null;
         var enabled = entry.Metadata is { } values && values.TryGetValue("enabled", out var state) && bool.TryParse(state, out var parsed) ? parsed : (bool?)null;
         var deleted = entry.Action.EndsWith("deleted", StringComparison.Ordinal);
         return (deleted, owner, enabled) switch
         {
-            (true, { } id, _) => $"Override removed · {id}",
+            (true, { } name, _) => $"Override removed for {name}",
             (true, null, _) => "Reset to built-in",
-            (false, { } id, { } on) => $"{AdminTabModel.State(on)} for {id}",
+            (false, { } name, { } on) => $"{AdminTabModel.State(on)} for {name}",
             (false, null, { } on) => $"Default {AdminTabModel.State(on).ToLowerInvariant()}",
             _ => entry.Action,
         };

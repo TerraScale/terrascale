@@ -19,7 +19,7 @@ internal static class AdminRenderer
         return AdminTabViewModel.LoadAsync(scope, options.PlatformProjectId, view, cancellationToken);
     }
 
-    internal static async ValueTask RenderAdminAsync(DatastarWriter writer, DashboardTabScope scope, DashboardOptions options, WorkspaceView view, CancellationToken cancellationToken)
+    internal static async ValueTask<AdminTabModel> RenderAdminAsync(DatastarWriter writer, DashboardTabScope scope, DashboardOptions options, WorkspaceView view, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
         var model = await LoadAsync(scope, options, view, cancellationToken);
@@ -28,15 +28,40 @@ internal static class AdminRenderer
             Selector,
             DatastarPatchMode.Inner,
             cancellationToken);
+        return model;
     }
+
+    internal static ValueTask ReplaceUrlAsync(DatastarWriter writer, string url, CancellationToken cancellationToken) =>
+        writer.ExecuteScriptAsync(
+            $"if (document.querySelector({DashboardJson.JsString(Selector)})) history.replaceState(null, '', {DashboardJson.JsString(url)});",
+            autoRemove: true,
+            cancellationToken);
 }
 
 public sealed class AdminTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => AdminTabModel.Tab;
 
-    protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, cancellationToken);
+    protected override async ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        _ = await AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, cancellationToken);
+}
+
+public sealed class FindOwnerEndpoint(DashboardTabScopes scopes, DashboardOptions options) : WorkspaceActionEndpoint(scopes)
+{
+    protected override string TabKey => AdminTabModel.Tab;
+
+    protected override string ActionPath => AdminTabModel.FindOwnerAction;
+
+    protected override ValueTask<DatastarResponse> ExecuteAsync(DashboardTabScope scope, DashboardForm form, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
+        {
+            var model = await AdminRenderer.RenderAdminAsync(writer, scope with { ProjectId = options.PlatformProjectId }, options, view, ct);
+            await AdminRenderer.ReplaceUrlAsync(writer, AdminTabModel.Page(model.SelectedKey, model.LookupOwner), ct);
+            await DashboardResponses.TabLoadedAsync(writer, ct);
+        }));
+    }
 }
 
 public abstract class AdminCommandEndpoint(DashboardTabScopes scopes, DashboardOptions options) : ConsoleCommandEndpoint(scopes)
@@ -49,8 +74,8 @@ public abstract class AdminCommandEndpoint(DashboardTabScopes scopes, DashboardO
         return base.ExecuteAsync(scope with { ProjectId = options.PlatformProjectId }, form, view, cancellationToken);
     }
 
-    protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
+    protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        _ = await AdminRenderer.RenderAdminAsync(writer, scope, options, view, cancellationToken);
 }
 
 public sealed class ChangePlatformGateEndpoint(DashboardTabScopes scopes, DashboardOptions options) : AdminCommandEndpoint(scopes, options)

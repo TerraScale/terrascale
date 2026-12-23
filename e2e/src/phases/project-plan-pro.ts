@@ -1,4 +1,5 @@
-import { equal, obj, ok, str, type JsonObject } from "../assert.ts";
+import { randomUUID } from "node:crypto";
+import { arr, equal, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
@@ -19,6 +20,24 @@ const limitsOf = (body: JsonObject, label: string): number[] => {
 
 export async function projectPlanProStep(ctx: Context, step: Step, token: string): Promise<void> {
   const { http } = ctx;
+  await step("the platform owner finds an account by email or ID, and an unknown email never looks like an answer", async () => {
+    const email = `lookup-${randomUUID().slice(0, 8)}@example.com`;
+    const joined = expectJson(await http.post("/auth/register", { email, password: "correct-horse-battery-staple", name: "lookup" }), 201, "register the account to find");
+    const member = { email, id: str(obj(joined["user"], "found user")["id"], "found user id"), token: str(joined["token"], "found user token") };
+    expectStatus(await http.post("/auth/accounts/find", { accounts: [member.email] }, { token: member.token }), 403, "only the platform owner searches accounts");
+    const found = arr(expectJson(await http.post("/auth/accounts/find", { accounts: [member.email.toUpperCase(), member.id, "nobody@example.com"] }, { token }), 200, "find accounts")["items"], "found accounts");
+    equal(found.map((item) => str(obj(item, "found account")["id"], "found id")), [member.id], "an email and an ID name the same account once");
+
+    const cookie = `ts_session=${token}`;
+    const lookup = (owner: string) => http.form("/app/_/admin/owners/find", { owner }, { headers: { cookie, origin: http.baseUrl, "datastar-request": "true" } });
+    const shown = await lookup(member.email);
+    expectStatus(shown, 200, "look up an email in Admin");
+    ok(shown.text.includes('id="admin-lookup-account"') && shown.text.includes(member.email) && shown.text.includes(member.id) && shown.text.includes('id="admin-lookup-table"'), "Admin shows who was found and what they can use");
+    const missing = await lookup("nobody@example.com");
+    expectStatus(missing, 200, "look up an unknown email in Admin");
+    ok(missing.text.includes('id="admin-lookup-problem"') && !missing.text.includes('id="admin-lookup-table"'), "Admin says that nobody was found and shows no gate results");
+  });
+
   await step("a Pro override holds one platform owner project to exactly the Pro limits without billing", async () => {
     const pOpen = str(expectJson(await http.post("/projects", { name: "owner_open" }, { token }), 201, "owner creates an open project")["id"], "pOpen id");
     const pPro = str(expectJson(await http.post("/projects", { name: "owner_pro" }, { token }), 201, "owner creates the Pro team project")["id"], "pPro id");
