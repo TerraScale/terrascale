@@ -59,8 +59,6 @@ pub struct DeletedResponse {
 #[serde(rename_all = "camelCase", default)]
 pub struct AggregateResponse {
     pub rows: Vec<JsonObject>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub explain: Option<AggregateExplain>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -254,20 +252,52 @@ pub struct AggregateRequest {
     pub group_by: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<Vec<AggregateMetric>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub explain: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub numbers: Option<AggregateNumbers>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AggregateNumbers {
     Json,
     Text,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct AggregateOptions {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<AggregateNumbers>,
+}
+
+impl AggregateOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn explain(mut self) -> Self {
+        self.explain = true;
+        self
+    }
+
+    pub fn numbers(mut self, numbers: AggregateNumbers) -> Self {
+        self.numbers = Some(numbers);
+        self
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct AggregateBody<'a> {
+    #[serde(flatten)]
+    pub(crate) request: &'a AggregateRequest,
+    #[serde(flatten)]
+    pub(crate) options: &'a AggregateOptions,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
 pub struct AggregateExplain {
     pub access: String,
     pub index: Option<String>,
@@ -275,6 +305,15 @@ pub struct AggregateExplain {
     pub sorts_groups: bool,
     pub warning: Option<String>,
     pub warning_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
+pub struct AggregateAnswer {
+    pub rows: Vec<JsonObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explain: Option<AggregateExplain>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

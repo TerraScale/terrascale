@@ -239,7 +239,6 @@ async fn aggregate_once(manifest: &Manifest, body: &Bytes) -> BenchResult<(f64, 
                 AggregateMetric::new("n", AggregateFunction::Count, None),
                 AggregateMetric::new("v", AggregateFunction::Sum, Some("views")),
             ]),
-            ..Default::default()
         },
     };
     let query = session.aggregate(&manifest.aggregate.collection, options);

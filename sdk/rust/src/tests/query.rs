@@ -102,3 +102,22 @@ fn query_response_cursor_page() {
     assert_eq!(response.next_cursor.as_deref(), Some("n"));
 }
 
+
+#[test]
+fn group_filters_and_aggregate_options_serialize_wire_shape() {
+    let filter = Filter::in_groups(["location", "variant"], [vec![json!("north"), json!("red")], vec![json!("south"), json!("blue")]]);
+    assert_eq!(serde_json::to_value(&filter).unwrap(), json!({"op": "In", "fields": ["location", "variant"], "value": [["north", "red"], ["south", "blue"]]}));
+    let request = crate::models::AggregateRequest { filter: Some(filter), group_by: Some(vec!["location".into()]), metrics: None };
+    let plain = crate::models::AggregateOptions::new();
+    let body = crate::models::AggregateBody { request: &request, options: &plain };
+    assert!(serde_json::to_value(&body).unwrap().get("explain").is_none());
+    let asked = crate::models::AggregateOptions::new().explain().numbers(crate::models::AggregateNumbers::Text);
+    let body = crate::models::AggregateBody { request: &request, options: &asked };
+    let encoded = serde_json::to_value(&body).unwrap();
+    assert_eq!(encoded["explain"], true);
+    assert_eq!(encoded["numbers"], "Text");
+    assert_eq!(encoded["groupBy"], json!(["location"]));
+    let answer: crate::models::AggregateAnswer = serde_json::from_value(json!({"rows": [{"quantity": "9007199254740995"}], "explain": {"access": "indexSearch", "index": "by_group", "covering": true, "sortsGroups": false, "warning": null, "warningMessage": null}})).unwrap();
+    assert_eq!(answer.rows[0]["quantity"], "9007199254740995");
+    assert!(answer.explain.unwrap().covering);
+}

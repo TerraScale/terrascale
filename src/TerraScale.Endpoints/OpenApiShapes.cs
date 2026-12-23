@@ -14,7 +14,7 @@ internal static class OpenApiShapes
 
         **Shorthand** (recommended): each key names a field. A plain value matches by equality and an object applies operators, for example `{"status": "open", "score": {"$gte": 10}, "$or": [{"priority": "high"}, {"pinned": true}]}`. Field operators are `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `notIn`, `contains`, `iContains`, `startsWith`, `endsWith`, `arrayContains`, `isNull`, `exists` and `relation`; the `$` prefix is optional. Combine filters with `$and` and `$or` (arrays of filters), `$not` (one filter) and `$relation` (`{"name": "author", "where": {...}}`).
 
-        **Canonical AST**: `{"op": "Eq", "field": "status", "value": "open"}`. `op` is one of `Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `In`, `NotIn`, `Contains`, `IContains`, `StartsWith`, `EndsWith`, `ArrayContains`, `IsNull`, `Exists`, `And`, `Or`, `Not` and `Relation`. `And`, `Or` and `Not` take `children`; `Relation` takes `relationName` and an optional `relationFilter`.
+        **Canonical AST**: `{"op": "Eq", "field": "status", "value": "open"}`. `op` is one of `Eq`, `Neq`, `Gt`, `Gte`, `Lt`, `Lte`, `In`, `NotIn`, `Contains`, `IContains`, `StartsWith`, `EndsWith`, `ArrayContains`, `IsNull`, `Exists`, `And`, `Or`, `Not` and `Relation`. `And`, `Or` and `Not` take `children`; `Relation` takes `relationName` and an optional `relationFilter`. `In` and `NotIn` can take `fields` (1 to 4) instead of `field`, with `value` a list of up to 500 groups, one value per field: `{"op": "In", "fields": ["location", "variant"], "value": [["north", "red"]]}`.
         """;
 
     private const string SortDescription =

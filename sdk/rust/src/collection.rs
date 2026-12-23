@@ -10,8 +10,8 @@ use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
 use crate::filter::FilterNode;
 use crate::models::{
-    AggregateRequest, AggregateResponse, BulkInsertResponse, BulkWriteResponse, CollectionDefinition, DeletedResponse,
-    IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest, QueryResponse, SearchRequest, SortSpec, StoredDocument,
+    AggregateAnswer, AggregateBody, AggregateOptions, AggregateRequest, AggregateResponse, BulkInsertResponse, BulkWriteResponse,
+    CollectionDefinition, DeletedResponse, IncludeSpec, IndexInfo, ItemsEnvelope, QueryRequest, QueryResponse, SearchRequest, SortSpec, StoredDocument,
 };
 use crate::path::{encode_component_into, validate_segment};
 use crate::query::QueryBuilder;
@@ -329,6 +329,16 @@ impl<T> Collection<T> {
 
     pub async fn aggregate(&self, request: &AggregateRequest, options: Option<&RequestOptions>) -> SdkResult<AggregateResponse> {
         self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).idempotent(true).json(request)?).await
+    }
+
+    pub async fn aggregate_with(
+        &self,
+        request: &AggregateRequest,
+        aggregate: &AggregateOptions,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<AggregateAnswer> {
+        let body = AggregateBody { request, options: aggregate };
+        self.ctx.transport.json(Call::post(self.path(&["aggregate"])?, options).idempotent(true).json(&body)?).await
     }
 
     pub async fn vector_search(&self, field: &str, vector: &[f64], options: Option<&VectorSearchOptions>) -> SdkResult<VectorSearchResponse> {
