@@ -639,4 +639,6 @@
       min-height: 42px;
     }
   }
+
+  #files-tab .files-compact > span { white-space: nowrap; }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Ui.Components;
 using TerraScale.Endpoints.Datastar;
 
@@ -98,5 +99,15 @@ public static class DashboardErrorMapper
             : "Check the values you entered and try again.";
 
     private static string RetryMessage(string message, int? retryAfterSeconds) =>
-        retryAfterSeconds is { } seconds && seconds > 0 ? $"{message} Try again in {seconds} {(seconds == 1 ? "second" : "seconds")}." : message;
+        retryAfterSeconds is { } seconds && seconds > 0 ? $"{message} Try again in {Wait(seconds)}." : message;
+
+    public static string Wait(int seconds) => seconds switch
+    {
+        < 60 => Count(seconds, "second"),
+        < 3600 => Count((seconds + 59) / 60, "minute"),
+        _ => Count((seconds + 3599) / 3600, "hour"),
+    };
+
+    private static string Count(int value, string unit) =>
+        value == 1 ? $"1 {unit}" : string.Create(CultureInfo.InvariantCulture, $"{value} {unit}s");
 }

@@ -265,12 +265,18 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Webhook required", "Choose the webhook to delete.");
         }
 
-        return await sdk.Webhooks(projectId).DeleteAsync(webhookId, cancellationToken) switch
+        var client = sdk.Webhooks(projectId);
+        var name = await client.GetAsync(webhookId, cancellationToken) switch
+        {
+            WebhookInfo webhook => WebhooksRoutes.EndpointLabel(webhook.Url),
+            ApiFailure => "The webhook",
+        };
+        return await client.DeleteAsync(webhookId, cancellationToken) switch
         {
             WebhookDeletedResponse => new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
-                "The webhook was deleted.",
+                $"{name} was deleted. It receives no more events.",
                 "Webhook deleted"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };

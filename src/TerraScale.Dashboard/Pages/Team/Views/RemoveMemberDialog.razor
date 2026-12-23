@@ -27,7 +27,7 @@
         }
         else
         {
-            <p class="muted" id="team-remove-revoked">Nothing @(Preview.Self ? "you" : "they") created here is revoked.</p>
+            <p class="muted" id="team-remove-revoked">@NothingRevoked</p>
         }
         @if (Preview.Kept.Count > 0)
         {
@@ -53,6 +53,12 @@
     private string Consequence => Preview.Self
         ? "You lose access to this project immediately. Its databases, documents and files stay as they are."
         : "They lose access to this project immediately. Its databases, documents and files stay as they are.";
+
+    private string NothingRevoked => Preview.Kept.Count > 0
+        ? "Nothing is revoked. Everything listed below keeps working."
+        : Preview.Self
+            ? "You have not created any API keys, OAuth applications, webhooks or invites in this project, so nothing else stops working."
+            : "They have not created any API keys, OAuth applications, webhooks or invites in this project, so nothing else stops working.";
 
     private string GuardContext =>
         $"(${DashboardTabs.LoadingSignal} || ${DashboardTabs.TabSignal} !== '{TeamRoutes.Key}' || ${DashboardTabs.ProjectSignal} !== {DashboardJson.JsString(Preview.ProjectId)}) "

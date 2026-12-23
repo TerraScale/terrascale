@@ -1,7 +1,7 @@
 @using System.Globalization
 @inject IServiceProvider Services
 @inject DashboardAssets StaticAssets
-<DocumentShell Title="@PageTitle" Description="@Description" BodyClass="auth-page" Lang="@Lang" Theme="@Brand.Theme" Accent="@Brand.Accent" IconUrl="@(Hosted && Brand.HasLogo ? Brand.LogoUrl : null)" Scripts="@(!Hosted && !Preview)">
+<DocumentShell FollowSystem="@(!Hosted && !Preview)" Title="@PageTitle" Description="@Description" BodyClass="auth-page" Lang="@Lang" Theme="@Brand.Theme" Accent="@Brand.Accent" IconUrl="@(Hosted && Brand.HasLogo ? Brand.LogoUrl : null)" Scripts="@(!Hosted && !Preview)">
     <HeadContent>
         @if (!Hosted && !Preview)
         {

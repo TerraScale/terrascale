@@ -14,7 +14,7 @@
         && resolvedOgImage.EndsWith("/" + DashboardAssets.OgCard, StringComparison.OrdinalIgnoreCase);
 }
 <!DOCTYPE html>
-<html lang="@Lang" data-theme="@(Scripts && Theme == AuthBranding.BrowserTheme ? "dark" : Theme)" data-default-theme="@Theme" data-radius="sharp">
+<html lang="@Lang" data-theme="@(Scripts && Theme == AuthBranding.BrowserTheme ? "dark" : Theme)" data-default-theme="@(FollowSystem ? "system" : Theme)" data-radius="sharp">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -216,6 +216,9 @@
 
     [Parameter]
     public bool Scripts { get; set; } = true;
+
+    [Parameter]
+    public bool FollowSystem { get; set; }
 
     [Parameter]
     public string Description { get; set; } = "TerraScale is a document database with schema-full collections, relations, live queries, files and auth.";

@@ -12,7 +12,7 @@
             <span class="files-kind" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 16)</span>
             <span class="files-name">
                 <span class="files-key-prefix">@Obj.Key[..start]</span>@Obj.Key[start..]
-                <span class="files-meta files-compact mono">@mediaType · @DashboardFormat.Bytes(Obj.SizeBytes)</span>
+                <span class="files-meta files-compact mono"><span>@mediaType</span> · <span>@DashboardFormat.Bytes(Obj.SizeBytes)</span></span>
             </span>
         </button>
     </td>

@@ -160,6 +160,11 @@ public static class WebhooksRoutes
     public static string HostLabel(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host : "Selected endpoint";
 
+    public static string EndpointLabel(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0
+            ? uri.AbsolutePath.Length > 1 ? uri.Host + uri.AbsolutePath : uri.Host
+            : "Selected endpoint";
+
     public static string EndpointPath(string destination)
     {
         if (!Uri.TryCreate(destination, UriKind.Absolute, out var uri))

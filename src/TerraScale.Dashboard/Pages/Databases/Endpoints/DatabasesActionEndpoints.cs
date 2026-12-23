@@ -52,7 +52,10 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
         var address = ActionPath is "delete" ? DatabasesQuery.From(view).WithDatabase(mutated.SelectedDatabase).ReplaceScript() : string.Empty;
         return ActionPath switch
         {
-            "delete" or "backups/restore" => response.Then((writer, ct) => writer.ExecuteScriptAsync($"document.querySelectorAll('dialog[open]').forEach(d => d.close()); {address}", autoRemove: true, ct)),
+            "delete" => response
+                .Then((writer, ct) => writer.ExecuteScriptAsync($"document.querySelectorAll('dialog[open]').forEach(d => d.close()); {address}", autoRemove: true, ct))
+                .Then((writer, ct) => scope.RepointStreamAsync(writer, DirectoryStreamUrl(projectId, view), ct)),
+            "backups/restore" => response.Then((writer, ct) => writer.ExecuteScriptAsync("document.querySelectorAll('dialog[open]').forEach(d => d.close());", autoRemove: true, ct)),
             "collections/drop" => response.Then((writer, ct) => writer.ExecuteScriptAsync(
                 $"try {{ localStorage.removeItem({DashboardJson.JsString(SchemaEditorContext.DraftKey(scope.User.Id, projectId, mutated.SelectedDatabase, collection))}); }} catch {{}} document.querySelectorAll('dialog[open]').forEach(d => d.close());",
                 autoRemove: true,
@@ -63,6 +66,13 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
                 ct)),
             _ => response,
         };
+    }
+
+    private static string DirectoryStreamUrl(string projectId, WorkspaceView view)
+    {
+        var fields = DatabasesQuery.From(view).Directory().Encode();
+        var url = DashboardTabs.StreamUrl(DatabasesRoutes.Key, projectId);
+        return fields.Length == 0 ? url : $"{url}&{fields}";
     }
 
     protected virtual bool ToastOnly => ActionPath is "collections/create";
