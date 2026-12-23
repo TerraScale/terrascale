@@ -100,7 +100,22 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
     await configure([{ name: "department", type: "text", required: true }]);
     const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
     expectFeatureDisabled(await deploy(component), "deploy starter before the platform owner allows apps");
+    const shell = async (): Promise<string> => {
+      const page = await http.get("/app/account", { headers: { cookie: `ts_session=${token}` } });
+      expectStatus(page, 200, "GET /app/account shell");
+      return page.text;
+    };
+    const offersApps = (html: string): boolean[] => [
+      html.includes('id="ts-cmdk-item-tab-apps"'),
+      html.includes('data-go-shortcut="apps"'),
+      html.includes("Refresh the list (Apps)"),
+    ];
+    const gated = await shell();
+    equal(offersApps(gated), [false, false, false], "palette, shortcuts dialog and refresh shortcut hide Apps while the gate is off");
+    ok(gated.includes('data-go-shortcut="databases"') && gated.includes('id="ts-cmdk-item-tab-databases"'), "shortcuts dialog and palette still list open pages");
+    ok(!gated.includes('id="ts-cmdk-item-tab-admin"') && !gated.includes('id="ts-cmdk-item-tab-containers"') && !gated.includes('data-go-shortcut="admin"'), "palette and shortcuts never offer admin or containers to an ordinary owner");
     await allowPlatformFeature(http, owner.token, userId, "apps");
+    equal(offersApps(await shell()), [true, true, true], "palette and shortcuts dialog offer Apps once the gate allows it");
     try {
       const deployed = expectJson(await deploy(component), 200, "deploy starter");
       try {
