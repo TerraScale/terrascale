@@ -1,7 +1,3 @@
 bin/
 obj/
 results.json
-.cache/
-go/core-bench-go
-zig/zig-out/
-zig/.zig-cache/
