@@ -287,10 +287,16 @@ public static class HostServer
                 case "pinned-binds":
                     trial = await PinnedBindsTrial.OpenAsync(request).ConfigureAwait(false);
                     break;
+                case "live-refresh":
+                    trial = await LiveRefreshTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
+                case "vector-cache":
+                    trial = await VectorCacheTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
                 case null:
-                    return Error(request.Id, "protocol", "the host serves 5 tests: open must name one with 'test'");
+                    return Error(request.Id, "protocol", "the host serves 7 tests: open must name one with 'test'");
                 default:
-                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds)");
+                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos, pinned-binds, live-refresh, vector-cache)");
             }
 
             try
@@ -361,6 +367,20 @@ public static class HostServer
                     ["description"] = "Writes, search and replication of long texts while the garbage collector keeps moving memory",
                     ["maxSteps"] = 6,
                     ["concurrency"] = 4,
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "live-refresh",
+                    ["description"] = "Live queries that a refresh leaves out, compared with a full evaluation on three nodes with changing schemas",
+                    ["maxSteps"] = 40,
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "vector-cache",
+                    ["description"] = "Vector search from kept vectors, compared with the stored documents while fields come and go, and the limits on what is kept",
+                    ["maxSteps"] = 24,
                     ["hosts"] = new JsonArray("app"),
                 },
             };

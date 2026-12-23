@@ -25,6 +25,7 @@ public sealed class LiveTrial : ITearTest
     private readonly string _rootDirectory;
     private readonly Dictionary<string, int> _counters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveQuerySnapshot> _previous = new(StringComparer.Ordinal);
+    private readonly LiveWatch _watch = new(Queries);
     private bool _closed;
 
     private LiveTrial(DocumentEngine engine, TrialClock clock, string directory, string rootDirectory, bool bug)
@@ -428,13 +429,7 @@ public sealed class LiveTrial : ITearTest
 
     private async Task EvaluateAsync(bool stable = false)
     {
-        var outcome = await _engine.ExecuteLiveBatchAsync(EngineHelpers.DatabaseKey, Queries).ConfigureAwait(false);
-        var batch = outcome switch
-        {
-            LiveBatchResult result => result,
-            DatabaseAbsent => throw new DefectException("live batch: database absent"),
-            StorageFailure failure => throw new DefectException("live batch: " + failure.Detail),
-        };
+        var batch = await _watch.RefreshAsync(_engine).ConfigureAwait(false);
         var docs = await EngineHelpers.QueryItemsAsync(_engine).ConfigureAwait(false);
         var all = docs.OrderBy(static doc => doc.Data["score"].GetInt32())
             .ThenBy(static doc => doc.Data["title"].GetString(), StringComparer.Ordinal).ToArray();

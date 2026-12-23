@@ -165,11 +165,16 @@ public sealed partial class ReplicationChaosTrial : ITearTest
                 }, weight: 2));
             }
 
-            choices.Add(Choice(new JsonObject
+            foreach (var deletes in new[] { false, true })
             {
-                ["op"] = "compact",
-                ["node"] = node.Name,
-            }, weight: 1));
+                choices.Add(Choice(new JsonObject
+                {
+                    ["op"] = "compact",
+                    ["node"] = node.Name,
+                    ["deletes"] = deletes,
+                }, weight: 1));
+            }
+
             choices.Add(Choice(new JsonObject
             {
                 ["op"] = "advance",
@@ -240,7 +245,7 @@ public sealed partial class ReplicationChaosTrial : ITearTest
             "advance" => AdvanceNode(NodeByName(nodeName), action),
             "deliver" => await DeliverActionAsync(action).ConfigureAwait(false),
             "sync" => await SyncActionAsync().ConfigureAwait(false),
-            "compact" => await CompactActionAsync(NodeByName(nodeName)).ConfigureAwait(false),
+            "compact" => await CompactActionAsync(NodeByName(nodeName), action.TryGetProperty("deletes", out var deletes) && deletes.GetBoolean()).ConfigureAwait(false),
             _ => throw new DefectException("unknown replication-chaos op '" + op + "'"),
         };
 
@@ -644,7 +649,7 @@ public sealed partial class ReplicationChaosTrial : ITearTest
         };
     }
 
-    private async Task<JsonObject> CompactActionAsync(NodeState node)
+    private async Task<JsonObject> CompactActionAsync(NodeState node, bool deletes)
     {
         var before = await ReadStateAsync(node.Engine).ConfigureAwait(false);
         var log = await ReadLogAsync(node.Engine, 0).ConfigureAwait(false);
@@ -665,6 +670,7 @@ public sealed partial class ReplicationChaosTrial : ITearTest
             log.RestoreEpoch,
             holds,
             node.Clock.Now.AddDays(1),
+            DeletedCutoff: node.Clock.Now.AddDays(deletes ? 1 : -30),
             ScannedThrough: 0,
             BatchSize: 100,
             MaxBatches: 10,

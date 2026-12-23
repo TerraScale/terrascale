@@ -54,6 +54,10 @@ public sealed class ReplicationTrial : ITearTest
         public long OriginHlc { get; set; }
 
         public long LastHlc { get; set; }
+
+        public bool RetiredDeletes { get; set; }
+
+        public LiveWatch Live { get; } = new(LiveWatch.ItemQueries);
     }
 
     private sealed record Winner(long Hlc, string Origin, string? Document);
@@ -118,8 +122,12 @@ public sealed class ReplicationTrial : ITearTest
         AddDeliverChoices(choices, _a, _b);
         AddDeliverChoices(choices, _b, _a);
         choices.Add(Choice(new JsonObject { ["op"] = "sync" }, weight: 2));
-        choices.Add(Choice(new JsonObject { ["op"] = "compact", ["node"] = "nodeA" }, weight: 1));
-        choices.Add(Choice(new JsonObject { ["op"] = "compact", ["node"] = "nodeB" }, weight: 1));
+        foreach (var deletes in new[] { false, true })
+        {
+            choices.Add(Choice(new JsonObject { ["op"] = "compact", ["node"] = "nodeA", ["deletes"] = deletes }, weight: 1));
+            choices.Add(Choice(new JsonObject { ["op"] = "compact", ["node"] = "nodeB", ["deletes"] = deletes }, weight: 1));
+        }
+
         return EngineHelpers.ToElement(new JsonObject { ["choices"] = choices });
     }
 
@@ -134,10 +142,12 @@ public sealed class ReplicationTrial : ITearTest
             "advance" => AdvanceNode(nodeName, action),
             "deliver" => await DeliverActionAsync(action).ConfigureAwait(false),
             "sync" => await SyncActionAsync().ConfigureAwait(false),
-            "compact" => await CompactActionAsync(nodeName).ConfigureAwait(false),
+            "compact" => await CompactActionAsync(nodeName, action.TryGetProperty("deletes", out var deletes) && deletes.GetBoolean()).ConfigureAwait(false),
             _ => throw new DefectException("unknown replication action op '" + op + "'"),
         };
         AssertHlcMonotonic();
+        _ = await _a.Live.RefreshAsync(_a.Engine).ConfigureAwait(false);
+        _ = await _b.Live.RefreshAsync(_b.Engine).ConfigureAwait(false);
         if (_a.Pending.Count == 0 && _b.Pending.Count == 0)
         {
             await AssertConvergedAsync().ConfigureAwait(false);
@@ -397,8 +407,8 @@ public sealed class ReplicationTrial : ITearTest
             var after = await ReadStateAsync(to.Engine).ConfigureAwait(false);
             var retained = log.Entries.Any(e => e.OpId == entry.OpId);
             var tail = await ReadLogAsync(to.Engine, log.LastSeq).ConfigureAwait(false);
-            if (result.AppliedCount != 0 || result.DuplicateCount != (retained ? 1 : 0)
-                || tail.LastSeq != log.LastSeq || before != after)
+            var logged = tail.LastSeq != log.LastSeq && (retained || !to.RetiredDeletes || tail.Entries.Any(e => e.OpId != entry.OpId));
+            if (result.AppliedCount != 0 || result.DuplicateCount != (retained ? 1 : 0) || logged || before != after)
             {
                 throw new AssertFailureException("replication-idempotence",
                     $"Replay of {from.Name}/{entry.Seq} on {to.Name}, retained={retained}, seq={log.LastSeq}->{tail.LastSeq}, result={result}", before?.ToString(), after.ToString());
@@ -425,7 +435,7 @@ public sealed class ReplicationTrial : ITearTest
             }
 
             var missing = from.Pending[0];
-            if (entry.Seq > missing.Seq && entry.DocId != missing.DocId)
+            if (entry.Seq > missing.Seq && entry.DocId != missing.DocId && !to.RetiredDeletes)
             {
                 await AssertBookmarkAsync(to, missing, reached: false).ConfigureAwait(false);
             }
@@ -541,7 +551,7 @@ public sealed class ReplicationTrial : ITearTest
         };
     }
 
-    private async Task<JsonObject> CompactActionAsync(string nodeName)
+    private async Task<JsonObject> CompactActionAsync(string nodeName, bool deletes)
     {
         var node = NodeByName(nodeName);
         var peer = Peer(node);
@@ -552,6 +562,7 @@ public sealed class ReplicationTrial : ITearTest
             log.RestoreEpoch,
             [new OpLogPeerHold(peer.Name, acknowledged)],
             node.Clock.Now.AddDays(1),
+            DeletedCutoff: node.Clock.Now.AddDays(deletes ? 1 : -30),
             ScannedThrough: 0,
             BatchSize: 100,
             MaxBatches: 10,
@@ -571,14 +582,15 @@ public sealed class ReplicationTrial : ITearTest
         if (before != after || retained.LastSeq != log.LastSeq || retained.RestoreEpoch != log.RestoreEpoch
             || pass.Horizon != Math.Min(acknowledged, log.LastSeq - 1) || pass.Removed != removed.Length || pass.Rows != retained.Entries.Count
             || pass.CompactedThrough != floor || retained.CompactedThrough != floor
-            || removed.Any(e => e.Seq > pass.Horizon || !retained.Entries.Any(newer => Dominates(newer, e)))
+            || removed.Any(e => e.Seq > pass.Horizon || !(retained.Entries.Any(newer => Dominates(newer, e)) || (deletes && EndsDeleted(log.Entries, e, pass.Horizon))))
             || (!pass.MoreWork && retained.Entries.Any(e => e.Seq <= pass.Horizon
-                && retained.Entries.Any(newer => newer.OriginNode == node.Name && Dominates(newer, e)))))
+                && ((deletes && EndsDeleted(retained.Entries, e, pass.Horizon)) || retained.Entries.Any(newer => newer.OriginNode == node.Name && Dominates(newer, e))))))
         {
             throw new AssertFailureException("replication-compaction",
-                $"{node.Name} hold={acknowledged}, removed={removed.Length}, floor={floor}, pass={pass}", before.ToString(), after.ToString());
+                $"{node.Name} hold={acknowledged}, deletes={deletes}, removed={removed.Length}, floor={floor}, pass={pass}", before.ToString(), after.ToString());
         }
 
+        node.RetiredDeletes |= deletes;
         var replay = peer.Delivered.FirstOrDefault(e => removed.Any(old => old.OpId == e.OpId));
         if (replay is not null)
         {
@@ -600,7 +612,25 @@ public sealed class ReplicationTrial : ITearTest
         older.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate
         && newer.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate
         && newer.DocId == older.DocId && newer.Epoch == older.Epoch
-        && (newer.Hlc > older.Hlc || (newer.Hlc == older.Hlc && string.CompareOrdinal(newer.OriginNode, older.OriginNode) > 0));
+        && IsLater(newer, older);
+
+    private static bool IsLater(OpLogEntry newer, OpLogEntry older) =>
+        newer.Hlc > older.Hlc || (newer.Hlc == older.Hlc && string.CompareOrdinal(newer.OriginNode, older.OriginNode) > 0);
+
+    private static bool EndsDeleted(IReadOnlyList<OpLogEntry> entries, OpLogEntry older, long horizon)
+    {
+        var last = older;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].DocId == older.DocId && IsLater(entries[i], last))
+            {
+                last = entries[i];
+            }
+        }
+
+        return last.Kind == OpLogKinds.DocumentDelete && last.Seq <= horizon
+            && older.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate;
+    }
 
     private void AssertHlcMonotonic()
     {
@@ -650,6 +680,7 @@ public sealed class ReplicationTrial : ITearTest
         var directory = Path.Combine(_rootDirectory, "probe");
         try
         {
+            await EngineHelpers.PrepareDirectoryAsync(directory).ConfigureAwait(false);
             await using var probe = new DocumentEngine(directory, new ManualTimeProvider(node.Clock.Now), node.Name, 4);
             var path = probe.ResolveDatabasePath(EngineHelpers.DatabaseKey);
             var exported = await node.Engine.ExportSnapshotAsync(EngineHelpers.DatabaseKey, path, durable: false).ConfigureAwait(false);

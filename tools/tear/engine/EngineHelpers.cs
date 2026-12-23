@@ -35,6 +35,8 @@ public static class EngineHelpers
     public const string DatabaseKey = "tear";
     public const string CollectionName = "items";
 
+    public static int StepSeed(int seed, int step) => unchecked((seed * 397) ^ (step * 486187739));
+
     public static readonly string[] Pool = ["d0", "d1", "d2", "d3"];
 
     public static QueryRequest ItemsQuery() =>

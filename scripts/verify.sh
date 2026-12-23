@@ -292,7 +292,7 @@ bun_install() {
 
 build_dotnet() {
   local target
-  local -a targets=(TerraScale.slnx) cache_args=()
+  local -a targets=(TerraScale.slnx tools/tear/engine/TerraScale.TearHost.csproj) cache_args=()
   if ((only_packages)); then
     targets=("${dotnet_sdk_packages[@]}" tools/TerraScale.Cli/TerraScale.Cli.csproj)
   fi
