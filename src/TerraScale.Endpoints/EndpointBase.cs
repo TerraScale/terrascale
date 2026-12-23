@@ -102,7 +102,7 @@ public abstract class EndpointBase : IEndpoint
 
 internal sealed class EndpointActivator
 {
-    private readonly Func<EndpointBase>? directFactory;
+    private readonly Lazy<Func<EndpointBase>>? directFactory;
     private readonly ObjectFactory? factory;
     private readonly Type endpointType;
     private readonly bool disposable;
@@ -128,7 +128,7 @@ internal sealed class EndpointActivator
         TEndpoint endpoint;
         if (directFactory is not null)
         {
-            endpoint = (TEndpoint)directFactory();
+            endpoint = (TEndpoint)directFactory.Value();
         }
         else
         {
@@ -139,7 +139,7 @@ internal sealed class EndpointActivator
         return endpoint;
     }
 
-    private static Func<EndpointBase>? TryBuildDirectFactory(
+    private static Lazy<Func<EndpointBase>>? TryBuildDirectFactory(
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type endpointType,
         IServiceProvider rootServices,
         IServiceCollection? descriptors,
@@ -153,7 +153,7 @@ internal sealed class EndpointActivator
         var parameters = ctor.GetParameters();
         if (parameters.Length == 0)
         {
-            return Expression.Lambda<Func<EndpointBase>>(Expression.New(ctor)).Compile();
+            return CompiledOnFirstUse(Expression.New(ctor));
         }
 
         if (descriptors is null)
@@ -204,8 +204,11 @@ internal sealed class EndpointActivator
             }
         }
 
-        return Expression.Lambda<Func<EndpointBase>>(Expression.New(ctor, arguments)).Compile();
+        return CompiledOnFirstUse(Expression.New(ctor, arguments));
     }
+
+    private static Lazy<Func<EndpointBase>> CompiledOnFirstUse(NewExpression creation) =>
+        new(() => Expression.Lambda<Func<EndpointBase>>(creation).Compile());
 
     private static bool TryGetSingletonLifetime(IServiceCollection descriptors, Type paramType, out bool isSingleton)
     {
