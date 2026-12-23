@@ -200,7 +200,12 @@ class OkHttpTerraScaleClient(
                 .writeTimeout(0L, TimeUnit.MILLISECONDS)
                 .build()
         }
-        val call = effectiveClient.newCall(requestBuilder.build())
+        val sender = if (isWrite(method, url)) {
+            effectiveClient.newBuilder().followRedirects(false).build()
+        } else {
+            effectiveClient
+        }
+        val call = sender.newCall(requestBuilder.build())
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
                 call.cancel()

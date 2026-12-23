@@ -219,6 +219,7 @@ internal class TerraScaleTransport private constructor(
                     remainingMs = remainingMs,
                     configuredTimeoutMs = effectiveTimeoutMs,
                 )
+                redirectError(method, path, url, response)?.let { throw it }
                 session.observeBookmark(response.headers[BOOKMARK_HEADER], scope, startRevision)
                 if (session.revision == startRevision && !hasAuthOverride) {
                     if (response.statusCode in 200..299 || response.statusCode == 304) {

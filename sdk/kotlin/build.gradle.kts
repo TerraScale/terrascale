@@ -17,6 +17,7 @@ dependencies {
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     api("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation(kotlin("test"))
 }
 
 java {
@@ -28,5 +29,13 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_11)
         allWarningsAsErrors.set(true)
+    }
+}
+
+tasks.test {
+    useJUnitPlatform()
+    testLogging {
+        events("passed", "skipped", "failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
 }
