@@ -177,7 +177,6 @@ async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise
         .map((mail) => str(mail["subject"], "subject"));
       const expectAlerts = async (label: string, expected: Alert[], subjects: string[]): Promise<void> => {
         await until(label, 90_000, async () => (alerts().length >= expected.length && mails().length >= subjects.length ? true : undefined));
-        await delay(3_000);
         equal(alerts(), expected, `${label}: webhooks`);
         equal(mails().sort(), [...subjects].sort(), `${label}: mails`);
       };
@@ -198,31 +197,46 @@ async function usageAlertsStep(step: Step, cluster: UsageAlertsCluster): Promise
       const opsMail = (percent: number): string => `You've reached ${String(percent)}% of your TerraScale database operation allowance`;
       const expected: Alert[] = [storage90];
       const subjects = [storageMail];
-      const settled = (): Promise<number> => until("operation count settles", 30_000, async () => {
-        const first = num((await usage(h1))["monthlyRequests"], "requests");
-        await delay(2_000);
-        return num((await usage(h1))["monthlyRequests"], "requests") === first ? first : undefined;
-      });
+      const settled = (least: number): Promise<number> => {
+        let [count, since] = [-1, 0];
+        return until("operation count settles", 30_000, async () => {
+          const now = num((await usage(h1))["monthlyRequests"], "requests");
+          if (now !== count) {
+            [count, since] = [now, Date.now()];
+          }
+          return count >= least && Date.now() - since >= 2_000 ? count : undefined;
+        });
+      };
+      let counted = await settled(0);
       for (const percent of [80, 90]) {
         const target = (requestLimit * percent) / 100;
-        for (let counted = await settled(); counted < target; counted = await settled()) {
-          ok(counted < target + requestLimit / 10, `below the next level before reaching ${String(percent)}%`);
+        while (counted < target) {
           for (let i = counted; i < target; i += 1) {
             ok((await query()) !== 402, "queries pass below the limit");
           }
+          counted = await settled(0);
         }
-        ok((await settled()) < target + requestLimit / 10, `still below the next level at ${String(percent)}%`);
+        ok(counted < target + requestLimit / 10, `still below the next level at ${String(percent)}%`);
         expected.push({ resource: "operations", percent, assignedPlan: true });
         subjects.push(opsMail(percent));
         await expectAlerts(`operations reach ${String(percent)}%`, expected, subjects);
         ok((await query()) !== 402, "one more query triggers another check");
-        await delay(4_000);
-        equal(alerts().length, expected.length, `no repeat after ${String(percent)}%`);
+        counted = await settled(counted + 1);
+        await expectAlerts(`no repeat after ${String(percent)}%`, expected, subjects);
       }
-      await until("operations reach the limit", 60_000, async () => ((await query()) === 402 ? true : undefined));
+      await until("operations reach the limit", 60_000, async () => {
+        for (let i = 0; i < 5; i += 1) {
+          if ((await query()) === 402) {
+            return true;
+          }
+        }
+        return undefined;
+      });
       expected.push({ resource: "operations", percent: 100, assignedPlan: true });
       subjects.push(opsMail(100));
       await expectAlerts("operations reach 100%", expected, subjects);
+      await delay(3_000);
+      await expectAlerts("nothing more follows", expected, subjects);
       equal(obj(await state("ops"), "ops state")["threshold"], 100, "state holds the highest level");
       equal(obj(await state("storage"), "storage state")["threshold"], 90, "storage state holds 90");
       expectStatus(await h1.delete(`/billing/project-plans/${projectId}`, owner), 204, "clear assigned plan");
