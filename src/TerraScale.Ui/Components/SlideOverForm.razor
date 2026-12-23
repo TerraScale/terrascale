@@ -17,7 +17,7 @@
 }
 
 <dialog class="@DialogClasses" tabindex="-1" data-preserve-attr="open" id="@Id" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(HasDescription ? DescId : null)"
-        data-dialog data-dialog-guard="@(ConfirmDiscard ? string.Empty : null)" data-dialog-initial-focus="@(InitialFocus is { Length: > 0 } ? InitialFocus : null)">
+        data-dialog data-dialog-guard="@(ConfirmDiscard ? string.Empty : null)" data-dialog-initial-focus="@(InitialFocus is { Length: > 0 } ? InitialFocus : null)" data-dialog-close-on-success="@(CloseOnSuccess ? string.Empty : null)" data-init="@(OpenOnRender ? OpenScript : null)">
     <div class="ts-dialog-frame ts-slideover-panel">
         <DialogHeader TitleId="@TitleId"
                       Title="@Title"
@@ -28,7 +28,7 @@
                       CloseLabel="@CloseLabel"
                       CloseAttribute="data-slideover-close"
                       HeaderClass="ts-dialog-header ts-slideover-header" />
-        <form class="ts-dialog-form ts-slideover-form" id="@FormId" enctype="@Encoding" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
+        <form class="ts-dialog-form ts-slideover-form" id="@FormId" enctype="@Encoding" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-indicator="@(BusySignal is { Length: > 0 } ? BusySignal : null)" data-on:submit__prevent="@SubmitExpression">
             @if (ContextPanel is not null)
             {
                 <div class="ts-dialog-split">
@@ -63,6 +63,7 @@
                           BusySignal="@BusySignal"
                           DisabledReason="@DisabledReason"
                           DisabledReasonExpression="@DisabledReasonExpression"
+                          SubmitDisabledExpression="@SubmitDisabledExpression"
                           ConfirmDiscard="@ConfirmDiscard"
                           FooterClass="ts-dialog-footer ts-slideover-footer" />
         </form>
@@ -137,6 +138,9 @@
     public string? DisabledReasonExpression { get; set; }
 
     [Parameter]
+    public string? SubmitDisabledExpression { get; set; }
+
+    [Parameter]
     public DialogSize Size { get; set; } = DialogSize.Auto;
 
     [Parameter]
@@ -153,6 +157,14 @@
 
     [Parameter]
     public string? DialogClass { get; set; }
+
+    [Parameter]
+    public bool OpenOnRender { get; set; }
+
+    [Parameter]
+    public bool CloseOnSuccess { get; set; }
+
+    private const string OpenScript = "window.tsDialogs ? window.tsDialogs.open(el) : el.showModal()";
 
     [Parameter]
     public string? ContextTitle { get; set; }

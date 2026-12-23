@@ -214,7 +214,9 @@
   function onOpen(dialog) {
     if (states.has(dialog)) return;
     const candidate = [lastPointer, lastFocus].find(el => el?.isConnected && !dialog.contains(el) && el !== document.body);
-    const state = { opener: candidate || null, snapshot: '', touched: false, returnFocus: null };
+    const opener = candidate || null;
+    const section = opener?.parentElement?.closest('[id]:not(#ts-main):not(body)');
+    const state = { opener, openerId: opener?.id || '', sectionId: section?.id || '', snapshot: '', touched: false, returnFocus: null };
     states.set(dialog, state);
     stack.push(dialog);
     lastPointer = null;
@@ -250,12 +252,30 @@
     dialog.removeAttribute('data-scrolled');
     dialog.removeAttribute('data-more-below');
     for (const field of dialog.querySelectorAll('[data-dialog-invalid]')) clearFieldError(field);
-    const opener = state?.opener?.isConnected && shown(state.opener) ? state.opener : openerFallback(dialog);
-    queueMicrotask(() => {
-      const active = document.activeElement;
-      if (active && active !== document.body && !dialog.contains(active)) return;
-      (opener || document.getElementById('ts-main'))?.focus({ preventScroll: true });
-    });
+    queueMicrotask(() => returnFocus(dialog, state, 12));
+  }
+
+  function returnTargets(dialog, state) {
+    const same = state?.openerId ? document.getElementById(state.openerId) : null;
+    const section = state?.sectionId ? document.getElementById(state.sectionId) : null;
+    return [
+      state?.opener?.isConnected ? state.opener : null,
+      same,
+      openerFallback(dialog),
+      section && !dialog.contains(section) ? tabbables(section)[0] : null,
+      document.getElementById('ts-main'),
+    ].filter(el => el && el.isConnected && shown(el));
+  }
+
+  function returnFocus(dialog, state, tries) {
+    const active = document.activeElement;
+    const settled = active && active !== document.body && !(dialog.isConnected && dialog.contains(active)) && !active.matches('.skip-link');
+    if (settled || topDialog()) return;
+    for (const target of returnTargets(dialog, state)) {
+      target.focus({ preventScroll: true });
+      if (document.activeElement === target) return;
+    }
+    if (tries > 0) requestAnimationFrame(() => returnFocus(dialog, state, tries - 1));
   }
 
   function isBusy(dialog) {
@@ -314,7 +334,7 @@
     keep.type = 'button';
     keep.className = 'ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm';
     keep.dataset.dialogKeep = '';
-    keep.textContent = 'Keep editing';
+    keep.textContent = dialog.dataset.dialogKeepLabel || 'Keep editing';
     const drop = document.createElement('button');
     drop.type = 'button';
     drop.className = 'ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm';
@@ -366,7 +386,7 @@
     const dialog = el?.closest?.('[role="dialog"], [role="alertdialog"]') || el;
     if (!dialog || states.has(dialog)) return;
     dialog.setAttribute('data-dialog-inline', '');
-    if (options?.guard && !dialog.hasAttribute('data-dialog-guard')) dialog.setAttribute('data-dialog-guard', options.guard === true ? '' : options.guard);
+    if (!dialog.hasAttribute('data-dialog-guard')) dialog.setAttribute('data-dialog-guard', options?.guard === 'always' || options?.guard === true ? 'always' : '');
     if (!dialog.hasAttribute('tabindex')) dialog.tabIndex = -1;
     lastPointer = lastPointer || lastFocus;
     onOpen(dialog);
@@ -602,7 +622,7 @@
     showFieldError(field);
     if (!form.__tsInvalidFocus) {
       form.__tsInvalidFocus = true;
-      queueMicrotask(() => { form.__tsInvalidFocus = false; });
+      setTimeout(() => { form.__tsInvalidFocus = false; }, 0);
       field.scrollIntoView({ block: 'nearest' });
       field.focus({ preventScroll: true });
     }

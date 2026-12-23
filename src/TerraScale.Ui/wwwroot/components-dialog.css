@@ -7,8 +7,9 @@
 
   [data-dialog-inline]:focus { outline: none; }
 
+  :where(dialog.ts-dialog, dialog.ts-slideover) { --ts-dialog-w: 560px; }
+
   dialog:is(.ts-dialog, .ts-slideover) {
-    --ts-dialog-w: 560px;
     --ts-dialog-pad: 24px;
     position: fixed;
     inset: 0;
@@ -213,6 +214,74 @@
     overflow-wrap: anywhere;
   }
 
+  .ts-dialog-error-inline { margin: 0 0 12px; }
+
+  dialog:has(form[aria-busy="true"]) :is([data-dialog-cancel], .ts-dialog-close),
+
+  [aria-busy="true"] > .ts-dialog :is([data-dialog-cancel], .ts-dialog-close) {
+    opacity: 0.5;
+    pointer-events: none;
+  }
+
+  details.ts-dialog-more {
+    border-top: 1px solid var(--ts-line);
+    border-bottom: 1px solid var(--ts-line);
+  }
+
+  details.ts-dialog-more + details.ts-dialog-more { border-top: 0; }
+
+  .ts-dialog-more > summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 40px;
+    padding: 8px 0;
+    color: var(--ts-ink);
+    font-size: var(--ts-t-ui);
+    font-weight: var(--ts-w-medium);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .ts-dialog-more > summary::-webkit-details-marker { display: none; }
+
+  .ts-dialog-more > summary::before {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: 0 2px;
+    border-right: 1.5px solid var(--ts-muted);
+    border-bottom: 1.5px solid var(--ts-muted);
+    transform: rotate(-45deg);
+    transition: transform var(--ts-m-in) var(--ts-ease);
+  }
+
+  .ts-dialog-more[open] > summary::before { transform: rotate(45deg); }
+
+  .ts-dialog-more > summary:focus-visible {
+    outline: 2px solid var(--ts-accent);
+    outline-offset: 2px;
+    border-radius: var(--ts-r-sm);
+  }
+
+  .ts-dialog-more-value {
+    min-width: 0;
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--ts-muted);
+    font-weight: var(--ts-w-body);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ts-dialog-more-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 4px 0 16px;
+  }
+
   .ts-dialog-target {
     display: flex;
     flex-wrap: wrap;
@@ -365,7 +434,10 @@
       overscroll-behavior: contain;
     }
 
-    .ts-dialog-split > :is(.ts-dialog-body, .ts-slideover-body, .ts-dialog-context) { overflow-y: visible; }
+    .ts-dialog-split > :is(.ts-dialog-body, .ts-slideover-body, .ts-dialog-context) {
+      min-height: auto;
+      overflow-y: visible;
+    }
 
     .ts-dialog-context {
       border-top: 1px solid var(--ts-line);
@@ -425,6 +497,8 @@
     }
 
     :is(.ts-dialog-icon, .ts-slideover-icon) { margin-top: -4px; }
+
+    .ts-dialog-more > summary { min-height: 44px; }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -435,5 +509,7 @@
     div.ts-dialog { animation: none; }
 
     :is(.ts-dialog-header, .ts-dialog-footer, .ts-slideover-header, .ts-slideover-footer) { transition: none; }
+
+    .ts-dialog-more > summary::before { transition: none; }
   }
 }

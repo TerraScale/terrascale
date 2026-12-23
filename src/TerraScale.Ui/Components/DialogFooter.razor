@@ -17,7 +17,7 @@
                 data-disabled-reason="@DisabledReasonValue"
                 data-attr:data-disabled-reason="@(DisabledReasonExpression is { Length: > 0 } ? DisabledReasonExpression : null)"
                 data-busy-label="@(BusyLabel is { Length: > 0 } ? BusyLabel : string.Empty)"
-                data-attr:disabled="@(BusySignal is { Length: > 0 } ? $"${BusySignal} === true" : null)"
+                data-attr:disabled="@DisabledExpression"
                 data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} === true ? 'true' : 'false'" : null)"
                 @attributes="SubmitAttributes">
             @if (SubmitIcon?.Trim() is { Length: > 0 } icon)
@@ -82,6 +82,21 @@
 
     [Parameter]
     public string? DisabledReasonExpression { get; set; }
+
+    [Parameter]
+    public string? SubmitDisabledExpression { get; set; }
+
+    private string? DisabledExpression => (BusyCondition, CustomCondition) switch
+    {
+        (null, null) => null,
+        ({ } onlyBusy, null) => onlyBusy,
+        (null, { } onlyCustom) => onlyCustom,
+        ({ } both, { } other) => $"{both} || {other}",
+    };
+
+    private string? BusyCondition => BusySignal is { Length: > 0 } signal ? $"${signal} === true" : null;
+
+    private string? CustomCondition => SubmitDisabledExpression is { Length: > 0 } expression ? $"!!({expression})" : null;
 
     [Parameter]
     public bool ConfirmDiscard { get; set; }

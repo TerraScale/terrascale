@@ -266,8 +266,21 @@
       });
     });
 
+    function errorSlot(form) {
+      const slot = document.createElement('div');
+      slot.className = 'ts-dialog-error ts-dialog-error-inline';
+      slot.setAttribute('role', 'alert');
+      slot.dataset.drawerError = '';
+      slot.hidden = true;
+      const submit = form.querySelector('button[type="submit"]');
+      const row = submit?.parentElement && submit.parentElement !== form ? submit.parentElement : null;
+      if (row) row.before(slot);
+      else form.append(slot);
+      return slot;
+    }
+
     function setSubmitBusy(form, busy) {
-      const button = form.querySelector('button[data-dialog-submit], button[type="submit"][data-busy-label]');
+      const button = form.querySelector('button[data-dialog-submit], button[type="submit"][data-busy-label]') || form.querySelector('button[type="submit"]');
       if (!button) return;
       const label = button.querySelector('[data-submit-label]');
       if (busy) {
@@ -279,6 +292,7 @@
         label.textContent = button.dataset.idleLabel;
         delete button.dataset.idleLabel;
       }
+      if (busy && document.activeElement === button) button.closest('dialog, [data-dialog-inline]')?.focus({ preventScroll: true });
       button.disabled = busy;
       button.classList.toggle('is-loading', busy);
       if (busy) button.setAttribute('aria-busy', 'true');
@@ -287,23 +301,35 @@
 
     document.addEventListener('datastar-fetch', e => {
       const { el, type, argsRaw } = e.detail;
-      if (!el?.matches?.('.ts-slideover-form, .ts-dialog-form')) return;
-      const dialog = el.closest('dialog');
+      if (!(el instanceof HTMLFormElement)) return;
+      const dialog = el.closest('dialog, [data-dialog-inline], [role="dialog"], [role="alertdialog"]');
+      const native = dialog instanceof HTMLDialogElement;
+      if (!el.matches('.ts-slideover-form, .ts-dialog-form') && (!dialog || native)) return;
+      const open = native ? dialog.open : !!dialog?.isConnected && dialog.getClientRects().length > 0;
       if (type === 'finished') {
         el.removeAttribute('aria-busy');
         setSubmitBusy(el, false);
         window.tsDialogs?.sync(dialog);
+        if (el.__tsFailed && open) {
+          const active = document.activeElement;
+          if (!active || active === document.body || active === dialog) {
+            const field = el.querySelector('[aria-invalid="true"]:not([type="hidden"]), input:not([type="hidden"]):enabled, textarea:enabled, select:enabled')
+              || el.querySelector('button[type="submit"]:enabled');
+            field?.focus({ preventScroll: true });
+          }
+        }
         if (!el.__tsFailed) {
           el.__tsSaved = true;
-          if (dialog?.open) window.tsDialogs?.markSaved(dialog);
+          if (native && open && dialog.hasAttribute('data-dialog-close-on-success')) dialog.close();
+          else if (open) window.tsDialogs?.markSaved(dialog);
           else {
             el.__tsSaved = false;
             el.reset();
           }
         }
       }
-      if (!dialog?.open) return;
-      const error = el.querySelector('[data-drawer-error]') || dialog.querySelector('[data-drawer-error]');
+      if (!open) return;
+      const error = el.querySelector('[data-drawer-error]') || dialog.querySelector('[data-drawer-error]') || (native ? null : errorSlot(el));
       if (type === 'started') {
         el.__tsFailed = false;
         el.__tsSaved = false;
@@ -337,7 +363,7 @@
         replacement.querySelector('button')?.focus();
         return;
       }
-      if (e.target.matches('.ts-slideover-form[aria-busy="true"], .ts-dialog-form[aria-busy="true"]')) {
+      if (e.target.matches?.('.ts-slideover-form[aria-busy="true"], .ts-dialog-form[aria-busy="true"], [data-dialog-inline] form[aria-busy="true"]')) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }

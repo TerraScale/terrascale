@@ -1,7 +1,10 @@
 import { equal, fail, ok } from "./assert.ts";
 
 const decode = (value: string): string =>
-  value.replaceAll("&quot;", "\"").replaceAll("&#x27;", "'").replaceAll("&#39;", "'").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">");
+  value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replaceAll("&quot;", "\"").replaceAll("&#x27;", "'").replaceAll("&#39;", "'").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">");
 
 const tagPattern = /<([a-z][a-z0-9-]*)\b([^>]*)>/gi;
 
@@ -100,4 +103,23 @@ export function assertDialogContract(html: string, id: string, expect: DialogExp
   ok(!has(hint, "hidden"), `${label} reason is visible without script`);
   const trigger = find(tags(html), (tag) => tag.name === "button" && tag.attrs.get("data-dialog-open") === id, `${label} trigger`);
   ok(trigger.attrs.get("aria-controls") === id && trigger.attrs.get("aria-haspopup") === "dialog", `${label} trigger announces the dialog it opens`);
+}
+
+export function assertSharedConfirm(html: string): void {
+  const start = html.search(/<div\b[^>]*\bid="ts-confirm"/);
+  ok(start >= 0, "shared confirm #ts-confirm is rendered");
+  const end = html.indexOf("</footer>", start);
+  ok(end > start, "shared confirm has a footer");
+  const all = tags(html.slice(start, end));
+  const root = all[0] ?? fail("shared confirm root is missing");
+  ok(has(root, "data-attr:aria-busy"), "shared confirm exposes its busy state");
+  find(all, (tag) => tag.attrs.get("role") === "alertdialog" && tag.attrs.get("aria-modal") === "true", "shared confirm alertdialog");
+  find(all, (tag) => tag.name === "button" && tag.attrs.get("aria-label") === "Close dialog", "shared confirm close button");
+  find(all, (tag) => classes(tag).includes("ts-dialog-target"), "shared confirm target line");
+  find(all, (tag) => tag.attrs.get("role") === "alert" && classes(tag).includes("ts-dialog-error"), "shared confirm error slot");
+  const input = find(all, (tag) => tag.attrs.get("id") === "ts-confirm-input", "shared confirm typed input");
+  equal(input.attrs.get("placeholder"), "Type the name", "typed confirm placeholder never shows the answer");
+  find(all, (tag) => tag.attrs.get("id") === "ts-confirm-hint", "shared confirm blocked reason");
+  const accept = find(all, (tag) => tag.attrs.get("id") === "ts-confirm-accept", "shared confirm accept");
+  ok(has(accept, "data-attr:disabled") && has(accept, "data-attr:aria-busy"), "shared confirm accept locks while busy");
 }

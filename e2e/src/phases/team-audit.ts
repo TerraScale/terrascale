@@ -5,7 +5,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { assertDialogContract } from "../dialog-contract.ts";
+import { assertDialogContract, assertSharedConfirm } from "../dialog-contract.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
 type Person = {
@@ -175,6 +175,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     assertDialogContract(await page("/app/webhooks"), "webhooks-create", { kind: "form", size: "panel", busyLabel: "Creating webhook…" });
     assertDialogContract(await page("/app/keys"), "keys-api-form", { kind: "form", size: "panel" });
     assertDialogContract(database, "databases-create-slideover", { kind: "form", size: "panel" });
+    assertSharedConfirm(database);
   });
 
   await step("member export lists memberships; removal revokes their keys by default and lists them; governance audit", async () => {

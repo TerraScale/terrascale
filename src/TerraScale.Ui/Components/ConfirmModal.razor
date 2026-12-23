@@ -10,7 +10,7 @@
             <span>@triggerLabel</span>
         </button>
     }
-    <dialog class="@StandaloneDialogClass" tabindex="-1" data-preserve-attr="open" id="@Id" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(Message is { Length: > 0 } ? MessageId : null)" data-dialog>
+    <dialog class="@StandaloneDialogClass" tabindex="-1" data-preserve-attr="open" id="@Id" role="alertdialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(Message is { Length: > 0 } ? MessageId : null)" data-dialog data-dialog-close-on-success="@(CloseOnSuccess ? string.Empty : null)" data-init="@(OpenOnRender ? OpenScript : null)">
         <div class="ts-dialog-frame">
             <DialogHeader TitleId="@TitleId"
                           Title="@Title"
@@ -163,6 +163,14 @@ else
 
     [Parameter]
     public string? TargetKind { get; set; }
+
+    [Parameter]
+    public bool OpenOnRender { get; set; }
+
+    [Parameter]
+    public bool CloseOnSuccess { get; set; }
+
+    private const string OpenScript = "window.tsDialogs ? window.tsDialogs.open(el) : el.showModal()";
 
     [Parameter]
     public string? TriggerLabel { get; set; }
