@@ -39,7 +39,7 @@ public sealed class EndpointNames
 
     public IReadOnlyCollection<EndpointName> All => _byKey.Values;
 
-    public void Load(IEnumerable<EndpointDataSource> sources)
+    public IReadOnlyList<string> Load(IEnumerable<EndpointDataSource> sources)
     {
         ArgumentNullException.ThrowIfNull(sources);
         var byPattern = new Dictionary<string, List<EndpointName>>(StringComparer.Ordinal);
@@ -58,7 +58,6 @@ public sealed class EndpointNames
             if (string.IsNullOrEmpty(summary))
             {
                 unnamed.Add($"{string.Join(',', methods)} {route} ({endpoint.DisplayName ?? "unnamed endpoint"})");
-                continue;
             }
 
             var canonical = ProjectPrefix + relative;
@@ -72,7 +71,7 @@ public sealed class EndpointNames
             for (var i = 0; i < methods.Count; i++)
             {
                 var method = methods[i].ToUpperInvariant();
-                var name = new EndpointName(KeyOf(method, relative), method, canonical, summary, area, group);
+                var name = new EndpointName(KeyOf(method, relative), method, canonical, string.IsNullOrEmpty(summary) ? $"{method} {relative}" : summary, area, group);
                 if (byKey.TryGetValue(name.Key, out var existing) && (existing.Method != method || existing.Route != canonical))
                 {
                     clashes.Add($"{method} {canonical} and {existing.Method} {existing.Route}");
@@ -83,15 +82,15 @@ public sealed class EndpointNames
             }
         }
 
-        if (unnamed.Count > 0 || clashes.Count > 0)
+        var problems = new List<string>(2);
+        if (unnamed.Count > 0)
         {
-            var missing = unnamed.Count > 0
-                ? $"Every project route needs a plain name, which the console shows in Top endpoints. Add Summary(\"...\") next to: {string.Join(", ", unnamed)}. "
-                : "";
-            var shared = clashes.Count > 0
-                ? $"These routes share a stored key, so rename one of them: {string.Join(", ", clashes)}."
-                : "";
-            throw new InvalidOperationException((missing + shared).TrimEnd());
+            problems.Add($"Every project route needs a plain name, which the console shows in Top endpoints. Add Summary(\"...\") next to: {string.Join(", ", unnamed)}.");
+        }
+
+        if (clashes.Count > 0)
+        {
+            problems.Add($"These routes share a stored key, so rename one of them: {string.Join(", ", clashes)}.");
         }
 
         var groups = EndpointGroups.All;
@@ -100,6 +99,7 @@ public sealed class EndpointNames
         _byPattern = byPattern.ToFrozenDictionary(static pair => pair.Key, static pair => pair.Value.ToArray(), StringComparer.Ordinal);
         _byKey = byKey.ToFrozenDictionary(StringComparer.Ordinal);
         Volatile.Write(ref _loaded, true);
+        return problems;
     }
 
     public string? KeyFor(Endpoint? endpoint, string method)
@@ -187,14 +187,29 @@ public sealed class EndpointNames
     }
 }
 
-public static class EndpointNameCheck
+public static partial class EndpointNameCheck
 {
     extension(WebApplication app)
     {
         public WebApplication RequireEndpointNames()
         {
-            app.Services.GetRequiredService<EndpointNames>().Load(((IEndpointRouteBuilder)app).DataSources);
+            var problems = app.Services.GetRequiredService<EndpointNames>().Load(((IEndpointRouteBuilder)app).DataSources);
+            if (problems.Count == 0)
+            {
+                return app;
+            }
+
+            var message = string.Join(" ", problems);
+            if (app.Services.GetRequiredService<ServerConfig>().IsLocalDev)
+            {
+                throw new InvalidOperationException(message);
+            }
+
+            LogUnnamedRoutes(app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TerraScale.Startup"), message);
             return app;
         }
     }
+
+    [LoggerMessage(EventId = 7649, Level = LogLevel.Warning, Message = "Top endpoints shows the method and route in place of a missing name: {Problems}")]
+    private static partial void LogUnnamedRoutes(ILogger logger, string problems);
 }
