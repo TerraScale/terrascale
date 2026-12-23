@@ -25,6 +25,7 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
     private FeatureState _state;
     private byte[]? _buffer;
     private int _bufferedLength;
+    private int _unflushedLength;
     private ThresholdPipeWriter? _writer;
     private ThresholdStream? _stream;
     private Stream? _compressorStream;
@@ -52,6 +53,7 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
         _minimumBytes = minimumBytes;
         _state = FeatureState.Buffering;
         _bufferedLength = 0;
+        _unflushedLength = 0;
         _isEventStream = false;
         _finished = false;
     }
@@ -66,6 +68,7 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
 
         _state = FeatureState.Buffering;
         _bufferedLength = 0;
+        _unflushedLength = 0;
         _isEventStream = false;
         _finished = false;
         _context = null!;
@@ -312,7 +315,7 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
         return _buffer.AsMemory(_bufferedLength);
     }
 
-    private void AdvanceBuffer(int bytes) => _bufferedLength += bytes;
+    private void AdvanceBuffer(int bytes) { _bufferedLength += bytes; _unflushedLength += bytes; }
 
     private void AppendToBuffer(ReadOnlySpan<byte> data)
     {
@@ -466,7 +469,7 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
         {
             FeatureState.Passthrough => owner._original.Writer.CanGetUnflushedBytes ? owner._original.Writer.UnflushedBytes : 0,
             FeatureState.Compressing => owner._compressorWriter is { CanGetUnflushedBytes: true } cw ? cw.UnflushedBytes : 0,
-            _ => owner._bufferedLength,
+            _ => owner._unflushedLength,
         };
 
         public override void Advance(int bytes)
@@ -558,6 +561,7 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
 
         public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
         {
+            owner._unflushedLength = 0;
             if (owner._state == FeatureState.Passthrough)
             {
                 return owner._original.Writer.FlushAsync(cancellationToken);
@@ -584,11 +588,14 @@ internal sealed class ThresholdCompressionFeature : IHttpResponseBodyFeature, IA
                 return FlushCompressingAsync(cancellationToken);
             }
 
-            return ValueTask.FromResult(new FlushResult(isCanceled: false, isCompleted: false));
+            return cancellationToken.IsCancellationRequested
+                ? ValueTask.FromCanceled<FlushResult>(cancellationToken)
+                : ValueTask.FromResult(new FlushResult(isCanceled: false, isCompleted: false));
         }
 
         public override ValueTask<FlushResult> WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
         {
+            owner._unflushedLength = 0;
             if (owner._state == FeatureState.Passthrough)
             {
                 return owner._original.Writer.WriteAsync(source, cancellationToken);
