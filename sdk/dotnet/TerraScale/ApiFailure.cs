@@ -228,6 +228,7 @@ public static class ApiErrorCodes
     public const string UnsupportedTokenType = "unsupported_token_type";
     public const string TemporarilyUnavailable = "temporarily_unavailable";
     public const string TransportFailure = "transport_failure";
+    public const string Redirected = "redirected";
     public const string EventTooLarge = "event_too_large";
     public const string CallbackPanicked = "callback_panicked";
     public const string TokenUnavailable = "token_unavailable";

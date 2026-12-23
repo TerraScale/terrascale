@@ -246,14 +246,15 @@ public sealed class TerraScaleClient : IDisposable
         var client = options.HttpMessageHandler is { } handler
             ? new HttpClient(handler, options.DisposeHandler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan }
             : new HttpClient(
-                new SocketsHttpHandler
+                new ReadRedirectHandler(new SocketsHttpHandler
                 {
+                    AllowAutoRedirect = false,
                     PooledConnectionLifetime = PooledConnectionLifetime,
                     ConnectTimeout = options.ConnectTimeout,
                     UseCookies = false,
                     AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
                     EnableMultipleHttp2Connections = true,
-                },
+                }),
                 disposeHandler: true)
             {
                 Timeout = System.Threading.Timeout.InfiniteTimeSpan,

@@ -328,6 +328,8 @@ build_dotnet_samples() {
 check_dotnet_sdk() {
   check_dotnet_sdk_package
   build_dotnet_samples
+  step "sdk/dotnet test"
+  dotnet sdk/dotnet/TerraScale.Tests/bin/Release/net11.0/TerraScale.Tests.dll
 }
 
 dotnet_sdk_packages=(

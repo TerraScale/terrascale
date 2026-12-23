@@ -55,6 +55,8 @@ internal sealed partial class SdkTransport
         bool buffered,
         CancellationToken cancellationToken)
     {
+        var write = SdkRedirects.IsWrite(method, path);
+        content ??= write ? new ByteArrayContent([]) : null;
         var body = content is not null && call.Duration == SdkDuration.Long ? new ProgressContent(content, deadline) : content;
         var completion = method == HttpMethod.Head ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
         var attempts = call.Replayable ? policy.MaxAttempts : 1;
@@ -114,11 +116,19 @@ internal sealed partial class SdkTransport
                 return (ApiFailure)failure;
             }
             using var request = CreateRequest(method, origin, requestPath, body, accept, headers, bearer.Token, activeBookmark);
+            var sent = request.RequestUri!;
+            var credentialed = request.Headers.Authorization is not null;
+            request.Options.Set(ReadRedirectHandler.KeepAddress, write);
             HttpResponseMessage? response = null;
             try
             {
                 deadline.Touch();
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
+                if (write && SdkRedirects.FailureOf(request, method, sent, credentialed, requestPath, response) is { } redirected)
+                {
+                    response.Dispose();
+                    return redirected;
+                }
                 ObserveBookmarks(response, dbKey);
                 ObserveAffinity(method, response);
                 if (regionHints is not null && dbKey is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var regionValues))
