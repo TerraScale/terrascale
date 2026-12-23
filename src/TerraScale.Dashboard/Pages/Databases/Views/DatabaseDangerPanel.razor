@@ -7,7 +7,14 @@
                 <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), "Nothing is deleted. The first request afterwards takes a few seconds longer while the database loads back.", "Move to cold storage?", "Move to cold storage", danger: false, target: Detail.Name, targetKind: "Database", busyLabel: "Moving to cold storage…")">
                     <input type="hidden" name="db" value="@Detail.Name" />
                     <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
-                    <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                    @if (Model.CanEditSchema)
+                    {
+                        <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                    }
+                    else
+                    {
+                        <span class="muted">Needs the Member role or higher.</span>
+                    }
                 </form>
             </SettingsSectionRow>
         </div>
@@ -24,6 +31,12 @@
                                     Description="@($"Permanently removes {DeleteConsequence}. This cannot be undone.")"
                                     Tone="@DashboardTones.Danger"
                                     Id="database-danger-delete">
+                    @if (!Model.CanAdminister)
+                    {
+                        <span class="muted" id="database-danger-delete-admin-only">Only project owners and admins can delete a database.</span>
+                    }
+                    else
+                    {
                     <ConfirmModal Id="@DeleteModalId"
                                   Title="Delete this database?"
                                   Target="@Detail.Name"
@@ -40,6 +53,7 @@
                                   TriggerClass="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">
                         <input type="hidden" name="db" value="@Detail.Name" />
                     </ConfirmModal>
+                    }
                 </SettingsSectionRow>
             </div>
         </div>

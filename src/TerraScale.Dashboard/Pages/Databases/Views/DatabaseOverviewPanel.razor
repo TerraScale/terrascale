@@ -198,16 +198,23 @@
                     <h4 class="ts-flat-title" id="database-backups-title">Backups</h4>
                     <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups", null, Model.SelectedTenantId)" data-on:click="@OpenTab("backups")">Manage</a>
                 </header>
-                <ErrorBanner Error="@Detail.BackupsError" />
-                <div class="ts-db-figure">
-                    <strong class="stat-value tabular-nums">@CollectionCounts.Text(BackupCount)</strong>
-                    <span class="muted">@(Detail.BackupsError is null ? Detail.Backups.Count == 1 ? "snapshot" : "snapshots" : "unavailable")</span>
-                </div>
-                <dl class="ts-db-tile-meta">
-                    <div><dt>Latest</dt><dd class="mono">@(LatestBackup is { } latest ? DashboardFormat.Date(latest.CreatedAt) : "None yet")</dd></div>
-                    <div><dt>Size</dt><dd class="mono">@(LatestBackup is { } sized ? DashboardFormat.Bytes(sized.CompressedBytes) : "—")</dd></div>
-                    <div><dt>Schedule</dt><dd>@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Automatic" : "Manual")</dd></div>
-                </dl>
+                @if (Detail.BackupsError is { NeedsAdminRole: true })
+                {
+                    <p class="muted" id="database-backups-admin-only">Backups are shown to project owners and admins.</p>
+                }
+                else
+                {
+                    <ErrorBanner Error="@Detail.BackupsError" />
+                    <div class="ts-db-figure">
+                        <strong class="stat-value tabular-nums">@CollectionCounts.Text(BackupCount)</strong>
+                        <span class="muted">@(Detail.BackupsError is null ? Detail.Backups.Count == 1 ? "snapshot" : "snapshots" : "unavailable")</span>
+                    </div>
+                    <dl class="ts-db-tile-meta">
+                        <div><dt>Latest</dt><dd class="mono">@(LatestBackup is { } latest ? DashboardFormat.Date(latest.CreatedAt) : "None yet")</dd></div>
+                        <div><dt>Size</dt><dd class="mono">@(LatestBackup is { } sized ? DashboardFormat.Bytes(sized.CompressedBytes) : "—")</dd></div>
+                        <div><dt>Schedule</dt><dd>@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Automatic" : "Manual")</dd></div>
+                    </dl>
+                }
             </section>
 
             <section class="ts-stack" id="database-top-operations" aria-labelledby="database-top-title">

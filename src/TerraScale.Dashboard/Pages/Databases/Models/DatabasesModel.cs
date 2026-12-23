@@ -52,7 +52,11 @@ public sealed partial record DatabasesModel(
 
     public string? Role { get; init; }
 
+    public string UserId { get; init; } = string.Empty;
+
     public bool CanEditSchema => CanEdit(Role);
+
+    public bool CanAdminister => Role is null or ProjectRoles.Owner or ProjectRoles.Admin;
 
     public static bool CanEdit(string? role) => role is not ProjectRoles.Viewer;
 

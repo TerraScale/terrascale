@@ -5,10 +5,13 @@
                 <StatusPill Label="@($"{ActiveRegions.Count} active")" Tone="@(ActiveRegions.Count > 0 ? DashboardTones.Ok : DashboardTones.Muted)" />
             </LeftContent>
             <RightContent>
-                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="databases-create-slideover">
-                    @UiIcons.Svg("Plus", 14)
-                    <span>New multi-region database</span>
-                </button>
+                @if (Model.CanEditSchema)
+                {
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="databases-create-slideover">
+                        @UiIcons.Svg("Plus", 14)
+                        <span>New multi-region database</span>
+                    </button>
+                }
             </RightContent>
         </ActionToolbar>
 
