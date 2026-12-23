@@ -335,9 +335,7 @@ public sealed class KeysViewModel(DashboardOptions options, TimeProvider timePro
             + $"Scopes: {KeysRoutes.ScopesText(created.Key)} · Tenants: {KeysRoutes.DescribeTenants(created.Key)} · Expires: {expiry}. Use this key as a Bearer token from your servers and keep it out of browsers and source control.",
             "API key",
             created.Secret,
-            [
-                new SecretDetail("Prefix", created.Key.Prefix),
-            ]);
+            []);
     }
 
     private static SecretReveal OAuthReveal(string title, OAuthClientInfo client, string secret) =>

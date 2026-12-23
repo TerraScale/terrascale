@@ -585,7 +585,7 @@ public static partial class KeysRoutes
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(access);
         var expanded = ExpandScopes(key.Scopes);
-        return DashboardFilter.Text(key.Name, key.Prefix, access.Label, access.Detail, DescribeTenants(key), string.Join(' ', expanded));
+        return DashboardFilter.Text(key.Name, access.Label, access.Detail, DescribeTenants(key), string.Join(' ', expanded));
     }
 
     public static IReadOnlyList<string> ParseRedirectUris(string raw)

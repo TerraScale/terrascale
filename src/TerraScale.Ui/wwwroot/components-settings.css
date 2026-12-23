@@ -368,6 +368,13 @@
     transition: border-color var(--ts-m-in) var(--ts-ease), background-color var(--ts-m-in) var(--ts-ease), color var(--ts-m-in) var(--ts-ease);
   }
 
+  .ts-copy-fallback {
+    width: min(100%, 32ch);
+    min-height: 32px;
+    margin-inline-start: 6px;
+    font-size: var(--ts-t-label);
+  }
+
   .ts-copy-btn:hover,
 
   .copy-btn:hover { border-color: var(--ts-line-strong); color: var(--ts-ink); }

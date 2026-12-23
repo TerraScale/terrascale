@@ -438,12 +438,24 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     };
     const missing = await post("create", [["name", "console-dialog"], ["expiresInDays", "90"]]);
     ok(missing.text.includes("Choose at least one permission before creating the key.") && !missing.text.includes('id="ts-secret-reveal"'), `create without scopes is refused with a reason: ${missing.text.slice(0, 200)}`);
-    const created = await post("create", [["name", "console-dialog"], ["expiresInDays", "90"], ["scopes", "db:read"], ["scopes", "db:write"]]);
+    const created = await post("create", [["name", "console-dialog"], ["expiresInDays", "90"], ["scopes", "db:read"], ["scopes", "db:write"], ["scopes", "db:admin"]]);
     expectStatus(created, 200, "console create key");
     const first = reveal(created.text, "create");
+    ok(!/>Prefix</.test(created.text), "the new key dialog names no key prefix");
     expectStatus(await http.get(`/projects/${a.id}/databases`, { token: first }), 200, "the created key works");
     const listed = arr(expectJson(await http.get(`/projects/${a.id}/keys`, { token }), 200, "GET keys")["items"], "keys");
-    const id = str(obj(listed.find(item => obj(item, "key item")["name"] === "console-dialog"), "console-dialog key")["id"], "console-dialog id");
+    const item = obj(listed.find(entry => obj(entry, "key item")["name"] === "console-dialog"), "console-dialog key");
+    const id = str(item["id"], "console-dialog id");
+    const prefix = str(item["prefix"], "the API still answers the key prefix");
+    const keysPage = await http.get(`/app/keys?projectId=${a.id}`, { headers: { cookie } });
+    ok(keysPage.text.includes("console-dialog") && !keysPage.text.includes(prefix), "the API keys page names the key and shows no prefix");
+    expectJson(await http.post(`/projects/${a.id}/databases`, { name: "keyactor" }, { token: first }), 201, "the key creates a database");
+    const audited = arr(expectJson(await http.get(`/projects/${a.id}/audit`, { token }), 200, "GET audit")["items"], "audit entries")
+      .map((entry) => obj(entry, "audit entry")).find((entry) => entry["action"] === "database.created" && entry["actorId"] === id);
+    equal(audited?.["actorLabel"], "console-dialog", "the audit log names the key that acted by its name");
+    const auditPage = await http.get(`/app/audit?projectId=${a.id}`, { headers: { cookie } });
+    ok(auditPage.text.includes("API key console-dialog") && !auditPage.text.includes(prefix), "the console audit log names the key and shows no prefix");
+    expectJson(await http.delete(`/projects/${a.id}/databases/keyactor`, { token }), 200, "cleanup keyactor");
     const rotated = await post("rotate", [["keyId", id]]);
     expectStatus(rotated, 200, "console rotate key");
     const second = reveal(rotated.text, "rotate");

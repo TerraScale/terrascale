@@ -54,7 +54,7 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         var (actorType, actorId, actorLabel) = caller switch
         {
             AuthenticatedUser user => (AuditActors.User, user.UserId, user.Email),
-            AuthenticatedApiKey key => (AuditActors.ApiKey, key.KeyId, key.Prefix is { Length: > 0 } prefix ? $"{prefix}…" : key.Name),
+            AuthenticatedApiKey key => (AuditActors.ApiKey, key.KeyId, AuditActors.KeyLabel(key.Name)),
             UnauthorizedCaller => (AuditActors.System, AuditActors.System, AuditActors.System),
         };
         await InsertAsync(context, projectId, action, targetType, targetId, metadata, actorType, actorId, actorLabel);

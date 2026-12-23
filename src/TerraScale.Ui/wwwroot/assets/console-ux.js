@@ -695,27 +695,51 @@
       : document.getElementById(targetSelector.replace(/^#/, ''));
   }
 
-  function copySource(button) {
+  function copySource(button, value) {
     var named = button.getAttribute('data-copy-source');
     if (named) return (button.closest('dialog, [role="dialog"]') || document).querySelector(named);
     var target = copyTarget(button);
     if (target) return target;
     for (var node = button.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
-      var found = node.querySelector('textarea, input[readonly], pre code, code, pre');
-      if (found && !button.contains(found)) return found;
+      var found = [...node.querySelectorAll('textarea, input, pre code, code, pre, [data-key]')].find(function (candidate) {
+        return !button.contains(candidate) && ('value' in candidate ? candidate.value : (candidate.textContent || '')).trim() === value.trim();
+      });
+      if (found) return found;
     }
     return null;
   }
 
+  function copyField(button, value) {
+    var tag = value.includes('\n') ? 'textarea' : 'input';
+    var field = button.nextElementSibling && button.nextElementSibling.matches(tag + '.ts-copy-fallback') ? button.nextElementSibling : document.createElement(tag);
+    field.className = 'ts-input input mono ts-copy-fallback';
+    field.readOnly = true;
+    field.value = value;
+    field.setAttribute('aria-label', 'Text to copy');
+    if (!field.isConnected) {
+      button.insertAdjacentElement('afterend', field);
+      field.addEventListener('blur', function () { field.remove(); }, { once: true });
+    }
+    return field;
+  }
+
   function selectForCopy(button, value) {
-    var source = copySource(button);
-    if (!source) return false;
+    var source = copySource(button, value) || copyField(button, value);
     if ('select' in source && 'value' in source) {
+      if (source.value !== value) source = copyField(button, value);
       source.focus({ preventScroll: true });
       source.select();
-      return source.value === value;
+      return true;
     }
-    if ((source.textContent || '').trim() !== value.trim()) source.textContent = value;
+    if ((source.textContent || '').trim() !== value.trim()) {
+      if (source.hasAttribute('data-text')) source = copyField(button, value);
+      else source.textContent = value;
+    }
+    if ('select' in source) {
+      source.focus({ preventScroll: true });
+      source.select();
+      return true;
+    }
     var range = document.createRange();
     range.selectNodeContents(source);
     var selection = document.getSelection();
@@ -727,19 +751,24 @@
   var copyFeedback = new WeakMap();
 
   async function copyFrom(button, value) {
-    if (!button || !value) return false;
-    var success = await copyText(value, button);
-    var selected = !success && selectForCopy(button, value);
+    if (!button) return false;
+    value = value == null ? '' : String(value);
+    var success = value ? await copyText(value, button) : false;
+    if (!success && value) {
+      button.dispatchEvent(new CustomEvent('ts-copy-failed'));
+      await new Promise(function (resolve) { requestAnimationFrame(function () { resolve(); }); });
+    }
+    var selected = !success && value !== '' && selectForCopy(button, value);
     var keys = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘C' : 'Ctrl+C';
-    var text = success ? 'Copied' : selected ? 'Selected, press ' + keys : 'Copy blocked by the browser';
-    var label = button.querySelector('[data-copy-label]') || button;
+    var text = success ? 'Copied' : !value ? 'Nothing to copy' : selected ? 'Selected, press ' + keys : 'Copy blocked by the browser';
+    var label = button.querySelector('[data-copy-label]') || button.querySelector(':scope > span:last-of-type') || button;
     var original = copyFeedback.get(button) || { text: label.textContent, aria: button.getAttribute('aria-label') };
     clearTimeout(original.timer);
     label.textContent = text;
     button.setAttribute('aria-label', text);
     button.setAttribute('data-copied', String(success));
     button.classList.toggle('is-copied', success);
-    announce(success ? 'Copied to clipboard' : selected ? 'The browser blocked copying. The text is selected, press ' + keys + ' to copy it.' : 'The browser blocked copying.');
+    announce(success ? 'Copied to clipboard' : !value ? 'Nothing to copy' : selected ? 'The browser blocked copying. The text is selected, press ' + keys + ' to copy it.' : 'The browser blocked copying.');
     if (success) button.dispatchEvent(new CustomEvent('ts-copied'));
     original.timer = setTimeout(function () {
       label.textContent = original.text;

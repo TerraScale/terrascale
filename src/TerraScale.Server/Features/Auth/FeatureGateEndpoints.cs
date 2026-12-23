@@ -210,7 +210,7 @@ internal static class FeatureGateHttp
         var (actorType, actorId, actorLabel) = caller switch
         {
             AuthenticatedUser user => (AuditActors.User, user.UserId, user.Email),
-            AuthenticatedApiKey apiKey => (AuditActors.ApiKey, apiKey.KeyId, apiKey.Prefix is { Length: > 0 } prefix ? $"{prefix}…" : apiKey.Name),
+            AuthenticatedApiKey apiKey => (AuditActors.ApiKey, apiKey.KeyId, AuditActors.KeyLabel(apiKey.Name)),
             UnauthorizedCaller => (AuditActors.System, AuditActors.System, AuditActors.System),
         };
         var now = timeProvider.GetUtcNow();

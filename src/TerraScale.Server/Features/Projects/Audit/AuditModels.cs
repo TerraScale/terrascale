@@ -37,6 +37,8 @@ public static class AuditActors
     public const string User = "user";
     public const string ApiKey = "api_key";
     public const string System = "system";
+
+    public static string KeyLabel(string name) => string.IsNullOrWhiteSpace(name) ? "API key" : name;
 }
 
 public static class AuditActions

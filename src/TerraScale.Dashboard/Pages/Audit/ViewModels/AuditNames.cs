@@ -78,14 +78,24 @@ public sealed class AuditNames
         return entry.ActorType switch
         {
             ApiKey when _names.TryGetValue((ApiKey, entry.ActorId), out var key) => $"API key {key}",
-            ApiKey => $"API key {Label(entry)}",
             User when _names.TryGetValue((Member, entry.ActorId), out var member) => member,
-            _ => Label(entry),
+            _ => ActorLabelOf(entry),
         };
     }
 
-    private static string Label(AuditLogEntry entry) =>
-        string.IsNullOrWhiteSpace(entry.ActorLabel) ? entry.ActorId : entry.ActorLabel;
+    public static string ActorLabelOf(AuditLogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return entry.ActorType switch
+        {
+            ApiKey when IsKeyPrefix(entry.ActorLabel) || string.IsNullOrWhiteSpace(entry.ActorLabel) => "An API key",
+            ApiKey => $"API key {entry.ActorLabel}",
+            _ => string.IsNullOrWhiteSpace(entry.ActorLabel) ? entry.ActorId : entry.ActorLabel,
+        };
+    }
+
+    private static bool IsKeyPrefix(string label) =>
+        label.StartsWith("ts_", StringComparison.Ordinal) && label.EndsWith('…') && !label.Contains(' ', StringComparison.Ordinal);
 
     private static string? Detail(AuditLogEntry entry, string key) =>
         entry.Metadata is { } details && details.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;

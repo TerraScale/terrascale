@@ -173,7 +173,7 @@
     private string LastChangeBy => Model switch
     {
         { AuditError: not null } => "The audit log couldn’t be loaded",
-        { Audit: [var latest, ..] } => $"{latest.ActorLabel} · {latest.TargetId}",
+        { Audit: [var latest, ..] } => $"{TerraScale.Dashboard.Pages.Audit.ViewModels.AuditNames.ActorLabelOf(latest)} · {latest.TargetId}",
         _ => "No changes",
     };
 

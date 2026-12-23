@@ -172,8 +172,9 @@ public sealed class AuditViewModel(TimeProvider timeProvider)
         var utc = entry.CreatedAt.ToUniversalTime();
         var timeShort = utc.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         var timeFullUtc = utc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
-        var metadataJson = entry.Metadata is { Count: > 0 } meta
-            ? JsonSerializer.Serialize(meta, DashboardJson.Options)
+        IReadOnlyDictionary<string, string>? shown = entry.TargetType == "api_key" ? entry.Metadata?.Where(static pair => pair.Key != "prefix").ToDictionary(StringComparer.Ordinal) : entry.Metadata;
+        var metadataJson = shown is { Count: > 0 }
+            ? JsonSerializer.Serialize(shown, DashboardJson.Options)
             : string.Empty;
         var filterText = DashboardFilter.Text(
             actorDisplay,

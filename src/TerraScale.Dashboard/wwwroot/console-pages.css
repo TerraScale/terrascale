@@ -533,9 +533,6 @@
   .keys-table .ts-table th:first-child, .keys-table .ts-table td:first-child { padding-left: 16px; }
   .keys-table .ts-table th:last-child, .keys-table .ts-table td:last-child { padding-right: 16px; }
   .keys-table .ts-table td { height: 52px; padding-block: 8px; }
-  .keys-table .ts-copy-pill-label {
-    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
-  }
   .keys-name { max-width: 220px; }
   .keys-name strong { display: block; overflow: hidden; color: var(--ts-ink); font-weight: var(--ts-w-medium); text-overflow: ellipsis; white-space: nowrap; }
   .keys-access { white-space: nowrap; }

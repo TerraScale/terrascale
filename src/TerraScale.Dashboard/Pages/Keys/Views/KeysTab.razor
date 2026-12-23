@@ -276,7 +276,7 @@
                     </div>
                     <div class="table-filter-field ts-table-filter-field ts-keys-search" id="keys-filter" role="search">
                         <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
-                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search name, prefix, or scope" autocomplete="off" spellcheck="false" aria-label="Filter API keys" aria-controls="keys-api-table" data-bind="@KeysFilter" data-on:keydown="@ClearSearchOnEscape" data-ignore-morph />
+                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search name, permission or tenant" autocomplete="off" spellcheck="false" aria-label="Filter API keys" aria-controls="keys-api-table" data-bind="@KeysFilter" data-on:keydown="@ClearSearchOnEscape" data-ignore-morph />
                         <button type="button" class="ts-table-filter-clear" style="display: none" aria-label="Clear search" data-show="@($"${KeysFilter}.trim().length > 0")" data-on:click="@ClearSearchExpression">@UiIcons.Svg("X", 14)</button>
                     </div>
                 </div>
@@ -284,7 +284,6 @@
                     <DataTable TItem="ApiKeyInfo" Items="@Model.ApiKeys" Id="keys-api-table" Flush="true" Compact="true" Class="keys-table" Caption="API keys">
                         <Header>
                             <th scope="col">Name</th>
-                            <th scope="col">Key</th>
                             <th scope="col">Permissions</th>
                             <th scope="col">Tenants</th>
                             <th scope="col">Status</th>
@@ -298,7 +297,6 @@
                                 var isExpired = key.ExpiresAt is { } expCheck && expCheck <= now;
                                 var isExpiringSoon = key.ExpiresAt is { } expSoon && expSoon > now && expSoon <= now.AddDays(14);
                                 var access = KeysRoutes.DescribeAccess(key);
-                                var keyLabel = $"{key.Name} ({key.Prefix})";
                             }
                             <tr id="@($"api-key-{Model.ProjectId}-{key.Id}")" class="@(isExpired ? "keys-row is-expired" : "keys-row")" data-key-id="@key.Id" data-filter-text="@KeysRoutes.FilterSearchText(key, access)" data-status-tags="@RowStatusTags(isExpired, isExpiringSoon, access.IsElevated)" data-show="@KeysRowShow">
                                 <td class="keys-name">
@@ -306,7 +304,6 @@
                                         <strong title="@key.Name">@key.Name</strong>
                                     </span>
                                 </td>
-                                <td><CopyPill Value="@key.Prefix" Display="@key.Prefix" Label="@($"key prefix for {key.Name}")" /></td>
                                 <td>
                                     <span class="@($"ts-keys-scope-badge is-{access.Tone}")" title="@($"Scopes: {access.Detail}")">
                                         <span class="ts-keys-scope-dot" aria-hidden="true"></span>
@@ -366,18 +363,18 @@
                                         }
                                         else
                                         {
-                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"You get a new secret, shown once. The current secret, starting {key.Prefix}, stops working immediately, so every client still using it fails until you deploy the new one. Scopes and expiry stay the same.", "Rotate this API key?", "Rotate key", target: key.Name, targetKind: "API key", busyLabel: "Rotating key…")">
+                                            <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, "You get a new secret, shown once. The current secret stops working immediately, so every client still using it fails until you deploy the new one. Scopes and expiry stay the same.", "Rotate this API key?", "Rotate key", target: key.Name, targetKind: "API key", busyLabel: "Rotating key…")">
                                                 <input type="hidden" name="keyId" value="@key.Id" />
-                                                <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {keyLabel}")">Rotate</SubmitButton>
+                                                <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate API key {key.Name}")">Rotate</SubmitButton>
                                             </form>
                                         }
                                         @if (!isExpired)
                                         {
                                             <KeyTenantsDrawer Model="@Model" Key="@key" />
                                         }
-                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using the key starting {key.Prefix} stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key", target: key.Name, targetKind: "API key", busyLabel: "Revoking key…")">
+                                        <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, "Every client using this key stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key", target: key.Name, targetKind: "API key", busyLabel: "Revoking key…")">
                                             <input type="hidden" name="keyId" value="@key.Id" />
-                                            <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {keyLabel}")">Revoke</SubmitButton>
+                                            <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
                                         </form>
                                     </div>
                                 </td>

@@ -27,7 +27,7 @@ public sealed partial class TenantAudit(DocumentEngine engine, RequestAuth auth,
             AuthenticatedApiKey key => new TenantAuditActor(
                 AuditActors.ApiKey,
                 key.KeyId,
-                key.Prefix is { Length: > 0 } prefix ? $"{prefix}…" : key.Name,
+                AuditActors.KeyLabel(key.Name),
                 ip),
             UnauthorizedCaller => TenantAuditActor.System with { IpAddress = ip },
         };
