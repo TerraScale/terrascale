@@ -331,7 +331,7 @@ public sealed record HealthSnapshot(
             new HealthCheckItem(
                 activeMeta.Name,
                 activeMeta.Code.ToUpperInvariant(),
-                "Unknown",
+                "Not reported",
                 DashboardTones.Muted,
                 null,
                 $"Active region · {activeMeta.Country}"),
@@ -344,7 +344,7 @@ public sealed record HealthSnapshot(
             RegionStatuses.Healthy => ("Healthy", DashboardTones.Ok),
             RegionStatuses.Pending => ("Pending", DashboardTones.Warn),
             RegionStatuses.Unreachable => ("Unreachable", DashboardTones.Danger),
-            _ => ("Unknown", DashboardTones.Muted),
+            _ => ("Status not recognized", DashboardTones.Muted),
         };
 
     private static string FormatEndpointHost(string? url)

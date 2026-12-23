@@ -102,9 +102,9 @@ public sealed record ContainersTabModel(
     public static (string Label, string Tone) ServiceStatus(ContainerServiceView service)
     {
         ArgumentNullException.ThrowIfNull(service);
-        if (service.ManagedInRegion is not null)
+        if (service.ManagedInRegion is { } region)
         {
-            return ("Other region", DashboardTones.Muted);
+            return ($"Managed in {region.ToUpperInvariant()}", DashboardTones.Muted);
         }
 
         return RolloutStatus(service.Rollout);
