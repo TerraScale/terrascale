@@ -122,9 +122,35 @@ public sealed partial class TransferCancelWishes
         var cutoff = _time.GetUtcNow() - Lifetime;
         _wishes = _wishes.Where(pair => pair.Value.At >= cutoff).ToDictionary(StringComparer.Ordinal);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(_wishes.Values.ToArray(), ServerJson.Options);
-        if (PlatformMigrationFiles.WriteDurable(_path, bytes) is { } failure)
+        if (WriteDurable(_path, bytes) is { } failure)
         {
             LogSaveFailed(_logger, failure);
+        }
+    }
+
+    private static string? WriteDurable(string path, byte[] content)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            if (Path.GetDirectoryName(path) is { Length: > 0 } directory)
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(content);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temp, path, overwrite: true);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            File.Delete(temp);
+            return ex.Message;
         }
     }
 
