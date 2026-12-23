@@ -10,6 +10,10 @@ public static class StorageText
 
     public static IReadOnlyList<OnDeleteAction> DeleteActions { get; } = Enum.GetValues<OnDeleteAction>();
 
+    public const string ActiveSize = "Documents, indexes and recent changes";
+
+    public const string ColdSize = "Size before compression, in cold storage";
+
     public static string Tier(string tier) =>
         string.Equals(tier, StorageTiers.Cold, StringComparison.Ordinal) ? "Cold"
         : string.Equals(tier, StorageTiers.Hot, StringComparison.Ordinal) ? "Hot"

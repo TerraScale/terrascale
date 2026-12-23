@@ -90,13 +90,6 @@ public sealed partial class SystemStore
                 continue;
             }
 
-            var slot = engine.HotCache.Peek(engineKey);
-            if (slot is { State: HotState.Hot } && PositiveOrNull(slot.DiskBytes) is { } hotBytes)
-            {
-                summaries[db.Name] = new DatabaseStorageSummary(hotBytes, StorageTier.Hot, DatabaseStorageStates.Measured);
-                continue;
-            }
-
             var disk = MeasureLocalDisk(engine.ResolveDatabasePath(engineKey));
             if (disk is LocalDiskMeasured measured)
             {
@@ -266,12 +259,6 @@ public sealed partial class SystemStore
             if (wal.Exists)
             {
                 total += wal.Length;
-            }
-
-            var shm = new FileInfo($"{path}-shm");
-            if (shm.Exists)
-            {
-                total += shm.Length;
             }
 
             return total > 0 ? new LocalDiskMeasured(total) : new LocalDiskUnmeasured();

@@ -44,10 +44,9 @@ public sealed record DirectoryRow(DatabaseDirectoryEntry Entry)
     {
         (StorageStates.Empty, _) => new DirectoryBadge("Empty", DashboardTones.Muted, "No documents have been written yet."),
         (StorageStates.Unavailable, _) => new DirectoryBadge("Unavailable", DashboardTones.Muted, "Storage could not be measured right now."),
-        (StorageStates.Remote, { } bytes) => new DirectoryBadge($"{DashboardFormat.Bytes(bytes)} remote", DashboardTones.Info, "Measured from the snapshot in object storage."),
+        (StorageStates.Remote, { } bytes) => new DirectoryBadge(DashboardFormat.Bytes(bytes), DashboardTones.Info, StorageText.ColdSize),
         (StorageStates.Remote, null) => new DirectoryBadge("In object storage", DashboardTones.Info, "Stored as a snapshot. Size is measured when it returns to active storage."),
-        (_, { } bytes) when Cold => new DirectoryBadge($"{DashboardFormat.Bytes(bytes)} compressed", DashboardTones.Ok),
-        (_, { } bytes) => new DirectoryBadge(DashboardFormat.Bytes(bytes), DashboardTones.Ok),
+        (_, { } bytes) => new DirectoryBadge(DashboardFormat.Bytes(bytes), DashboardTones.Ok, StorageText.ActiveSize),
         (_, null) => new DirectoryBadge("Not measured", DashboardTones.Muted, "Storage has not been measured for this database yet."),
     };
 

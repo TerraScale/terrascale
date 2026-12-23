@@ -45,9 +45,9 @@
                     <span class="stat-sub ts-stat-sub mono tabular-nums">@(opsLimitText is { Length: > 0 } opsCap ? $"/ {opsCap}" : Billing.IsPlatformOwnerAccount ? "/ Unlimited" : "Metered")</span>
                 </div>
                 <div class="@KpiItemClass(forecast.ProjectedOpsRatio)" id="usage-kpi-pace">
-                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Daily pace</span></span>
-                    <strong class="stat-value ts-stat-value mono tabular-nums">@($"{Compact(forecast.DailyOpsRate)}/day")</strong>
-                    <span class="stat-sub ts-stat-sub mono tabular-nums">@($"Est. {Compact(forecast.ProjectedMonthEndOps)}/mo")</span>
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Operations per day</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@Compact(forecast.DailyOpsRate)</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@($"About {Compact(forecast.ProjectedMonthEndOps)} by the end of the month")</span>
                 </div>
                 <div class="@KpiItemClass(storageRatio)" id="usage-kpi-storage">
                     <span class="stat-label ts-stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage used</span></span>
@@ -102,9 +102,9 @@
                     <span class="stat-sub ts-stat-sub mono tabular-nums">@scopedOpsSub</span>
                 </div>
                 <div class="ts-metric-item" id="usage-kpi-project-pace">
-                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>30d daily pace</span></span>
-                    <strong class="stat-value ts-stat-value mono tabular-nums">@($"{Compact(Model.ProjectTrendDailyAvg)}/day")</strong>
-                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(Model.ProjectHasTrendTraffic ? $"{Compact(Model.ProjectTrendTotal)} total · 30d" : "Last 30 days")</span>
+                    <span class="stat-label ts-stat-label">@UiIcons.Svg("Activity", 14)<span>Requests per day</span></span>
+                    <strong class="stat-value ts-stat-value mono tabular-nums">@Compact(Model.ProjectTrendDailyAvg)</strong>
+                    <span class="stat-sub ts-stat-sub mono tabular-nums">@(Model.ProjectHasTrendTraffic ? $"{Compact(Model.ProjectTrendTotal)} in 30 days" : "Last 30 days")</span>
                 </div>
                 <div class="@KpiItemClass(scopedStorageRatio)" id="usage-kpi-project-storage">
                     <span class="stat-label ts-stat-label">@UiIcons.Svg("HardDrive", 14)<span>Storage used</span></span>

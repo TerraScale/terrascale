@@ -984,7 +984,7 @@
       || (bar ? (bar.getAttribute('data-ops') || bar.getAttribute('data-requests')) : null);
 
     if (dateVal !== null && opsVal !== null) {
-      readout.textContent = dateVal + ' \u00b7 ' + formatTrendOps(opsVal) + ' ops';
+      readout.textContent = dateVal + ' \u00b7 ' + formatTrendOps(opsVal) + (Number(opsVal) === 1 ? ' request' : ' requests');
     } else {
       var explicit = target.getAttribute('data-readout')
         || (slotGroup ? slotGroup.getAttribute('data-readout') : null)

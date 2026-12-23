@@ -278,10 +278,9 @@
 
     private string StorageSubtitle => Detail.Storage switch
     {
-        null => "Status unavailable",
-        { Tier: StorageTiers.Cold } => "Compressed in cold storage",
-        { RawBytes: > 0 } hot => $"Snapshot {DashboardFormat.Bytes(hot.CompressedBytes)} compressed",
-        { } => "Active storage",
+        null => "The size could not be read",
+        { Tier: StorageTiers.Cold } => StorageText.ColdSize,
+        { } => StorageText.ActiveSize,
     };
 
     private static IReadOnlyList<BreakdownBarItem> StorageBreakdown(DatabaseStorageStatus storage)

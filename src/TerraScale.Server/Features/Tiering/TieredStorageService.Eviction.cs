@@ -82,7 +82,7 @@ public sealed partial class TieredStorageService
     public long LocalBytes(string databaseKey)
     {
         var path = LocalDatabasePath(databaseKey);
-        return FileLength(path) + FileLength($"{path}-wal") + FileLength($"{path}-shm");
+        return FileLength(path) + FileLength($"{path}-wal");
     }
 
     public const string SystemDatabaseProtectedMessage = "The internal system database cannot be evicted to cold storage.";

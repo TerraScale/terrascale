@@ -3,13 +3,13 @@
     <section class="ts-flat-section ts-bu-trend" id="@panel.Id" data-bu-usage-panel="@panel.Scope" hidden="@panel.Hidden">
         <header class="ts-bu-trend-head">
             <div class="ts-row">
-                <h2 class="ts-flat-title">Daily operations</h2>
+                <h2 class="ts-flat-title">Requests per day</h2>
                 <span class="muted">@panel.Subtitle</span>
             </div>
             <div class="ts-bu-trend-legend">
                 <span class="ts-bu-trend-readout mono tabular-nums" data-bu-trend-readout data-default-readout="@panel.DefaultReadout" aria-live="polite">@panel.DefaultReadout</span>
-                <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Operations</span>
-                <span><span class="ts-bu-legend-dash" aria-hidden="true"></span> Avg pace</span>
+                <span><span class="ts-bu-rail-dot is-db" aria-hidden="true"></span> Requests</span>
+                <span><span class="ts-bu-legend-dash" aria-hidden="true"></span> Average</span>
             </div>
         </header>
 
@@ -87,6 +87,7 @@
                 }
             </div>
         }
+        <p class="ts-hint" id="@($"{panel.Id}-counted")">Every request to the API counts here, also file requests and refused ones. The operations on this page are a different number: only the database work that uses your monthly allowance, where a write of 100 documents at once counts as 100. <a href="@($"{DashboardUrls.Docs}/auth-and-billing#plans")">How operations are counted</a></p>
     </section>
 }
 
@@ -210,7 +211,7 @@
             {
                 var point = points[i];
                 var slotX = i * slotWidth;
-                var tooltip = $"{point.Label}: {DashboardFormat.Count(point.Requests)} operations";
+                var tooltip = $"{point.Label}: {DashboardFormat.Count(point.Requests)} {(point.Requests == 1 ? "request" : "requests")}";
                 var hasBar = hasTraffic && point.Requests > 0;
                 var barHeight = hasBar
                     ? Math.Max(3d, Math.Clamp((double)point.Requests / scaleMax, 0d, 1d) * PlotHeight)
@@ -224,11 +225,11 @@
         var dateTicks = BuildDateTicks(points);
         var dateRange = points.Count >= 2 ? $"{points[0].Label} – {points[^1].Label} UTC" : string.Empty;
         var defaultReadout = hasTraffic
-            ? $"{DashboardFormat.Compact(total)} total · {DashboardFormat.Compact(dailyAvg)}/day avg"
-            : "0 ops · 30d";
+            ? $"{DashboardFormat.Compact(total)} {(total == 1 ? "request" : "requests")} in 30 days · {DashboardFormat.Compact(dailyAvg)} a day on average"
+            : "0 requests in 30 days";
         var ariaLabel = hasTraffic
-            ? $"Daily operations over the last 30 days ({subtitle}). Total {DashboardFormat.Count(total)} requests, peak {DashboardFormat.Count(peak)} in one day, average pace {DashboardFormat.Compact(dailyAvg)} per day."
-            : $"Daily operations over the last 30 days ({subtitle}). {emptyMessage}.";
+            ? $"Requests per day over the last 30 days ({subtitle}). Total {DashboardFormat.Count(total)} requests, peak {DashboardFormat.Count(peak)} in one day, average pace {DashboardFormat.Compact(dailyAvg)} per day."
+            : $"Requests per day over the last 30 days ({subtitle}). {emptyMessage}.";
 
         return new TrendPanel(
             id,
