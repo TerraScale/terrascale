@@ -101,6 +101,12 @@ public static class ExplorerRoutes
         return SchemaForms.IsName(state.Database) && (state.Collection.Length == 0 || SchemaForms.IsName(state.Collection));
     }
 
+    public static string DeleteMessage(ExplorerState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return $"This permanently removes the document from {state.Collection} in {state.Database}. Apps that read it will no longer find it. This cannot be undone.";
+    }
+
     public static string Busy(string projectId, string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([Key, projectId, action, .. keys]);
 

@@ -92,7 +92,7 @@ else
             <td class="muted mono ts-nowrap">@updatedText</td>
             <td class="ts-nowrap">
                 <div class="ts-row-actions">
-                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-label="@($"Inspect document {doc.Id}")" data-on:click="@Inspect">
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-label="@($"Inspect document {doc.Id}")" aria-controls="explorer-inspector" aria-expanded="false" data-inspect>
                         @UiIcons.Svg("Eye", 13)
                         <span>Inspect</span>
                     </button>
@@ -112,7 +112,7 @@ else
                               action="@deleteUrl"
                               method="post"
                               data-indicator="@deleteBusy"
-                              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(deleteUrl, $"Document '{doc.Id}' will be permanently deleted from '{State.Database}.{State.Collection}' in project '{projectId}'.", "Delete this document?", "Delete document")">
+                              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(deleteUrl, ExplorerRoutes.DeleteMessage(State), "Delete this document?", "Delete document", target: doc.Id, targetKind: "Document", busyLabel: "Deleting document…")">
                             <ExplorerTargetFields State="@State" />
                             <input type="hidden" name="id" value="@doc.Id" />
                             <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(doc.UpdatedAt)" />
@@ -146,16 +146,6 @@ else
     public bool Header { get; set; }
 
     private const string LiveValue = $"+${ExplorerRoutes.LiveActiveSignal}";
-
-    private const string Inspect =
-        "const row = el.closest('tr'); const dlg = document.getElementById('explorer-inspector'); if (!row || !dlg) return; "
-        + "dlg.dataset.inspectDocId = row.dataset.docId || ''; "
-        + "const idEl = document.getElementById('explorer-inspector-id'); if (idEl) idEl.textContent = row.dataset.docId || ''; "
-        + "const createdEl = document.getElementById('explorer-inspector-created'); if (createdEl) createdEl.textContent = row.dataset.docCreated || '—'; "
-        + "const updatedEl = document.getElementById('explorer-inspector-updated'); if (updatedEl) updatedEl.textContent = row.dataset.docUpdated || '—'; "
-        + "const codeEl = document.querySelector('#explorer-inspector-snippet code'); const json = row.dataset.docJson || '{}'; if (codeEl) { if (window.__tsHighlightJson) window.__tsHighlightJson(codeEl, json); else codeEl.textContent = json; } "
-        + "const copyIdEl = document.getElementById('explorer-inspector-copy-id'); if (copyIdEl) copyIdEl.dataset.copyValue = row.dataset.docId || ''; "
-        + "if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); } else { dlg.setAttribute('open', ''); }";
 
     private const string Edit =
         "const id = el.closest('tr').dataset.gridRowId; $_explorerView = 'cards'; "

@@ -19,7 +19,7 @@
                 @UiIcons.Svg("Copy", 13)
                 <span>Copy ID</span>
             </button>
-            <form id="@($"docdelete-{State.TargetKey(ProjectId)}-{Document.Id}-{Document.UpdatedAt.UtcTicks}")" action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), $"Document '{Document.Id}' will be permanently deleted from '{State.Database}.{State.Collection}' in project '{ProjectId}'.", "Delete this document?", "Delete document")">
+            <form id="@($"docdelete-{State.TargetKey(ProjectId)}-{Document.Id}-{Document.UpdatedAt.UtcTicks}")" action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), ExplorerRoutes.DeleteMessage(State), "Delete this document?", "Delete document", target: Document.Id, targetKind: "Document", busyLabel: "Deleting document…")">
                 <ExplorerTargetFields State="@State" /><input type="hidden" name="id" value="@Document.Id" /><input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Document.UpdatedAt)" />@if (State.IsFirstPage)
                 {<input type="hidden" name="@ExplorerRoutes.LiveField" data-attr:value="@LiveValue" />}
                 <SubmitButton Busy="@DeleteBusy" Class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" AriaLabel="@($"Delete document {Document.Id}")">Delete</SubmitButton>

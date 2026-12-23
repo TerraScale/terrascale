@@ -1,45 +1,48 @@
-<dialog class="ts-slideover" id="explorer-inspector" aria-labelledby="explorer-inspector-title">
-    <div class="ts-slideover-panel">
-        <header class="ts-slideover-header">
-            <div class="ts-slideover-heading">
-                <h2 class="ts-slideover-title" id="explorer-inspector-title">Inspect document</h2>
-                <p class="ts-slideover-desc mono ts-break" id="explorer-inspector-id"></p>
+<aside class="ts-explorer-inspector" id="explorer-inspector" aria-labelledby="explorer-inspector-title" hidden data-preserve-attr="hidden" data-inspector-target="@Target">
+    <div class="ts-explorer-inspector-body" data-ignore-morph>
+        <header class="ts-explorer-inspector-head">
+            <div class="ts-explorer-inspector-heading">
+                <h2 class="ts-explorer-inspector-title" id="explorer-inspector-title" tabindex="-1">Document</h2>
+                <p class="ts-explorer-inspector-id mono" id="explorer-inspector-id" data-inspector-id></p>
             </div>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-slideover-close aria-label="Close inspector">
-                @UiIcons.Svg("X", 16)
-            </button>
+            <div class="ts-explorer-inspector-nav">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-inspector-step="-1" aria-label="Previous document" title="Previous document">@UiIcons.Svg("ArrowUp", 15)</button>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-inspector-step="1" aria-label="Next document" title="Next document">@UiIcons.Svg("ArrowDown", 15)</button>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-inspector-close aria-label="Close document details" title="Close (Esc)">@UiIcons.Svg("X", 16)</button>
+            </div>
         </header>
-        <div class="ts-slideover-body">
-            <KeyValueMetaRow AriaLabel="Document metadata">
-                <div class="ts-kv-item">
-                    <dt class="ts-label">Created</dt>
-                    <dd class="mono" id="explorer-inspector-created">—</dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="ts-label">Updated</dt>
-                    <dd class="mono" id="explorer-inspector-updated">—</dd>
-                </div>
-            </KeyValueMetaRow>
-            <CodeSnippet Id="explorer-inspector-snippet" Title="Document JSON" Language="json" Code="{}" />
-        </div>
-        <footer class="ts-slideover-footer">
-            <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>Close</button>
-            <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary copy-btn" id="explorer-inspector-copy-id" data-copy-value="">
-                @UiIcons.Svg("Copy", 14)
-                <span data-copy-label>Copy ID</span>
-            </button>
-            <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-on:click="@OpenLiveEditor">
+        <dl class="ts-explorer-inspector-meta">
+            <div>
+                <dt class="ts-label">Created</dt>
+                <dd class="mono" data-inspector-created>—</dd>
+            </div>
+            <div>
+                <dt class="ts-label">Updated</dt>
+                <dd class="mono" data-inspector-updated>—</dd>
+            </div>
+        </dl>
+        <CodeSnippet Id="explorer-inspector-snippet" Title="Document JSON" Language="json" Code="{}" />
+        <p class="ts-hint" data-inspector-gone hidden>This document is no longer on this page. It was deleted or moved by a change elsewhere.</p>
+        <div class="ts-explorer-inspector-actions">
+            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-inspector-edit data-on:click="@OpenLiveEditor">
                 @UiIcons.Svg("Pencil", 14)
                 <span>Edit document</span>
             </button>
-        </footer>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm copy-btn" data-inspector-copy data-copy-value="">
+                @UiIcons.Svg("Copy", 14)
+                <span data-copy-label>Copy ID</span>
+            </button>
+        </div>
     </div>
-</dialog>
+</aside>
 
 @code {
+    [Parameter, EditorRequired]
+    public string Target { get; set; } = string.Empty;
+
     private const string OpenLiveEditor =
-        "const dlg = document.getElementById('explorer-inspector'); const id = dlg?.dataset.inspectDocId; "
-        + "if (dlg && typeof dlg.close === 'function' && dlg.open) dlg.close(); "
+        "const id = document.getElementById('explorer-inspector')?.dataset.inspectDocId; "
+        + "window.tsExplorerInspector?.close(false); "
         + "if (!id) return; $_explorerView = 'cards'; "
         + "requestAnimationFrame(() => { const list = document.getElementById('explorer-documents'); if (!list) return; "
         + "const open = () => { const card = document.getElementById('doc-' + id); if (card?.parentElement !== list) return false; "

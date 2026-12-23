@@ -12,8 +12,11 @@ else if (Filtered)
 }
 else
 {
-    <EmptyState Title="No documents yet" Message="Insert a JSON document to get started." Id="@Id" Icon="Table" Flush="true" Compact="true">
-        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="explorer-insert-drawer" aria-haspopup="dialog">Insert document</button>
+    <EmptyState Title="No documents yet" Message="Add a JSON document, or import a file from Import & export." Id="@Id" Icon="Table" Flush="true" Compact="true">
+        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="explorer-insert-drawer" aria-haspopup="dialog" aria-controls="explorer-insert-drawer">
+            @UiIcons.Svg("Plus", 14)
+            <span>New document</span>
+        </button>
     </EmptyState>
 }
 

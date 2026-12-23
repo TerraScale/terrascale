@@ -96,7 +96,8 @@
 
                         <SlideOverForm Id="explorer-insert-drawer"
                                        FormId="@Model.State.InsertFormId(Model.ProjectId)"
-                                       Title="New document"
+                                       Title="Add document"
+                                       Description="@($"Saved to {definition.Name} in {Model.State.Database}.")"
                                        Badge="@definition.Name"
                                        TriggerLabel="New document"
                                        TriggerIcon="Plus"
@@ -104,7 +105,9 @@
                                        TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
                                        Action="@Model.ActionUrl("insert")"
                                        Method="post"
-                                       SubmitLabel="Insert document"
+                                       Size="DialogSize.Panel"
+                                       SubmitLabel="Add document"
+                                       BusyLabel="Adding document…"
                                        SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("insert"))">
                             <ExplorerStateFields State="@Model.State" />
                             <ExplorerInsertBody ProjectId="@Model.ProjectId" State="@Model.State" Definition="@definition" />
@@ -203,14 +206,15 @@
                         }
                         @if (definition.Fields.Count > ExplorerRoutes.MaxGridColumns)
                         {
-                            <p class="ts-hint field-hint">Showing @ExplorerRoutes.MaxGridColumns of @definition.Fields.Count fields · inspect any row for full JSON.</p>
+                            <p class="ts-hint field-hint">Showing @ExplorerRoutes.MaxGridColumns of @definition.Fields.Count fields. Inspect a row to see all of it.</p>
                         }
                         else if (gridColumnCount > ExplorerRoutes.MaxGridColumns)
                         {
-                            <p class="ts-hint field-hint">Showing @ExplorerRoutes.MaxGridColumns of @gridColumnCount columns · inspect any row for full JSON.</p>
+                            <p class="ts-hint field-hint">Showing @ExplorerRoutes.MaxGridColumns of @gridColumnCount columns. Inspect a row to see all of it.</p>
                         }
+                        <div class="ts-explorer-split">
                         <div class="ts-table-wrap table-wrap">
-                            <table class="ts-table table" id="explorer-grid-table">
+                            <table class="ts-table table" id="explorer-grid-table" tabindex="-1">
                                 <caption class="sr-only">Documents in @definition.Name</caption>
                                 <thead>
                                     <LiveGridRowView ProjectId="@Model.ProjectId" Columns="@columns" State="@Model.State" Header="true" />
@@ -219,6 +223,8 @@
                                     <LiveGridRowView ProjectId="@Model.ProjectId" Columns="@columns" State="@Model.State" Items="@gridItems" />
                                 </tbody>
                             </table>
+                        </div>
+                        <ExplorerInspectorDrawer Target="@Model.State.TargetKey(Model.ProjectId)" />
                         </div>
                     </div>
 
@@ -296,7 +302,6 @@
                     </div>
                 </div>
 
-                <ExplorerInspectorDrawer />
             }
             else if (Model.Cold)
             {

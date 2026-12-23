@@ -218,8 +218,8 @@ public static class ExplorerWrites
         await collection.InsertAsync(document, cancellationToken) switch
         {
             StoredDocument stored => new ExplorerInserted(
-                "Document inserted",
-                $"{collection.Name}/{stored.Id} created at {DashboardFormat.Time(stored.CreatedAt)}.",
+                "Document added",
+                $"Added to {collection.Name} with ID {stored.Id}.",
                 await collection.GetDefinitionAsync(cancellationToken) switch
                 {
                     CollectionDefinition definition => definition,
