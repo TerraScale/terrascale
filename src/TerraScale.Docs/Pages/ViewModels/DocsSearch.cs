@@ -9,6 +9,9 @@ public sealed class DocsSearch
     private const double NearMissQuality = 0.6;
     private const double SdkPageWeight = 0.45;
     private const int MaxHitsPerPage = 4;
+    private static readonly char[] SnippetEdges = [' ', '·', '.', ',', ';', ':'];
+    private const int LeadLength = 36;
+    private const int SnippetLength = 120;
 
     private readonly List<Entry> _entries;
     private readonly Dictionary<string, int> _spread = new(StringComparer.Ordinal);
@@ -183,30 +186,29 @@ public sealed class DocsSearch
         var page = entry.Content.Page;
         var words = terms.SelectMany(static term => term.Words.Where(static word => word.Value >= SynonymQuality).Select(static word => word.Key)).ToArray();
         return entry.Part.Heading is { } heading
-            ? new DocsSearchHit(heading.Text, $"{page.Title} · {page.Section}", $"{page.Href}#{heading.Id}", Snippet(entry.Part.Text, words, page.Summary))
+            ? new DocsSearchHit(heading.Text, $"{page.Title} · {page.Section}", $"{page.Href}#{heading.Id}", Snippet(entry.Part.Prose, words, page.Summary))
             : new DocsSearchHit(page.Title, page.Section, page.Href, page.Summary);
     }
 
     private static string Snippet(string text, string[] words, string fallback)
     {
-        var index = -1;
-        foreach (var word in words)
+        if (text.Length <= SnippetLength)
         {
-            var found = text.IndexOf(word, StringComparison.OrdinalIgnoreCase);
-            if (found >= 0 && (index < 0 || found < index))
-            {
-                index = found;
-            }
+            return text.Length == 0 ? fallback : text;
         }
 
-        if (text.Length == 0)
+        var index = DocsWords.Ranges(text)
+            .Where(range => words.Contains(DocsWords.Stem(text[range].ToLowerInvariant()), StringComparer.Ordinal))
+            .Select(static range => range.Start.Value)
+            .FirstOrDefault();
+        var start = index <= LeadLength ? 0 : text.LastIndexOf(' ', index - LeadLength) + 1;
+        if (text.Length - start <= SnippetLength)
         {
-            return fallback;
+            return (start > 0 ? "…" : string.Empty) + text[start..].TrimStart(SnippetEdges);
         }
 
-        var start = index <= 36 ? 0 : text.LastIndexOf(' ', index - 36) + 1;
-        var end = Math.Min(text.Length, start + 120);
-        return (start > 0 ? "…" : string.Empty) + text[start..end].Trim() + (end < text.Length ? "…" : string.Empty);
+        var end = text.LastIndexOf(' ', start + SnippetLength);
+        return (start > 0 ? "…" : string.Empty) + text[start..(end > index ? end : start + SnippetLength)].Trim(SnippetEdges) + "…";
     }
 
     private static HashSet<string> Stems(string text) => DocsWords.Split(text).Select(DocsWords.Stem).ToHashSet(StringComparer.Ordinal);

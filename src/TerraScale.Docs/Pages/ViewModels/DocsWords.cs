@@ -83,7 +83,9 @@ public static class DocsWords
         return [.. (meaningful.Count > 0 ? meaningful : all).Take(MaxTerms)];
     }
 
-    public static IEnumerable<string> Split(string text)
+    public static IEnumerable<string> Split(string text) => Ranges(text).Select(range => text[range].ToLowerInvariant());
+
+    public static IEnumerable<Range> Ranges(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         var start = -1;
@@ -96,7 +98,7 @@ public static class DocsWords
             }
             else if (!inWord && start >= 0)
             {
-                yield return text[start..i].ToLowerInvariant();
+                yield return start..i;
                 start = -1;
             }
         }

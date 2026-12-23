@@ -31,7 +31,7 @@ public sealed record DocsSearchResult(IReadOnlyList<DocsSearchHit> Hits, IReadOn
     public static DocsSearchResult None { get; } = new([], [], null);
 }
 
-public sealed record DocsPart(DocsHeading? Heading, string Text);
+public sealed record DocsPart(DocsHeading? Heading, string Text, string Prose);
 
 public sealed record DocsPageContent(
     DocsPageEntry Page,

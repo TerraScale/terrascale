@@ -87,38 +87,25 @@
 
         var segments = new List<SnippetSegment>();
         var cursor = 0;
-        while (cursor < snippet.Length)
+        foreach (var range in DocsWords.Ranges(snippet))
         {
-            var matchIndex = -1;
-            var matchLength = 0;
-            foreach (var term in terms)
+            if (!terms.Contains(DocsWords.Stem(snippet[range].ToLowerInvariant()), StringComparer.Ordinal))
             {
-                if (term.Length < 2)
-                {
-                    continue;
-                }
-
-                var found = snippet.IndexOf(term, cursor, StringComparison.OrdinalIgnoreCase);
-                if (found >= 0 && (matchIndex < 0 || found < matchIndex || (found == matchIndex && term.Length > matchLength)))
-                {
-                    matchIndex = found;
-                    matchLength = term.Length;
-                }
+                continue;
             }
 
-            if (matchIndex < 0)
+            if (range.Start.Value > cursor)
             {
-                segments.Add(new SnippetSegment(snippet[cursor..], false));
-                break;
+                segments.Add(new SnippetSegment(snippet[cursor..range.Start.Value], false));
             }
 
-            if (matchIndex > cursor)
-            {
-                segments.Add(new SnippetSegment(snippet[cursor..matchIndex], false));
-            }
+            segments.Add(new SnippetSegment(snippet[range], true));
+            cursor = range.End.Value;
+        }
 
-            segments.Add(new SnippetSegment(snippet.Substring(matchIndex, matchLength), true));
-            cursor = matchIndex + matchLength;
+        if (cursor < snippet.Length)
+        {
+            segments.Add(new SnippetSegment(snippet[cursor..], false));
         }
 
         return segments;

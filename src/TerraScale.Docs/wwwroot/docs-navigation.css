@@ -280,7 +280,6 @@
   }
 
   .docs-search-hit-snippet mark {
-    padding: 0 2px;
     border-radius: 2px;
     background: var(--ts-accent-soft);
     color: var(--ts-ink);
