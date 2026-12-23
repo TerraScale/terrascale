@@ -13,6 +13,7 @@ import { mcpPhase } from "./src/phases/mcp.ts";
 import { platformDogfoodPhase } from "./src/phases/platform-dogfood.ts";
 import { readCdnPhase } from "./src/phases/read-cdn.ts";
 import { replicationPhase } from "./src/phases/replication.ts";
+import { responseSizesPhase } from "./src/phases/response-sizes.ts";
 import { retirementPhase } from "./src/phases/retirement.ts";
 import { teamAuditPhase } from "./src/phases/team-audit.ts";
 import { tenantIsolationPhase } from "./src/phases/tenant-isolation.ts";
@@ -26,6 +27,7 @@ const phases = {
   platform_dogfood: platformDogfoodPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
+  response_sizes: responseSizesPhase,
   mcp: mcpPhase,
   read_cdn: readCdnPhase,
   live: livePhase,
