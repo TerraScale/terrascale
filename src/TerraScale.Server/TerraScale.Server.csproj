@@ -17,7 +17,6 @@
     <ProjectReference Include="../TerraScale.Landing/TerraScale.Landing.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Geralt" />
     <PackageReference Include="libsodium" />
     <PackageReference Include="Ulid" />
     <PackageReference Include="ZstdSharp.Port" />

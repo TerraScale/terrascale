@@ -12,6 +12,5 @@
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.AppHost" />
     <PackageReference Include="Aspire.Hosting.Dotnet" />
-    <PackageReference Include="ZstdSharp.Port" />
   </ItemGroup>
 </Project>
