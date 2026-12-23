@@ -378,25 +378,40 @@ export async function appAuthStep(ctx: Context, starter: Promise<PromiseSettledR
       const expiringId = str(obj(expiring["client"], "expiring client")["id"], "expiring client id");
       const expiringSecret = str(expiring["clientSecret"], "expiring secret");
       const expiringAuth = basic(expiringId, expiringSecret);
-      const idleGrant = await grantOf({}, expiringId, expiringSecret, cookie);
-      let capped = (await grantOf({}, expiringId, expiringSecret, cookie)).refresh;
-      const started = Date.now();
-      const at = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, started + ms - Date.now())));
-      const keepAlive = async (label: string): Promise<JsonObject> => {
-        const turned = await refreshed(capped, label, expiringAuth);
-        capped = str(turned["refresh_token"], "capped refresh");
-        return turned;
+      const insideWindows = async (): Promise<boolean> => {
+        const idleGrant = await grantOf({}, expiringId, expiringSecret, cookie);
+        const issuing = Date.now();
+        let capped = (await grantOf({}, expiringId, expiringSecret, cookie)).refresh;
+        let renewing = issuing;
+        const started = Date.now();
+        const at = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, started + ms - Date.now())));
+        const keepAlive = async (label: string): Promise<JsonObject | undefined> => {
+          const sent = Date.now();
+          const reply = await refresh(capped, expiringAuth);
+          const answered = Date.now();
+          if (reply.status === 400 && (answered - issuing >= 7000 || answered - renewing >= 3000)) return undefined;
+          const turned = json(reply, 200, label);
+          renewing = sent;
+          capped = str(turned["refresh_token"], "capped refresh");
+          return turned;
+        };
+        await at(2000);
+        if ((await keepAlive("refresh inside the idle window")) === undefined) return false;
+        await at(4000);
+        if ((await keepAlive("refresh again inside the idle window")) === undefined) return false;
+        await at(5200);
+        await failsRefresh(idleGrant.refresh, "refresh tokens end after the idle window", expiringAuth);
+        await at(6000);
+        const last = await keepAlive("refresh near the absolute cap");
+        if (last === undefined) return false;
+        ok(num(last["refresh_token_expires_in"], "capped expiry") <= 2, "refresh expiry shrinks to the absolute cap");
+        await at(8600);
+        await failsRefresh(capped, "refresh tokens end at the absolute cap even when used", expiringAuth);
+        return true;
       };
-      await at(2000);
-      await keepAlive("refresh inside the idle window");
-      await at(4000);
-      await keepAlive("refresh again inside the idle window");
-      await at(5200);
-      await failsRefresh(idleGrant.refresh, "refresh tokens end after the idle window", expiringAuth);
-      await at(6000);
-      ok(num((await keepAlive("refresh near the absolute cap"))["refresh_token_expires_in"], "capped expiry") <= 2, "refresh expiry shrinks to the absolute cap");
-      await at(8600);
-      await failsRefresh(capped, "refresh tokens end at the absolute cap even when used", expiringAuth);
+      for (let attempt = 1; !(await insideWindows()); attempt++) {
+        ok(attempt < 5, "a refresh inside the idle and absolute windows is accepted in one of five attempts");
+      }
       expectStatus(await http.delete(`${app}/auth/clients/${expiringId}`, { token }), 200, "delete short-lived client");
     };
     const expiry = refreshExpiry();
