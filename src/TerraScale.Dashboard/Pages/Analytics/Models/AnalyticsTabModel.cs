@@ -166,22 +166,14 @@ public sealed record AnalyticsTabModel(
         ? "Some activity is still being processed. Totals may change as more data becomes available."
         : null;
 
-    public IReadOnlyList<AnalyticsEndpointStat> Endpoints => Analytics?.Endpoints is not { } endpoints
-        ? []
-        : Sort switch
-        {
-            "errors" => [.. endpoints.OrderByDescending(static e => e.Errors)],
-            "rate" => [.. endpoints.OrderByDescending(EndpointErrorRate)],
-            "p95" => [.. endpoints.OrderByDescending(static e => e.P95Ms)],
-            "bytes" => [.. endpoints.OrderByDescending(static e => e.BytesOut)],
-            _ => endpoints,
-        };
-
-    public static double EndpointErrorRate(AnalyticsEndpointStat endpoint)
+    public IReadOnlyList<EndpointRow> Endpoints => Sort switch
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
-        return endpoint.Requests == 0 ? 0 : (double)endpoint.Errors / endpoint.Requests;
-    }
+        "errors" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.Errors)],
+        "rate" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.ErrorRate)],
+        "p95" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.SortLatency)],
+        "bytes" => [.. EndpointRows.From(Analytics).OrderByDescending(static e => e.BytesOut)],
+        _ => EndpointRows.From(Analytics),
+    };
 
     private static double Share(long part, long total) =>
         total > 0 ? Math.Clamp((double)part / total * 100d, 0d, 100d) : 0d;

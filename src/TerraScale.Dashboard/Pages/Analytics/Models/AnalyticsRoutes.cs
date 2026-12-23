@@ -17,7 +17,7 @@ public static class AnalyticsRoutes
         (ByRequests, "Most requests"),
         (ByErrors, "Most errors"),
         ("rate", "Highest error rate"),
-        ("p95", "Slowest p95"),
+        ("p95", "Slowest"),
         ("bytes", "Most bytes out"),
     ];
 

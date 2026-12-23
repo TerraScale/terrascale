@@ -159,7 +159,7 @@
         {
             <section class="ts-section-flat stack">
                 <div class="ts-analytics-bar">
-                    <RangeSegmentedControl AriaLabel="Sort endpoint groups">
+                    <RangeSegmentedControl AriaLabel="Sort endpoints">
                         @foreach (var item in AnalyticsRoutes.Rankings)
                         {
                             var active = string.Equals(item.Value, Model.Sort, StringComparison.Ordinal);
@@ -170,34 +170,55 @@
                         }
                     </RangeSegmentedControl>
                 </div>
-                <DataTable TItem="AnalyticsEndpointStat"
+                <DataTable TItem="EndpointRow"
                            Items="@Model.Endpoints"
                            Id="analytics-endpoints"
-                           Caption="Endpoint groups"
-                           EmptyTitle="No endpoint groups"
+                           Caption="Endpoints"
+                           EmptyTitle="No endpoints"
                            EmptyMessage="No requests routed yet.">
                     <EmptyActions>
                         <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.ExplorerUrl" data-on:click="@DashboardNav.Page">Open Explorer</a>
                     </EmptyActions>
                     <Header>
-                        <th>Endpoint group</th>
+                        <th>Endpoint</th>
                         <th class="ts-grid-cell-num" aria-sort="@Rank("requests")">Requests</th>
                         <th class="ts-grid-cell-num" aria-sort="@Rank("errors")">Errors</th>
                         <th class="ts-grid-cell-num ts-nowrap" aria-sort="@Rank("rate")">Error rate</th>
-                        <th class="ts-grid-cell-num ts-nowrap" aria-sort="@Rank("p95")">p95</th>
+                        <th class="ts-grid-cell-num ts-nowrap" aria-sort="@Rank("p95")">Latency</th>
                         <th class="ts-grid-cell-num ts-nowrap" aria-sort="@Rank("bytes")">Bytes out</th>
                     </Header>
                     <Row Context="endpoint">
-                        <tr data-endpoint-group="@endpoint.EndpointGroup">
+                        @{ var latency = endpoint.Latency; }
+                        <tr data-endpoint="@endpoint.Key">
                             <td>
-                                <div class="stack-xs">
+                                <div class="stack-xs ts-analytics-endpoint">
                                     <div class="row-between">
-                                        <span class="mono">@endpoint.EndpointGroup</span>
+                                        <span class="ts-analytics-endpoint-name">@endpoint.Name</span>
                                         <span class="mono muted tabular-nums">@SharePct(endpoint.Requests, Model.Requests)%</span>
                                     </div>
+                                    @if (endpoint.Method is { } method)
+                                    {
+                                        <span class="mono muted ts-analytics-endpoint-route" title="@($"{method} {endpoint.Route}")"><span class="ts-analytics-endpoint-method">@method</span> @endpoint.RouteDisplay@(endpoint.Area is { Length: > 0 } area ? $" · {area}" : null)</span>
+                                    }
                                     <div class="ts-sharebar">
                                         <div class="ts-sharebar-fill chart-1" style="@($"width: {SharePct(endpoint.Requests, Model.Requests)}%")"></div>
                                     </div>
+                                    @if (endpoint.Hint is { } hint)
+                                    {
+                                        <details class="ts-analytics-endpoint-why">
+                                            <summary>@(endpoint.Parts.Count > 0 ? "Why, and what is inside" : "Why")</summary>
+                                            <p class="muted">@hint</p>
+                                            @if (endpoint.Parts.Count > 0)
+                                            {
+                                                <ul class="ts-analytics-endpoint-parts">
+                                                    @foreach (var part in endpoint.Parts)
+                                                    {
+                                                        <li><span>@part.Label</span><span class="mono tabular-nums">@DashboardFormat.Count(part.Requests)</span></li>
+                                                    }
+                                                </ul>
+                                            }
+                                        </details>
+                                    }
                                 </div>
                             </td>
                             <td class="ts-grid-cell-num mono tabular-nums">@DashboardFormat.Count(endpoint.Requests)</td>
@@ -211,12 +232,16 @@
                                     <span class="muted mono tabular-nums">0</span>
                                 }
                             </td>
-                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@(endpoint.Requests > 0 ? AnalyticsRoutes.ErrorRate(AnalyticsTabModel.EndpointErrorRate(endpoint)) : "—")</td>
-                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@(endpoint.Requests > 0 && endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</td>
+                            <td class="ts-grid-cell-num mono tabular-nums ts-nowrap">@(endpoint.Requests > 0 ? AnalyticsRoutes.ErrorRate(endpoint.ErrorRate) : "0%")</td>
+                            <td class="@($"ts-grid-cell-num mono tabular-nums ts-nowrap{(latency.IsAverage ? string.Empty : " muted")}")" title="@latency.Title">@latency.Text</td>
                             <td class="ts-grid-cell-num muted mono tabular-nums ts-nowrap">@DashboardFormat.Bytes(endpoint.BytesOut)</td>
                         </tr>
                     </Row>
                 </DataTable>
+                @if (Model.Endpoints.Any(static endpoint => endpoint.Latency.IsAverage))
+                {
+                    <p class="muted ts-analytics-footnote" id="analytics-endpoints-avg-note">@($"avg: fewer than {EndpointRow.PercentileSamples} timed requests, so the average response time is shown instead of p95.")</p>
+                }
             </section>
         }
 
@@ -284,7 +309,7 @@
     private IReadOnlyList<PanelTab> Tabs =>
     [
         new("traffic", "Traffic", Icon: "LineChart"),
-        new("endpoints", "Endpoints", CollectionCounts.Known(Model.Endpoints.Count, Model.Analytics is not null), new CountNoun("endpoint group", "endpoint groups"), Icon: "Table"),
+        new("endpoints", "Endpoints", CollectionCounts.Known(Model.Endpoints.Count, Model.Analytics is not null), new CountNoun("endpoint", "endpoints"), Icon: "Table"),
         new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.ErrorRate >= 0.05 ? Model.ErrorTone : null, ToneLabel: Model.ServerErrors > 0 ? "Many errors, some of them server errors" : "Many client errors"),
     ];
 

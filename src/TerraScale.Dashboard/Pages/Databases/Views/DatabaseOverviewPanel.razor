@@ -296,14 +296,25 @@
         ];
     }
 
-    private IReadOnlyList<BreakdownBarItem> EndpointBreakdown => Detail.Analytics is { Endpoints.Count: > 0 } analytics && Requests > 0
-        ? [.. analytics.Endpoints.OrderByDescending(static endpoint => endpoint.Requests).Take(5).Select(endpoint => new BreakdownBarItem(
-            endpoint.EndpointGroup,
+    private IReadOnlyList<BreakdownBarItem> EndpointBreakdown => Requests > 0
+        ? [.. EndpointRows.From(Detail.Analytics).Take(5).Select(endpoint => new BreakdownBarItem(
+            endpoint.Name,
             DashboardFormat.Compact(endpoint.Requests),
             Share(endpoint.Requests, Requests),
-            endpoint.Errors > 0 ? $"{DashboardFormat.Compact(endpoint.Errors)} failed" : null,
+            EndpointDetail(endpoint),
             DashboardTones.Accent))]
         : [];
+
+    private static string? EndpointDetail(EndpointRow endpoint) => (endpoint.Method, endpoint.Errors) switch
+    {
+        ({ } method, > 0) => $"{method} {InDatabase(endpoint.RouteDisplay)} · {DashboardFormat.Compact(endpoint.Errors)} failed",
+        ({ } method, _) => $"{method} {InDatabase(endpoint.RouteDisplay)}",
+        (null, > 0) => $"{DashboardFormat.Compact(endpoint.Errors)} failed",
+        (null, _) => null,
+    };
+
+    private static string? InDatabase(string? route) =>
+        route is not null && route.StartsWith("/databases/{database}/", StringComparison.Ordinal) ? route["/databases/{database}".Length..] : route;
 
     private static double Share(long part, long total) => total > 0 ? Math.Clamp((double)part / total * 100d, 0d, 100d) : 0d;
 

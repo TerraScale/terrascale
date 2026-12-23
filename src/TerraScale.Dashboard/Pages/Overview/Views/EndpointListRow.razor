@@ -1,0 +1,41 @@
+@{
+    var share = OverviewTraffic.Share(Endpoint.Requests, TotalRequests);
+    var latency = Endpoint.Latency;
+}
+<li class="ts-overview-endpoint" data-endpoint="@Endpoint.Key">
+    <span class="ts-overview-endpoint-label">
+        <span class="ts-overview-endpoint-name truncate" title="@Endpoint.Name">@Endpoint.Name</span>
+        @if (Endpoint.Method is { } method)
+        {
+            <span class="ts-overview-endpoint-route mono" title="@($"{method} {Endpoint.Route}")"><span class="ts-overview-endpoint-method">@method</span> @Endpoint.RouteDisplay</span>
+        }
+    </span>
+    <span class="mono tabular-nums ts-overview-endpoint-num" title="Requests">@DashboardFormat.Compact(Endpoint.Requests)</span>
+    <span class="@($"mono tabular-nums ts-overview-endpoint-num {(Endpoint.Errors == 0 ? "muted" : "text-warn")}")" title="Errors">@(Endpoint.Errors > 0 ? $"{DashboardFormat.Compact(Endpoint.Errors)} err" : "0 err")</span>
+    <span class="mono tabular-nums muted ts-overview-endpoint-num ts-overview-endpoint-latency" title="@latency.Title">@latency.Text</span>
+    <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
+    @if (Endpoint.Hint is { } hint)
+    {
+        <details class="ts-overview-endpoint-why">
+            <summary>@(Endpoint.Parts.Count > 0 ? "Why, and what is inside" : "Why")</summary>
+            <p class="muted">@hint</p>
+            @if (Endpoint.Parts.Count > 0)
+            {
+                <ul class="ts-overview-endpoint-parts">
+                    @foreach (var part in Endpoint.Parts)
+                    {
+                        <li><span>@part.Label</span><span class="mono tabular-nums">@DashboardFormat.Compact(part.Requests)</span></li>
+                    }
+                </ul>
+            }
+        </details>
+    }
+</li>
+
+@code {
+    [Parameter, EditorRequired]
+    public EndpointRow Endpoint { get; set; } = default!;
+
+    [Parameter]
+    public long TotalRequests { get; set; }
+}

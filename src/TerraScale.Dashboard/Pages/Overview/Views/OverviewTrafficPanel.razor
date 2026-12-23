@@ -159,16 +159,25 @@
                     <ol class="ts-overview-endpoints">
                         @foreach (var endpoint in Traffic.TopEndpoints)
                         {
-                            var share = OverviewTraffic.Share(endpoint.Requests, Traffic.Requests);
-                            <li class="ts-overview-endpoint" data-endpoint-group="@endpoint.EndpointGroup">
-                                <span class="mono truncate" title="@endpoint.EndpointGroup">@endpoint.EndpointGroup</span>
-                                <span class="mono tabular-nums ts-overview-endpoint-num">@DashboardFormat.Compact(endpoint.Requests)</span>
-                                <span class="@($"mono tabular-nums ts-overview-endpoint-num {(endpoint.Errors == 0 ? "muted" : "text-warn")}")" title="Rejected or failed">@($"{DashboardFormat.Compact(endpoint.Errors)} {(endpoint.Errors == 1 ? "error" : "errors")}")</span>
-                                <span class="mono tabular-nums muted ts-overview-endpoint-num" title="95% of the answers are faster than this">@(endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</span>
-                                <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
-                            </li>
+                            <EndpointListRow Endpoint="@endpoint" TotalRequests="@Traffic.Requests" />
                         }
                     </ol>
+                    @if (Traffic.MoreEndpoints.Count > 0)
+                    {
+                        <details class="ts-overview-more" id="overview-endpoints-more">
+                            <summary>@($"Show {Traffic.MoreEndpoints.Count} more {(Traffic.MoreEndpoints.Count == 1 ? "endpoint" : "endpoints")}")</summary>
+                            <ol class="ts-overview-endpoints">
+                                @foreach (var endpoint in Traffic.MoreEndpoints)
+                                {
+                                    <EndpointListRow Endpoint="@endpoint" TotalRequests="@Traffic.Requests" />
+                                }
+                            </ol>
+                        </details>
+                    }
+                    @if (Traffic.AllEndpoints.Any(static endpoint => endpoint.Latency.IsAverage))
+                    {
+                        <p class="muted ts-overview-footnote" id="overview-endpoints-avg-note">@($"avg: fewer than {EndpointRow.PercentileSamples} timed requests, so the average response time is shown instead of p95.")</p>
+                    }
                 }
             </section>
 

@@ -33,6 +33,7 @@ public sealed record OverviewTraffic(
     public const double ErrorWarn = 0.01d;
 
     private OverviewCharts? charts;
+    private IReadOnlyList<EndpointRow>? endpoints;
 
     public bool Loaded => Analytics is not null;
 
@@ -219,11 +220,13 @@ public sealed record OverviewTraffic(
             : OverviewCharts.ZeroBaseline(Range, LoadedAt)
         : null;
 
-    public IReadOnlyList<AnalyticsEndpointStat> TopEndpoints => Analytics?.Endpoints is { } endpoints
-        ? [.. endpoints.Where(static item => item.Requests > 0).Take(OverviewRoutes.EndpointLimit)]
-        : [];
+    public IReadOnlyList<EndpointRow> AllEndpoints => endpoints ??= EndpointRows.From(Analytics);
 
-    public int EndpointCount => Analytics?.Endpoints.Count(static item => item.Requests > 0) ?? 0;
+    public IReadOnlyList<EndpointRow> TopEndpoints => [.. AllEndpoints.Take(OverviewRoutes.EndpointLimit)];
+
+    public IReadOnlyList<EndpointRow> MoreEndpoints => [.. AllEndpoints.Skip(OverviewRoutes.EndpointLimit)];
+
+    public int EndpointCount => AllEndpoints.Count;
 
     public IReadOnlyList<OverviewRegion> Regions
     {
