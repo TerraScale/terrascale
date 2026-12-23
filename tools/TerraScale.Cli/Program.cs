@@ -42,6 +42,7 @@ internal static class Program
         ts domain COMMAND             Register, verify and manage app domains and paths
         ts container COMMAND          Inspect usage and request a container release
         ts registry COMMAND           Push an OCI image to the project registry and list tags
+        ts transfer COMMAND           Offer a project to another account, or accept one
         ts sdk update [folder]        Update TerraScale/ to the app SDK bundled with this ts
         ts info [folder]              Show the ts version, app SDK, preview and remote settings
         ts --version                  Print the ts version
@@ -101,6 +102,7 @@ internal static class Program
     {
         "domain" or "container" => ManagementCommand.Help(topic),
         "registry" => RegistryCommand.Help(),
+        "transfer" => TransferCommand.Help(),
         "migrate" => MigrateCommand.WriteHelp(),
         "schema" => await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None),
         "branch" => await BranchCommand.RunAsync(["branch", "help"], CancellationToken.None),
@@ -134,6 +136,10 @@ internal static class Program
         if (command is "domain" or "container")
         {
             return await ManagementCommand.RunAsync(args, ct);
+        }
+        if (command == "transfer")
+        {
+            return await TransferCommand.RunAsync(args, ct);
         }
         if (command == "registry")
         {
