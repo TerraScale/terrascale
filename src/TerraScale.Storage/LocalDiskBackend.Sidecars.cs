@@ -374,16 +374,10 @@ internal sealed partial class LocalDiskBackend
         DateTimeOffset LastModified,
         Dictionary<string, string> Metadata);
 
-    private sealed class RangeSegmentStream(Stream inner, long segmentLength) : Stream
+    private sealed class RangeSegmentStream(Stream inner, long segmentLength) : ForwardReadStream
     {
         private readonly long _length = segmentLength;
         private long _remaining = segmentLength;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
 
         public override long Length => _length;
 
@@ -392,12 +386,6 @@ internal sealed partial class LocalDiskBackend
             get => _length - _remaining;
             set => throw new NotSupportedException();
         }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
         public override int Read(Span<byte> buffer)
         {
@@ -423,15 +411,6 @@ internal sealed partial class LocalDiskBackend
             _remaining -= read;
             return read;
         }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
         protected override void Dispose(bool disposing)
         {

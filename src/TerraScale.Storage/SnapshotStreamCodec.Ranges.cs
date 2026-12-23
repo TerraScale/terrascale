@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using ZstdSharp;
@@ -101,39 +100,20 @@ public sealed record SnapshotRanges(int FrameBytes, int Levels, SnapshotBlock Ro
 public sealed partial class SnapshotStreamCodec
 {
     private const int SeekableLevel = 3;
-    private static readonly ConcurrentBag<Compressor> SeekableCompressorPool = [];
-    private static int _pooledSeekableCompressors;
+    private static readonly BoundedPool<Compressor> SeekableCompressors = new(MaxPooledCompressors, CreateSeekableCompressor);
 
-    private static Compressor RentSeekableCompressor()
+    private static Compressor CreateSeekableCompressor()
     {
-        if (SeekableCompressorPool.TryTake(out var pooled))
-        {
-            Interlocked.Decrement(ref _pooledSeekableCompressors);
-            return pooled;
-        }
-
         var compressor = new Compressor(SeekableLevel);
         compressor.SetParameter(ZSTD_cParameter.ZSTD_c_contentSizeFlag, 0);
         return compressor;
-    }
-
-    private static void ReturnSeekableCompressor(Compressor compressor)
-    {
-        if (Interlocked.Increment(ref _pooledSeekableCompressors) <= MaxPooledCompressors)
-        {
-            SeekableCompressorPool.Add(compressor);
-            return;
-        }
-
-        Interlocked.Decrement(ref _pooledSeekableCompressors);
-        compressor.Dispose();
     }
 
     private static async Task<ProducerResult> ProduceRangesAsync(string path, PipeWriter writer, CancellationTokenSource stop)
     {
         var token = stop.Token;
         var buffer = ArrayPool<byte>.Shared.Rent(SnapshotFramePlanner.WindowBytes);
-        var compressor = RentSeekableCompressor();
+        var compressor = SeekableCompressors.Rent();
         var returnToPool = true;
         try
         {
@@ -185,7 +165,7 @@ public sealed partial class SnapshotStreamCodec
         {
             if (returnToPool)
             {
-                ReturnSeekableCompressor(compressor);
+                SeekableCompressors.Return(compressor);
             }
 
             ArrayPool<byte>.Shared.Return(buffer);
@@ -194,7 +174,7 @@ public sealed partial class SnapshotStreamCodec
 
     public static bool TryDecodeBlock(ReadOnlySpan<byte> compressed, Span<byte> destination)
     {
-        var decoder = RentDecompressor();
+        var decoder = Decompressors.Rent();
         try
         {
             decoder.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, destination.Length <= SnapshotRanges.FrameSize ? 19 : 23);
@@ -203,7 +183,7 @@ public sealed partial class SnapshotStreamCodec
         finally
         {
             decoder.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxWindowLog);
-            ReturnDecompressor(decoder);
+            Decompressors.Return(decoder);
         }
     }
 

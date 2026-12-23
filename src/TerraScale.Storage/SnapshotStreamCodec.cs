@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
@@ -56,11 +55,8 @@ public sealed partial class SnapshotStreamCodec
 
     private const ulong ContentSizeError = unchecked((ulong)-2);
 
-    private static readonly int MaxPooledCompressors = Math.Max(2, Environment.ProcessorCount);
-    private static readonly ConcurrentBag<Compressor> CompressorPool = [];
-    private static readonly ConcurrentBag<Decompressor> DecompressorPool = [];
-    private static int _pooledCompressors;
-    private static int _pooledDecompressors;
+    private static readonly BoundedPool<Compressor> Compressors = new(MaxPooledCompressors, static () => new Compressor(Level));
+    private static readonly BoundedPool<Decompressor> Decompressors = new(MaxPooledCompressors, static () => CreateDecompressor(MaxWindowLog));
 
     private readonly TimeProvider _timeProvider;
 
@@ -69,6 +65,8 @@ public sealed partial class SnapshotStreamCodec
         ArgumentNullException.ThrowIfNull(timeProvider);
         _timeProvider = timeProvider;
     }
+
+    private static int MaxPooledCompressors => Math.Max(2, Environment.ProcessorCount);
 
     public static ReadOnlySpan<byte> SqliteMagic => "SQLite format 3\0"u8;
 
@@ -213,7 +211,7 @@ public sealed partial class SnapshotStreamCodec
             try
             {
                 int compressedLength;
-                var compressor = RentCompressor();
+                var compressor = Compressors.Rent();
                 try
                 {
                     compressedLength = compressor.Wrap(rawSpan, rented);
@@ -224,7 +222,7 @@ public sealed partial class SnapshotStreamCodec
                 }
                 finally
                 {
-                    ReturnCompressor(compressor);
+                    Compressors.Return(compressor);
                 }
 
                 var putOutcome = await store.PutBytesAsync(
@@ -255,26 +253,6 @@ public sealed partial class SnapshotStreamCodec
             ArrayPool<byte>.Shared.Return(rawRented);
         }
     }
-
-    public ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressAsync(
-        ObjectStoreClient store,
-        string key,
-        string destPath,
-        string? expectedRawSha256,
-        string? expectedCompressedSha256,
-        long maxRawBytes,
-        long maxCompressedBytes,
-        CancellationToken cancellationToken = default) =>
-        DownloadAndDecompressAsync(
-            store,
-            key,
-            destPath,
-            expectedRawSha256,
-            expectedCompressedSha256,
-            maxRawBytes,
-            maxCompressedBytes,
-            durable: true,
-            cancellationToken);
 
     public async ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressAsync(
         ObjectStoreClient store,
@@ -452,7 +430,7 @@ public sealed partial class SnapshotStreamCodec
                 {
                     var unwrapped = false;
                     var rawLen = 0;
-                    var decompressor = RentDecompressor();
+                    var decompressor = Decompressors.Rent();
                     var returnToPool = true;
                     try
                     {
@@ -468,7 +446,7 @@ public sealed partial class SnapshotStreamCodec
                     {
                         if (returnToPool)
                         {
-                            ReturnDecompressor(decompressor);
+                            Decompressors.Return(decompressor);
                         }
                     }
 
@@ -720,52 +698,11 @@ public sealed partial class SnapshotStreamCodec
         return new ProducerResult(0, string.Empty, new SnapshotCodecError(reason));
     }
 
-    private static Compressor RentCompressor()
+    public static Decompressor CreateDecompressor(int maxWindowLog)
     {
-        if (CompressorPool.TryTake(out var pooled))
-        {
-            Interlocked.Decrement(ref _pooledCompressors);
-            return pooled;
-        }
-
-        return new Compressor(Level);
-    }
-
-    private static void ReturnCompressor(Compressor compressor)
-    {
-        if (Interlocked.Increment(ref _pooledCompressors) <= MaxPooledCompressors)
-        {
-            CompressorPool.Add(compressor);
-            return;
-        }
-
-        Interlocked.Decrement(ref _pooledCompressors);
-        compressor.Dispose();
-    }
-
-    private static Decompressor RentDecompressor()
-    {
-        if (DecompressorPool.TryTake(out var pooled))
-        {
-            Interlocked.Decrement(ref _pooledDecompressors);
-            return pooled;
-        }
-
         var decompressor = new Decompressor();
-        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxWindowLog);
+        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, maxWindowLog);
         return decompressor;
-    }
-
-    private static void ReturnDecompressor(Decompressor decompressor)
-    {
-        if (Interlocked.Increment(ref _pooledDecompressors) <= MaxPooledCompressors)
-        {
-            DecompressorPool.Add(decompressor);
-            return;
-        }
-
-        Interlocked.Decrement(ref _pooledDecompressors);
-        decompressor.Dispose();
     }
 
     private static bool MagicPrefixMatches(ReadOnlySpan<byte> chunk, long offset)

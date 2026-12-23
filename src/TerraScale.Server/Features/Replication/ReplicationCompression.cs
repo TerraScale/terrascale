@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
@@ -89,12 +88,11 @@ public static class ReplicationCompression
     private const string IdentityEncoding = "identity";
 
     private static readonly int MaxPooledCompressors = Math.Max(4, Environment.ProcessorCount * 2);
-    private static readonly ConcurrentBag<Compressor> CompressorPool = [];
-    private static readonly ConcurrentBag<Decompressor> DecompressorPool = [];
-    private static readonly ConcurrentBag<ArrayBufferWriter<byte>> BufferWriterPool = [];
-    private static int _pooledCompressors;
-    private static int _pooledDecompressors;
-    private static int _pooledBufferWriters;
+    private static readonly BoundedPool<Compressor> Compressors = new(MaxPooledCompressors, static () => new Compressor(Level));
+    private static readonly BoundedPool<Decompressor> Decompressors =
+        new(MaxPooledCompressors, static () => SnapshotStreamCodec.CreateDecompressor(MaxControlWindowLog));
+    private static readonly BoundedPool<ArrayBufferWriter<byte>> BufferWriters =
+        new(MaxPooledCompressors, static () => new ArrayBufferWriter<byte>(InitialJsonBufferBytes));
 
     private static readonly HashSet<string> IncompressibleTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -225,7 +223,7 @@ public static class ReplicationCompression
 
     public static EncodedReplicationPayload EncodeJson<T>(T value)
     {
-        var buffer = RentBufferWriter();
+        var buffer = BufferWriters.Rent();
         try
         {
             using (var writer = new Utf8JsonWriter(buffer))
@@ -269,7 +267,7 @@ public static class ReplicationCompression
 
         var maxBound = Compressor.GetCompressBound(payload.Length);
         var rented = ArrayPool<byte>.Shared.Rent(maxBound);
-        var compressor = RentCompressor();
+        var compressor = Compressors.Rent();
         try
         {
             var written = compressor.Wrap(payload, rented);
@@ -284,24 +282,7 @@ public static class ReplicationCompression
         }
         finally
         {
-            ReturnCompressor(compressor);
-            ArrayPool<byte>.Shared.Return(rented);
-        }
-    }
-
-    public static byte[] Compress(ReadOnlySpan<byte> payload)
-    {
-        var maxBound = Compressor.GetCompressBound(payload.Length);
-        var rented = ArrayPool<byte>.Shared.Rent(maxBound);
-        var compressor = RentCompressor();
-        try
-        {
-            var written = compressor.Wrap(payload, rented);
-            return rented.AsSpan(0, written).ToArray();
-        }
-        finally
-        {
-            ReturnCompressor(compressor);
+            Compressors.Return(compressor);
             ArrayPool<byte>.Shared.Return(rented);
         }
     }
@@ -335,21 +316,6 @@ public static class ReplicationCompression
         _ => null,
     };
 
-    public static ValueTask<DecodePayloadOutcome> DecodeAsync(
-        Stream source,
-        bool zstdEncoded,
-        long maxDecodedBytes,
-        CancellationToken cancellationToken) =>
-        DecodeAsync(source, zstdEncoded ? WireEncoding.Zstd : WireEncoding.Identity, maxDecodedBytes, MaxControlWireBytes, cancellationToken);
-
-    public static ValueTask<DecodePayloadOutcome> DecodeAsync(
-        Stream source,
-        bool zstdEncoded,
-        long maxDecodedBytes,
-        long maxWireBytes,
-        CancellationToken cancellationToken) =>
-        DecodeAsync(source, zstdEncoded ? WireEncoding.Zstd : WireEncoding.Identity, maxDecodedBytes, maxWireBytes, cancellationToken);
-
     public static async ValueTask<DecodePayloadOutcome> DecodeAsync(
         Stream source,
         WireEncoding encoding,
@@ -367,7 +333,7 @@ public static class ReplicationCompression
 
         var maxBufferedWire = Math.Min(effectiveWireLimit, MaxPooledCompressedBytes);
         var rented = ArrayPool<byte>.Shared.Rent(StreamBufferBytes);
-        var compressed = RentBufferWriter();
+        var compressed = BufferWriters.Rent();
         try
         {
             var exceededFastBuffer = false;
@@ -406,7 +372,7 @@ public static class ReplicationCompression
                 var maxEagerForWire = ((ulong)wireBytes * MaxFastPathExpansionRatio) + FastPathExpansionSlackBytes;
                 if (frameSize <= (ulong)maxDecodedBytes && frameSize <= MaxFastPathDecodedBytes && frameSize <= maxEagerForWire)
                 {
-                    var decompressor = RentDecompressor();
+                    var decompressor = Decompressors.Rent();
                     var returnToPool = true;
                     try
                     {
@@ -426,7 +392,7 @@ public static class ReplicationCompression
                     {
                         if (returnToPool)
                         {
-                            ReturnDecompressor(decompressor);
+                            Decompressors.Return(decompressor);
                         }
                     }
                 }
@@ -497,12 +463,6 @@ public static class ReplicationCompression
             ArrayPool<byte>.Shared.Return(rented);
         }
     }
-
-    public static ValueTask<PushBodyOutcome> ReadPushRequestAsync(
-        HttpRequest request,
-        ReplicationWireMetrics metrics,
-        CancellationToken cancellationToken) =>
-        ReadPushRequestAsync(request, metrics, Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken);
 
     public static async ValueTask<PushBodyOutcome> ReadPushRequestAsync(
         HttpRequest request,
@@ -657,17 +617,6 @@ public static class ReplicationCompression
         return false;
     }
 
-    private static ArrayBufferWriter<byte> RentBufferWriter()
-    {
-        if (BufferWriterPool.TryTake(out var pooled))
-        {
-            Interlocked.Decrement(ref _pooledBufferWriters);
-            return pooled;
-        }
-
-        return new ArrayBufferWriter<byte>(InitialJsonBufferBytes);
-    }
-
     private static void ReturnBufferWriter(ArrayBufferWriter<byte> writer)
     {
         if (writer.Capacity > MaxRetainedBufferBytes)
@@ -676,120 +625,6 @@ public static class ReplicationCompression
         }
 
         writer.ResetWrittenCount();
-        if (Interlocked.Increment(ref _pooledBufferWriters) <= MaxPooledCompressors)
-        {
-            BufferWriterPool.Add(writer);
-            return;
-        }
-
-        Interlocked.Decrement(ref _pooledBufferWriters);
-    }
-
-    private static Compressor RentCompressor()
-    {
-        if (CompressorPool.TryTake(out var pooled))
-        {
-            Interlocked.Decrement(ref _pooledCompressors);
-            return pooled;
-        }
-
-        return new Compressor(Level);
-    }
-
-    private static void ReturnCompressor(Compressor compressor)
-    {
-        if (Interlocked.Increment(ref _pooledCompressors) <= MaxPooledCompressors)
-        {
-            CompressorPool.Add(compressor);
-            return;
-        }
-
-        Interlocked.Decrement(ref _pooledCompressors);
-        compressor.Dispose();
-    }
-
-    private static Decompressor RentDecompressor()
-    {
-        if (DecompressorPool.TryTake(out var pooled))
-        {
-            Interlocked.Decrement(ref _pooledDecompressors);
-            return pooled;
-        }
-
-        var decompressor = new Decompressor();
-        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxControlWindowLog);
-        return decompressor;
-    }
-
-    private static void ReturnDecompressor(Decompressor decompressor)
-    {
-        if (Interlocked.Increment(ref _pooledDecompressors) <= MaxPooledCompressors)
-        {
-            DecompressorPool.Add(decompressor);
-            return;
-        }
-
-        Interlocked.Decrement(ref _pooledDecompressors);
-        decompressor.Dispose();
-    }
-
-    private sealed class PrefixReadStream(ReadOnlyMemory<byte> prefix, Stream tail) : Stream
-    {
-        private int _offset;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            if (_offset < prefix.Length)
-            {
-                var take = Math.Min(buffer.Length, prefix.Length - _offset);
-                prefix.Span.Slice(_offset, take).CopyTo(buffer);
-                _offset += take;
-                return take;
-            }
-
-            return tail.Read(buffer);
-        }
-
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (_offset < prefix.Length)
-            {
-                var take = Math.Min(buffer.Length, prefix.Length - _offset);
-                prefix.Span.Slice(_offset, take).CopyTo(buffer.Span);
-                _offset += take;
-                return ValueTask.FromResult(take);
-            }
-
-            return tail.ReadAsync(buffer, cancellationToken);
-        }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        BufferWriters.Return(writer);
     }
 }

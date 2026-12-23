@@ -113,7 +113,7 @@ public static class StorageStreams
     }
 }
 
-internal sealed class HashingReadStream : Stream
+internal sealed class HashingReadStream : ForwardReadStream
 {
     private readonly Stream _inner;
     private readonly long _maxBytes;
@@ -132,14 +132,6 @@ internal sealed class HashingReadStream : Stream
 
     public long BytesRead => _bytesRead;
 
-    public override bool CanRead => true;
-
-    public override bool CanSeek => false;
-
-    public override bool CanWrite => false;
-
-    public override long Length => throw new NotSupportedException();
-
     public override long Position
     {
         get => _bytesRead;
@@ -147,12 +139,6 @@ internal sealed class HashingReadStream : Stream
     }
 
     public string HashHex() => Convert.ToHexStringLower(_hash.GetCurrentHash());
-
-    public override void Flush()
-    {
-    }
-
-    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
     public override int Read(Span<byte> buffer)
     {
@@ -175,15 +161,6 @@ internal sealed class HashingReadStream : Stream
 
         return read;
     }
-
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-    public override void SetLength(long value) => throw new NotSupportedException();
-
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
     protected override void Dispose(bool disposing)
     {
@@ -223,7 +200,7 @@ internal sealed class HashingReadStream : Stream
     }
 }
 
-internal sealed class BoundedReadStream : Stream
+internal sealed class BoundedReadStream : ForwardReadStream
 {
     private readonly Stream _inner;
     private readonly long _maxBytes;
@@ -239,27 +216,11 @@ internal sealed class BoundedReadStream : Stream
         _leaveOpen = leaveOpen;
     }
 
-    public long BytesRead => _bytesRead;
-
-    public override bool CanRead => true;
-
-    public override bool CanSeek => false;
-
-    public override bool CanWrite => false;
-
-    public override long Length => throw new NotSupportedException();
-
     public override long Position
     {
         get => _bytesRead;
         set => throw new NotSupportedException();
     }
-
-    public override void Flush()
-    {
-    }
-
-    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
     public override int Read(Span<byte> buffer)
     {
@@ -274,15 +235,6 @@ internal sealed class BoundedReadStream : Stream
         TrackRead(read);
         return read;
     }
-
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-    public override void SetLength(long value) => throw new NotSupportedException();
-
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
     protected override void Dispose(bool disposing)
     {
@@ -321,29 +273,9 @@ internal sealed class BoundedReadStream : Stream
     }
 }
 
-internal sealed class PrefixReadStream(ReadOnlyMemory<byte> prefix, Stream tail) : Stream
+public sealed class PrefixReadStream(ReadOnlyMemory<byte> prefix, Stream tail) : ForwardReadStream
 {
     private int _offset;
-
-    public override bool CanRead => true;
-
-    public override bool CanSeek => false;
-
-    public override bool CanWrite => false;
-
-    public override long Length => throw new NotSupportedException();
-
-    public override long Position
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
-    public override void Flush()
-    {
-    }
-
-    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
     public override int Read(Span<byte> buffer)
     {
@@ -370,13 +302,4 @@ internal sealed class PrefixReadStream(ReadOnlyMemory<byte> prefix, Stream tail)
 
         return tail.ReadAsync(buffer, cancellationToken);
     }
-
-    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-    public override void SetLength(long value) => throw new NotSupportedException();
-
-    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }
