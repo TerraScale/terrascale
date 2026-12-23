@@ -77,7 +77,8 @@ export async function consoleDataDialogsPhase(ctx: Context, step: Step): Promise
     const backup = listed.find((item) => item["label"] === "before-migration");
     ok(backup !== undefined, "console backup exists");
     const backupId = str(backup?.["id"], "backup id");
-    ok(!made.text.includes(backupId), "backup toast hides the raw id");
+    const toast = /class="ts-toast-message">([^<]*)</.exec(made.text)?.[1] ?? "";
+    ok(toast.includes("before-migration") && !toast.includes(backupId), "backup toast hides the raw id");
 
     const withBackup = await page(`/app/databases?projectId=${projectId}&db=${db}`);
     const restoreId = `ts-restore-backup-${db}-${backupId}`;
