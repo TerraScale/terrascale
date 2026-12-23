@@ -23,6 +23,13 @@ public sealed partial class DatabasesViewModel
         DashboardTones.Info,
         ApiErrorCodes.DatabaseNotFound);
 
+    private static DashboardError DeletedDatabase(string database) => new(
+        "Database deleted",
+        $"{database} was deleted. Showing the directory instead.",
+        StatusCodes.Status404NotFound,
+        DashboardTones.Info,
+        ApiErrorCodes.DatabaseNotFound);
+
     private static readonly DashboardError StaleTenant = new(
         "Tenant not found",
         "That tenant no longer exists or is outside your access. Showing all tenants instead.",
