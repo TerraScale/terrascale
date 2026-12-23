@@ -9,6 +9,7 @@ import { createTenant } from "../tenant.ts";
 import { tenantCount } from "./tenant-count.ts";
 import { tenantKeys } from "./tenant-keys.ts";
 import { tenantLifecycle } from "./tenant-lifecycle.ts";
+import { tenantRename } from "./tenant-rename.ts";
 
 type Probe = {
   readonly family: string;
@@ -86,6 +87,8 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
   await step("tenants reserve pinned databases once beside ordinary ones, activate on first write and keep data through a blocked rollout", () => tenantLifecycle(ctx));
 
   await step("the Tenants tab counts every tenant on every view, with no, cold or deleted databases, and an open page follows", () => tenantCount(ctx));
+
+  await step("ensuring a tenant with another name renames it once, and without a name or with the same name changes nothing", () => tenantRename(ctx));
 
   await step("console tenant dialogs explain a missing external ID and a full plan before the server refuses", async () => {
     const registered = expectJson(

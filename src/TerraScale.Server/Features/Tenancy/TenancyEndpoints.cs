@@ -128,7 +128,7 @@ public sealed class EnsureTenantEndpoint(RequestAuth auth, TenantCatalog catalog
         AuthenticateInHandler();
         Tags("Tenancy");
         Summary("Ensure tenant");
-        Description("Returns the tenant with this type and external ID, creating it and reserving its type's default databases when it does not exist yet. Retrying the same request returns the same tenant and counts its databases once. Requires a project admin session or an admin API key.");
+        Description("Returns the tenant with this type and external ID, creating it and reserving its type's default databases when it does not exist yet. Retrying the same request returns the same tenant and counts its databases once. A displayName that differs from the stored one renames the tenant; leave displayName out to keep the name. It is required for a new tenant. Requires a project admin session or an admin API key.");
         Produces<TenantInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
@@ -139,16 +139,17 @@ public sealed class EnsureTenantEndpoint(RequestAuth auth, TenantCatalog catalog
 
     public override async ValueTask<IResult> HandleAsync(EnsureTenantRequest request, CancellationToken cancellationToken)
     {
+        var tenant = TenancyRules.TrimIdentity(request);
         var access = await auth.AuthorizeProjectAsync(HttpContext, TenancyHttp.ProjectId(HttpContext), cancellationToken);
         return access switch
         {
             AccessDenied denied => TenancyHttp.Denied(denied),
             AuthorizedProjectAccess granted when await TenancyHttp.LimitedAccessAsync(auth, HttpContext, cancellationToken) is { } limited
-                && !limited.Matches(TenantIdentity.TenantId(granted.Project.Id, request.Type ?? string.Empty, request.ExternalId ?? string.Empty), request.Type ?? string.Empty, request.ExternalId ?? string.Empty) =>
+                && !limited.Matches(TenantIdentity.TenantId(granted.Project.Id, tenant.Type, tenant.ExternalId), tenant.Type, tenant.ExternalId) =>
                 TenancyHttp.OutsideKeyTenants(),
             AuthorizedProjectAccess granted => TenancyHttp.PlatformProtected(granted.Project) ?? await catalog.EnsureTenantAsync(
                     granted.Project,
-                    request,
+                    tenant,
                     await audit.ActorAsync(HttpContext, cancellationToken),
                     cancellationToken) switch
             {

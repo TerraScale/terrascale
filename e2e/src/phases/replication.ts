@@ -15,6 +15,7 @@ import { sharedCrossRegionRelease } from "../replication-containers.ts";
 import type { Step } from "../runner.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { removedTenantCount, tenantsBadge } from "./tenant-count.ts";
+import { renamedInEveryRegion } from "./tenant-rename.ts";
 import { keyChangeAcrossNodes } from "./tenant-keys.ts";
 import { containerAllowlistFile, containerLedgerFile, serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary, startLimitMs } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -773,6 +774,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     equal(ids.length, 1, "every region reserves the same tenant");
     const tenantId = str(ids[0], "tenant id");
     await eventually("both regions count the new tenant", 10_000, async () => equal(await counted("one tenant"), ["1 tenant", "1 tenant"], "tenant count"), 100);
+    await renamedInEveryRegion([h2, h1], projectBase, token, "club", tenantId);
     const [gru, fra] = await Promise.all(nodesByName.map(([, http]) => call(http, "GET", `/database-directory?tenantId=${tenantId}`, 200)));
     const databases = names(obj(gru, "gru directory"), "gru directory", (item) => obj(item["database"], "database")["name"]);
     equal(databases.length, 1, "one tenant database");

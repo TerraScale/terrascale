@@ -21,6 +21,8 @@ public sealed record TenantDatabaseReservation(
     IReadOnlyList<string> Regions,
     string State);
 
+public sealed record TenantRename(string TenantId, string PreviousName, string DisplayName);
+
 public sealed record TenantReservationCommitted(TenantInfo? Tenant, IReadOnlyList<DatabaseInfo> Databases);
 
 public readonly union TenancySettingsReadOutcome(TenancySettings, SystemStorageError);
@@ -231,6 +233,7 @@ public sealed partial class SystemStore
     internal async ValueTask<TenantReservationOutcome> CommitTenantReservationAsync(
         string projectId,
         TenantRecord? tenant,
+        TenantRename? rename,
         IReadOnlyList<TenantDatabaseReservation> databases,
         CancellationToken cancellationToken)
     {
@@ -238,6 +241,15 @@ public sealed partial class SystemStore
         if (tenant is { } created)
         {
             operations.Add(new TransactionOperation(TransactionOpKind.Create, TenantsCol, created.Id, TenantPayload(projectId, created)));
+        }
+
+        if (rename is { } renamed)
+        {
+            operations.Add(new TransactionOperation(TransactionOpKind.Update, TenantsCol, renamed.TenantId, BuildJson(new Dictionary<string, object?>
+            {
+                ["display_name"] = renamed.DisplayName,
+                [TenantSearchField] = TenantSearchKey(renamed.DisplayName),
+            })));
         }
 
         foreach (var database in databases)

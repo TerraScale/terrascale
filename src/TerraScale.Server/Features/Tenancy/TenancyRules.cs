@@ -48,6 +48,9 @@ public static class TenancyRules
     private static readonly FrozenSet<string> FieldTypes =
         new[] { "text", "number", "integer", "boolean", "date", "datetime", "email", "url" }.ToFrozenSet(StringComparer.Ordinal);
 
+    internal static readonly SystemValidation InvalidDisplayName =
+        new($"displayName must be 1-{MaxDisplayNameLength} characters without control characters.");
+
     public static TenancySettingsCheck NormalizeSettings(TenancySettings settings)
     {
         if (settings.Types is not { } types)
@@ -136,6 +139,9 @@ public static class TenancyRules
         };
     }
 
+    internal static EnsureTenantRequest TrimIdentity(EnsureTenantRequest request) =>
+        request with { Type = Clean(request.Type) ?? string.Empty, ExternalId = Clean(request.ExternalId) ?? string.Empty };
+
     public static TenantRequestCheck NormalizeTenant(string projectId, TenancySettings settings, EnsureTenantRequest request)
     {
         if (Clean(request.Type) is not { } typeKey)
@@ -153,9 +159,15 @@ public static class TenancyRules
             return new SystemValidation($"externalId must be 1-{MaxExternalIdLength} characters without control characters.");
         }
 
-        if (Clean(request.DisplayName) is not { Length: <= MaxDisplayNameLength } displayName || HasControl(displayName))
+        string? displayName = null;
+        if (request.DisplayName is { } requestedName)
         {
-            return new SystemValidation($"displayName must be 1-{MaxDisplayNameLength} characters without control characters.");
+            if (Clean(requestedName) is not { Length: <= MaxDisplayNameLength } name || HasControl(name))
+            {
+                return InvalidDisplayName;
+            }
+
+            displayName = name;
         }
 
         var attributes = NormalizeAttributes(type, request.Attributes);
@@ -164,7 +176,7 @@ public static class TenancyRules
             SystemValidation invalid => invalid,
             AttributeMap map => new NormalizedTenant(
                 type,
-                new TenantRecord(TenantIdentity.TenantId(projectId, type.Key, externalId), type.Key, externalId, displayName, map.Values)),
+                new TenantRecord(TenantIdentity.TenantId(projectId, type.Key, externalId), type.Key, externalId, displayName ?? string.Empty, map.Values)),
         };
     }
 

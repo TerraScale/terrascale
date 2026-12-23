@@ -107,6 +107,7 @@ public static class AuditActions
     public const string SchemaPublished = "schema.published";
     public const string SchemaRollout = "schema.rollout";
     public const string TenantCreated = "tenant.created";
+    public const string TenantRenamed = "tenant.renamed";
     public const string TenantDatabaseReserved = "tenant_database.reserved";
 }
 

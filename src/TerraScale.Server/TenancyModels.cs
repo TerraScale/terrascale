@@ -23,7 +23,7 @@ public sealed record TenancySettings(bool PersonalDatabases, IReadOnlyList<Tenan
 public sealed record EnsureTenantRequest(
     string Type,
     string ExternalId,
-    string DisplayName,
+    string? DisplayName = null,
     IReadOnlyDictionary<string, string>? Attributes = null);
 
 public sealed record TenantInfo(

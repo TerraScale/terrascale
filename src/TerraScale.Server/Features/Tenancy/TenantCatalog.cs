@@ -230,7 +230,7 @@ public sealed class TenantCatalog(
             TenancySettings { PersonalDatabases: false } when personal =>
                 new TenancyNotEnabled("Personal databases are not enabled for this project."),
             TenancySettings { Types.Count: 0 } => new TenancyNotEnabled("Tenancy is not enabled for this project."),
-            TenancySettings configured => await EnsureConfiguredAsync(project, configured, request, actor, preferredRegion, cancellationToken),
+            TenancySettings configured => await EnsureConfiguredAsync(project, configured, request, renames: !personal, actor, preferredRegion, cancellationToken),
             SystemStorageError error => error,
         };
     }
@@ -287,7 +287,7 @@ public sealed class TenantCatalog(
         string preferredRegion,
         CancellationToken cancellationToken)
     {
-        var reserved = await ReserveAsync(project, tenant.Id, tenant.Type, null, [spec], actor, preferredRegion, cancellationToken);
+        var reserved = await ReserveAsync(project, tenant.Id, tenant.Type, null, renames: false, [spec], actor, preferredRegion, cancellationToken);
         return reserved switch
         {
             Reserved { Databases: [var database] } when MatchesPin(database, spec) => database,
@@ -306,6 +306,7 @@ public sealed class TenantCatalog(
         ProjectInfo project,
         TenancySettings settings,
         EnsureTenantRequest request,
+        bool renames,
         TenantAuditActor actor,
         string preferredRegion,
         CancellationToken cancellationToken)
@@ -314,13 +315,14 @@ public sealed class TenantCatalog(
         return normalized switch
         {
             SystemValidation invalid => invalid,
-            NormalizedTenant tenant => await ProvisionTenantAsync(project, tenant, actor, preferredRegion, cancellationToken),
+            NormalizedTenant tenant => await ProvisionTenantAsync(project, tenant, renames, actor, preferredRegion, cancellationToken),
         };
     }
 
     private async ValueTask<TenantEnsureRoutedOutcome> ProvisionTenantAsync(
         ProjectInfo project,
         NormalizedTenant tenant,
+        bool renames,
         TenantAuditActor actor,
         string preferredRegion,
         CancellationToken cancellationToken)
@@ -330,6 +332,7 @@ public sealed class TenantCatalog(
             tenant.Record.Id,
             tenant.Type.Key,
             tenant.Record,
+            renames,
             tenant.Type.Databases ?? [],
             actor,
             preferredRegion,
@@ -351,6 +354,7 @@ public sealed class TenantCatalog(
         string tenantId,
         string tenantType,
         TenantRecord? candidate,
+        bool renames,
         IReadOnlyList<TenantDatabaseSpec> specs,
         TenantAuditActor actor,
         string preferredRegion,
@@ -374,6 +378,18 @@ public sealed class TenantCatalog(
                     return error;
             }
         }
+
+        if (existingTenant is null && candidate is { DisplayName.Length: 0 })
+        {
+            return TenancyRules.InvalidDisplayName;
+        }
+
+        var rename = renames
+            && existingTenant is { } stored
+            && candidate is { DisplayName: { Length: > 0 } name }
+            && !string.Equals(stored.DisplayName, name, StringComparison.Ordinal)
+                ? new TenantRename(stored.Id, stored.DisplayName, name)
+                : null;
 
         var existing = new DatabaseInfo?[specs.Count];
         List<int> missing = [];
@@ -440,10 +456,10 @@ public sealed class TenantCatalog(
             }
         }
 
-        var committed = await systemStore.CommitTenantReservationAsync(project.Id, tenantToCreate, reservations, cancellationToken);
+        var committed = await systemStore.CommitTenantReservationAsync(project.Id, tenantToCreate, rename, reservations, cancellationToken);
         if (committed is TenantReservationCommitted recorded)
         {
-            await RecordReservationAsync(project.Id, tenantType, recorded, actor);
+            await RecordReservationAsync(project.Id, tenantType, rename, recorded, actor);
         }
 
         return committed switch
@@ -455,9 +471,21 @@ public sealed class TenantCatalog(
         };
     }
 
-    private async ValueTask RecordReservationAsync(string projectId, string tenantType, TenantReservationCommitted done, TenantAuditActor actor)
+    private async ValueTask RecordReservationAsync(string projectId, string tenantType, TenantRename? rename, TenantReservationCommitted done, TenantAuditActor actor)
     {
-        if (done.Tenant is { } created)
+        if (rename is { } renamed)
+        {
+            await audit.RecordAsync(
+                projectId,
+                actor,
+                AuditActions.TenantRenamed,
+                AuditTargets.Tenant,
+                renamed.TenantId,
+                AuditStore.Details(
+                    ("from", renamed.PreviousName),
+                    ("to", renamed.DisplayName)));
+        }
+        else if (done.Tenant is { } created)
         {
             await audit.RecordAsync(
                 projectId,
