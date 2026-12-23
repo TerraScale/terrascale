@@ -86,6 +86,7 @@ public sealed partial class ReplicationCoordinator : IDisposable, IClusterCopies
         _opLogReport = opLogReport;
         _config = config;
         _discovery = discovery;
+        _discovery.WhenPeersFileChanges(RequestRound);
         _client = client;
         _blobSync = blobSync;
         _timeProvider = timeProvider;

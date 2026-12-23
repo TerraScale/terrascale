@@ -24,6 +24,7 @@ public sealed partial class PeerDiscovery : IDisposable
     private long _version;
     private long _reachabilityChanges;
     private string? _lastRejection;
+    private Action? _peersFileChanged;
 
     public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider, ILogger<PeerDiscovery> logger)
     {
@@ -33,6 +34,14 @@ public sealed partial class PeerDiscovery : IDisposable
         _envPeers = config.PeersEnvRaw is { } raw ? Parse(raw, "TS_PEERS") : [];
         _merged = _envPeers;
         _watcher = config.PeersFilePath is { } path ? CreateWatcher(path) : null;
+    }
+
+    public void WhenPeersFileChanges(Action callback) => Volatile.Write(ref _peersFileChanged, callback);
+
+    private void MarkFileChanged()
+    {
+        Volatile.Write(ref _dirty, 1);
+        Volatile.Read(ref _peersFileChanged)?.Invoke();
     }
 
     public bool IsConfigured => _config.PeersFilePath is not null || _config.PeersEnvRaw is not null;
@@ -334,11 +343,11 @@ public sealed partial class PeerDiscovery : IDisposable
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
                 IncludeSubdirectories = false,
             };
-            watcher.Changed += (_, _) => Volatile.Write(ref _dirty, 1);
-            watcher.Created += (_, _) => Volatile.Write(ref _dirty, 1);
-            watcher.Deleted += (_, _) => Volatile.Write(ref _dirty, 1);
-            watcher.Renamed += (_, _) => Volatile.Write(ref _dirty, 1);
-            watcher.Error += (_, _) => Volatile.Write(ref _dirty, 1);
+            watcher.Changed += (_, _) => MarkFileChanged();
+            watcher.Created += (_, _) => MarkFileChanged();
+            watcher.Deleted += (_, _) => MarkFileChanged();
+            watcher.Renamed += (_, _) => MarkFileChanged();
+            watcher.Error += (_, _) => MarkFileChanged();
             watcher.EnableRaisingEvents = true;
             return watcher;
         }
