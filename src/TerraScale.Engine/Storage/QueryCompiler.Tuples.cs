@@ -30,8 +30,9 @@ internal static partial class QueryCompiler
         {
             return new QueryCompileError($"'fields' takes between 1 and {MaxTupleFields} fields.");
         }
-        var expressions = new string[fields.Count];
+        var expressions = new List<string>(fields.Count * 2);
         var types = new FieldType?[fields.Count];
+        var untyped = new bool[fields.Count];
         for (var i = 0; i < fields.Count; i++)
         {
             if (string.IsNullOrWhiteSpace(fields[i]) || fields.Take(i).Contains(fields[i], StringComparer.Ordinal))
@@ -41,8 +42,13 @@ internal static partial class QueryCompiler
             switch (SchemaCompiler.ResolveFieldExpression(schema, fields[i], alias))
             {
                 case FieldExpression expr:
-                    expressions[i] = expr.Sql;
+                    expressions.Add(expr.Sql);
                     types[i] = DeclaredType(schema, fields[i]);
+                    if (expr.Sql.StartsWith(JsonExtractPrefix, StringComparison.Ordinal))
+                    {
+                        untyped[i] = true;
+                        expressions.Add($"CASE {JsonTypePrefix}{expr.Sql[JsonExtractPrefix.Length..]} WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' WHEN 'text' THEN 't' END");
+                    }
                     break;
                 case FieldPathError err:
                     return new QueryCompileError($"Filter {err.Message}");
@@ -60,7 +66,7 @@ internal static partial class QueryCompiler
         {
             return new QueryCompileError($"Filter exceeds the maximum of {QueryLimits.MaxParameters} parameters.");
         }
-        var encoded = EncodeTuples(tuples, fields, types);
+        var encoded = EncodeTuples(tuples, fields, types, untyped);
         if (encoded is QueryCompileError encodeError)
         {
             return encodeError;
@@ -69,17 +75,17 @@ internal static partial class QueryCompiler
         var pName = counter.NextParam();
         parameters.Add((pName, json));
         var columns = new StringBuilder();
-        for (var i = 0; i < fields.Count; i++)
+        for (var i = 0; i < expressions.Count; i++)
         {
             if (i > 0) { columns.Append(", "); }
             columns.Append("value ->> ").Append(i);
         }
-        var left = fields.Count == 1 ? expressions[0] : $"({string.Join(", ", expressions)})";
+        var left = expressions.Count == 1 ? expressions[0] : $"({string.Join(", ", expressions)})";
         var list = $"(SELECT {columns} FROM json_each({pName}))";
         return new CompiledSql(node.Op == FilterOperator.In ? $"({left} IN {list})" : $"COALESCE({left} NOT IN {list}, 1)");
     }
 
-    private static CompileFragmentOutcome EncodeTuples(JsonElement tuples, IReadOnlyList<string> fields, FieldType?[] types)
+    private static CompileFragmentOutcome EncodeTuples(JsonElement tuples, IReadOnlyList<string> fields, FieldType?[] types, bool[] untyped)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer))
@@ -117,6 +123,10 @@ internal static partial class QueryCompiler
                             break;
                         case FilterScalar:
                             return new QueryCompileError($"Value array {index} has a value for '{fields[position]}' that is not a string, number or boolean.");
+                    }
+                    if (untyped[position])
+                    {
+                        writer.WriteStringValue(item.ValueKind is JsonValueKind.True or JsonValueKind.False ? "b" : item.ValueKind == JsonValueKind.Number ? "n" : "t");
                     }
                     position++;
                 }

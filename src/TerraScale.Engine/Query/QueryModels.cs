@@ -147,7 +147,8 @@ public sealed record QueryResponse(
 [JsonConverter(typeof(AggregateResponseJsonConverter))]
 public sealed record AggregateResponse(
     [property: JsonConverter(typeof(AggregateRowsJsonConverter))] IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> Rows,
-    AggregateExplain? Explain = null);
+    ReadPlan? Plan = null,
+    AggregateNumbers Numbers = AggregateNumbers.Json);
 
 public sealed record TransactionResultItem(
     TransactionOpKind Op,
@@ -183,12 +184,13 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
         }
 
         IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? rows = null;
-        AggregateExplain? explain = null;
+        ReadPlan? plan = null;
+        var numbers = AggregateNumbers.Json;
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject)
             {
-                return new AggregateResponse(rows!, explain);
+                return new AggregateResponse(rows!, plan, numbers);
             }
 
             if (reader.TokenType != JsonTokenType.PropertyName)
@@ -206,7 +208,8 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
             {
                 rows = AggregateRowsJsonConverter.ReadRows(ref reader);
             }
-            else if (string.Equals(name, "explain", StringComparison.OrdinalIgnoreCase)) { explain = AggregateExplain.Read(ref reader); }
+            else if (string.Equals(name, "plan", StringComparison.OrdinalIgnoreCase)) { plan = ReadPlan.Read(ref reader); }
+            else if (string.Equals(name, "numbers", StringComparison.OrdinalIgnoreCase)) { numbers = reader.GetString() == "Text" ? AggregateNumbers.Text : AggregateNumbers.Json; }
             else
             {
                 reader.Skip();
@@ -218,7 +221,7 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
 
     public static bool TryWriteDirect(IBufferWriter<byte> destination, AggregateResponse value)
     {
-        if (value is not { Rows: { } rows, Explain: null } || !CanWriteDirect(rows))
+        if (value is not { Rows: { } rows, Plan: null, Numbers: AggregateNumbers.Json } || !CanWriteDirect(rows))
         {
             return false;
         }
@@ -233,7 +236,7 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(options);
         var camelCase = ReferenceEquals(options.PropertyNamingPolicy, JsonNamingPolicy.CamelCase);
-        if (camelCase && !options.WriteIndented && value is { Rows: { } rows, Explain: null } && CanWriteDirect(rows))
+        if (camelCase && !options.WriteIndented && value is { Rows: { } rows, Plan: null, Numbers: AggregateNumbers.Json } && CanWriteDirect(rows))
         {
             var buf = EngineJson.AcquireBuffer();
             try
@@ -263,7 +266,8 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
             }
 
             AggregateRowsJsonConverter.WriteRows(writer, value.Rows);
-            if (value.Explain is { } explained) { writer.WritePropertyName(camelCase ? "explain" : StoredDocumentJsonConverter.PropertyName(options, "Explain")); AggregateExplain.Write(writer, explained); }
+            if (value.Numbers == AggregateNumbers.Text) { writer.WriteString(camelCase ? "numbers" : StoredDocumentJsonConverter.PropertyName(options, "Numbers"), "Text"); }
+            if (value.Plan is { } plan) { writer.WritePropertyName(camelCase ? "plan" : StoredDocumentJsonConverter.PropertyName(options, "Plan")); ReadPlan.Write(writer, plan); }
         }
         else if (!ignoreNull)
         {

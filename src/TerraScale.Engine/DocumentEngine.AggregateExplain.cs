@@ -15,11 +15,19 @@ public sealed partial class DocumentEngine
     private const string ScansCollectionMessage =
         "This aggregate reads the whole collection, because no index starts with the fields it filters on. Create an index whose first fields are the filtered fields.";
 
+    private const string CoveringSummary = "This aggregate reads only the index, which holds every field it uses.";
+
+    private const string UnfilteredSummary = "This aggregate reads every document, because it has no filter.";
+
+    private const string IndexedSummary = "This aggregate uses the index to find the documents it reads.";
+
+    internal const string EmptySummary = "This database has no documents yet, so the aggregate reads nothing.";
+
     private static AggregateResponse AttachExplain(
         sqlite3 db, CollectionDefinition schema, AggregateRequest request, string sql, AggregateResponse answered)
     {
         var details = ReadQueryPlan(db, sql);
-        return answered with { Explain = ExplainFromPlan(schema, request, details) };
+        return answered with { Plan = ExplainFromPlan(schema, request, details) };
     }
 
     private static List<string> ReadQueryPlan(sqlite3 db, string sql)
@@ -40,37 +48,37 @@ public sealed partial class DocumentEngine
         return details;
     }
 
-    internal static AggregateExplain ExplainFromPlan(CollectionDefinition schema, AggregateRequest request, IReadOnlyList<string> details)
+    internal static ReadPlan ExplainFromPlan(CollectionDefinition schema, AggregateRequest request, IReadOnlyList<string> details)
     {
-        var access = AggregateExplain.ScanAccess;
+        var access = ReadPlan.ScanAccess;
         string? index = null;
         var covering = false;
-        var sortsGroups = false;
+        var sorted = false;
         foreach (var detail in details)
         {
-            if (detail.Contains("TEMP B-TREE FOR GROUP BY", StringComparison.Ordinal)) { sortsGroups = true; continue; }
+            if (detail.Contains("TEMP B-TREE FOR GROUP BY", StringComparison.Ordinal)) { sorted = true; continue; }
             var isSearch = detail.StartsWith("SEARCH t0", StringComparison.Ordinal);
             if (!isSearch && !detail.StartsWith("SCAN t0", StringComparison.Ordinal)) { continue; }
             covering = detail.Contains("COVERING INDEX", StringComparison.Ordinal);
             var name = IndexNameInPlan(detail);
             if (detail.Contains("PRIMARY KEY", StringComparison.Ordinal) || (name is not null && name.StartsWith("sqlite_autoindex_", StringComparison.Ordinal)))
             {
-                access = AggregateExplain.IdAccess;
+                access = ReadPlan.IdAccess;
                 index = "id";
             }
             else
             {
-                access = name is null ? AggregateExplain.ScanAccess : isSearch ? AggregateExplain.IndexSearchAccess : AggregateExplain.IndexScanAccess;
+                access = name is null ? ReadPlan.ScanAccess : isSearch ? ReadPlan.IndexSearchAccess : ReadPlan.IndexScanAccess;
                 index = name is null ? null : PublicIndexName(schema.Name, name);
             }
         }
         var readsFields = request.Metrics is { } metrics && metrics.Any(m => !string.IsNullOrEmpty(m.Field));
-        var (warning, message) = request.Where is not null && !covering && (access is AggregateExplain.ScanAccess or AggregateExplain.IndexScanAccess)
-            ? (AggregateExplain.ScansCollectionWarning, ScansCollectionMessage)
+        var (warning, message) = request.Where is not null && !covering && (access is ReadPlan.ScanAccess or ReadPlan.IndexScanAccess)
+            ? (ReadPlan.ScansCollectionWarning, ScansCollectionMessage)
             : readsFields && !covering
-                ? (AggregateExplain.ReadsDocumentsWarning, ReadsDocumentsMessage)
-                : ((string?)null, (string?)null);
-        return new AggregateExplain(access, index, covering, sortsGroups, warning, message);
+                ? (ReadPlan.ReadsDocumentsWarning, ReadsDocumentsMessage)
+                : ((string?)null, covering ? CoveringSummary : access == ReadPlan.ScanAccess ? UnfilteredSummary : IndexedSummary);
+        return new ReadPlan(access, index, covering, sorted, warning, message);
     }
 
     private static string? IndexNameInPlan(string detail)
@@ -91,14 +99,21 @@ public sealed partial class DocumentEngine
         return name.StartsWith(unique, StringComparison.Ordinal) ? string.Concat("unique:", name.AsSpan(unique.Length)) : "system";
     }
 
-    private static DirectJsonReadOutcome WriteExplainedAggregate(IBufferWriter<byte> destination, AggregateResponse resp, AggregateExplain explain)
+    private static DirectJsonReadOutcome WriteAnnotatedAggregate(IBufferWriter<byte> destination, AggregateResponse resp)
     {
         using var writer = new Utf8JsonWriter(destination, EngineJson.FastWriterOptions);
         writer.WriteStartObject();
         writer.WritePropertyName("rows"u8);
         AggregateRowsJsonConverter.WriteRows(writer, resp.Rows);
-        writer.WritePropertyName("explain"u8);
-        AggregateExplain.Write(writer, explain);
+        if (resp.Numbers == AggregateNumbers.Text)
+        {
+            writer.WriteString("numbers"u8, "Text"u8);
+        }
+        if (resp.Plan is { } plan)
+        {
+            writer.WritePropertyName("plan"u8);
+            ReadPlan.Write(writer, plan);
+        }
         writer.WriteEndObject();
         writer.Flush();
         return new DirectJsonWritten(resp.Rows?.Count ?? 0);

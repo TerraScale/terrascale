@@ -320,22 +320,36 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     const listedDocs = toItems(expectJson(await post("/collections/movements/query", { where: { op: "In", fields: ["location", "variant"], value: [["L1", "V1"]] }, limit: 100 }), 200, "query listed group"), "listed query");
     equal(listedDocs.map((d) => d.id), rows.filter((r) => r.location === "L1" && r.variant === "V1").map((r) => r.id), "query takes the same filter");
 
-    const explained = async (label: string): Promise<JsonObject> => obj(expectJson(await post("/collections/movements/aggregate", { ...request, explain: true }), 200, label)["explain"], `${label}.explain`);
+    const explained = async (label: string): Promise<JsonObject> => obj(expectJson(await post("/collections/movements/aggregate", { ...request, explain: true }), 200, label)["plan"], `${label}.plan`);
     expectJson(await post("/collections/movements/indexes", { name: "by_group_period", fields: ["location", "variant", "period"] }), 201, "index without the summed field");
     const reading = await explained("explain without a covering index");
     equal([reading["access"], reading["index"], reading["covering"], reading["warning"]], ["indexSearch", "by_group_period", false, "aggregate_reads_documents"], "explain names the index and warns that it reads documents");
     expectJson(await post("/collections/movements/indexes", { name: "by_group_period_quantity", fields: ["location", "variant", "period", "quantity"] }), 201, "covering index");
     const covering = await explained("explain with a covering index");
     equal([covering["access"], covering["index"], covering["covering"], covering["warning"]], ["indexSearch", "by_group_period_quantity", true, null], "explain shows the covering index and no warning");
+    ok(typeof covering["sorted"] === "boolean" && typeof covering["summary"] === "string" && String(covering["summary"]).length > 0, "the plan says whether groups are sorted and sums it up in a sentence");
     equal(sums(expectJson(await post("/collections/movements/aggregate", request), 200, "aggregate through the covering index"), "covering"), sums(plain, "listed"), "the covering index gives the same sums");
 
     const exact = await http.send("POST", `${base}/collections/movements/bulk/insert`, { token, contentType: "application/json", body: '{"documents":[{"id":"big1","location":"LX","variant":"VX","period":"2026-12","quantity":9007199254740993},{"id":"big2","location":"LX","variant":"VX","period":"2026-12","quantity":2}]}' });
     expectJson(exact, 201, "insert values above 2^53");
     const text = expectJson(await post("/collections/movements/aggregate", { where: { op: "In", fields: ["location", "variant"], value: [["LX", "VX"]] }, groupBy: ["variant"], metrics: [{ as: "quantity", function: "Sum", field: "quantity" }, { as: "movements", function: "Count" }], numbers: "Text" }), 200, "numbers as text");
     equal(arr(text["rows"], "text.rows"), [{ variant: "VX", quantity: "9007199254740995", movements: "2" }], "whole numbers arrive as exact text");
+    equal(text["numbers"], "Text", "the answer says that whole numbers are text");
+    const sdkMovements = createClient({ url: http.baseUrl, apiKey: token }).db(base.split("/").at(-1) ?? "").collection("movements");
+    const sdkText = await sdkMovements.aggregate({ where: (f) => f.inGroups(["location", "variant"], [["LX", "VX"]]), metrics: [{ as: "quantity", function: "sum", field: "quantity" }], numbers: "text", explain: true });
+    ok(sdkText.ok && sdkText.data.rows[0]?.["quantity"] === "9007199254740995" && sdkText.data.plan?.access !== undefined, "the TypeScript SDK returns exact text and the plan");
+    const keyed = expectJson(await post("/collections/movements/aggregate", { where: { op: "In", fields: ["location", "variant"], value: [["LX", "VX"]] }, groupBy: ["quantity"], metrics: [{ as: "n", function: "Count" }], numbers: "Text" }), 200, "whole group key with numbers as text");
+    ok(arr(keyed["rows"], "keyed.rows").every((row) => typeof obj(row, "keyed row")["quantity"] === "number" && obj(row, "keyed row")["n"] === "1"), "group keys stay numbers, only metrics become text");
     equal(expectJson(await post("/collections/movements/aggregate", { metrics: [{ as: "n", function: "Count" }], numbers: "Decimal" }), 400, "unknown numbers value")["code"], "validation_error", "unknown numbers value code");
     const removed = expectJson(await post("/collections/movements/bulk/delete", { where: { op: "In", fields: ["location", "variant"], value: [["LX", "VX"]] } }), 200, "bulk delete listed group");
     equal([...arr(removed["ids"], "removed.ids")].sort(), ["big1", "big2"], "bulk delete with the same filter removes only that group");
+    expectJson(await post("/collections", { name: "flags", mode: "Schemaless" }), 201, "POST flags");
+    expectJson(await post("/collections/flags/bulk/insert", { documents: [{ id: "t", v: true }, { id: "one", v: 1 }, { id: "onef", v: 1.0 }, { id: "f", v: false }, { id: "zero", v: 0 }, { id: "s1", v: "1" }] }), 201, "insert flags");
+    const flagIds = async (where: JsonObject): Promise<string[]> => arr(expectJson(await post("/collections/flags/query", { where, limit: 50 }), 200, "query flags")["items"], "flags.items").map((item) => str(obj(item, "flag")["id"], "flag.id")).sort();
+    equal(await flagIds({ op: "In", fields: ["v"], value: [[true]] }), ["t"], "true over groups matches only true on an untyped field");
+    equal(await flagIds({ op: "In", fields: ["v"], value: [[1]] }), ["one", "onef"], "1 over groups matches numbers, not true or text");
+    equal(await flagIds({ op: "NotIn", fields: ["v"], value: [[false]] }), ["one", "onef", "s1", "t", "zero"], "NotIn false over groups keeps 0");
+    equal(await flagIds({ op: "In", fields: ["v"], value: [["1"]] }), ["s1"], "text over groups matches only text");
   });
 
   await step("racing job workers on two clients claim and run a due job exactly once", async () => {

@@ -10,6 +10,7 @@ public sealed partial class DocumentEngine
     public sealed class EmptyReadView
     {
         private static readonly JsonElement Zero = JsonSerializer.SerializeToElement(0, EngineJson.Options);
+        private static readonly JsonElement ZeroText = JsonSerializer.SerializeToElement("0", EngineJson.Options);
         private static readonly JsonElement Null = JsonSerializer.SerializeToElement<object?>(null, EngineJson.Options);
         private readonly Dictionary<string, CollectionDefinition> _schemas;
 
@@ -73,7 +74,8 @@ public sealed partial class DocumentEngine
                 return failure;
             }
 
-            return request.GroupBy is { Count: > 0 } ? new AggregateResponse([]) : EmptyAggregate(request);
+            var answer = (request.GroupBy is { Count: > 0 } ? new AggregateResponse([]) : EmptyAggregate(request)) with { Numbers = request.Numbers };
+            return request.Explain ? answer with { Plan = new ReadPlan(ReadPlan.ScanAccess, null, false, false, null, DocumentEngine.EmptySummary) } : answer;
         }
 
         public VectorSearchOutcome VectorSearch(string name, VectorSearchRequest request)
@@ -88,7 +90,8 @@ public sealed partial class DocumentEngine
         private static AggregateResponse EmptyAggregate(AggregateRequest request)
         {
             var metrics = request.Metrics is { Count: > 0 } chosen ? chosen : [new AggregateMetric("count", AggregateFunction.Count)];
-            var row = metrics.ToDictionary(static metric => metric.As, static metric => metric.Function == AggregateFunction.Count ? Zero : Null, StringComparer.Ordinal);
+            var zero = request.Numbers == AggregateNumbers.Text ? ZeroText : Zero;
+            var row = metrics.ToDictionary(static metric => metric.As, metric => metric.Function == AggregateFunction.Count ? zero : Null, StringComparer.Ordinal);
             return new AggregateResponse([row]);
         }
     }

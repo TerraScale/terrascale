@@ -18,7 +18,7 @@ public sealed partial class DocumentEngine
     [ThreadStatic]
     private static List<(int Start, int Length)>? _aggSlices;
 
-    private readonly record struct AggregateColumn(string Output, string Sql, bool IsBool);
+    private readonly record struct AggregateColumn(string Output, string Sql, bool IsBool, bool IsMetric);
 
     private static List<(int Start, int Length)> AcquireAggSlices()
     {
@@ -214,7 +214,7 @@ public sealed partial class DocumentEngine
 
     private static DirectJsonReadOutcome WriteAggregateResponseDirectOutcome(IBufferWriter<byte> destination, AggregateResponse resp)
     {
-        if (resp.Explain is { } explain) { return WriteExplainedAggregate(destination, resp, explain); }
+        if (resp.Plan is not null || resp.Numbers == AggregateNumbers.Text) { return WriteAnnotatedAggregate(destination, resp); }
         if (!AggregateResponseJsonConverter.TryWriteDirect(destination, resp))
         {
             if (destination is ArrayBufferWriter<byte> abw)
@@ -307,6 +307,7 @@ public sealed partial class DocumentEngine
         }
 
         var result = RunAggregateSql(db, state, compiledWhere, columns, sql, request.Numbers == AggregateNumbers.Text, cancellationToken);
+        if (result is AggregateResponse plain && request.Numbers == AggregateNumbers.Text) { result = plain with { Numbers = AggregateNumbers.Text }; }
         return request.Explain && result is AggregateResponse answered ? AttachExplain(db, schema, request, sql, answered) : result;
     }
 
@@ -332,7 +333,7 @@ public sealed partial class DocumentEngine
             switch (SchemaCompiler.ResolveFieldExpression(schema, field, "t0"))
             {
                 case FieldExpression expr:
-                    columns.Add(new AggregateColumn(field, expr.Sql, QueryCompiler.DeclaredType(schema, field) == FieldType.Bool));
+                    columns.Add(new AggregateColumn(field, expr.Sql, QueryCompiler.DeclaredType(schema, field) == FieldType.Bool, IsMetric: false));
                     groupParts.Add(expr.Sql);
                     break;
                 case FieldPathError err:
@@ -374,7 +375,7 @@ public sealed partial class DocumentEngine
         if (!seenOutputs.Add(metric.As)) { return new EngineValidationFailure($"Metric alias '{metric.As}' collides with another output column."); }
         if (metric.Function == AggregateFunction.Count && string.IsNullOrEmpty(metric.Field))
         {
-            columns.Add(new AggregateColumn(metric.As, "COUNT(*)", IsBool: false));
+            columns.Add(new AggregateColumn(metric.As, "COUNT(*)", IsBool: false, IsMetric: true));
             return null;
         }
         if (string.IsNullOrWhiteSpace(metric.Field)) { return new EngineValidationFailure($"Metric '{metric.As}' requires a field."); }
@@ -391,7 +392,7 @@ public sealed partial class DocumentEngine
         switch (resolved)
         {
             case FieldExpression expr:
-                columns.Add(new AggregateColumn(metric.As, $"{function}({expr.Sql})", IsBool: false));
+                columns.Add(new AggregateColumn(metric.As, $"{function}({expr.Sql})", IsBool: false, IsMetric: true));
                 return null;
             case FieldPathError err:
                 return new EngineValidationFailure($"Metric '{metric.As}': {err.Message}");
@@ -777,7 +778,7 @@ public sealed partial class DocumentEngine
             else if (colType == raw.SQLITE_INTEGER)
             {
                 var v = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, i) : raw.sqlite3_column_int64(stmt, i);
-                if (col.IsBool) { writer.WriteBooleanValue(v != 0); } else if (wholeAsText) { writer.WriteStringValue(v.ToString(System.Globalization.CultureInfo.InvariantCulture)); } else { writer.WriteNumberValue(v); }
+                if (col.IsBool) { writer.WriteBooleanValue(v != 0); } else if (wholeAsText && col.IsMetric) { writer.WriteStringValue(v.ToString(System.Globalization.CultureInfo.InvariantCulture)); } else { writer.WriteNumberValue(v); }
             }
             else if (colType == raw.SQLITE_FLOAT)
             {
