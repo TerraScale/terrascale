@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Show the kernel and its Landlock version
         run: |
           set -euo pipefail
@@ -37,13 +39,11 @@ jobs:
           base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
           status=0
           for layers in "" "--without landlock" "--without seccomp"; do
-            for profile in "runtime" "compiler /work /usr/bin/dotnet"; do
-              echo "::group::${profile%% *} ${layers:-all layers}"
-              docker run --rm --cap-drop ALL --security-opt no-new-privileges:true --init --user 1654:1654 \
-                -v "$PWD/out/probe:/probe:ro" --tmpfs /work:mode=1777 \
-                --entrypoint /usr/bin/dotnet "$base" /probe/TerraScale.Sandbox.Probe.dll $layers $profile \
-                | tee "out/${profile%% *}-${layers// /}.json" || { [ -n "$layers" ] || status=1; }
-              echo "::endgroup::"
-            done
+            echo "::group::runtime ${layers:-all layers}"
+            docker run --rm --cap-drop ALL --cap-add KILL --security-opt no-new-privileges:true --init --user 1654:1654 \
+              -v "$PWD/out/probe:/probe:ro" \
+              --entrypoint /usr/bin/dotnet "$base" /probe/TerraScale.Sandbox.Probe.dll $layers runtime \
+              | tee "out/runtime-${layers// /}.json" || { [ -n "$layers" ] || status=1; }
+            echo "::endgroup::"
           done
           exit $status

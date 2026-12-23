@@ -27,7 +27,7 @@ public static class Landlock
         return version < 0 ? 0 : (int)version;
     }
 
-    public static string? Restrict(IReadOnlyList<string> readOnlyRoots, string? writableDirectory)
+    public static string? Restrict(IReadOnlyList<string> readOnlyRoots)
     {
         var handledFs = (1UL << 16) - 1;
 
@@ -52,16 +52,7 @@ public static class Landlock
         {
             foreach (var root in readOnlyRoots)
             {
-                var problem = Allow((int)ruleset, root, Execute | ReadFile | ReadDirectory, false);
-                if (problem is not null)
-                {
-                    return problem;
-                }
-            }
-
-            if (writableDirectory is not null)
-            {
-                var problem = Allow((int)ruleset, writableDirectory, handledFs & ~Execute, true);
+                var problem = Allow((int)ruleset, root, Execute | ReadFile | ReadDirectory);
                 if (problem is not null)
                 {
                     return problem;
@@ -77,11 +68,11 @@ public static class Landlock
         }
     }
 
-    private static string? Allow(int ruleset, string root, ulong access, bool required)
+    private static string? Allow(int ruleset, string root, ulong access)
     {
         if (!Directory.Exists(root))
         {
-            return required ? $"landlock: {root} does not exist" : null;
+            return null;
         }
 
         var fd = Native.Open(root, Native.OPath | Native.OCloexec);

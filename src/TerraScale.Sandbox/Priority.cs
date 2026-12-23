@@ -38,20 +38,26 @@ internal static partial class Priority
         return false;
     }
 
-    public static bool FirstToBeKilled()
+    public static string? FirstToBeKilled()
     {
         try
         {
+            if (File.ReadAllText("/proc/self/oom_score_adj").Trim() == "1000")
+            {
+                return null;
+            }
+
             File.WriteAllText("/proc/self/oom_score_adj", "1000");
-            return File.ReadAllText("/proc/self/oom_score_adj").Trim() == "1000";
+            var value = File.ReadAllText("/proc/self/oom_score_adj").Trim();
+            return value == "1000" ? null : $"memory: oom_score_adj is {value} after writing 1000";
         }
-        catch (IOException)
+        catch (IOException error)
         {
-            return false;
+            return "memory: oom_score_adj could not be raised to 1000: " + error.Message;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException error)
         {
-            return false;
+            return "memory: oom_score_adj could not be raised to 1000: " + error.Message;
         }
     }
 

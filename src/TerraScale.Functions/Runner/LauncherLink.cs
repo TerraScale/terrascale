@@ -71,8 +71,10 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
         if (reply.Read<SpawnedMessage>() is not FrameHeaderValue<SpawnedMessage> { Value.Started: true } || reply.Runner == 0)
         {
-            var reason = reply.Read<SpawnedMessage>() is FrameHeaderValue<SpawnedMessage> refused ? refused.Value.Problem : null;
-            return new RunnerUnavailable("functions_busy", reason ?? "no runner could be started", TimeSpan.FromSeconds(1));
+            var refused = reply.Read<SpawnedMessage>() is FrameHeaderValue<SpawnedMessage> answer ? answer.Value : null;
+            return refused is { Unavailable: true }
+                ? new RunnerUnavailable("functions_unavailable", refused.Problem ?? "the functions container takes no more work", TimeSpan.FromSeconds(5))
+                : new RunnerUnavailable("functions_busy", refused?.Problem ?? "no runner could be started", TimeSpan.FromSeconds(1));
         }
 
         var runner = new RemoteRunner(this, reply.Runner, projectId, language);
@@ -287,6 +289,11 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
             case FrameKind.Exited:
                 if (runners.TryRemove(frame.Runner, out var gone))
                 {
+                    if (frame.Read<ExitedMessage>() is FrameHeaderValue<ExitedMessage> { Value.ExitCode: FrameLimits.SystemCallSignalExit })
+                    {
+                        LogSystemCallKill(logger, frame.Runner, gone.ProjectId);
+                    }
+
                     gone.Deliver(frame);
                 }
 
@@ -330,6 +337,9 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, boo
 
     [LoggerMessage(EventId = 8504, Level = LogLevel.Warning, Message = "Functions container sent an unexpected {Kind} frame")]
     private static partial void UnexpectedFrame(ILogger logger, FrameKind kind);
+
+    [LoggerMessage(EventId = 8506, Level = LogLevel.Error, Message = "Security: functions runner {Runner} of project {ProjectId} was killed by its system call filter")]
+    private static partial void LogSystemCallKill(ILogger logger, uint runner, string projectId);
 
     [LoggerMessage(EventId = 8505, Level = LogLevel.Information, Message = "Functions runner {Runner} retires: {Reason}")]
     private static partial void LogRetiring(ILogger logger, uint runner, string reason);

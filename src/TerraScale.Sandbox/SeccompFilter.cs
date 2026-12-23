@@ -20,6 +20,8 @@ public static class SeccompFilter
     private const int SetModeFilter = 1;
     private const int FlagThreadSync = 1;
     private const uint SetName = 15;
+    private const uint OpenForWriting = 0x243;
+    private const uint SetPipeSize = 1031;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Instruction
@@ -37,7 +39,7 @@ public static class SeccompFilter
         public nint Filter;
     }
 
-    private sealed record Table(uint Arch, long Seccomp, int CloneCall, int Kill, int ThreadGroupKill, int[] Killed, int[] ProcessCreation, int[] Denied, int[] NoSystemCall, bool X32Check);
+    private sealed record Table(uint Arch, long Seccomp, int CloneCall, int Kill, int ThreadGroupKill, int QueueSignal, int ThreadGroupQueueSignal, int OpenAt, int Fcntl, int[] Killed, int[] ProcessCreation, int[] Denied, int[] NoSystemCall, bool X32Check);
 
     private static readonly int[] SteadyX64 =
     [
@@ -53,7 +55,7 @@ public static class SeccompFilter
         215, 216, 222, 226, 233, 278, 283, 291, 293, 439, 441,
     ];
 
-    private static readonly Table X64 = new(ArchX64, 317, 56, 62, 234,
+    private static readonly Table X64 = new(ArchX64, 317, 56, 62, 234, 129, 297, 257, 72,
         [59, 322],
         [57, 58],
         [41, 42, 43, 44, 45, 46, 47, 49, 50, 53, 288, 299, 307, 200, 101, 310, 311, 312, 434, 438, 424, 165, 166, 155, 161, 272, 308,
@@ -61,7 +63,7 @@ public static class SeccompFilter
             425, 426, 427, 303, 304, 172, 173, 440, 76, 105, 106, 113, 114, 116, 117, 119, 122, 123, 126],
         [435], true);
 
-    private static readonly Table Arm64 = new(ArchArm64, 277, 220, 129, 131,
+    private static readonly Table Arm64 = new(ArchArm64, 277, 220, 129, 131, 138, 240, 56, 25,
         [221, 281],
         [],
         [198, 203, 202, 207, 206, 211, 212, 200, 201, 199, 242, 243, 269, 130, 117, 270, 271, 272, 434, 438, 424, 40, 39, 41, 51, 97, 268,
@@ -69,8 +71,8 @@ public static class SeccompFilter
             425, 426, 427, 264, 265, 440, 45, 143, 144, 145, 146, 147, 149, 151, 152, 159, 91],
         [435], false);
 
-    public static string? Install(SandboxProfile profile) =>
-        Current() is { } table ? Load(table, Build(table, (uint)Native.GetPid(), profile)) : Unsupported();
+    public static string? Install() =>
+        Current() is { } table ? Load(table, Build(table, (uint)Native.GetPid())) : Unsupported();
 
     public static string? InstallSteady() =>
         Current() is { } table ? Load(table, BuildSteady(table, table == X64 ? SteadyX64 : SteadyArm64, table == X64 ? 157 : 167)) : Unsupported();
@@ -108,7 +110,7 @@ public static class SeccompFilter
         }
     }
 
-    private static Instruction[] Build(Table table, uint pid, SandboxProfile profile)
+    private static Instruction[] Build(Table table, uint pid)
     {
         var code = new List<Instruction>
         {
@@ -123,27 +125,23 @@ public static class SeccompFilter
             code.Add(Ret(KillProcess));
         }
 
-        var compiler = profile == SandboxProfile.Compiler;
         code.Add(Jump(JumpEqual, (uint)table.CloneCall, 0, 5));
         code.Add(Load(16));
         code.Add(Jump(JumpSet, CloneNamespaces, 2, 0));
-        code.Add(compiler ? Ret(Allow) : Jump(JumpSet, CloneThread, 0, 1));
+        code.Add(Jump(JumpSet, CloneThread, 0, 1));
         code.Add(Ret(Allow));
         code.Add(Ret(DenyPermission));
-        if (!compiler)
+        foreach (var call in new[] { table.Kill, table.ThreadGroupKill, table.QueueSignal, table.ThreadGroupQueueSignal })
         {
-            foreach (var call in new[] { table.Kill, table.ThreadGroupKill })
-            {
-                code.Add(Jump(JumpEqual, (uint)call, 0, 4));
-                code.Add(Load(16));
-                code.Add(Jump(JumpEqual, pid, 0, 1));
-                code.Add(Ret(Allow));
-                code.Add(Ret(DenyPermission));
-            }
-
-            Add(code, table.Killed, KillProcess);
-            Add(code, table.ProcessCreation, DenyPermission);
+            code.Add(Jump(JumpEqual, (uint)call, 0, 4));
+            code.Add(Load(16));
+            code.Add(Jump(JumpEqual, pid, 0, 1));
+            code.Add(Ret(Allow));
+            code.Add(Ret(DenyPermission));
         }
+
+        Add(code, table.Killed, KillProcess);
+        Add(code, table.ProcessCreation, DenyPermission);
 
         Add(code, table.Denied, DenyPermission);
         Add(code, table.NoSystemCall, DenyNoSystemCall);
@@ -177,6 +175,16 @@ public static class SeccompFilter
         code.Add(Jump(JumpEqual, SetName, 0, 1));
         code.Add(Ret(Allow));
         code.Add(Ret(DenyPermission));
+        code.Add(Jump(JumpEqual, (uint)table.OpenAt, 0, 4));
+        code.Add(Load(32));
+        code.Add(Jump(JumpSet, OpenForWriting, 0, 1));
+        code.Add(Ret(DenyPermission));
+        code.Add(Ret(Allow));
+        code.Add(Jump(JumpEqual, (uint)table.Fcntl, 0, 4));
+        code.Add(Load(24));
+        code.Add(Jump(JumpEqual, SetPipeSize, 0, 1));
+        code.Add(Ret(DenyPermission));
+        code.Add(Ret(Allow));
         Add(code, table.NoSystemCall, DenyNoSystemCall);
         Add(code, allowed, Allow);
         code.Add(Ret(DenyPermission));

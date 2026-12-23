@@ -6,7 +6,7 @@ using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Runner.Launcher;
 
-public sealed class LauncherHost : IAsyncDisposable
+public sealed partial class LauncherHost : IAsyncDisposable
 {
     public const int ProtocolVersion = FrameLimits.ProtocolVersion;
 
@@ -18,6 +18,9 @@ public sealed class LauncherHost : IAsyncDisposable
     private FrameChannel? server;
     private string? signalsRefused;
     private uint nextId;
+    private long generation;
+    private long retiredCpu;
+    private long workingMemoryLimit;
     private string? problem;
 
     private readonly LauncherOptions options;
@@ -30,7 +33,7 @@ public sealed class LauncherHost : IAsyncDisposable
         this.time = time;
         this.log = log;
         spawner = new(() => options.RunnerUidCount > 0 ? TerraScale.Sandbox.RunnerIdentity.ShareWithChildren() : null);
-        uids = new UidPool(options.FirstRunnerUid, options.RunnerUidCount);
+        uids = new UidPool(options.FirstRunnerUid, options.RunnerUidCount, ProcessClock.UidInUse);
         shares = new CpuShares(time, options.ContainerCpuMilli > 0 ? options.ContainerCpuMilli : CpuShares.ContainerCeilingMilli(), SignalRefused);
     }
 
@@ -62,10 +65,12 @@ public sealed class LauncherHost : IAsyncDisposable
             }
 
             server = channel;
+            var connected = Interlocked.Increment(ref generation);
             log("launcher: server connected");
-            Replenish();
-            await ServerLoopAsync(channel, token).ConfigureAwait(false);
+            Replenish(connected);
+            await ServerLoopAsync(channel, connected, token).ConfigureAwait(false);
             server = null;
+            _ = Interlocked.Increment(ref generation);
             log("launcher: server disconnected, stopping every runner");
             foreach (var runner in runners.Values)
             {
@@ -81,7 +86,7 @@ public sealed class LauncherHost : IAsyncDisposable
         await stopping.CancelAsync().ConfigureAwait(false);
         foreach (var runner in runners.Values)
         {
-            _ = PosixSpawn.KillNow(runner.Pid);
+            _ = runner.Signal(PosixSpawn.SignalKill);
             runner.Dispose();
         }
 
@@ -164,7 +169,7 @@ public sealed class LauncherHost : IAsyncDisposable
         }
     }
 
-    private async Task ServerLoopAsync(FrameChannel channel, CancellationToken token)
+    private async Task ServerLoopAsync(FrameChannel channel, long connected, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
@@ -172,7 +177,7 @@ public sealed class LauncherHost : IAsyncDisposable
             switch (read)
             {
                 case Frame frame:
-                    await RouteFromServerAsync(frame, token).ConfigureAwait(false);
+                    await RouteFromServerAsync(frame, connected, token).ConfigureAwait(false);
                     break;
                 case FrameClosed:
                     return;
@@ -183,15 +188,15 @@ public sealed class LauncherHost : IAsyncDisposable
         }
     }
 
-    private async Task RouteFromServerAsync(Frame frame, CancellationToken token)
+    private async Task RouteFromServerAsync(Frame frame, long connected, CancellationToken token)
     {
         switch (frame.Kind)
         {
             case FrameKind.Spawn:
-                _ = Task.Run(() => AssignAsync(frame, token), token);
+                _ = Task.Run(() => AssignAsync(frame, connected, token), token);
                 return;
             case FrameKind.Canary:
-                _ = Task.Run(() => CanaryAsync(frame, token), token);
+                _ = Task.Run(() => CanaryAsync(frame, connected, token), token);
                 return;
             case FrameKind.Stop:
                 if (runners.TryGetValue(frame.Runner, out var stopped))
@@ -201,6 +206,7 @@ public sealed class LauncherHost : IAsyncDisposable
 
                 return;
             case FrameKind.Limits when frame.Read<LimitsMessage>() is FrameHeaderValue<LimitsMessage> limits:
+                Interlocked.Exchange(ref workingMemoryLimit, Math.Max(0, limits.Value.MemoryLimitBytes));
                 foreach (var thawed in shares.Apply(limits.Value, runners.Values))
                 {
                     await ReportFrozenAsync(thawed, time.GetTimestamp(), false, token).ConfigureAwait(false);
@@ -208,7 +214,7 @@ public sealed class LauncherHost : IAsyncDisposable
 
                 return;
             case FrameKind.Load or FrameKind.Prepare or FrameKind.Run or FrameKind.HostReply or FrameKind.Cancel:
-                await ForwardToRunnerAsync(frame, token).ConfigureAwait(false);
+                await ForwardAsync(frame, token).ConfigureAwait(false);
                 return;
             case FrameKind.Hello or FrameKind.Spawned or FrameKind.Exited or FrameKind.Ready or FrameKind.Prepared or FrameKind.HostCall
                 or FrameKind.Log or FrameKind.Done or FrameKind.Measured or FrameKind.CanaryResult or FrameKind.Status or FrameKind.Retiring
@@ -221,9 +227,9 @@ public sealed class LauncherHost : IAsyncDisposable
         }
     }
 
-    private async Task ForwardToRunnerAsync(Frame frame, CancellationToken token)
+    private async Task ForwardAsync(Frame frame, CancellationToken token)
     {
-        if (!runners.TryGetValue(frame.Runner, out var runner) || runner.State != RunnerState.Assigned || runner.Canary)
+        if (!runners.TryGetValue(frame.Runner, out var runner) || runner.State != RunnerState.Assigned || runner.Canary || runner.KilledFor is not null)
         {
             await SendAsync(Frame.Create(FrameKind.Exited, frame.Runner, frame.Id, new ExitedMessage("unknown runner", null, null, 0, 0)), token).ConfigureAwait(false);
             return;
@@ -247,39 +253,40 @@ public sealed class LauncherHost : IAsyncDisposable
         }
 
         runner.LastActivity = now;
-        if (!await runner.Channel.WriteAsync(frame.WithRunner(0), token).ConfigureAwait(false))
+        if (!runner.Post(frame.WithRunner(0)))
         {
-            Kill(runner, KillReason.Stopped);
+            log($"launcher: runner {runner.Id} did not read its last {RunnerProcess.OutboundFrames} frames and is stopped");
+            Kill(runner, KillReason.Outbound);
         }
     }
 
-    private async Task AssignAsync(Frame request, CancellationToken token)
+    private async Task AssignAsync(Frame request, long connected, CancellationToken token)
     {
         var language = request.Read<SpawnMessage>() is FrameHeaderValue<SpawnMessage> spawn ? spawn.Value.Language : FunctionLanguage.JavaScript;
         var started = time.GetTimestamp();
         if (Volatile.Read(ref signalsRefused) is { } refusal)
         {
-            await SendAsync(Frame.Create(FrameKind.Spawned, 0, request.Id, new SpawnedMessage(false, refusal, 0)), token).ConfigureAwait(false);
+            await SendAsync(Frame.Create(FrameKind.Spawned, 0, request.Id, new SpawnedMessage(false, refusal, 0, true)), token).ConfigureAwait(false);
             return;
         }
 
         var spare = runners.Values.FirstOrDefault(candidate => candidate.State == RunnerState.Spare && candidate.Language == language && !candidate.Canary);
         var runner = spare is null ? null : Claim(spare);
-        runner ??= await StartAsync(language, false, 0, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
+        runner ??= await StartAsync(language, false, 0, connected, token).ConfigureAwait(false) is { } fresh ? Claim(fresh) : null;
         var micros = (long)time.GetElapsedTime(started).TotalMicroseconds;
         var answer = runner is null
             ? new SpawnedMessage(false, problem ?? "the functions container is full", micros)
             : new SpawnedMessage(true, null, micros);
         runner?.LastActivity = time.GetTimestamp();
         await SendAsync(Frame.Create(FrameKind.Spawned, runner?.Id ?? 0, request.Id, answer), token).ConfigureAwait(false);
-        Replenish();
+        Replenish(connected);
     }
 
     private static RunnerProcess? Claim(RunnerProcess runner)
     {
         lock (runner)
         {
-            if (runner.State is RunnerState.Spare or RunnerState.Starting && !runner.Canary)
+            if (runner.State is RunnerState.Spare or RunnerState.Starting && !runner.Canary && runner.KilledFor is null)
             {
                 runner.State = RunnerState.Assigned;
                 return runner;
@@ -289,9 +296,9 @@ public sealed class LauncherHost : IAsyncDisposable
         }
     }
 
-    private void Replenish()
+    private void Replenish(long connected)
     {
-        if (server is null || Volatile.Read(ref signalsRefused) is not null)
+        if (server is null || Interlocked.Read(ref generation) != connected || Volatile.Read(ref signalsRefused) is not null)
         {
             return;
         }
@@ -303,7 +310,7 @@ public sealed class LauncherHost : IAsyncDisposable
             {
                 _ = Task.Run(async () =>
                 {
-                    if (await StartAsync(language, false, 0, stopping.Token).ConfigureAwait(false) is { } spare)
+                    if (await StartAsync(language, false, 0, connected, stopping.Token).ConfigureAwait(false) is { } spare)
                     {
                         lock (spare)
                         {
@@ -318,9 +325,9 @@ public sealed class LauncherHost : IAsyncDisposable
         }
     }
 
-    private async Task<RunnerProcess?> StartAsync(FunctionLanguage language, bool canary, long canaryRequest, CancellationToken token)
+    private async Task<RunnerProcess?> StartAsync(FunctionLanguage language, bool canary, long canaryRequest, long connected, CancellationToken token)
     {
-        if (runners.Count >= options.MaxRunners + (canary ? 1 : 0))
+        if (runners.Count >= options.MaxRunners + (canary ? 1 : 0) || !Connected(connected))
         {
             return null;
         }
@@ -362,7 +369,7 @@ public sealed class LauncherHost : IAsyncDisposable
         var spawned = await spawner.StartAsync(() => PosixSpawn.Start(options.RunnerPath, arguments, environment, AppContext.BaseDirectory)).ConfigureAwait(false);
         RunnerProcess? started = spawned switch
         {
-            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, process.ErrorPipe, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Uid = uid },
+            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, process.ErrorPipe, process.Pidfd, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Uid = uid, Generation = connected },
             SpawnFailed => null,
         };
         if (started is not { } runner)
@@ -375,6 +382,7 @@ public sealed class LauncherHost : IAsyncDisposable
 
         runners[runner.Id] = runner;
         runner.StartErrorReader();
+        runner.StartWriter(failed => Kill(failed, KillReason.Stopped));
         _ = Task.Run(() => RunnerLoopAsync(runner, token), token);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(options.StartTimeout);
@@ -388,7 +396,7 @@ public sealed class LauncherHost : IAsyncDisposable
             ready = null;
         }
 
-        if (ready is null)
+        if (ready is null || !Connected(connected))
         {
             Kill(runner, KillReason.Stopped);
             return null;
@@ -441,9 +449,14 @@ public sealed class LauncherHost : IAsyncDisposable
                 runner.Thread = ready.Value.InvocationThread;
                 _ = runner.Ready.TrySetResult(ready.Value);
                 return true;
-            case FrameKind.CanaryResult when runner.Canary:
-                await SendAsync(frame with { Runner = 0, Id = runner.CanaryRequest }, token).ConfigureAwait(false);
-                return false;
+            case FrameKind.CanaryResult when runner.Canary && frame.Read<CanaryResultMessage>() is FrameHeaderValue<CanaryResultMessage> result:
+                _ = Task.Run(async () =>
+                {
+                    var signals = await SignalProof.RunAsync(runner, stopped => Kill(stopped, KillReason.Stopped), time).ConfigureAwait(false);
+                    var merged = new CanaryResultMessage([.. result.Value.Probes, .. signals], result.Value.Passed && signals.All(static probe => probe.Blocked));
+                    await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, runner.CanaryRequest, merged), token).ConfigureAwait(false);
+                }, token);
+                return true;
             case FrameKind.Done or FrameKind.Prepared when runner.State == RunnerState.Assigned && runner.Active is { } active && active.Id == frame.Id:
                 var cpu = Math.Max(0, Cpu(runner) - active.CpuStart);
                 runner.Active = null;
@@ -477,7 +490,7 @@ public sealed class LauncherHost : IAsyncDisposable
         }
     }
 
-    private async Task CanaryAsync(Frame request, CancellationToken token)
+    private async Task CanaryAsync(Frame request, long connected, CancellationToken token)
     {
         var targets = request.Read<CanaryMessage>() is FrameHeaderValue<CanaryMessage> message ? message.Value : new CanaryMessage([], [], []);
         var sibling = runners.Values.FirstOrDefault(runner => runner.State is RunnerState.Spare or RunnerState.Assigned);
@@ -487,7 +500,7 @@ public sealed class LauncherHost : IAsyncDisposable
             pids.Add(sibling.Pid);
         }
 
-        var canary = await StartAsync(options.Languages.Count > 0 ? options.Languages[0] : FunctionLanguage.JavaScript, true, request.Id, token).ConfigureAwait(false);
+        var canary = await StartAsync(options.Languages.Count > 0 ? options.Languages[0] : FunctionLanguage.JavaScript, true, request.Id, connected, token).ConfigureAwait(false);
         if (canary is null)
         {
             await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, request.Id, new CanaryResultMessage([new CanaryProbe("start the canary runner", false, problem ?? "the canary runner did not start")], false)), token).ConfigureAwait(false);
@@ -497,7 +510,7 @@ public sealed class LauncherHost : IAsyncDisposable
         canary.State = RunnerState.Assigned;
         canary.Active = new ActiveWork(request.Id, FrameKind.Canary, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10), Cpu(canary), time.GetTimestamp());
         var targetsWithSocket = new CanaryMessage(targets.DataFiles, pids, [.. targets.Addresses, "unix:" + options.SocketPath]);
-        if (!await canary.Channel.WriteAsync(Frame.Create(FrameKind.Canary, 0, request.Id, targetsWithSocket), token).ConfigureAwait(false))
+        if (!canary.Post(Frame.Create(FrameKind.Canary, 0, request.Id, targetsWithSocket)))
         {
             Kill(canary, KillReason.Stopped);
         }
@@ -526,6 +539,12 @@ public sealed class LauncherHost : IAsyncDisposable
                     continue;
                 }
 
+                if (server is null || runner.Generation != Interlocked.Read(ref generation))
+                {
+                    Kill(runner, KillReason.Stopped);
+                    continue;
+                }
+
                 Check(runner, now);
             }
 
@@ -542,143 +561,11 @@ public sealed class LauncherHost : IAsyncDisposable
 
                 var resident = runners.Values.Sum(runner => Math.Max(0, ProcessClock.ResidentBytes(runner.Pid)));
                 var spares = runners.Values.Count(runner => runner.State == RunnerState.Spare);
-                await SendAsync(Frame.Create(FrameKind.Status, 0, 0, new StatusMessage(runners.Count, spares, resident, problem, shares.TotalCpuMilli, shares.PerRunnerCpuMilli, shares.Report(runners.Values, now))), token).ConfigureAwait(false);
+                var cpu = Interlocked.Read(ref retiredCpu) + runners.Values.Sum(static runner => runner.LastProcessCpu);
+                await SendAsync(Frame.Create(FrameKind.Status, 0, 0, new StatusMessage(runners.Count, spares, resident, problem, shares.TotalCpuMilli, shares.PerRunnerCpuMilli, shares.Report(runners.Values, now), shares.CeilingMilli, options.ContainerMemoryLimitBytes, cpu)), token).ConfigureAwait(false);
             }
         }
     }
-
-    private void RelieveMemoryPressure()
-    {
-        if (options.ContainerMemoryLimitBytes <= 0)
-        {
-            return;
-        }
-
-        var living = runners.Values.Where(static runner => runner.State != RunnerState.Gone && runner.KilledFor is null).ToList();
-        var total = living.Sum(static runner => runner.Resident);
-        if (total <= (long)(options.ContainerMemoryLimitBytes * options.MemoryPressureShare))
-        {
-            return;
-        }
-
-        var victim = living.Where(static runner => runner.Active is null && runner.State != RunnerState.Starting).MaxBy(static runner => runner.Resident)
-            ?? living.MaxBy(static runner => runner.Resident);
-        if (victim is not null)
-        {
-            log($"launcher: runners use {total >> 20} MiB of the {options.ContainerMemoryLimitBytes >> 20} MiB container limit; stopping runner {victim.Id} ({victim.Resident >> 20} MiB)");
-            Kill(victim, KillReason.Pressure);
-        }
-    }
-
-    private void Check(RunnerProcess runner, long now)
-    {
-        if (runner.State == RunnerState.Gone)
-        {
-            return;
-        }
-
-        if (runner.State == RunnerState.Starting && time.GetElapsedTime(runner.StartedAt, now) > options.StartTimeout + options.KillGrace)
-        {
-            Kill(runner, KillReason.Stopped);
-            return;
-        }
-
-        var resident = ProcessClock.ResidentBytes(runner.Pid);
-        runner.Resident = Math.Max(0, resident);
-        runner.PeakResident = Math.Max(runner.PeakResident, resident);
-        if (resident > options.RunnerResidentLimitBytes)
-        {
-            Kill(runner, KillReason.Memory);
-            return;
-        }
-
-        if (runner.Active is { } active)
-        {
-            active.PeakResident = Math.Max(active.PeakResident, resident);
-            var frozen = shares.FrozenFor(runner, active, now);
-            if (frozen > CpuShares.MaxFrozen)
-            {
-                Kill(runner, KillReason.Deferred);
-                return;
-            }
-
-            var wall = time.GetElapsedTime(active.StartedAt, now) - frozen;
-            active.LastCpu = Math.Max(active.LastCpu, Math.Max(0, Cpu(runner) - active.CpuStart));
-            var cpu = TimeSpan.FromTicks(active.LastCpu / 100);
-            var processCpu = active.ProcessCpuStart < 0 ? TimeSpan.Zero : TimeSpan.FromTicks(Math.Max(0, ProcessClock.ProcessCpuNanoseconds(runner.Pid) - active.ProcessCpuStart) / 100);
-            var cpuLimit = (active.Cpu * 1.5) + options.KillGrace;
-            if (wall > active.Wall + options.KillGrace)
-            {
-                Kill(runner, KillReason.WallClock);
-            }
-            else if (cpu > cpuLimit || processCpu > cpuLimit + options.BackgroundCpuAllowance)
-            {
-                Kill(runner, KillReason.Cpu);
-            }
-            else if (active.CancelledAt is { } cancelled && time.GetElapsedTime(cancelled, now) > options.CancelGrace)
-            {
-                Kill(runner, KillReason.Stopped);
-            }
-
-            return;
-        }
-
-        if (runner.State is RunnerState.Assigned or RunnerState.Spare && IdleCpuExceeded(runner, now))
-        {
-            Kill(runner, KillReason.IdleCpu);
-            return;
-        }
-
-        if (runner.State != RunnerState.Assigned)
-        {
-            return;
-        }
-
-        var idle = time.GetElapsedTime(runner.LastActivity, now);
-        var age = time.GetElapsedTime(runner.StartedAt, now);
-        if (idle > options.IdleTimeout)
-        {
-            Kill(runner, KillReason.Idle);
-        }
-        else if (runner.Invocations >= options.MaxInvocations || age > options.MaxLifetime)
-        {
-            Kill(runner, KillReason.Recycled);
-        }
-    }
-
-    private bool IdleCpuExceeded(RunnerProcess runner, long now)
-    {
-        var cpu = ProcessClock.ProcessCpuNanoseconds(runner.Pid);
-        if (cpu < 0)
-        {
-            return false;
-        }
-
-        if (runner.IdleCpuMark < 0 || time.GetElapsedTime(runner.IdleWindowStart, now) > options.IdleCpuWindow)
-        {
-            runner.IdleCpuMark = cpu;
-            runner.IdleWindowStart = now;
-            return false;
-        }
-
-        return TimeSpan.FromTicks((cpu - runner.IdleCpuMark) / 100) > options.IdleCpuAllowance;
-    }
-
-    private static (string Reason, string? KilledFor) Describe(KillReason? reason) => reason switch
-    {
-        null => ("exited", null),
-        KillReason.Stopped => ("killed", null),
-        KillReason.Memory => ("killed", RunnerKills.Name(RunnerKill.Memory)),
-        KillReason.WallClock => ("killed", RunnerKills.Name(RunnerKill.WallClock)),
-        KillReason.Cpu => ("killed", RunnerKills.Name(RunnerKill.Cpu)),
-        KillReason.Idle => ("idle", null),
-        KillReason.Recycled => ("recycled", null),
-        KillReason.Pressure => ("pressure", null),
-        KillReason.IdleCpu => ("killed", RunnerKills.Name(RunnerKill.IdleCpu)),
-        KillReason.Deferred => ("deferred", RunnerKills.Name(RunnerKill.Deferred)),
-        KillReason.Retired => ("retired", null),
-        _ => throw new ArgumentOutOfRangeException(nameof(reason)),
-    };
 
     private void SignalRefused(RunnerProcess runner, string action, int error)
     {
@@ -701,7 +588,7 @@ public sealed class LauncherHost : IAsyncDisposable
             runner.KilledFor = reason;
         }
 
-        if (PosixSpawn.KillNow(runner.Pid) is var error and not 0)
+        if (runner.Signal(PosixSpawn.SignalKill) is var error and not 0)
         {
             SignalRefused(runner, "stop", error);
         }
@@ -722,6 +609,7 @@ public sealed class LauncherHost : IAsyncDisposable
         }
 
         _ = runners.TryRemove(runner.Id, out _);
+        _ = Interlocked.Add(ref retiredCpu, runner.LastProcessCpu);
         _ = runner.Ready.TrySetResult(null);
         runner.Dispose();
         uids.Release(runner.Uid);
@@ -740,26 +628,10 @@ public sealed class LauncherHost : IAsyncDisposable
             await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, runner.CanaryRequest, new CanaryResultMessage([new CanaryProbe("canary runner", false, $"the canary runner exited with code {exitCode}")], false)), token).ConfigureAwait(false);
         }
 
-        Replenish();
+        Replenish(runner.Generation);
     }
 
-    private async Task ReportFrozenAsync(RunnerProcess runner, long now, bool ahead, CancellationToken token)
-    {
-        if (runner.Active is not { } active || runner.State != RunnerState.Assigned)
-        {
-            return;
-        }
-
-        var frozen = (long)shares.FrozenFor(runner, active, now).TotalMilliseconds;
-        var reported = Math.Min((long)CpuShares.MaxFrozen.TotalMilliseconds, ahead ? frozen + (long)(options.StatusInterval.TotalMilliseconds * 2) : frozen);
-        if (reported <= active.FrozenReportedMilliseconds)
-        {
-            return;
-        }
-
-        active.FrozenReportedMilliseconds = reported;
-        await SendAsync(Frame.Create(FrameKind.Measured, runner.Id, active.Id, new MeasuredMessage(active.LastCpu, active.PeakResident, null, reported)), token).ConfigureAwait(false);
-    }
+    private bool Connected(long connected) => server is not null && Interlocked.Read(ref generation) == connected;
 
     private static long Cpu(RunnerProcess runner) => runner.Thread == 0 ? 0 : Math.Max(0, ProcessClock.ThreadCpuNanoseconds(runner.Pid, runner.Thread));
 

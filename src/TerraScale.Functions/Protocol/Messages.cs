@@ -7,17 +7,17 @@ public sealed record HelloMessage(int Version, string Role, string Build, string
 
 public sealed record SpawnMessage(FunctionLanguage Language);
 
-public sealed record SpawnedMessage(bool Started, string? Problem, long StartMicroseconds);
+public sealed record SpawnedMessage(bool Started, string? Problem, long StartMicroseconds, bool Unavailable = false);
 
 public sealed record ExitedMessage(string Reason, string? KilledFor, int? ExitCode, long CpuNanoseconds, long PeakResidentBytes);
 
 public sealed record ReadyMessage(int Pid, int InvocationThread, string Sandbox, string? Problem, IReadOnlyList<FunctionLanguage> Languages);
 
-public sealed record LoadMessage(string Sha256, FunctionLanguage Language, IReadOnlyList<PartWire> Parts);
+public sealed record LoadMessage(string Sha256, FunctionLanguage Language, IReadOnlyList<PartWire> Parts, IReadOnlyList<string>? VerifiedPackageSha256 = null);
 
 public sealed record PartWire(string Name, FunctionArtifactRole Role, int Bytes, string Sha256);
 
-public sealed record PrepareMessage(string Sha256, string ProjectId, BudgetWire Budget);
+public sealed record PrepareMessage(string Sha256, string ProjectId, BudgetWire Budget, IReadOnlyList<string>? VerifiedPackageSha256 = null);
 
 public sealed record PreparedMessage(string Kind, IReadOnlyList<string>? Exports, IReadOnlyList<DiagnosticWire>? Diagnostics, long RetryAfterMilliseconds, long ApproximateBytes, bool Retiring = false);
 
@@ -48,7 +48,10 @@ public sealed record StatusMessage(
     string? Problem,
     long TotalCpuMilli = 0,
     long PerRunnerCpuMilli = 0,
-    IReadOnlyList<RunnerShareWire>? Shares = null);
+    IReadOnlyList<RunnerShareWire>? Shares = null,
+    long CpuCeilingMilli = 0,
+    long MemoryCeilingBytes = 0,
+    long CpuNanoseconds = 0);
 
 public sealed record RunnerShareWire(uint Runner, long ThrottledMilliseconds, bool Frozen);
 
@@ -56,7 +59,7 @@ public sealed record StopMessage(string Reason);
 
 public sealed record RetiringMessage(string Reason);
 
-public sealed record LimitsMessage(long TotalCpuMilli, long PerRunnerCpuMilli, IReadOnlyList<uint> FrozenRunners);
+public sealed record LimitsMessage(long TotalCpuMilli, long PerRunnerCpuMilli, IReadOnlyList<uint> FrozenRunners, long MemoryLimitBytes = 0);
 
 public sealed record BudgetWire(
     long WallClockMilliseconds,

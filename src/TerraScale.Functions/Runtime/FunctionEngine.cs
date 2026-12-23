@@ -21,6 +21,8 @@ public sealed record FunctionArtifact(
     string Sha256,
     IReadOnlyList<string> Exports)
 {
+    public IReadOnlySet<string> VerifiedPackageSha256 { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
     public FunctionArtifactPart? Module => Parts.FirstOrDefault(static part => part.Role == FunctionArtifactRole.Module);
 
     public FunctionArtifactPart? LineMap => Parts.FirstOrDefault(static part => part.Role == FunctionArtifactRole.LineMap);
@@ -51,7 +53,15 @@ public sealed record FunctionArtifact(
         new(name, role, bytes, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.Span)));
 }
 
-public readonly union FunctionPrepareOutcome(PreparedFunction, FunctionBuildFailed, FunctionBusy);
+public readonly union FunctionPrepareOutcome(PreparedFunction, FunctionBuildFailed, FunctionBusy, FunctionPrepareUnavailable);
+
+public sealed record FunctionPrepareUnavailable(string Code, string Reason, TimeSpan RetryAfter)
+{
+    public const int MaxInARow = 3;
+
+    public static FunctionBuildFailed RunnerFault(IReadOnlyList<FunctionPrepareUnavailable> attempts) =>
+        new([new FunctionDiagnostic(FunctionDiagnosticSeverity.Error, "runner_fault", $"the function could not be prepared {attempts.Count} times in a row: " + string.Join("; ", attempts.Select(static attempt => attempt.Code + ": " + attempt.Reason)), null)]);
+}
 
 public sealed record FunctionBuildFailed(IReadOnlyList<FunctionDiagnostic> Diagnostics);
 

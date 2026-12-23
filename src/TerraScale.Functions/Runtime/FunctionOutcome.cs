@@ -1,6 +1,8 @@
 namespace TerraScale.Functions.Runtime;
 
-public readonly union FunctionRunOutcome(FunctionCompleted, FunctionRejected, FunctionFailed, FunctionBusy);
+public readonly union FunctionRunOutcome(FunctionCompleted, FunctionRejected, FunctionFailed, FunctionBusy, FunctionUnavailable);
+
+public sealed record FunctionUnavailable(string Code, string Reason, TimeSpan RetryAfter);
 
 public sealed record FunctionRejected(string Code, string Message, int Status, FunctionUsage Usage, IReadOnlyList<FunctionLogLine> Logs);
 
@@ -18,7 +20,12 @@ public sealed record LimitExceeded(string Kind, long Limit, long Observed);
 
 public sealed record HostCallFailed(string Capability, string Code, string Message);
 
-public sealed record EngineFault(string Message);
+public sealed record EngineFault(string Message)
+{
+    public bool OutcomeUnknown { get; init; }
+
+    public bool EscapeAttempt { get; init; }
+}
 
 public sealed record Cancelled(string Reason)
 {

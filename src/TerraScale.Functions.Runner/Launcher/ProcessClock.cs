@@ -18,6 +18,56 @@ internal static class ProcessClock
         return precise >= 0 ? precise : Read($"/proc/{pid}/task/{thread}/stat", static text => TicksFromStat(text));
     }
 
+    public static char State(int pid)
+    {
+        var state = Read($"/proc/{pid}/stat", static text =>
+        {
+            var close = text.LastIndexOf(')');
+            return close >= 0 && close + 2 < text.Length ? text[close + 2] : -1;
+        });
+        return state < 0 ? '?' : (char)state;
+    }
+
+    public static bool UidInUse(int uid)
+    {
+        var text = uid.ToString(CultureInfo.InvariantCulture);
+        foreach (var directory in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(directory), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            {
+                continue;
+            }
+
+            string? line;
+            try
+            {
+                line = File.ReadLines(Path.Combine(directory, "status")).FirstOrDefault(static entry => entry.StartsWith("Uid:", StringComparison.Ordinal));
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+
+            if (line is not null && line[4..].Split('\t', ' ', StringSplitOptions.RemoveEmptyEntries).Contains(text, StringComparer.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static long Threads(int pid) => Read($"/proc/{pid}/stat", static text =>
+    {
+        var close = text.LastIndexOf(')');
+        string[] fields = close < 0 ? [] : text[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return fields.Length > 17 && long.TryParse(fields[17], NumberStyles.None, CultureInfo.InvariantCulture, out var threads) ? threads : -1;
+    });
+
     public static long ProcessTickNanoseconds(int pid) => Read($"/proc/{pid}/stat", static text => TicksFromStat(text));
 
     public static long ProcessCpuNanoseconds(int pid)

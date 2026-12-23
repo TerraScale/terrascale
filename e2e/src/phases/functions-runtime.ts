@@ -152,6 +152,9 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
       }
       ok(names.some((name) => name.startsWith("open the memory of process")), "the self-test attacked another process's memory");
       ok(names.some((name) => name.startsWith("connect to unix:")), "the self-test attacked the server socket");
+      for (const target of ["create a file in /tmp", "open the runner for writing", "stop the canary runner", "continue the canary runner", "kill and reap the canary runner"]) {
+        ok(names.includes(target), `the self-test checked "${target}"`);
+      }
     });
 
     await step("functions: until the server sends limits, the container caps all runners at its CPU ceiling and each runner at a quarter of it", async () => {
@@ -160,6 +163,7 @@ export async function functionsRuntimePhase(_ctx: Context, step: Step): Promise<
         return num(current["totalCpuMilli"], "totalCpuMilli") > 0 ? current : undefined;
       });
       const total = num(health["totalCpuMilli"], "totalCpuMilli");
+      equal(num(health["cpuCeilingMilli"], "cpuCeilingMilli"), total, "the container reports its CPU ceiling");
       equal(num(health["perRunnerCpuMilli"], "perRunnerCpuMilli"), Math.max(1, Math.floor(total / 4)), `each runner gets a quarter of ${total} millicores`);
       equal(arr(health["shares"], "shares").filter((share) => obj(share, "share")["frozen"] === true), [], "no runner is frozen");
     });

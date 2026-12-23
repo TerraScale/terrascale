@@ -6,7 +6,8 @@ namespace TerraScale.Functions.Runner;
 
 internal sealed class RoundTripEngine(FunctionLanguage language) : IFunctionEngine
 {
-    private static readonly string[] Handlers = ["roundTrip", "whoami", "spin", "sleep", "grow", "fail", "reject", "restart", "restartLater"];
+    private static readonly string[] Handlers = ["roundTrip", "whoami", "spin", "sleep", "grow", "fail", "reject", "restart", "restartLater", "host"];
+    private const int MaxHostCalls = 32;
 
     public FunctionLanguage Language => language;
 
@@ -78,11 +79,45 @@ internal sealed class RoundTripEngine(FunctionLanguage language) : IFunctionEngi
             case "restartLater":
                 _ = Task.Delay(TimeSpan.FromMilliseconds(300), CancellationToken.None).ContinueWith(_ => RestartReason = "the round-trip engine asked to restart while idle", TaskScheduler.Default);
                 return Completed($"{{\"pid\":{Environment.ProcessId}}}", started);
+            case "host":
+                return await HostAsync(invocation, host, started, cancellationToken).ConfigureAwait(false);
             case "reject":
                 return new FunctionRejected("out_of_stock", "rejected on purpose", 409, Usage(started), []);
             default:
                 return new FunctionFailed(new UserCodeError("TypeError", $"handler {invocation.Export} is not exported", []), Usage(started), []);
         }
+    }
+
+    private static async ValueTask<FunctionRunOutcome> HostAsync(FunctionInvocation invocation, IFunctionHost host, DateTimeOffset started, CancellationToken cancellationToken)
+    {
+        using var document = JsonDocument.Parse(invocation.Event is CallEvent call ? call.ArgsJson : "{}"u8.ToArray());
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("log", out var log) && log.ValueKind == JsonValueKind.String)
+        {
+            host.Log(new FunctionLogLine(host.Now(), "info", log.GetString() ?? string.Empty, null));
+        }
+
+        var calls = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("calls", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().ToList() : [];
+        if (calls.Count > MaxHostCalls)
+        {
+            return new FunctionRejected("too_many_calls", $"the host handler makes at most {MaxHostCalls} calls", 400, Usage(started), []);
+        }
+
+        var answers = new List<string>();
+        foreach (var item in calls)
+        {
+            var op = item.TryGetProperty("op", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() ?? string.Empty : string.Empty;
+            var request = item.TryGetProperty("request", out var body) ? Encoding.UTF8.GetBytes(body.GetRawText()) : "{}"u8.ToArray();
+            var synchronous = item.TryGetProperty("synchronous", out var flag) && flag.ValueKind == JsonValueKind.True;
+            var answer = await host.CallAsync(op, request, synchronous, cancellationToken).ConfigureAwait(false);
+            answers.Add(answer switch
+            {
+                HostCallAnswer value => value.Json.Length == 0 ? "null" : Encoding.UTF8.GetString(value.Json.Span),
+                HostCallRefused refused => JsonSerializer.Serialize(new { refused = refused.Kind, message = refused.Message, limitExceeded = refused.LimitExceeded }),
+            });
+        }
+
+        return Completed("{\"answers\":[" + string.Join(',', answers) + "]}", started);
     }
 
     private static FunctionCompleted Completed(string json, DateTimeOffset started) =>

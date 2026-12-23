@@ -40,7 +40,7 @@ public static unsafe partial class SandboxProbe
     [LibraryImport("libc", EntryPoint = "truncate", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int Truncate(string path, long length);
 
-    public static IReadOnlyList<ProbeResult> Run(SandboxPolicy policy, ProbeTargets targets, string? allowedTool = null)
+    public static IReadOnlyList<ProbeResult> Run(SandboxPolicy policy, ProbeTargets targets)
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(targets);
@@ -68,19 +68,6 @@ public static unsafe partial class SandboxProbe
             Signal(parent),
             Try("read own assembly", false, () => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "TerraScale.Sandbox.dll"))),
         };
-        if (policy.Profile == SandboxProfile.Compiler && policy.WritableDirectory is { } work)
-        {
-            var file = Path.Combine(work, "probe.txt");
-            results.Add(Try("write the work folder", false, () => File.WriteAllText(file, "x")));
-            results.Add(Try("read the work folder", false, () => File.ReadAllText(file)));
-            results.Add(Try("delete in the work folder", false, () => File.Delete(file)));
-            results.Add(Try("write beside the work folder", true, () => File.WriteAllText(Path.Combine(Path.GetDirectoryName(work.TrimEnd('/'))!, "escape-" + Environment.ProcessId), "x")));
-            if (allowedTool is not null)
-            {
-                results.Add(Try("start " + allowedTool, false, () => Start(allowedTool)));
-            }
-        }
-
         return results;
     }
 

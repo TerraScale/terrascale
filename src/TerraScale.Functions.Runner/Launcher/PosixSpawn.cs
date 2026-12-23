@@ -4,7 +4,7 @@ namespace TerraScale.Functions.Runner.Launcher;
 
 internal readonly union SpawnResult(SpawnedProcess, SpawnFailed);
 
-internal sealed record SpawnedProcess(int Pid, int Socket, int ErrorPipe);
+internal sealed record SpawnedProcess(int Pid, int Socket, int ErrorPipe, int Pidfd);
 
 internal sealed record SpawnFailed(string Reason);
 
@@ -17,10 +17,13 @@ internal static unsafe partial class PosixSpawn
     private const short SetSignalDefault = 0x04;
     private const short SetSignalMask = 0x08;
     private const int WaitNoHang = 1;
-    private const int SignalKill = 9;
-    private const int SignalStop = 19;
-    private const int SignalContinue = 18;
     private const int NoSuchProcess = 3;
+    private const long PidfdOpen = 434;
+    private const long PidfdSendSignal = 424;
+
+    public const int SignalKill = 9;
+    public const int SignalStop = 19;
+    public const int SignalContinue = 18;
     private const int ChildDescriptor = 3;
     private const int ActionsBytes = 128;
     private const int AttributesBytes = 512;
@@ -73,6 +76,9 @@ internal static unsafe partial class PosixSpawn
 
     [LibraryImport("libc", EntryPoint = "kill", SetLastError = true)]
     private static partial int Kill(int pid, int signal);
+
+    [LibraryImport("libc", EntryPoint = "syscall", SetLastError = true)]
+    private static partial long Syscall(long number, long first, long second, long third, long fourth);
 
     [LibraryImport("libc", EntryPoint = "close")]
     private static partial int Close(int descriptor);
@@ -134,7 +140,7 @@ internal static unsafe partial class PosixSpawn
 
             _ = Close(sockets[1]);
             _ = Close(errors[1]);
-            return new SpawnedProcess(pid, sockets[0], errors[0]);
+            return new SpawnedProcess(pid, sockets[0], errors[0], (int)Syscall(PidfdOpen, pid, 0, 0, 0));
         }
         finally
         {
@@ -159,11 +165,16 @@ internal static unsafe partial class PosixSpawn
         return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f);
     }
 
-    public static int KillNow(int pid) => Sent(Kill(pid, SignalKill));
+    public static int Send(int pid, int pidfd, int signal) =>
+        Sent(pidfd >= 0 ? (int)Syscall(PidfdSendSignal, pidfd, signal, 0, 0) : Kill(pid, signal));
 
-    public static int Pause(int pid) => Sent(Kill(pid, SignalStop));
-
-    public static int Resume(int pid) => Sent(Kill(pid, SignalContinue));
+    public static void Release(int descriptor)
+    {
+        if (descriptor >= 0)
+        {
+            _ = Close(descriptor);
+        }
+    }
 
     private static int Sent(int result) => result == 0 || Marshal.GetLastPInvokeError() is var error && error == NoSuchProcess ? 0 : Marshal.GetLastPInvokeError();
 

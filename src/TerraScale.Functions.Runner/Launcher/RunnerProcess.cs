@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Threading.Channels;
 using TerraScale.Functions.Protocol;
 using TerraScale.Functions.Runtime;
 
@@ -39,9 +40,14 @@ internal sealed class ActiveWork(long id, FrameKind kind, TimeSpan wall, TimeSpa
     public long FrozenReportedMilliseconds { get; set; }
 }
 
-internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid, int socket, int errorPipe, long startedAt) : IDisposable
+internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid, int socket, int errorPipe, int pidfd, long startedAt) : IDisposable
 {
+    public const int OutboundFrames = 64;
+
     private const int ErrorTailBytes = 4096;
+    private readonly Lock signalGate = new();
+    private readonly Channel<Frame> outbound = System.Threading.Channels.Channel.CreateBounded<Frame>(new BoundedChannelOptions(OutboundFrames) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private bool released;
     private readonly Lock errorGate = new();
     private readonly byte[] errorTail = new byte[ErrorTailBytes];
     private int errorLength;
@@ -97,6 +103,10 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
 
     public bool Retiring { get; set; }
 
+    public long LastProcessCpu { get; set; }
+
+    public long Generation { get; init; }
+
     public int Uid { get; init; }
 
     public bool Canary { get; init; }
@@ -124,7 +134,42 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
         }
     }
 
-    public void Dispose() => Channel.Dispose();
+    public bool Post(Frame frame) => outbound.Writer.TryWrite(frame);
+
+    public void StartWriter(Action<RunnerProcess> failed) => _ = Task.Run(async () =>
+    {
+        await foreach (var frame in outbound.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            if (!await Channel.WriteAsync(frame, CancellationToken.None).ConfigureAwait(false))
+            {
+                failed(this);
+                return;
+            }
+        }
+    });
+
+    public int Signal(int signal)
+    {
+        lock (signalGate)
+        {
+            return released ? 0 : PosixSpawn.Send(Pid, pidfd, signal);
+        }
+    }
+
+    public void Dispose()
+    {
+        _ = outbound.Writer.TryComplete();
+        lock (signalGate)
+        {
+            if (!released)
+            {
+                released = true;
+                PosixSpawn.Release(pidfd);
+            }
+        }
+
+        Channel.Dispose();
+    }
 
     private async Task ReadErrorsAsync()
     {
@@ -170,4 +215,7 @@ internal enum KillReason
     IdleCpu,
     Deferred,
     Retired,
+    Threads,
+    Outbound,
+    Unmeasured,
 }

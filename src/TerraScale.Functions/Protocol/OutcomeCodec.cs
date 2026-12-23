@@ -10,6 +10,7 @@ public static class OutcomeCodec
         FunctionRejected rejected => (new OutcomeWire("rejected", Code: rejected.Code, Message: rejected.Message, Status: rejected.Status, HostCalls: rejected.Usage.HostCalls, LogBytes: rejected.Usage.LogBytes, PeakMemoryBytes: rejected.Usage.PeakMemoryBytes), []),
         FunctionFailed failed => (Failure(failed.Failure) with { HostCalls = failed.Usage.HostCalls, LogBytes = failed.Usage.LogBytes, PeakMemoryBytes = failed.Usage.PeakMemoryBytes }, []),
         FunctionBusy busy => (new OutcomeWire("busy", RetryAfterMilliseconds: (long)busy.RetryAfter.TotalMilliseconds), []),
+        FunctionUnavailable unavailable => (new OutcomeWire("unavailable", Code: unavailable.Code, Message: unavailable.Reason, RetryAfterMilliseconds: (long)unavailable.RetryAfter.TotalMilliseconds), []),
     };
 
     public static FunctionRunOutcome Decode(OutcomeWire outcome, ReadOnlyMemory<byte> payload, FunctionUsage usage, IReadOnlyList<FunctionLogLine> logs)
@@ -30,6 +31,7 @@ public static class OutcomeCodec
             "hostCallFailed" => new FunctionFailed(new HostCallFailed(outcome.Name ?? "host", outcome.Code ?? "failed", outcome.Message ?? string.Empty), usage, logs),
             "cancelled" => new FunctionFailed(new Cancelled(outcome.Message ?? "cancelled"), usage, logs),
             "busy" => new FunctionBusy(TimeSpan.FromMilliseconds(outcome.RetryAfterMilliseconds)),
+            "unavailable" => new FunctionUnavailable(outcome.Code ?? "functions_unavailable", outcome.Message ?? string.Empty, TimeSpan.FromMilliseconds(outcome.RetryAfterMilliseconds)),
             _ => new FunctionFailed(new EngineFault(outcome.Message ?? $"the runner reported outcome {outcome.Kind}"), usage, logs),
         };
     }
