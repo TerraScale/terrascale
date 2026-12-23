@@ -12,6 +12,7 @@ export 'src/errors.dart'
         nonRetryableErrorCodes,
         regionHeader,
         requestIdHeader;
+export 'src/expression.dart' show ComputedField, Expr, ExprType, SortEntry, TimeUnit;
 export 'src/filter.dart' show Filter, FilterNode, FilterOperator;
 export 'src/live.dart' show LiveSnapshot, WatchOptions, defaultLiveIdleTimeout, defaultLiveReconnectDelay, maxLiveEventBytes, maxLiveReconnectDelay;
 export 'src/models.dart'

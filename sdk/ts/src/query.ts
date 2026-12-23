@@ -25,6 +25,7 @@ import type {
   SortSpec,
   StoredDocument,
 } from './types.js';
+import type { AggregateGroupEntry, ComputedSelect, Expression } from './types-expression.js';
 
 export type SortInput = string | { readonly field: string; readonly direction?: SortDirection };
 
@@ -82,6 +83,7 @@ export interface QueryState {
   readonly offset: number | undefined;
   readonly cursor?: string | undefined;
   readonly includeTotal?: boolean | undefined;
+  readonly computed?: readonly ComputedSelect[] | undefined;
 }
 
 interface FilterLink {
@@ -190,14 +192,32 @@ export interface AggregateMetricInput<TField extends string = string, TAs extend
   readonly as: TAs;
   readonly function: AggregateFunction;
   readonly field?: TField;
+  readonly expr?: Expression;
 }
+
+export type AggregateSortInput<TName extends string = string> =
+  | TName
+  | `-${TName}`
+  | { readonly field: TName; readonly direction?: SortDirection };
 
 export interface AggregateInput<TField extends string = string, TGroup extends string = string, TAs extends string = string> {
   readonly where?: FilterInput<TField>;
-  readonly groupBy?: readonly TGroup[];
+  readonly groupBy?: readonly (TGroup | ComputedSelect<TAs>)[];
   readonly metrics?: readonly AggregateMetricInput<TField, TAs>[];
   readonly explain?: boolean;
   readonly numbers?: 'json' | 'text';
+  readonly having?: FilterInput<NoInfer<TGroup | TAs>>;
+  readonly sort?: readonly AggregateSortInput<NoInfer<TGroup | TAs>>[];
+  readonly limit?: number;
+  readonly cursor?: string | null;
+}
+
+function splitGroups(entries: readonly AggregateGroupEntry[]): Pick<AggregateRequest, 'groupBy' | 'groups'> {
+  const first = entries.findIndex((entry) => typeof entry !== 'string');
+  if (first < 0) {
+    return { groupBy: [...entries] as string[] };
+  }
+  return { groupBy: entries.slice(0, first) as readonly string[], groups: entries.slice(first) };
 }
 
 export function toAggregateRequest<TField extends string, TGroup extends string, TAs extends string>(
@@ -205,7 +225,7 @@ export function toAggregateRequest<TField extends string, TGroup extends string,
 ): AggregateRequest {
   return {
     ...(input.where === undefined ? {} : { where: resolveFilter(input.where) }),
-    ...(input.groupBy === undefined ? {} : { groupBy: [...input.groupBy] }),
+    ...(input.groupBy === undefined ? {} : splitGroups(input.groupBy)),
     ...(input.metrics === undefined
       ? {}
       : {
@@ -213,10 +233,15 @@ export function toAggregateRequest<TField extends string, TGroup extends string,
           as: metric.as,
           function: aggregateFunctionToWire[metric.function],
           ...(metric.field === undefined ? {} : { field: metric.field }),
+          ...(metric.expr === undefined ? {} : { expr: metric.expr }),
         })),
       }),
     ...(input.explain === true ? { explain: true } : {}),
     ...(input.numbers === 'text' ? { numbers: 'Text' as const } : {}),
+    ...(input.having === undefined ? {} : { having: resolveFilter(input.having as FilterInput) }),
+    ...(input.sort === undefined ? {} : { sort: input.sort.map((entry) => toSortSpec(entry as SortInput)) }),
+    ...(input.limit === undefined ? {} : { limit: input.limit }),
+    ...(input.cursor === undefined || input.cursor === null || input.cursor === '' ? {} : { cursor: input.cursor }),
   };
 }
 
@@ -284,7 +309,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   #where: FilterLink | undefined;
   #sort: SortLink | undefined;
   #include: IncludeLink | undefined;
-  #select: readonly string[] | undefined;
+  #select: readonly (string | ComputedSelect)[] | undefined;
   #limit: number | undefined;
   #offset: number | undefined;
   #cursor: string | undefined;
@@ -328,7 +353,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
         }
         this.#include = head;
       }
-      this.#select = state.select;
+      this.#select = state.computed === undefined ? state.select : [...(state.select ?? []), ...state.computed];
       this.#limit = state.limit;
       this.#offset = state.offset;
       this.#cursor = state.cursor;
@@ -449,15 +474,16 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
     return next;
   }
 
-  sort(field: TShape['field'], direction: SortDirection = 'asc'): QueryBuilder<TShape, TIncluded> {
+  sort(field: TShape['field'] | Expression, direction: SortDirection = 'asc'): QueryBuilder<TShape, TIncluded> {
     const next = this.#fork();
     const prev = this.#sort;
     const wire = direction === 'desc' ? 'Desc' : direction === 'asc' ? 'Asc' : sortDirectionToWire[direction];
-    next.#sort = { spec: { field, direction: wire }, prev, count: prev === undefined ? 1 : prev.count + 1 };
+    const spec: SortSpec = typeof field === 'string' ? { field, direction: wire } : { field: '', direction: wire, expr: field };
+    next.#sort = { spec, prev, count: prev === undefined ? 1 : prev.count + 1 };
     return next;
   }
 
-  select(...fields: readonly TShape['field'][]): QueryBuilder<TShape, TIncluded> {
+  select(...fields: readonly (TShape['field'] | '*' | ComputedSelect)[]): QueryBuilder<TShape, TIncluded> {
     const next = this.#fork();
     next.#select = [...fields];
     return next;
@@ -499,7 +525,14 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
       request.include = materializeInclude(this.#include);
     }
     if (this.#select !== undefined) {
-      request.select = this.#select.slice();
+      const names = this.#select.filter((entry): entry is string => typeof entry === 'string');
+      const computed = this.#select.filter((entry): entry is ComputedSelect => typeof entry !== 'string');
+      if (names.length > 0 || computed.length === 0) {
+        request.select = names;
+      }
+      if (computed.length > 0) {
+        request.computed = computed;
+      }
     }
     if (this.#limit !== undefined) {
       request.limit = this.#limit;
@@ -619,6 +652,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
 }
 
 const AGGREGATE_NUMBERS_IGNORED = 'The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.';
+const AGGREGATE_LIMIT_IGNORED = 'The server ignored limit and answered more rows. Every server must run a version that supports expressions.';
 const AGGREGATE_EXPLAIN_IGNORED = 'The server ignored explain: true. Every server must run a version that supports it.';
 
 export function checkAggregateAnswer<T extends AggregateResponse<string>>(request: AggregateRequest, answer: T): SdkResult<T> {
@@ -627,6 +661,9 @@ export function checkAggregateAnswer<T extends AggregateResponse<string>>(reques
   }
   if (request.explain === true && answer.plan === undefined) {
     return fail(createSdkError('parse', 'aggregate_option_ignored', AGGREGATE_EXPLAIN_IGNORED, null, answer));
+  }
+  if (request.limit !== undefined && answer.rows.length > request.limit) {
+    return fail(createSdkError('parse', 'aggregate_option_ignored', AGGREGATE_LIMIT_IGNORED, null, answer));
   }
   return ok(answer);
 }

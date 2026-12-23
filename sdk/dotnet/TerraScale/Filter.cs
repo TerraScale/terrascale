@@ -330,6 +330,55 @@ public static class Filter
         return new FilterNode(FilterOperator.IsNull, field, (FilterValue)false);
     }
 
+    public static FilterNode Between(string field, FilterValue low, FilterValue high)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(field);
+        return new FilterNode(FilterOperator.Between, field, FilterValue.FromArray(low, high));
+    }
+
+    public static FilterNode Between(ExprNode value, ExprNode low, ExprNode high) =>
+        Op(FilterOperator.Between, value, low, high);
+
+    public static FilterNode IsEmpty(string field)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(field);
+        return new FilterNode(FilterOperator.IsEmpty, field);
+    }
+
+    public static FilterNode IsEmpty(ExprNode value) => Op(FilterOperator.IsEmpty, value);
+
+    public static FilterNode IsJsonNull(string field) => IsJsonNull(Expr.Field(field));
+
+    public static FilterNode IsJsonNull(ExprNode value) =>
+        Compare(FilterOperator.Eq, Expr.TypeOf(value), Expr.Value("null"));
+
+    public static FilterNode IsMissing(string field) => IsMissing(Expr.Field(field));
+
+    public static FilterNode IsMissing(ExprNode value) =>
+        Compare(FilterOperator.Eq, Expr.TypeOf(value), Expr.Value("missing"));
+
+    public static FilterNode Compare(FilterOperator op, ExprNode left, ExprNode right) => Op(op, left, right);
+
+    public static FilterNode CompareFields(FilterOperator op, string left, string right) =>
+        Op(op, Expr.Field(left), Expr.Field(right));
+
+    public static FilterNode Op(FilterOperator op, params ReadOnlySpan<ExprNode> args)
+    {
+        if (op == FilterOperator.Relation)
+        {
+            throw new ArgumentException("Relation filters take a relation name, not expression arguments.", nameof(op));
+        }
+        if (args.IsEmpty)
+        {
+            throw new ArgumentException("At least one expression argument is required.", nameof(args));
+        }
+        foreach (var arg in args)
+        {
+            ArgumentNullException.ThrowIfNull(arg, nameof(args));
+        }
+        return new FilterNode(op) { Args = args.ToArray() };
+    }
+
     private static FilterNode Groups(FilterOperator op, IReadOnlyList<string> fields, ReadOnlySpan<FilterValue[]> groups)
     {
         ArgumentNullException.ThrowIfNull(fields);

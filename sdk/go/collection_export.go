@@ -80,6 +80,11 @@ func exportQuery(opts *ExportOptions, format ExportFormat) (*queryParams, error)
 		}
 		q.add("where", where)
 	}
+	for i := range opts.Sort {
+		if opts.Sort[i].Expr != nil {
+			return nil, validationError("Exports cannot sort by an expression.")
+		}
+	}
 	q.add("sort", sortParam(opts.Sort))
 	q.add("select", joinComma(opts.Select))
 	q.addInt("limit", opts.Limit)

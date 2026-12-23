@@ -66,10 +66,20 @@ FILTER_OPERATOR_TO_WIRE: dict[str, str] = {
     "or": "Or",
     "not": "Not",
     "relation": "Relation",
+    "between": "Between",
+    "isempty": "IsEmpty",
+}
+
+EXPRESSION_TYPE_TO_WIRE: dict[str, str] = {
+    "text": "Text",
+    "whole": "Whole",
+    "real": "Real",
+    "bool": "Bool",
+    "datetime": "DateTime",
 }
 
 _CANONICAL_KEYS: frozenset[str] = frozenset(
-    {"op", "field", "fields", "value", "children", "relationname", "relationfilter"}
+    {"op", "field", "fields", "value", "children", "relationname", "relationfilter", "args"}
 )
 
 _WIRE_OPERATORS_LOWER: frozenset[str] = frozenset(v.lower() for v in FILTER_OPERATOR_TO_WIRE.values())
@@ -107,6 +117,35 @@ def to_filter_value(value: Any) -> Any:
     return value
 
 
+def expression_value(value: Any, type: str | None = None) -> dict[str, Any]:
+    node: dict[str, Any] = {"value": to_filter_value(value)}
+    if type is not None:
+        node["type"] = EXPRESSION_TYPE_TO_WIRE.get(type.lower(), type)
+    elif isinstance(value, datetime):
+        node["type"] = "DateTime"
+    return node
+
+
+def to_expression(value: Any) -> dict[str, Any]:
+    if isinstance(value, Mapping):
+        return {str(k): to_filter_value(v) for k, v in value.items()}
+    return expression_value(value)
+
+
+def _operand(value: str | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(value, str):
+        return {"field": value}
+    return to_expression(value)
+
+
+def _require_expression(op: str, operands: Sequence[Any]) -> None:
+    if not any(isinstance(operand, Mapping) for operand in operands):
+        raise TypeError(
+            f"{op} needs at least one expression operand; plain strings are text literals. "
+            "Use Expr.field(name) for a field, or Filter.compare_fields to compare two fields."
+        )
+
+
 def _groups(op: str, fields: Sequence[str], groups: Sequence[Sequence[Any]]) -> dict[str, Any]:
     names = [str(field) for field in fields]
     if not names:
@@ -137,6 +176,8 @@ def comparison(field: str, op: str, value: Any = None) -> dict[str, Any]:
         return {"op": "IsNull", "field": field}
     if norm == "exists":
         return {"op": "Exists", "field": field, "value": value is not False}
+    if norm == "isempty":
+        return {"op": "IsEmpty", "field": field}
     return {"op": wire, "field": field, "value": to_filter_value(value)}
 
 
@@ -220,6 +261,41 @@ class Filter:
     @staticmethod
     def exists(field: str, present: bool = True) -> dict[str, Any]:
         return comparison(field, "exists", present)
+
+    @staticmethod
+    def between(field: str, low: Any, high: Any) -> dict[str, Any]:
+        return comparison(field, "between", [low, high])
+
+    @staticmethod
+    def is_empty(field: str) -> dict[str, Any]:
+        return comparison(field, "isEmpty")
+
+    @staticmethod
+    def compare(op: str, left: Any, right: Any) -> dict[str, Any]:
+        _require_expression(op, (left, right))
+        return Filter.call(op, left, right)
+
+    @staticmethod
+    def compare_fields(op: str, left: str, right: str) -> dict[str, Any]:
+        return Filter.call(op, {"field": left}, {"field": right})
+
+    @staticmethod
+    def call(op: str, *args: Any) -> dict[str, Any]:
+        wire = FILTER_OPERATOR_TO_WIRE.get(op.lower(), op)
+        return {"op": wire, "args": [to_expression(arg) for arg in args]}
+
+    @staticmethod
+    def between_expr(target: Any, low: Any, high: Any) -> dict[str, Any]:
+        _require_expression("between", (target, low, high))
+        return Filter.call("between", target, low, high)
+
+    @staticmethod
+    def is_json_null(target: str | Mapping[str, Any]) -> dict[str, Any]:
+        return Filter.call("eq", {"op": "TypeOf", "args": [_operand(target)]}, "null")
+
+    @staticmethod
+    def is_missing(target: str | Mapping[str, Any]) -> dict[str, Any]:
+        return Filter.call("eq", {"op": "TypeOf", "args": [_operand(target)]}, "missing")
 
     @staticmethod
     def and_(*nodes: Mapping[str, Any]) -> dict[str, Any]:

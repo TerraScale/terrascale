@@ -315,6 +315,10 @@ impl LiveSession {
         name: Option<String>,
     ) -> LiveQuery<T> {
         let request = builder.request();
+        if builder.has_expressions() {
+            let error = invalid("Live queries do not support computed select entries or sorting by an expression.");
+            return self.add(name, LiveQueryKind::Query, collection, Err(error));
+        }
         if request.offset.is_some_and(|offset| offset > 0) || request.cursor.is_some() {
             let error = invalid("Live queries do not support offset or cursor paging; use limit instead.");
             return self.add(name, LiveQueryKind::Query, collection, Err(error));

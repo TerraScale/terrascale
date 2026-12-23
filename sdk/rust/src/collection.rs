@@ -419,7 +419,11 @@ where
                 .edge_read(self.ctx.project_id.as_deref());
             return self.ctx.transport.json(call).await;
         }
-        self.ctx.transport.json(Call::post(self.path(&["query"])?, options).idempotent(true).json_bytes(request.encode()?)).await
+        self.post_query(request.encode()?, options).await
+    }
+
+    pub(crate) async fn post_query(&self, body: Vec<u8>, options: Option<&RequestOptions>) -> SdkResult<QueryResponse<T>> {
+        self.ctx.transport.json(Call::post(self.path(&["query"])?, options).idempotent(true).json_bytes(body)).await
     }
 
     pub async fn search(&self, query: &str, options: Option<&SearchOptions>) -> SdkResult<QueryResponse<T>> {

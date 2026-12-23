@@ -8,6 +8,7 @@ public abstract class DocumentQueryBuilder<TSelf>
     private List<SortSpec>? _sort;
     private List<IncludeSpec>? _include;
     private List<string>? _select;
+    private List<ComputedField>? _computed;
     private FilterNode? _where;
     private List<FilterNode>? _and;
     private int _limit = 50;
@@ -90,6 +91,18 @@ public abstract class DocumentQueryBuilder<TSelf>
         return Self;
     }
 
+    public TSelf SortBy(ExprNode expression)
+    {
+        (_sort ??= []).Add(SortSpec.ByExpr(expression));
+        return Self;
+    }
+
+    public TSelf SortByDesc(ExprNode expression)
+    {
+        (_sort ??= []).Add(SortSpec.ByExpr(expression, SortDirection.Desc));
+        return Self;
+    }
+
     public TSelf Include(string relation, Func<IncludeBuilder, IncludeBuilder>? configure = null)
     {
         (_include ??= []).Add(IncludeBuilder.Build(relation, configure));
@@ -105,6 +118,20 @@ public abstract class DocumentQueryBuilder<TSelf>
         }
         return Self;
     }
+
+    public TSelf Select(string alias, ExprNode expression)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(alias);
+        ArgumentNullException.ThrowIfNull(expression);
+        (_computed ??= []).Add(new ComputedField(alias, expression));
+        return Self;
+    }
+
+    public TSelf WhereBetween(string field, FilterValue low, FilterValue high) => Where(Filter.Between(field, low, high));
+
+    public TSelf WhereIsEmpty(string field) => Where(Filter.IsEmpty(field));
+
+    public TSelf WhereFields(FilterOperator op, string left, string right) => Where(Filter.CompareFields(op, left, right));
 
     public TSelf Limit(int limit)
     {
@@ -142,6 +169,7 @@ public abstract class DocumentQueryBuilder<TSelf>
     {
         Cursor = _cursor,
         IncludeTotal = _includeTotal,
+        Computed = _computed is { Count: > 0 } computed ? computed.ToArray() : null,
     };
 
     private protected QueryRequest ToFirstRequest() => ToRequest() with { Limit = 1, IncludeTotal = false };

@@ -30,6 +30,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
     public let relationName: String?
     public let relationFilter: FilterNode?
     public let fields: [String]?
+    public let args: [Expr]?
 
     public init(
         op: FilterOperator,
@@ -38,7 +39,8 @@ public final class FilterNode: Sendable, Equatable, Codable {
         children: [FilterNode]? = nil,
         relationName: String? = nil,
         relationFilter: FilterNode? = nil,
-        fields: [String]? = nil
+        fields: [String]? = nil,
+        args: [Expr]? = nil
     ) {
         self.op = op
         self.field = field
@@ -47,6 +49,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
         self.relationName = relationName
         self.relationFilter = relationFilter
         self.fields = fields
+        self.args = args
     }
 
     public static func == (lhs: FilterNode, rhs: FilterNode) -> Bool {
@@ -57,6 +60,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
             && lhs.relationName == rhs.relationName
             && lhs.relationFilter == rhs.relationFilter
             && lhs.fields == rhs.fields
+            && lhs.args == rhs.args
     }
 
     public func toJSONValue() -> JSONValue {
@@ -79,6 +83,9 @@ public final class FilterNode: Sendable, Equatable, Codable {
         if let relationFilter {
             map["relationFilter"] = relationFilter.toJSONValue()
         }
+        if let args {
+            map["args"] = .array(args.map { $0.toJSONValue() })
+        }
         return .object(map)
     }
 
@@ -90,6 +97,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
         case relationName
         case relationFilter
         case fields
+        case args
     }
 
     public init(from decoder: Decoder) throws {
@@ -109,6 +117,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
         self.relationName = try container.decodeIfPresent(String.self, forKey: .relationName)
         self.relationFilter = try container.decodeIfPresent(FilterNode.self, forKey: .relationFilter)
         self.fields = try container.decodeIfPresent([String].self, forKey: .fields)
+        self.args = try container.decodeIfPresent([Expr].self, forKey: .args)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -122,6 +131,7 @@ public final class FilterNode: Sendable, Equatable, Codable {
         try container.encodeIfPresent(children, forKey: .children)
         try container.encodeIfPresent(relationName, forKey: .relationName)
         try container.encodeIfPresent(relationFilter, forKey: .relationFilter)
+        try container.encodeIfPresent(args, forKey: .args)
     }
 }
 
@@ -212,6 +222,46 @@ public enum Filter {
 
     public static func relation(_ name: String, where filter: FilterNode? = nil) -> FilterNode {
         FilterNode(op: .relation, relationName: name, relationFilter: filter)
+    }
+
+    public static func expression(_ op: FilterOperator, _ args: [Expr]) -> FilterNode {
+        FilterNode(op: op, args: args)
+    }
+
+    public static func expression(_ condition: Expr) -> FilterNode {
+        FilterNode(op: .and, args: [condition])
+    }
+
+    public static func compare(_ op: FilterOperator, _ left: Expr, _ right: Expr) -> FilterNode {
+        FilterNode(op: op, args: [left, right])
+    }
+
+    public static func compareFields(_ op: FilterOperator, _ left: String, _ right: String) -> FilterNode {
+        compare(op, Expr.field(left), Expr.field(right))
+    }
+
+    public static func between(_ field: String, _ low: JSONValue, _ high: JSONValue) -> FilterNode {
+        between(Expr.field(field), Expr.value(low), Expr.value(high))
+    }
+
+    public static func between(_ subject: Expr, _ low: Expr, _ high: Expr) -> FilterNode {
+        expression(Expr.between(subject, low, high))
+    }
+
+    public static func isEmpty(_ field: String) -> FilterNode {
+        isEmpty(Expr.field(field))
+    }
+
+    public static func isEmpty(_ subject: Expr) -> FilterNode {
+        expression(Expr.isEmpty(subject))
+    }
+
+    public static func isJsonNull(_ field: String) -> FilterNode {
+        compare(.eq, Expr.typeOf(Expr.field(field)), Expr.value(.string("null")))
+    }
+
+    public static func isMissing(_ field: String) -> FilterNode {
+        compare(.eq, Expr.typeOf(Expr.field(field)), Expr.value(.string("missing")))
     }
 }
 

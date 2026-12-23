@@ -134,6 +134,10 @@ public sealed partial class CollectionClient
         {
             var spec = sort[i];
             ArgumentNullException.ThrowIfNull(spec, nameof(sort));
+            if (spec.Expr is not null)
+            {
+                throw new ArgumentException("This read sorts by field names only; sort by an expression with a query.", nameof(sort));
+            }
             ArgumentException.ThrowIfNullOrEmpty(spec.Field, nameof(sort));
             entries[i] = spec.Direction == SortDirection.Desc ? $"-{spec.Field}" : spec.Field;
         }

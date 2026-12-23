@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'errors.dart';
+import 'expression.dart';
 import 'filter.dart';
 import 'live.dart';
 import 'models.dart';
@@ -58,9 +59,13 @@ final class QueryRequest {
     this.offset,
     this.cursor,
     this.includeTotal,
+    List<ComputedField>? computed,
+    List<SortEntry>? sortEntries,
   })  : sort = sort == null ? null : List<SortSpec>.unmodifiable(sort),
         include = include == null ? null : List<IncludeSpec>.unmodifiable(include),
-        select = select == null ? null : List<String>.unmodifiable(select);
+        select = select == null ? null : List<String>.unmodifiable(select),
+        computed = computed == null ? null : List<ComputedField>.unmodifiable(computed),
+        sortEntries = sortEntries == null ? null : List<SortEntry>.unmodifiable(sortEntries);
 
   final FilterNode? where;
   final List<SortSpec>? sort;
@@ -70,20 +75,32 @@ final class QueryRequest {
   final int? offset;
   final String? cursor;
   final bool? includeTotal;
+  final List<ComputedField>? computed;
+  final List<SortEntry>? sortEntries;
+
+  bool get needsBody => (computed != null && computed!.isNotEmpty) || (sortEntries != null && sortEntries!.isNotEmpty);
 
   JsonMap toJson() {
     final map = <String, Object?>{};
     if (where != null) {
       map['where'] = where!.toJson();
     }
-    if (sort != null && sort!.isNotEmpty) {
-      map['sort'] = sort!.map((s) => s.toJson()).toList(growable: false);
+    final sorts = <Object?>[
+      ...?sort?.map((s) => s.toJson()),
+      ...?sortEntries?.map((s) => s.toJson()),
+    ];
+    if (sorts.isNotEmpty) {
+      map['sort'] = sorts;
     }
     if (include != null && include!.isNotEmpty) {
       map['include'] = include!.map((i) => i.toJson()).toList(growable: false);
     }
-    if (select != null && select!.isNotEmpty) {
-      map['select'] = select;
+    final selects = <Object?>[
+      ...?select,
+      ...?computed?.map((c) => c.toJson()),
+    ];
+    if (selects.isNotEmpty) {
+      map['select'] = selects;
     }
     if (limit != null) {
       map['limit'] = limit;
@@ -141,11 +158,14 @@ final class QueryBuilder<T> {
     int? offset,
     String? cursor,
     bool? includeTotal,
+    List<SortEntry> sortEntries = const <SortEntry>[],
+    List<ComputedField> computed = const <ComputedField>[],
   })  : _watcher = watcher,
         _where = where,
-        _sort = List<SortSpec>.unmodifiable(sort),
+        _sort = List<SortEntry>.unmodifiable(<SortEntry>[...sort.map(SortEntry.fromSpec), ...sortEntries]),
         _include = List<IncludeSpec>.unmodifiable(include),
         _select = select == null ? null : List<String>.unmodifiable(select),
+        _computed = List<ComputedField>.unmodifiable(computed),
         _limit = limit,
         _offset = offset,
         _cursor = cursor,
@@ -154,9 +174,10 @@ final class QueryBuilder<T> {
   final QueryExecutor<T> _execute;
   final QueryWatcher<T>? _watcher;
   final FilterNode? _where;
-  final List<SortSpec> _sort;
+  final List<SortEntry> _sort;
   final List<IncludeSpec> _include;
   final List<String>? _select;
+  final List<ComputedField> _computed;
   final int? _limit;
   final int? _offset;
   final String? _cursor;
@@ -204,8 +225,17 @@ final class QueryBuilder<T> {
 
   QueryBuilder<T> whereRelation(String relation, {FilterNode? where}) => this.where(Filter.relation(relation, where: where));
 
+  QueryBuilder<T> whereBetween(String field, Object low, Object high) => where(Filter.between(field, low, high));
+
+  QueryBuilder<T> whereIsEmpty(String field) => where(Filter.isEmpty(field));
+
   QueryBuilder<T> sort(String field, {SortDirection direction = SortDirection.asc}) =>
-      _copyWith(sort: <SortSpec>[..._sort, SortSpec(field: field, direction: direction)]);
+      _copyWith(sort: <SortEntry>[..._sort, SortEntry.field(field, direction: direction)]);
+
+  QueryBuilder<T> sortBy(Expr expr, {SortDirection direction = SortDirection.asc}) =>
+      _copyWith(sort: <SortEntry>[..._sort, SortEntry.expr(expr, direction: direction)]);
+
+  QueryBuilder<T> compute(String as, Expr expr) => _copyWith(computed: <ComputedField>[..._computed, ComputedField(as, expr)]);
 
   QueryBuilder<T> include(
     String relation, {
@@ -239,15 +269,20 @@ final class QueryBuilder<T> {
   QueryBuilder<T> includeTotal([bool value = true]) => _copyWith(includeTotal: value);
 
   QueryRequest toRequest() {
+    final fieldsOnly = _sort.every((entry) => entry.expr == null);
     return QueryRequest(
       where: _where,
-      sort: _sort.isEmpty ? null : _sort,
+      sort: _sort.isEmpty || !fieldsOnly
+          ? null
+          : _sort.map((entry) => SortSpec(field: entry.field!, direction: entry.direction)).toList(growable: false),
       include: _include.isEmpty ? null : _include,
       select: _select,
       limit: _limit,
       offset: _offset,
       cursor: _cursor,
       includeTotal: _includeTotal,
+      computed: _computed.isEmpty ? null : _computed,
+      sortEntries: _sort.isEmpty || fieldsOnly ? null : _sort,
     );
   }
 
@@ -274,7 +309,8 @@ final class QueryBuilder<T> {
 
   QueryBuilder<T> _copyWith({
     FilterNode? where,
-    List<SortSpec>? sort,
+    List<SortEntry>? sort,
+    List<ComputedField>? computed,
     List<IncludeSpec>? include,
     List<String>? select,
     int? limit,
@@ -287,7 +323,8 @@ final class QueryBuilder<T> {
       _execute,
       watcher: _watcher,
       where: where ?? _where,
-      sort: sort ?? _sort,
+      sortEntries: sort ?? _sort,
+      computed: computed ?? _computed,
       include: include ?? _include,
       select: select ?? _select,
       limit: limit ?? _limit,
@@ -299,6 +336,9 @@ final class QueryBuilder<T> {
 }
 
 Map<String, String?>? tryBuildQueryGetParams(QueryRequest request) {
+  if (request.needsBody) {
+    return null;
+  }
   final include = _encodeSimpleIncludes(request.include);
   if (include == _unrepresentable) {
     return null;

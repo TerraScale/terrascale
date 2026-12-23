@@ -2,21 +2,18 @@ package terrascale
 
 import "strconv"
 
-func appendSortSpecs(b []byte, sorts []SortSpec) []byte {
+func appendSortSpecs(b []byte, sorts []SortSpec) ([]byte, error) {
 	b = append(b, '[')
 	for i := range sorts {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		b = append(b, `{"field":`...)
-		b = appendJSONString(b, sorts[i].Field)
-		if sorts[i].Direction != "" {
-			b = append(b, `,"direction":`...)
-			b = appendJSONString(b, string(sorts[i].Direction))
+		var err error
+		if b, err = appendSortSpec(b, &sorts[i]); err != nil {
+			return nil, err
 		}
-		b = append(b, '}')
 	}
-	return append(b, ']')
+	return append(b, ']'), nil
 }
 
 func appendStrings(b []byte, values []string) []byte {
@@ -60,7 +57,9 @@ func (s *IncludeSpec) AppendJSON(b []byte) ([]byte, error) {
 	}
 	if len(s.Sort) > 0 {
 		b = append(b, `,"sort":`...)
-		b = appendSortSpecs(b, s.Sort)
+		if b, err = appendSortSpecs(b, s.Sort); err != nil {
+			return nil, err
+		}
 	}
 	if s.Limit != nil {
 		b = append(b, `,"limit":`...)
@@ -93,7 +92,9 @@ func (r *QueryRequest) AppendJSON(b []byte) ([]byte, error) {
 	}
 	if len(r.Sort) > 0 {
 		field(`"sort":`)
-		b = appendSortSpecs(b, r.Sort)
+		if b, err = appendSortSpecs(b, r.Sort); err != nil {
+			return nil, err
+		}
 	}
 	if len(r.Include) > 0 {
 		field(`"include":`)
@@ -101,7 +102,12 @@ func (r *QueryRequest) AppendJSON(b []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if len(r.Select) > 0 {
+	if len(r.SelectExprs) > 0 {
+		field(`"select":`)
+		if b, err = appendSelect(b, r.Select, r.SelectExprs); err != nil {
+			return nil, err
+		}
+	} else if len(r.Select) > 0 {
 		field(`"select":`)
 		b = appendStrings(b, r.Select)
 	}

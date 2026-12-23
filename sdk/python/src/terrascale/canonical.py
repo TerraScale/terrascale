@@ -10,6 +10,7 @@ from .filter import (
     AGGREGATE_FUNCTION_TO_WIRE,
     SORT_DIRECTION_TO_WIRE,
     resolve_filter,
+    to_expression,
     to_filter_value,
 )
 from .paths import append_query
@@ -200,19 +201,31 @@ def try_count_get_params(where: Mapping[str, Any] | None) -> dict[str, str | Non
     return params if _fits_get_limit(params) else None
 
 
-def to_sort_spec(spec: str | Mapping[str, Any]) -> dict[str, str]:
+def to_sort_spec(spec: str | Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(spec, str):
         text = spec.strip()
         if text.startswith("-"):
             return {"field": text[1:], "direction": "Desc"}
         return {"field": text.removeprefix("+"), "direction": "Asc"}
-    field = str(spec["field"])
     raw_dir = str(spec.get("direction", "asc")).lower()
     direction = SORT_DIRECTION_TO_WIRE.get(raw_dir, "Asc")
+    if spec.get("field") is None and isinstance(spec.get("expr"), Mapping):
+        return {"expr": to_expression(spec["expr"]), "direction": direction}
+    field = str(spec["field"])
     return {"field": field, "direction": direction}
 
 
-def to_sort_specs(sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None) -> list[dict[str, str]] | None:
+def to_select_entry(entry: str | Mapping[str, Any]) -> str | dict[str, Any]:
+    if isinstance(entry, str):
+        return entry
+    return {"as": str(entry["as"]), "expr": to_expression(entry["expr"])}
+
+
+def to_select_entries(select: Sequence[str | Mapping[str, Any]]) -> list[str | dict[str, Any]]:
+    return [to_select_entry(entry) for entry in select]
+
+
+def to_sort_specs(sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None) -> list[dict[str, Any]] | None:
     if sort is None:
         return None
     if isinstance(sort, (str, Mapping)):
@@ -253,16 +266,29 @@ def check_aggregate_answer(request: Mapping[str, Any], raw: Any) -> Any:
 def to_aggregate_request(
     *,
     where: Mapping[str, Any] | None = None,
-    group_by: Sequence[str] | None = None,
+    group_by: Sequence[str | Mapping[str, Any]] | None = None,
     metrics: Sequence[Mapping[str, Any]] | None = None,
     explain: bool = False,
     numbers: str | None = None,
+    having: Mapping[str, Any] | None = None,
+    sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if where is not None:
         out["where"] = resolve_filter(where)
     if group_by is not None:
-        out["groupBy"] = list(group_by)
+        out["groupBy"] = to_select_entries(group_by)
+    if having is not None:
+        out["having"] = resolve_filter(having)
+    sort_specs = to_sort_specs(sort)
+    if sort_specs:
+        out["sort"] = sort_specs
+    if limit is not None:
+        out["limit"] = limit
+    if cursor:
+        out["cursor"] = cursor
     if explain:
         out["explain"] = True
     if numbers is not None:
@@ -277,6 +303,8 @@ def to_aggregate_request(
             }
             if metric.get("field") is not None:
                 entry["field"] = str(metric["field"])
+            if metric.get("expr") is not None:
+                entry["expr"] = to_expression(metric["expr"])
             encoded.append(entry)
         out["metrics"] = encoded
     return out

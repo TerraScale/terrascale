@@ -3,7 +3,9 @@ use serde_json::{Map, Value};
 
 use crate::enums::{AggregateFunction, CollectionMode, FieldType, OnDeleteAction, SortDirection, TransactionOpKind};
 use crate::error::{ErrorKind, SdkError, SdkResult};
+use crate::expr::Expr;
 use crate::filter::{FieldName, FilterNode};
+use crate::query_expr::{object, AggregateExprMetric, AggregateGroup};
 
 pub type JsonObject = Map<String, Value>;
 
@@ -145,7 +147,7 @@ pub struct IndexInfo {
     pub implicit: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SortSpec {
     pub field: FieldName,
@@ -269,6 +271,18 @@ pub struct AggregateOptions {
     pub explain: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub numbers: Option<AggregateNumbers>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group_by: Vec<AggregateGroup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<AggregateExprMetric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub having: Option<FilterNode>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sort: Vec<SortSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 impl AggregateOptions {
@@ -285,14 +299,75 @@ impl AggregateOptions {
         self.numbers = Some(numbers);
         self
     }
+
+    pub fn group(mut self, group: AggregateGroup) -> Self {
+        self.group_by.push(group);
+        self
+    }
+
+    pub fn group_expr(self, alias: impl Into<String>, expr: Expr) -> Self {
+        self.group(AggregateGroup::computed(alias, expr))
+    }
+
+    pub fn metric_expr(mut self, alias: impl Into<String>, function: AggregateFunction, expr: Expr) -> Self {
+        self.metrics.push(AggregateExprMetric::new(alias, function, expr));
+        self
+    }
+
+    pub fn having(mut self, filter: FilterNode) -> Self {
+        self.having = Some(filter);
+        self
+    }
+
+    pub fn sort(mut self, name: impl Into<FieldName>, direction: SortDirection) -> Self {
+        self.sort.push(SortSpec { field: name.into(), direction: Some(direction) });
+        self
+    }
+
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn cursor(mut self, cursor: Option<&str>) -> Self {
+        self.cursor = cursor.filter(|c| !c.is_empty()).map(str::to_owned);
+        self
+    }
 }
 
-#[derive(Serialize)]
 pub(crate) struct AggregateBody<'a> {
-    #[serde(flatten)]
     pub(crate) request: &'a AggregateRequest,
-    #[serde(flatten)]
     pub(crate) options: &'a AggregateOptions,
+}
+
+fn append(body: &mut JsonObject, key: &str, extra: Value) {
+    match (body.get_mut(key), extra) {
+        (Some(Value::Array(items)), Value::Array(more)) => items.extend(more),
+        (_, extra) => {
+            body.insert(key.to_owned(), extra);
+        }
+    }
+}
+
+impl AggregateBody<'_> {
+    pub(crate) fn encode(&self) -> SdkResult<Value> {
+        let mut body = object(self.request)?;
+        for (key, value) in object(self.options)? {
+            match key.as_str() {
+                "groupBy" | "metrics" => append(&mut body, &key, value),
+                _ => {
+                    body.insert(key, value);
+                }
+            }
+        }
+        Ok(Value::Object(body))
+    }
+}
+
+impl Serialize for AggregateBody<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.encode().map_err(|e| serde::ser::Error::custom(e.message))?.serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -316,6 +391,8 @@ pub struct AggregateAnswer {
     pub numbers: Option<AggregateNumbers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<QueryPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 fn answer_numbers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<AggregateNumbers>, D::Error> {
@@ -328,6 +405,7 @@ fn answer_numbers<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<O
 }
 
 const AGGREGATE_NUMBERS_IGNORED: &str = "The server ignored numbers: Text, so whole results could be rounded. Every server must run a version that supports it.";
+const AGGREGATE_LIMIT_IGNORED: &str = "The server ignored limit and answered more rows. Every server must run a version that supports expressions.";
 const AGGREGATE_EXPLAIN_IGNORED: &str = "The server ignored explain: true. Every server must run a version that supports it.";
 
 impl AggregateOptions {
@@ -337,6 +415,9 @@ impl AggregateOptions {
         }
         if self.explain && answer.plan.is_none() {
             return Err(SdkError::new(ErrorKind::Parse, "aggregate_option_ignored", AGGREGATE_EXPLAIN_IGNORED, None));
+        }
+        if self.limit.is_some_and(|limit| answer.rows.len() > limit as usize) {
+            return Err(SdkError::new(ErrorKind::Parse, "aggregate_option_ignored", AGGREGATE_LIMIT_IGNORED, None));
         }
         Ok(answer)
     }

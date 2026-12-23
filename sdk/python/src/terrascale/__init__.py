@@ -26,6 +26,7 @@ from .collection import (
 )
 from .database import AsyncDatabaseClient, DatabaseClient
 from .errors import NON_RETRYABLE_CODES, REQUEST_ID_HEADER, TerraScaleError
+from .expression import Expr
 from .filter import Filter, is_canonical_filter, resolve_filter
 from .live import MAX_RECONNECT_ATTEMPTS, AsyncQueryWatch, QuerySnapshot, QueryWatch
 from .models import (
@@ -96,6 +97,7 @@ __all__ = [
     "DatabaseInfo",
     "DatabasePage",
     "DeletedResponse",
+    "Expr",
     "FieldDefinition",
     "Filter",
     "HealthResponse",

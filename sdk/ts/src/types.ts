@@ -1,6 +1,7 @@
 import type { ApiKeyScope, DiscoveryCapabilities } from './types-account.js';
 import type { TenantDatabaseBinding } from './types-tenancy.js';
 import type { ApiKeyTenants } from './types-keys.js';
+import type { AggregateGroupEntry, ComputedSelect, Expression } from './types-expression.js';
 
 export type JsonPrimitive = string | number | boolean | null;
 
@@ -33,7 +34,9 @@ export type WireFilterOperator =
   | 'NotIn'
   | 'IContains'
   | 'ArrayContains'
-  | 'Exists';
+  | 'Exists'
+  | 'Between'
+  | 'IsEmpty';
 
 export type WireSortDirection = 'Asc' | 'Desc';
 
@@ -321,11 +324,13 @@ export interface FilterNode {
   readonly children?: readonly FilterNode[];
   readonly relationName?: string;
   readonly relationFilter?: FilterNode;
+  readonly args?: readonly Expression[];
 }
 
 export interface SortSpec {
   readonly field: string;
   readonly direction?: WireSortDirection;
+  readonly expr?: Expression;
 }
 
 export interface IncludeSpec {
@@ -342,6 +347,7 @@ export interface QueryRequest {
   readonly sort?: readonly SortSpec[];
   readonly include?: readonly IncludeSpec[];
   readonly select?: readonly string[];
+  readonly computed?: readonly ComputedSelect[];
   readonly limit?: number;
   readonly offset?: number;
   readonly cursor?: string;
@@ -352,14 +358,20 @@ export interface AggregateMetric {
   readonly as: string;
   readonly function: WireAggregateFunction;
   readonly field?: string;
+  readonly expr?: Expression;
 }
 
 export interface AggregateRequest {
   readonly where?: FilterNode;
   readonly groupBy?: readonly string[];
+  readonly groups?: readonly AggregateGroupEntry[];
   readonly metrics?: readonly AggregateMetric[];
   readonly explain?: boolean;
   readonly numbers?: 'Json' | 'Text';
+  readonly having?: FilterNode;
+  readonly sort?: readonly SortSpec[];
+  readonly limit?: number;
+  readonly cursor?: string;
 }
 
 export interface QueryPlan {
@@ -424,6 +436,7 @@ export interface AggregateResponse<K extends string = string> {
   readonly rows: readonly AggregateRow<K>[];
   readonly numbers?: 'Text';
   readonly plan?: QueryPlan;
+  readonly nextCursor?: string;
 }
 
 export interface TransactionResultItem {

@@ -71,6 +71,7 @@ export {
   MAX_BULK_DOCUMENTS,
   type AggregateInput,
   type AggregateMetricInput,
+  type AggregateSortInput,
   type CollectionContext,
   type CreateIndexOptions,
   type ExportFormat,
@@ -141,6 +142,7 @@ export {
   isCanonicalFilter,
   resolveFilter,
   toFilterValue,
+  type ExpressionComparisonOperator,
   type FilterHelpers,
   type FilterInput,
   type FilterValue,
@@ -276,6 +278,26 @@ export {
 } from './read-cache.js';
 export type * from './types.js';
 export type * from './types-keys.js';
+export type * from './types-expression.js';
+export {
+  hasQueryExpressions,
+  toAggregateBody,
+  toQueryBody,
+  type AggregateBody,
+  type ExpressionSortEntry,
+  type QueryBody,
+  type WireSortEntry,
+} from './query-body.js';
+export {
+  createExpressionBuilder,
+  expr,
+  expressionValueTypeToWire,
+  type DateStepUnit,
+  type DateTruncUnit,
+  type ExpressionBuilder,
+  type ExpressionValueType,
+  type JsonTypeName,
+} from './expression.js';
 export type * from './types-account.js';
 export type * from './types-analytics.js';
 export type * from './projects-team.js';

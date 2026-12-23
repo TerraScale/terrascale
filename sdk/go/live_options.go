@@ -253,6 +253,9 @@ func liveRequestInput(collection string, req *QueryRequest) (LiveQueryInput, *Sd
 	if (req.Offset != nil && *req.Offset > 0) || req.Cursor != "" {
 		return LiveQueryInput{}, liveInvalidInput("Live queries do not support offset or cursor paging; use limit instead.")
 	}
+	if len(req.SelectExprs) > 0 {
+		return LiveQueryInput{}, liveInvalidInput("Live queries do not support computed select values.")
+	}
 	in := LiveQueryInput{Collection: collection, Where: cloneFilterPtr(req.Where), Total: Bool(req.IncludeTotal != nil && *req.IncludeTotal)}
 	if req.Sort != nil {
 		in.Sort = make([]SortSpec, len(req.Sort))
@@ -306,6 +309,7 @@ func liveAggregateRequest(opts *LiveAggregateOptions) *AggregateRequest {
 		req.Metrics = make([]AggregateMetric, len(opts.Metrics))
 		for i, m := range opts.Metrics {
 			req.Metrics[i] = Metric(m.As, m.Function, m.Field)
+			req.Metrics[i].Expr = cloneExprPtr(m.Expr)
 		}
 	}
 	return req

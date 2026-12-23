@@ -4,6 +4,7 @@ mod core;
 mod cuts;
 mod edge;
 mod export;
+mod expressions;
 mod limits;
 mod live;
 mod live_session;

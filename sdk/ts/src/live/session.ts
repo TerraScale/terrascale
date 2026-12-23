@@ -2,6 +2,7 @@ import type { CollectionHandle } from '../collection.js';
 import { resolveFilter } from '../filter.js';
 import type { RequestPath, Transport } from '../http.js';
 import { QueryBuilder, toAggregateRequest, toSortSpecs } from '../query.js';
+import { hasQueryExpressions } from '../query-body.js';
 import { createSdkError, type SdkError } from '../result.js';
 import type { AnyCollectionDef, CollectionShape, ShapeOf, UntypedShape } from '../schema.js';
 import type { SearchRequest } from '../types.js';
@@ -177,7 +178,11 @@ export class LiveSession {
   ): LiveQueryHandle<never, TGroup | TAs>;
   aggregate(collection: Target, input: LiveAggregateOptions): LiveQueryHandle<unknown> {
     const name = targetName(collection);
-    return this.#add(input.name, 'aggregate', name, { collection: name, aggregate: toAggregateRequest(input) });
+    const aggregate = toAggregateRequest(input);
+    if (aggregate.groups !== undefined) {
+      return this.#add(input.name, 'aggregate', name, invalidInput('Live aggregates do not support expression groups.'));
+    }
+    return this.#add(input.name, 'aggregate', name, { collection: name, aggregate });
   }
 
   search<TDef extends AnyCollectionDef>(
@@ -270,6 +275,9 @@ export class LiveSession {
     const request = built.toRequest();
     if ((request.offset !== undefined && request.offset > 0) || request.cursor !== undefined) {
       return invalidInput('Live queries do not support offset or cursor paging; use limit instead.');
+    }
+    if (hasQueryExpressions(request)) {
+      return invalidInput('Live queries do not support computed select entries or expression sorts.');
     }
     return {
       collection,

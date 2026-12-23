@@ -2,10 +2,18 @@ namespace TerraScale;
 
 public sealed class AggregateBuilder
 {
+    public const int MaxLimit = 10000;
+
     private readonly CollectionClient _collection;
     private readonly List<string> _groupBy = [];
+    private readonly List<AggregateGroup> _groups = [];
     private readonly List<AggregateMetric> _metrics = [];
+    private readonly List<SortSpec> _sort = [];
     private FilterNode? _where;
+    private FilterNode? _having;
+    private int? _limit;
+    private string? _cursor;
+    private bool _computedGroups;
     private bool _explain;
     private AggregateNumbers? _numbers;
 
@@ -25,7 +33,59 @@ public sealed class AggregateBuilder
         {
             ArgumentException.ThrowIfNullOrEmpty(field);
             _groupBy.Add(field);
+            _groups.Add(AggregateGroup.ByField(field));
         }
+        return this;
+    }
+
+    public AggregateBuilder GroupBy(string alias, ExprNode expression)
+    {
+        _groups.Add(AggregateGroup.ByExpr(alias, expression));
+        _computedGroups = true;
+        return this;
+    }
+
+    public AggregateBuilder Count(ExprNode expression, string alias) => ExprMetric(AggregateFunction.Count, expression, alias);
+
+    public AggregateBuilder Sum(ExprNode expression, string alias) => ExprMetric(AggregateFunction.Sum, expression, alias);
+
+    public AggregateBuilder Avg(ExprNode expression, string alias) => ExprMetric(AggregateFunction.Avg, expression, alias);
+
+    public AggregateBuilder Min(ExprNode expression, string alias) => ExprMetric(AggregateFunction.Min, expression, alias);
+
+    public AggregateBuilder Max(ExprNode expression, string alias) => ExprMetric(AggregateFunction.Max, expression, alias);
+
+    public AggregateBuilder Having(FilterNode filter)
+    {
+        _having = Filter.Combine(FilterOperator.And, _having, filter);
+        return this;
+    }
+
+    public AggregateBuilder SortBy(string output)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(output);
+        _sort.Add(new SortSpec(output));
+        return this;
+    }
+
+    public AggregateBuilder SortByDesc(string output)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(output);
+        _sort.Add(new SortSpec(output, SortDirection.Desc));
+        return this;
+    }
+
+    public AggregateBuilder Limit(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, MaxLimit);
+        _limit = limit;
+        return this;
+    }
+
+    public AggregateBuilder After(string? cursor)
+    {
+        _cursor = cursor is { Length: > 0 } ? cursor : null;
         return this;
     }
 
@@ -63,15 +123,26 @@ public sealed class AggregateBuilder
 
     public AggregateRequest ToRequest() => new(
         _where,
-        _groupBy.Count > 0 ? [.. _groupBy] : null,
+        !_computedGroups && _groupBy.Count > 0 ? [.. _groupBy] : null,
         _metrics.Count > 0 ? [.. _metrics] : null)
     {
         Explain = _explain,
         Numbers = _numbers,
+        Groups = _computedGroups ? [.. _groups] : null,
+        Having = _having,
+        Sort = _sort.Count > 0 ? [.. _sort] : null,
+        Limit = _limit,
+        Cursor = _cursor,
     };
 
     public Task<AggregateDocumentsOutcome> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.AggregateAsync(ToRequest(), cancellationToken);
+
+    private AggregateBuilder ExprMetric(AggregateFunction function, ExprNode expression, string alias)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        return Metric(new AggregateMetric(alias, function) { Expr = expression });
+    }
 
     private AggregateBuilder FieldMetric(AggregateFunction function, string field, string alias)
     {

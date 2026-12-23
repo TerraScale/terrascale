@@ -46,6 +46,7 @@ public struct QueryRequest: Sendable, Equatable, Codable {
     public let offset: Int?
     public let cursor: String?
     public let includeTotal: Bool?
+    public let computed: [ComputedField]?
 
     public init(
         where filter: FilterNode? = nil,
@@ -55,7 +56,8 @@ public struct QueryRequest: Sendable, Equatable, Codable {
         limit: Int? = nil,
         offset: Int? = nil,
         cursor: String? = nil,
-        includeTotal: Bool? = nil
+        includeTotal: Bool? = nil,
+        computed: [ComputedField]? = nil
     ) {
         self.where = filter
         self.sort = sort?.isEmpty == true ? nil : sort
@@ -65,6 +67,7 @@ public struct QueryRequest: Sendable, Equatable, Codable {
         self.offset = offset
         self.cursor = cursor?.isEmpty == true ? nil : cursor
         self.includeTotal = includeTotal
+        self.computed = computed?.isEmpty == true ? nil : computed
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -76,6 +79,47 @@ public struct QueryRequest: Sendable, Equatable, Codable {
         case offset
         case cursor
         case includeTotal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = try container.decodeIfPresent([JSONValue].self, forKey: .select)
+        var fields: [String] = []
+        var computedFields: [ComputedField] = []
+        for entry in entries ?? [] {
+            if let name = entry.stringValue {
+                fields.append(name)
+            } else {
+                let data = try JSONEncoder().encode(entry)
+                computedFields.append(try JSONDecoder().decode(ComputedField.self, from: data))
+            }
+        }
+        self.init(
+            where: try container.decodeIfPresent(FilterNode.self, forKey: .where),
+            sort: try container.decodeIfPresent([SortSpec].self, forKey: .sort),
+            include: try container.decodeIfPresent([IncludeSpec].self, forKey: .include),
+            select: entries == nil ? nil : fields,
+            limit: try container.decodeIfPresent(Int.self, forKey: .limit),
+            offset: try container.decodeIfPresent(Int.self, forKey: .offset),
+            cursor: try container.decodeIfPresent(String.self, forKey: .cursor),
+            includeTotal: try container.decodeIfPresent(Bool.self, forKey: .includeTotal),
+            computed: computedFields
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.where, forKey: .where)
+        try container.encodeIfPresent(sort, forKey: .sort)
+        try container.encodeIfPresent(include, forKey: .include)
+        if select != nil || computed != nil {
+            let entries = (select ?? []).map { JSONValue.string($0) } + (computed ?? []).map { $0.toJSONValue() }
+            try container.encode(entries, forKey: .select)
+        }
+        try container.encodeIfPresent(limit, forKey: .limit)
+        try container.encodeIfPresent(offset, forKey: .offset)
+        try container.encodeIfPresent(cursor, forKey: .cursor)
+        try container.encodeIfPresent(includeTotal, forKey: .includeTotal)
     }
 }
 
@@ -127,6 +171,7 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
     private let offsetValue: Int?
     private let cursorValue: String?
     private let includeTotalValue: Bool?
+    private let computedFields: [ComputedField]
 
     init(
         execute: @escaping Executor,
@@ -138,7 +183,8 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         limitValue: Int? = nil,
         offsetValue: Int? = nil,
         cursorValue: String? = nil,
-        includeTotalValue: Bool? = nil
+        includeTotalValue: Bool? = nil,
+        computedFields: [ComputedField] = []
     ) {
         self.execute = execute
         self.watcher = watcher
@@ -150,6 +196,7 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         self.offsetValue = offsetValue
         self.cursorValue = cursorValue
         self.includeTotalValue = includeTotalValue
+        self.computedFields = computedFields
     }
 
     public func `where`(_ node: FilterNode) -> QueryBuilder<T> {
@@ -240,6 +287,14 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         copy(sorts: sorts + [SortSpec(field: field, direction: direction)])
     }
 
+    public func sort(_ expr: Expr, direction: SortDirection = .asc) -> QueryBuilder<T> {
+        copy(sorts: sorts + [SortSpec(expr: expr, direction: direction)])
+    }
+
+    public func whereExpression(_ condition: Expr) -> QueryBuilder<T> {
+        self.where(Filter.expression(condition))
+    }
+
     public func include(
         _ relation: String,
         as alias: String? = nil,
@@ -268,6 +323,10 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         copy(selectedFields: fields)
     }
 
+    public func select(as alias: String, _ expr: Expr) -> QueryBuilder<T> {
+        copy(computedFields: computedFields + [ComputedField(as: alias, expr: expr)])
+    }
+
     public func limit(_ value: Int) -> QueryBuilder<T> {
         copy(limitValue: value)
     }
@@ -293,7 +352,8 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
             limit: limitValue,
             offset: offsetValue,
             cursor: cursorValue,
-            includeTotal: includeTotalValue
+            includeTotal: includeTotalValue,
+            computed: computedFields.isEmpty ? nil : computedFields
         )
     }
 
@@ -330,7 +390,8 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         offsetValue: Int? = nil,
         cursorValue: String? = nil,
         setCursor: Bool = false,
-        includeTotalValue: Bool? = nil
+        includeTotalValue: Bool? = nil,
+        computedFields: [ComputedField]? = nil
     ) -> QueryBuilder<T> {
         QueryBuilder<T>(
             execute: execute,
@@ -342,12 +403,16 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
             limitValue: limitValue ?? self.limitValue,
             offsetValue: offsetValue ?? self.offsetValue,
             cursorValue: setCursor ? cursorValue : self.cursorValue,
-            includeTotalValue: includeTotalValue ?? self.includeTotalValue
+            includeTotalValue: includeTotalValue ?? self.includeTotalValue,
+            computedFields: computedFields ?? self.computedFields
         )
     }
 }
 
 func tryBuildQueryGetParams(_ request: QueryRequest) -> [(String, String)]? {
+    if request.computed != nil || request.sort?.contains(where: { $0.expr != nil }) == true {
+        return nil
+    }
     guard let includeParam = encodeSimpleIncludes(request.include) else {
         return nil
     }

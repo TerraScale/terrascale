@@ -36,6 +36,7 @@ data class FilterNode(
     val relationName: String? = null,
     val relationFilter: FilterNode? = null,
     val fields: List<String>? = null,
+    val args: List<ExpressionNode>? = null,
 ) {
     fun toJsonObject(): JsonObject {
         val entries = LinkedHashMap<String, JsonElement>()
@@ -57,6 +58,9 @@ data class FilterNode(
         }
         if (relationFilter != null) {
             entries["relationFilter"] = relationFilter.toJsonObject()
+        }
+        if (args != null) {
+            entries["args"] = JsonArray(args.map { it.toJsonObject() })
         }
         return JsonObject(entries)
     }
@@ -185,6 +189,42 @@ object Filter {
 
     fun relation(name: String, where: FilterNode? = null): FilterNode =
         FilterNode(op = FilterOperator.RELATION, relationName = name, relationFilter = where)
+
+    fun expression(op: FilterOperator, args: List<ExpressionNode>): FilterNode =
+        FilterNode(op = op, args = args.toList())
+
+    fun expression(op: FilterOperator, vararg args: ExpressionNode): FilterNode =
+        expression(op, args.toList())
+
+    fun compare(op: FilterOperator, left: ExpressionNode, right: ExpressionNode): FilterNode =
+        expression(op, left, right)
+
+    fun compareFields(op: FilterOperator, left: String, right: String): FilterNode =
+        compare(op, Expression.field(left), Expression.field(right))
+
+    fun between(field: String, low: JsonElement, high: JsonElement): FilterNode =
+        between(Expression.field(field), Expression.value(low), Expression.value(high))
+
+    fun between(field: String, low: Number, high: Number): FilterNode =
+        between(field, JsonPrimitive(low), JsonPrimitive(high))
+
+    fun between(field: String, low: String, high: String): FilterNode =
+        between(field, JsonPrimitive(low), JsonPrimitive(high))
+
+    fun between(subject: ExpressionNode, low: ExpressionNode, high: ExpressionNode): FilterNode =
+        expression(FilterOperator.AND, Expression.call("Between", subject, low, high))
+
+    fun isEmpty(field: String): FilterNode = isEmpty(Expression.field(field))
+
+    fun isEmpty(subject: ExpressionNode): FilterNode =
+        expression(FilterOperator.AND, Expression.call("IsEmpty", subject))
+
+    fun isJsonNull(field: String): FilterNode = typeIs(field, "null")
+
+    fun isMissing(field: String): FilterNode = typeIs(field, "missing")
+
+    private fun typeIs(field: String, type: String): FilterNode =
+        compare(FilterOperator.EQ, Expression.typeOf(Expression.field(field)), Expression.value(type))
 }
 
 internal fun combineFilters(op: FilterOperator, left: FilterNode?, right: FilterNode): FilterNode {

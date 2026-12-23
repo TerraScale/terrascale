@@ -8,10 +8,41 @@ public enum SortDirection: String, Sendable, Equatable, Codable {
 public struct SortSpec: Sendable, Equatable, Codable {
     public let field: String
     public let direction: SortDirection
+    public let expr: Expr?
 
     public init(field: String, direction: SortDirection = .asc) {
         self.field = field
         self.direction = direction
+        self.expr = nil
+    }
+
+    public init(expr: Expr, direction: SortDirection = .asc) {
+        self.field = ""
+        self.direction = direction
+        self.expr = expr
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case field
+        case direction
+        case expr
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.field = try container.decodeIfPresent(String.self, forKey: .field) ?? ""
+        self.direction = try container.decodeIfPresent(SortDirection.self, forKey: .direction) ?? .asc
+        self.expr = try container.decodeIfPresent(Expr.self, forKey: .expr)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let expr {
+            try container.encode(expr, forKey: .expr)
+        } else {
+            try container.encode(field, forKey: .field)
+        }
+        try container.encode(direction, forKey: .direction)
     }
 
     public static func parse(_ shorthand: String) -> SortSpec {
@@ -26,7 +57,13 @@ public struct SortSpec: Sendable, Equatable, Codable {
     }
 
     func toJSONValue() -> JSONValue {
-        .object([
+        if let expr {
+            return .object([
+                "expr": expr.toJSONValue(),
+                "direction": .string(direction.rawValue),
+            ])
+        }
+        return .object([
             "field": .string(field),
             "direction": .string(direction.rawValue),
         ])

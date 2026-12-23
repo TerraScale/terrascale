@@ -25,6 +25,8 @@ public enum FilterOperator
     IContains,
     ArrayContains,
     Exists,
+    Between,
+    IsEmpty,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SortDirection>))]
@@ -62,11 +64,22 @@ public sealed record FilterNode(
     FilterNode? RelationFilter = null)
 {
     public IReadOnlyList<string>? Fields { get; init; }
+
+    public IReadOnlyList<ExprNode>? Args { get; init; }
 }
 
 public sealed record SortSpec(
     string Field,
-    SortDirection Direction = SortDirection.Asc);
+    SortDirection Direction = SortDirection.Asc)
+{
+    public ExprNode? Expr { get; init; }
+
+    public static SortSpec ByExpr(ExprNode expression, SortDirection direction = SortDirection.Asc)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        return new SortSpec(null!, direction) { Expr = expression };
+    }
+}
 
 public sealed record IncludeSpec(
     string Relation,
@@ -87,12 +100,18 @@ public sealed record QueryRequest(
     public string? Cursor { get; init; }
 
     public bool? IncludeTotal { get; init; }
+
+    [JsonIgnore]
+    public IReadOnlyList<ComputedField>? Computed { get; init; }
 }
 
 public sealed record AggregateMetric(
     string As,
     AggregateFunction Function,
-    string? Field = null);
+    string? Field = null)
+{
+    public ExprNode? Expr { get; init; }
+}
 
 public sealed record AggregateRequest(
     FilterNode? Where = null,
@@ -103,6 +122,17 @@ public sealed record AggregateRequest(
     public bool Explain { get; init; }
 
     public AggregateNumbers? Numbers { get; init; }
+
+    [JsonIgnore]
+    public IReadOnlyList<AggregateGroup>? Groups { get; init; }
+
+    public FilterNode? Having { get; init; }
+
+    public IReadOnlyList<SortSpec>? Sort { get; init; }
+
+    public int? Limit { get; init; }
+
+    public string? Cursor { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AggregateNumbers>))]
@@ -187,6 +217,8 @@ public sealed record AggregateResponse(IReadOnlyList<IReadOnlyDictionary<string,
     public AggregateNumbers? Numbers { get; init; }
 
     public QueryPlan? Plan { get; init; }
+
+    public string? NextCursor { get; init; }
 }
 
 internal sealed record CountDocumentsResponse(long Count);

@@ -1,6 +1,9 @@
 import { filterOperatorToWire, type ComparisonOperator } from './enums.js';
 import { isRecord } from './http-errors.js';
+import type { Expression } from './types-expression.js';
 import type { FilterNode, JsonPrimitive, JsonValue } from './types.js';
+
+export type ExpressionComparisonOperator = Exclude<ComparisonOperator, 'isNull' | 'exists'>;
 
 export type FilterValue = JsonValue | Date;
 
@@ -27,6 +30,13 @@ export interface FilterHelpers<TField extends string = string, TRelation extends
   or(...nodes: readonly FilterNode[]): FilterNode;
   not(node: FilterNode): FilterNode;
   relation(name: TRelation, where?: FilterInput): FilterNode;
+  compare(op: ExpressionComparisonOperator, left: Expression, right: Expression): FilterNode;
+  compareFields(op: ExpressionComparisonOperator, left: TField, right: TField): FilterNode;
+  between(field: TField, low: FilterValue, high: FilterValue): FilterNode;
+  betweenExpressions(subject: Expression, low: Expression, high: Expression): FilterNode;
+  isEmpty(field: TField): FilterNode;
+  isJsonNull(field: TField): FilterNode;
+  isMissing(field: TField): FilterNode;
 }
 
 export interface ShorthandOperators {
@@ -130,6 +140,10 @@ export function combine(op: 'And' | 'Or', left: FilterNode | undefined, right: F
   return { op, children: [left, right] };
 }
 
+function typeIs(field: string, name: 'null' | 'missing'): FilterNode {
+  return { op: 'Eq', args: [{ op: 'TypeOf', args: [{ field }] }, { value: name }] };
+}
+
 export function createFilterHelpers<TField extends string = string, TRelation extends string = string>(): FilterHelpers<TField, TRelation> {
   return {
     eq: (field, value) => compare('eq', field, value),
@@ -159,6 +173,13 @@ export function createFilterHelpers<TField extends string = string, TRelation ex
         ? { op: 'Relation', relationName: name }
         : { op: 'Relation', relationName: name, relationFilter };
     },
+    compare: (op, left, right) => ({ op: filterOperatorToWire[op], args: [left, right] }),
+    compareFields: (op, left, right) => ({ op: filterOperatorToWire[op], args: [{ field: left }, { field: right }] }),
+    between: (field, low, high) => ({ op: 'Between', field, value: [toFilterValue(low), toFilterValue(high)] }),
+    betweenExpressions: (subject, low, high) => ({ op: 'Between', args: [subject, low, high] }),
+    isEmpty: (field) => ({ op: 'IsEmpty', field }),
+    isJsonNull: (field) => typeIs(field, 'null'),
+    isMissing: (field) => typeIs(field, 'missing'),
   };
 }
 
@@ -177,7 +198,7 @@ export function resolveFilter<TField extends string, TRelation extends string>(
   return compileNode(input as unknown as Readonly<Record<string, unknown>>);
 }
 
-const CANONICAL_KEYS: ReadonlySet<string> = new Set(['op', 'field', 'fields', 'value', 'children', 'relationname', 'relationfilter']);
+const CANONICAL_KEYS: ReadonlySet<string> = new Set(['op', 'field', 'fields', 'value', 'children', 'relationname', 'relationfilter', 'args']);
 
 const WIRE_OPERATORS: ReadonlySet<string> = new Set(
   [
@@ -200,6 +221,8 @@ const WIRE_OPERATORS: ReadonlySet<string> = new Set(
     'IContains',
     'ArrayContains',
     'Exists',
+    'Between',
+    'IsEmpty',
   ].map((op) => op.toLowerCase()),
 );
 

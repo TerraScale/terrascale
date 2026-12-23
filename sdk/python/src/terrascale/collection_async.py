@@ -359,7 +359,7 @@ class AsyncCollectionHandle:
         where: Mapping[str, Any] | None = None,
         sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None = None,
         include: Sequence[str | Mapping[str, Any]] | None = None,
-        select: Sequence[str] | None = None,
+        select: Sequence[str | Mapping[str, Any]] | None = None,
         limit: int | None = None,
         offset: int | None = None,
         cursor: str | None = None,
@@ -475,13 +475,27 @@ class AsyncCollectionHandle:
         self,
         *,
         where: Mapping[str, Any] | None = None,
-        group_by: Sequence[str] | None = None,
+        group_by: Sequence[str | Mapping[str, Any]] | None = None,
         metrics: Sequence[Mapping[str, Any]] | None = None,
         explain: bool = False,
         numbers: str | None = None,
         options: RequestOptions | None = None,
+        having: Mapping[str, Any] | None = None,
+        sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
     ) -> AggregateResponse:
-        body = to_aggregate_request(where=where, group_by=group_by, metrics=metrics, explain=explain, numbers=numbers)
+        body = to_aggregate_request(
+            where=where,
+            group_by=group_by,
+            metrics=metrics,
+            explain=explain,
+            numbers=numbers,
+            having=having,
+            sort=sort,
+            limit=limit,
+            cursor=cursor,
+        )
         raw = await self._transport.json(
             "POST",
             self._paths.aggregate_path,

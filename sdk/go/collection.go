@@ -443,7 +443,8 @@ func normalizeAggregate(req AggregateRequest) AggregateRequest {
 		}
 		metrics := make([]AggregateMetric, len(req.Metrics))
 		for j, mm := range req.Metrics {
-			metrics[j] = Metric(mm.As, mm.Function, mm.Field)
+			metrics[j] = mm
+			metrics[j].Function = Metric(mm.As, mm.Function, mm.Field).Function
 		}
 		req.Metrics = metrics
 		break

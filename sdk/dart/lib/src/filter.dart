@@ -1,3 +1,4 @@
+import 'expression.dart';
 import 'models.dart';
 
 enum FilterOperator {
@@ -36,8 +37,10 @@ final class FilterNode {
     this.relationName,
     this.relationFilter,
     List<String>? fields,
+    List<Expr>? args,
   })  : children = children == null ? null : List<FilterNode>.unmodifiable(children),
-        fields = fields == null ? null : List<String>.unmodifiable(fields);
+        fields = fields == null ? null : List<String>.unmodifiable(fields),
+        args = args == null ? null : List<Expr>.unmodifiable(args);
 
   final FilterOperator op;
   final String? field;
@@ -47,6 +50,7 @@ final class FilterNode {
   final String? relationName;
   final FilterNode? relationFilter;
   final List<String>? fields;
+  final List<Expr>? args;
 
   JsonMap toJson() {
     final map = <String, Object?>{'op': op.wireValue};
@@ -58,6 +62,9 @@ final class FilterNode {
     }
     if (hasValue) {
       map['value'] = normalizeFilterValue(value);
+    }
+    if (args != null) {
+      map['args'] = args!.map((arg) => arg.toJson()).toList(growable: false);
     }
     if (children != null) {
       map['children'] = children!.map((child) => child.toJson()).toList(growable: false);
@@ -152,6 +159,29 @@ abstract final class Filter {
 
   static FilterNode relation(String name, {FilterNode? where}) =>
       FilterNode(op: FilterOperator.relation, relationName: name, relationFilter: where);
+
+  static FilterNode withArgs(FilterOperator op, List<Expr> args) => FilterNode(op: op, args: args);
+
+  static FilterNode compare(FilterOperator op, Expr left, Expr right) => FilterNode(op: op, args: <Expr>[left, right]);
+
+  static FilterNode compareFields(FilterOperator op, String left, String right) =>
+      compare(op, Expr.field(left), Expr.field(right));
+
+  static FilterNode between(String field, Object low, Object high) =>
+      betweenExpr(Expr.field(field), Expr.value(low), Expr.value(high));
+
+  static FilterNode betweenExpr(Expr subject, Expr low, Expr high) =>
+      FilterNode(op: FilterOperator.and, args: <Expr>[Expr.apply('Between', <Expr>[subject, low, high])]);
+
+  static FilterNode isEmpty(String field) =>
+      FilterNode(op: FilterOperator.and, args: <Expr>[Expr.apply('IsEmpty', <Expr>[Expr.field(field)])]);
+
+  static FilterNode isJsonNull(String field) => _typeOf(field, 'null');
+
+  static FilterNode isMissing(String field) => _typeOf(field, 'missing');
+
+  static FilterNode _typeOf(String field, String type) =>
+      compare(FilterOperator.eq, Expr.typeOf(Expr.field(field)), Expr.value(type));
 }
 
 FilterNode combineFilters(FilterOperator op, FilterNode? left, FilterNode right) {

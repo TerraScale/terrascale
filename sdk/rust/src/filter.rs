@@ -3,10 +3,11 @@ use serde_json::Value;
 use std::borrow::Cow;
 
 use crate::enums::FilterOp;
+use crate::expr::Expr;
 
 pub type FieldName = Cow<'static, str>;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "camelCase")]
 pub struct FilterNode {
@@ -23,11 +24,13 @@ pub struct FilterNode {
     pub relation_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relation_filter: Option<Box<FilterNode>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<Expr>>,
 }
 
 impl FilterNode {
     pub fn new(op: FilterOp) -> Self {
-        Self { op, field: None, fields: None, value: None, children: None, relation_name: None, relation_filter: None }
+        Self { op, field: None, fields: None, value: None, children: None, relation_name: None, relation_filter: None, args: None }
     }
 
     pub fn with_field(mut self, field: impl Into<FieldName>) -> Self {
@@ -60,6 +63,11 @@ impl FilterNode {
         self
     }
 
+    pub fn with_args(mut self, args: impl IntoIterator<Item = Expr>) -> Self {
+        self.args = Some(args.into_iter().collect());
+        self
+    }
+
     fn leaf(op: FilterOp, field: impl Into<FieldName>, value: Option<Value>) -> Self {
         Self {
             op,
@@ -69,6 +77,7 @@ impl FilterNode {
             children: None,
             relation_name: None,
             relation_filter: None,
+            args: None,
         }
     }
 
@@ -81,6 +90,7 @@ impl FilterNode {
             children: Some(children),
             relation_name: None,
             relation_filter: None,
+            args: None,
         }
     }
 
@@ -201,6 +211,7 @@ impl Filter {
             children: None,
             relation_name: None,
             relation_filter: None,
+            args: None,
         }
     }
 
@@ -257,6 +268,43 @@ impl Filter {
             children: None,
             relation_name: Some(name.into()),
             relation_filter: filter.map(Box::new),
+            args: None,
         }
+    }
+
+    pub fn args(op: FilterOp, args: impl IntoIterator<Item = Expr>) -> FilterNode {
+        FilterNode::new(op).with_args(args)
+    }
+
+    pub fn condition(condition: Expr) -> FilterNode {
+        Self::args(FilterOp::And, [condition])
+    }
+
+    pub fn compare(op: FilterOp, left: Expr, right: Expr) -> FilterNode {
+        Self::args(op, [left, right])
+    }
+
+    pub fn compare_fields(op: FilterOp, left: impl Into<FieldName>, right: impl Into<FieldName>) -> FilterNode {
+        Self::compare(op, Expr::field(left), Expr::field(right))
+    }
+
+    pub fn between(field: impl Into<FieldName>, low: impl Into<Value>, high: impl Into<Value>) -> FilterNode {
+        Self::condition(Expr::between(Expr::field(field), Expr::value(low), Expr::value(high)))
+    }
+
+    pub fn between_exprs(value: Expr, low: Expr, high: Expr) -> FilterNode {
+        Self::condition(Expr::between(value, low, high))
+    }
+
+    pub fn is_empty(field: impl Into<FieldName>) -> FilterNode {
+        Self::condition(Expr::is_empty(Expr::field(field)))
+    }
+
+    pub fn is_json_null(field: impl Into<FieldName>) -> FilterNode {
+        Self::compare(FilterOp::Eq, Expr::type_of(Expr::field(field)), Expr::value("null"))
+    }
+
+    pub fn is_missing(field: impl Into<FieldName>) -> FilterNode {
+        Self::compare(FilterOp::Eq, Expr::type_of(Expr::field(field)), Expr::value("missing"))
     }
 }

@@ -179,6 +179,10 @@ internal static class QueryJsonFastPath
         }
         var inner = depth + 1;
         var first = NoProperty;
+        if (value.Computed is { Count: > 0 })
+        {
+            return NoProperty;
+        }
         if (value.Where is { } where)
         {
             first = 0;
@@ -335,7 +339,7 @@ internal static class QueryJsonFastPath
     private static bool Node(RawJsonBuilder b, FilterNode node, int depth)
     {
         var inner = depth + 1;
-        if (!b.CanOpen(depth) || !b.CanSerialize(inner) || (uint)node.Op > (uint)FilterOperator.Exists)
+        if (!b.CanOpen(depth) || !b.CanSerialize(inner) || (uint)node.Op > (uint)FilterOperator.IsEmpty || node.Args is not null)
         {
             return false;
         }
@@ -396,7 +400,7 @@ internal static class QueryJsonFastPath
 
     private static bool Sort(RawJsonBuilder b, SortSpec spec, int depth)
     {
-        if (!b.CanOpen(depth) || !b.CanSerialize(depth + 1) || spec.Direction is not (SortDirection.Asc or SortDirection.Desc))
+        if (!b.CanOpen(depth) || !b.CanSerialize(depth + 1) || spec.Direction is not (SortDirection.Asc or SortDirection.Desc) || spec.Expr is not null)
         {
             return false;
         }
@@ -502,6 +506,8 @@ internal static class QueryJsonFastPath
         FilterOperator.IContains => "IContains"u8,
         FilterOperator.ArrayContains => "ArrayContains"u8,
         FilterOperator.Exists => "Exists"u8,
+        FilterOperator.Between => "Between"u8,
+        FilterOperator.IsEmpty => "IsEmpty"u8,
         _ => throw new UnreachableException(),
     };
 }

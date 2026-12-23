@@ -23,6 +23,7 @@ import type { LiveCacheDatabase } from './live/cache.js';
 import { liveCacheIdentity } from './live/identity.js';
 import type { LiveQueryHandle } from './live/store.js';
 import { createWatchSource } from './live/watch.js';
+import { toAggregateBody, toQueryBody } from './query-body.js';
 import {
   QueryBuilder,
   checkAggregateAnswer,
@@ -62,7 +63,7 @@ import type {
 import type { BulkWriteResponse, IndexInfo } from './types-data.js';
 import { runVectorSearch, type VectorSearchOptions, type VectorSearchResponse } from './vector-search.js';
 
-export type { AggregateInput, AggregateMetricInput } from './query.js';
+export type { AggregateInput, AggregateMetricInput, AggregateSortInput } from './query.js';
 
 export interface GetDocumentOptions<TRelation extends string = string, TField extends string = string> extends RequestOptions {
   readonly include?: readonly TRelation[];
@@ -649,7 +650,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       method: 'POST',
       path: this.#queryPath,
       idempotent: true,
-      json: request,
+      json: toQueryBody(request),
       options,
       ...(batchInternal ? { batchInternal: true } : {}),
     });
@@ -713,9 +714,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     return entries.length > 0 ? this.#ctx.transport.storeDecomposedDocuments(entries, meta) : Promise.resolve();
   }
 
-  toAggregateRequest<const TGroup extends TShape['field'] = never, const TAs extends string = never>(
-    input: AggregateInput<TShape['field'], TGroup, TAs>,
-  ): AggregateRequest {
+  toAggregateRequest<const TGroup extends TShape['field'] = never, const TAs extends string = never>(input: AggregateInput<TShape['field'], TGroup, TAs>): AggregateRequest {
     return toAggregateRequest(input);
   }
 
@@ -729,7 +728,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
         method: 'POST',
         path: this.#aggregatePath,
         idempotent: true,
-        json: request,
+        json: toAggregateBody(request),
         options,
       })
       .then((result) => (result.ok ? checkAggregateAnswer(request, result.data) : result));

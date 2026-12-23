@@ -132,6 +132,11 @@ internal static class LiveSpecs
             throw new NotSupportedException(
                 "Live queries do not support After(cursor). Remove After(...) before watching, or read pages with RunAsync or StreamPagesAsync.");
         }
+        if (request.Computed is { Count: > 0 })
+        {
+            throw new NotSupportedException(
+                "Live queries do not support computed select entries. Select stored fields before watching, or read pages with RunAsync or StreamPagesAsync.");
+        }
         var spec = Base(collection);
         AddWhere(spec, request.Where);
         AddSort(spec, request.Sort ?? []);
@@ -193,7 +198,9 @@ internal static class LiveSpecs
         var array = new JsonArray();
         foreach (var item in sort)
         {
-            array.Add((JsonNode?)JsonValue.Create(item.Direction == SortDirection.Desc ? $"-{item.Field}" : item.Field));
+            array.Add(item.Expr is not null
+                ? JsonSerializer.SerializeToNode(item, SdkWireJsonContext.Default.SortSpec)
+                : JsonValue.Create(item.Direction == SortDirection.Desc ? $"-{item.Field}" : item.Field));
         }
         spec["sort"] = array;
     }

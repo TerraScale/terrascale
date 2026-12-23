@@ -8,6 +8,7 @@ pub mod database;
 pub mod enums;
 pub mod error;
 pub mod export;
+pub mod expr;
 pub mod files;
 pub mod filter;
 pub mod handler;
@@ -26,6 +27,7 @@ mod progress;
 pub mod project_transfers;
 pub mod projects;
 pub mod query;
+pub mod query_expr;
 mod read_token;
 pub mod realtime;
 mod redact;
@@ -72,6 +74,7 @@ pub use error::{
 };
 pub use export::{CollectionExportFormat, CollectionExportOptions, DownloadedExport, COLLECTION_EXPORT_MAX_LIMIT, NDJSON_MEDIA_TYPE};
 pub use files::{ByteRange, Disposition, DownloadedObject, Files, GetObjectOptions, ListObjectsOptions, ObjectMetadata, PutObjectOptions};
+pub use expr::{Expr, ExprOp, ExprType, TimeUnit};
 pub use filter::{FieldName, Filter, FilterNode};
 pub use handler::{HandlerFuture, HttpHandler, HttpRequest, HttpResponse, ResponseBody};
 pub use live::{
@@ -96,6 +99,7 @@ pub use project_transfers::{
 };
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
+pub use query_expr::{AggregateExprMetric, AggregateGroup, SelectEntry, SortEntry};
 pub use tenancy::Tenancy;
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;

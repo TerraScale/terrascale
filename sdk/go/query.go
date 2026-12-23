@@ -31,7 +31,7 @@ func normalizeSorts(sorts []SortSpec) []SortSpec {
 	}
 	out := make([]SortSpec, len(sorts))
 	for i, s := range sorts {
-		out[i] = SortSpec{Field: s.Field, Direction: normalizeSortDirection(s.Direction)}
+		out[i] = SortSpec{Field: s.Field, Direction: normalizeSortDirection(s.Direction), Expr: cloneExprPtr(s.Expr)}
 	}
 	return out
 }
@@ -181,6 +181,7 @@ func (l *sortLink) slice() []SortSpec {
 type queryExt struct {
 	include []IncludeSpec
 	sel     []string
+	selExpr []SelectExpr
 }
 
 const (
@@ -411,6 +412,7 @@ func (b *QueryBuilder[T]) ToRequest() QueryRequest {
 			req.Select = make([]string, len(ext.sel))
 			copy(req.Select, ext.sel)
 		}
+		req.SelectExprs = cloneSelectExprs(ext.selExpr)
 	}
 	switch st.flags & (queryHasLimit | queryHasOffset) {
 	case queryHasLimit | queryHasOffset:

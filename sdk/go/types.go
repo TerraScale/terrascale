@@ -88,6 +88,7 @@ type QueryResponse[T any] struct {
 type SortSpec struct {
 	Field     string        `json:"field"`
 	Direction SortDirection `json:"direction,omitempty"`
+	Expr      *Expr         `json:"expr,omitempty"`
 }
 
 type IncludeSpec struct {
@@ -108,12 +109,14 @@ type QueryRequest struct {
 	Offset       *int          `json:"offset,omitempty"`
 	Cursor       string        `json:"cursor,omitempty"`
 	IncludeTotal *bool         `json:"includeTotal,omitempty"`
+	SelectExprs  []SelectExpr  `json:"-"`
 }
 
 type AggregateMetric struct {
 	As       string            `json:"as"`
 	Function AggregateFunction `json:"function"`
 	Field    string            `json:"field,omitempty"`
+	Expr     *Expr             `json:"expr,omitempty"`
 }
 
 type AggregateRequest struct {
@@ -122,6 +125,11 @@ type AggregateRequest struct {
 	Metrics []AggregateMetric `json:"metrics,omitempty"`
 	Explain bool              `json:"explain,omitempty"`
 	Numbers AggregateNumbers  `json:"numbers,omitempty"`
+	Groups  []AggregateGroup  `json:"-"`
+	Having  *FilterNode       `json:"having,omitempty"`
+	Sort    []SortSpec        `json:"sort,omitempty"`
+	Limit   *int              `json:"limit,omitempty"`
+	Cursor  string            `json:"cursor,omitempty"`
 }
 
 type AggregateNumbers string
@@ -141,9 +149,10 @@ type QueryPlan struct {
 }
 
 type AggregateResponse struct {
-	Rows    []map[string]any `json:"rows"`
-	Numbers AggregateNumbers `json:"numbers,omitempty"`
-	Plan    *QueryPlan       `json:"plan,omitempty"`
+	Rows       []map[string]any `json:"rows"`
+	Numbers    AggregateNumbers `json:"numbers,omitempty"`
+	Plan       *QueryPlan       `json:"plan,omitempty"`
+	NextCursor string           `json:"nextCursor,omitempty"`
 }
 
 type SearchRequest struct {

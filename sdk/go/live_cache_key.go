@@ -275,7 +275,10 @@ func appendCanonFallback(b []byte, v any, stack *[]uintptr) []byte {
 }
 
 func appendCanonFilter(b []byte, n *FilterNode, stack *[]uintptr) []byte {
-	kvs := make([]canonKV, 0, 7)
+	kvs := make([]canonKV, 0, 8)
+	if n.Args != nil {
+		kvs = append(kvs, canonKV{"args", n.Args})
+	}
 	if n.Children != nil {
 		kvs = append(kvs, canonKV{"children", n.Children})
 	}
@@ -299,6 +302,9 @@ func appendCanonFilter(b []byte, n *FilterNode, stack *[]uintptr) []byte {
 }
 
 func canonSortKVs(s SortSpec) []canonKV {
+	if s.Expr != nil {
+		return []canonKV{{"direction", string(s.Direction)}, {"expr", s.Expr}}
+	}
 	if s.Direction == "" {
 		return []canonKV{{"field", s.Field}}
 	}
@@ -327,6 +333,9 @@ func canonIncludeKVs(in *IncludeSpec) []canonKV {
 }
 
 func canonMetricKVs(m AggregateMetric) []canonKV {
+	if m.Expr != nil {
+		return []canonKV{{"as", m.As}, {"expr", m.Expr}, {"function", string(m.Function)}}
+	}
 	if m.Field == "" {
 		return []canonKV{{"as", m.As}, {"function", string(m.Function)}}
 	}

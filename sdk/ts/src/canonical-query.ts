@@ -112,6 +112,7 @@ function encodeSorts(sorts: readonly SortSpec[] | undefined): string | null | un
   const entries: string[] = [];
   for (const spec of sorts) {
     if (
+      spec.expr !== undefined ||
       !isSimpleToken(spec.field) ||
       spec.field.startsWith('-') ||
       spec.field.startsWith('+') ||
@@ -142,6 +143,9 @@ function encodeIfFits(params: QueryParams): string | null {
 }
 
 function buildQueryParams(request: QueryRequest): QueryParams | null {
+  if (request.computed !== undefined && request.computed.length > 0) {
+    return null;
+  }
   const include = encodeIncludes(request.include);
   if (include === null) {
     return null;

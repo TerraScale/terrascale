@@ -208,7 +208,7 @@ func shorthandSortParam(sorts []SortSpec) (string, bool) {
 	size := len(sorts)
 	for i := range sorts {
 		f := sorts[i].Field
-		if !shorthandFieldValid(f) || strings.HasPrefix(f, "-") || strings.HasPrefix(f, "+") {
+		if sorts[i].Expr != nil || !shorthandFieldValid(f) || strings.HasPrefix(f, "-") || strings.HasPrefix(f, "+") {
 			return "", false
 		}
 		dir := normalizeSortDirection(sorts[i].Direction)
@@ -286,6 +286,9 @@ func queryEncodedLen(q *queryParams) int {
 }
 
 func buildCanonicalQueryParams(req *QueryRequest) (*queryParams, bool, error) {
+	if len(req.SelectExprs) > 0 || filterHasArgs(req.Where) {
+		return nil, false, nil
+	}
 	includeStr, ok := shorthandIncludeSpecsParam(req.Include)
 	if !ok {
 		return nil, false, nil
@@ -323,6 +326,9 @@ func buildCanonicalSearchParams(query string, opts *SearchOptions) (*queryParams
 	var includeStr, selectStr string
 	var ok bool
 	if opts != nil {
+		if filterHasArgs(opts.Where) {
+			return nil, false, nil
+		}
 		if includeStr, ok = shorthandIncludeSpecsParam(opts.Include); !ok {
 			return nil, false, nil
 		}
@@ -357,6 +363,9 @@ func buildCanonicalSearchParams(query string, opts *SearchOptions) (*queryParams
 func buildCanonicalCountParams(where *FilterNode) (*queryParams, bool, error) {
 	if where == nil {
 		return nil, true, nil
+	}
+	if filterHasArgs(where) {
+		return nil, false, nil
 	}
 	encoded, err := canonicalFilterParam(where)
 	if err != nil {

@@ -7,31 +7,34 @@ use std::time::Duration;
 use crate::collection::Collection;
 use crate::enums::{FilterOp, SortDirection};
 use crate::error::{SdkError, SdkResult};
+use crate::expr::Expr;
 use crate::filter::{combine, FieldName, Filter, FilterNode};
 use crate::live::{LiveQuery, LiveSessionOptions};
 use crate::models::{IncludeSpec, QueryRequest, QueryResponse, SortSpec, StoredDocument};
 use crate::pagination::stream_cursor_pages;
+use crate::query_expr::{QueryExpressions, SelectEntry, SortEntry};
 use crate::transport::RequestOptions;
 
 #[derive(Debug)]
 pub struct QueryBuilder<T> {
     collection: Option<Collection<T>>,
     request: QueryRequest,
+    expressions: QueryExpressions,
 }
 
 impl<T> Clone for QueryBuilder<T> {
     fn clone(&self) -> Self {
-        Self { collection: self.collection.clone(), request: self.request.clone() }
+        Self { collection: self.collection.clone(), request: self.request.clone(), expressions: self.expressions.clone() }
     }
 }
 
 impl<T> QueryBuilder<T> {
     pub fn detached() -> Self {
-        Self { collection: None, request: QueryRequest::default() }
+        Self { collection: None, request: QueryRequest::default(), expressions: QueryExpressions::default() }
     }
 
     pub(crate) fn bound(collection: Collection<T>) -> Self {
-        Self { collection: Some(collection), request: QueryRequest::default() }
+        Self { collection: Some(collection), request: QueryRequest::default(), expressions: QueryExpressions::default() }
     }
 
     pub fn request(&self) -> &QueryRequest {
@@ -40,6 +43,23 @@ impl<T> QueryBuilder<T> {
 
     pub fn into_request(self) -> QueryRequest {
         self.request
+    }
+
+    pub fn try_into_request(self) -> SdkResult<QueryRequest> {
+        if self.has_expressions() {
+            return Err(SdkError::validation_error(
+                "This query has computed select entries or an expression sort, which a QueryRequest cannot hold; run it with run() or send encode_body().",
+            ));
+        }
+        Ok(self.request)
+    }
+
+    pub fn has_expressions(&self) -> bool {
+        !self.expressions.is_empty()
+    }
+
+    pub fn encode_body(&self) -> SdkResult<Vec<u8>> {
+        self.expressions.encode(&self.request)
     }
 
     pub fn filter(mut self, node: FilterNode) -> Self {
@@ -128,13 +148,22 @@ impl<T> QueryBuilder<T> {
         self.filter(Filter::is_not_null(field))
     }
 
-    pub fn sort(mut self, field: impl Into<FieldName>, direction: SortDirection) -> Self {
-        self.request.sort.push(SortSpec { field: field.into(), direction: Some(direction) });
+    pub fn sort(self, field: impl Into<FieldName>, direction: SortDirection) -> Self {
+        self.push_sort(SortSpec { field: field.into(), direction: Some(direction) })
+    }
+
+    pub fn sort_by(self, shorthand: &str) -> Self {
+        self.push_sort(SortSpec::parse(shorthand))
+    }
+
+    fn push_sort(mut self, spec: SortSpec) -> Self {
+        self.expressions.follow_sort(&spec);
+        self.request.sort.push(spec);
         self
     }
 
-    pub fn sort_by(mut self, shorthand: &str) -> Self {
-        self.request.sort.push(SortSpec::parse(shorthand));
+    pub fn sort_expr(mut self, expr: Expr, direction: SortDirection) -> Self {
+        self.expressions.push_sort(&self.request, SortEntry::expr(expr, direction));
         self
     }
 
@@ -153,6 +182,12 @@ impl<T> QueryBuilder<T> {
         S: Into<String>,
     {
         self.request.select = Some(fields.into_iter().map(Into::into).collect());
+        self.expressions.replace_select_fields(&self.request);
+        self
+    }
+
+    pub fn select_expr(mut self, alias: impl Into<String>, expr: Expr) -> Self {
+        self.expressions.push_select(&self.request, SelectEntry::computed(alias, expr));
         self
     }
 
@@ -233,7 +268,11 @@ where
     }
 
     pub async fn run(&self, options: Option<&RequestOptions>) -> SdkResult<QueryResponse<T>> {
-        self.executor()?.run_query(&self.request, options).await
+        let collection = self.executor()?;
+        if self.has_expressions() {
+            return collection.post_query(self.encode_body()?, options).await;
+        }
+        collection.run_query(&self.request, options).await
     }
 
     pub async fn first(&self, options: Option<&RequestOptions>) -> SdkResult<Option<StoredDocument<T>>> {

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .canonical import to_include_spec, to_sort_specs
+from .canonical import to_include_spec, to_select_entries, to_sort_specs
 from .errors import TerraScaleError
 from .filter import FIELD_TYPE_TO_WIRE, ON_DELETE_TO_WIRE, resolve_filter
 from .paths import append_segment, append_static, scoped_path
@@ -115,7 +115,7 @@ def build_list_request(
     where: Mapping[str, Any] | None,
     sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None,
     include: Sequence[str | Mapping[str, Any]] | None,
-    select: Sequence[str] | None,
+    select: Sequence[str | Mapping[str, Any]] | None,
     limit: int | None,
     offset: int | None,
     cursor: str | None,
@@ -130,7 +130,7 @@ def build_list_request(
     if include:
         req["include"] = [to_include_spec(item) for item in include]
     if select:
-        req["select"] = list(select)
+        req["select"] = to_select_entries(select)
     if limit is not None:
         req["limit"] = limit
     if offset is not None:

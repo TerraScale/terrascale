@@ -50,20 +50,24 @@ data class QueryRequest(
     val offset: Int? = null,
     val cursor: String? = null,
     val includeTotal: Boolean? = null,
+    val computed: List<ComputedField>? = null,
+    val orderBy: List<QuerySort>? = null,
 ) {
     fun toJsonObject(): JsonObject {
         val entries = LinkedHashMap<String, JsonElement>()
         if (where != null) {
             entries["where"] = where.toJsonObject()
         }
-        if (!sort.isNullOrEmpty()) {
-            entries["sort"] = JsonArray(sort.map { it.toJsonObject() })
+        val sortEntries = sort.orEmpty().map { it.toJsonObject() } + orderBy.orEmpty().map { it.toJsonObject() }
+        if (sortEntries.isNotEmpty()) {
+            entries["sort"] = JsonArray(sortEntries)
         }
         if (!include.isNullOrEmpty()) {
             entries["include"] = JsonArray(include.map { it.toJsonObject() })
         }
-        if (!select.isNullOrEmpty()) {
-            entries["select"] = JsonArray(select.map(::JsonPrimitive))
+        val selectEntries = select.orEmpty().map(::JsonPrimitive) + computed.orEmpty().map { it.toJsonObject() }
+        if (selectEntries.isNotEmpty()) {
+            entries["select"] = JsonArray(selectEntries)
         }
         if (limit != null) {
             entries["limit"] = JsonPrimitive(limit)
@@ -97,13 +101,14 @@ class QueryBuilder<T> internal constructor(
     private val execute: suspend (QueryRequest, RequestOptions?) -> QueryResponse<T>,
     private val live: (QueryRequest, WatchOptions?) -> Flow<LiveSnapshot<T>>,
     private val whereNode: FilterNode? = null,
-    private val sorts: List<SortSpec> = emptyList(),
+    private val sorts: List<QuerySort> = emptyList(),
     private val includes: List<IncludeSpec> = emptyList(),
     private val selectedFields: List<String>? = null,
     private val limitValue: Int? = null,
     private val offsetValue: Int? = null,
     private val cursorValue: String? = null,
     private val includeTotalValue: Boolean? = null,
+    private val computedFields: List<ComputedField> = emptyList(),
 ) {
     fun where(filter: FilterNode): QueryBuilder<T> =
         copyState(whereNode = combineFilters(FilterOperator.AND, whereNode, filter))
@@ -189,7 +194,13 @@ class QueryBuilder<T> internal constructor(
         this.where(Filter.relation(relation, where))
 
     fun sort(field: String, direction: SortDirection = SortDirection.ASC): QueryBuilder<T> =
-        copyState(sorts = sorts + SortSpec(field, direction))
+        copyState(sorts = sorts + QuerySort.ByField(SortSpec(field, direction)))
+
+    fun sort(expr: ExpressionNode, direction: SortDirection = SortDirection.ASC): QueryBuilder<T> =
+        copyState(sorts = sorts + QuerySort.ByExpression(ExpressionSort(expr, direction)))
+
+    fun compute(alias: String, expr: ExpressionNode): QueryBuilder<T> =
+        copyState(computedFields = computedFields + ComputedField(alias, expr))
 
     fun include(
         relation: String,
@@ -218,16 +229,22 @@ class QueryBuilder<T> internal constructor(
 
     fun includeTotal(value: Boolean = true): QueryBuilder<T> = copyState(includeTotalValue = value)
 
-    fun toRequest(): QueryRequest = QueryRequest(
-        where = whereNode,
-        sort = sorts.ifEmpty { null },
-        include = includes.ifEmpty { null },
-        select = selectedFields,
-        limit = limitValue,
-        offset = offsetValue,
-        cursor = cursorValue,
-        includeTotal = includeTotalValue,
-    )
+    fun toRequest(): QueryRequest {
+        val fieldSorts = sorts.mapNotNull { (it as? QuerySort.ByField)?.spec }
+        val onlyFields = fieldSorts.size == sorts.size
+        return QueryRequest(
+            where = whereNode,
+            sort = if (onlyFields) fieldSorts.ifEmpty { null } else null,
+            include = includes.ifEmpty { null },
+            select = selectedFields,
+            limit = limitValue,
+            offset = offsetValue,
+            cursor = cursorValue,
+            includeTotal = includeTotalValue,
+            computed = computedFields.ifEmpty { null },
+            orderBy = if (onlyFields) null else sorts,
+        )
+    }
 
     suspend fun run(options: RequestOptions? = null): QueryResponse<T> = execute(toRequest(), options)
 
@@ -240,7 +257,7 @@ class QueryBuilder<T> internal constructor(
 
     private fun copyState(
         whereNode: FilterNode? = this.whereNode,
-        sorts: List<SortSpec> = this.sorts,
+        sorts: List<QuerySort> = this.sorts,
         includes: List<IncludeSpec> = this.includes,
         selectedFields: List<String>? = this.selectedFields,
         limitValue: Int? = this.limitValue,
@@ -248,6 +265,7 @@ class QueryBuilder<T> internal constructor(
         cursorValue: String? = this.cursorValue,
         setCursor: Boolean = false,
         includeTotalValue: Boolean? = this.includeTotalValue,
+        computedFields: List<ComputedField> = this.computedFields,
     ): QueryBuilder<T> = QueryBuilder(
         execute = execute,
         live = live,
@@ -259,10 +277,14 @@ class QueryBuilder<T> internal constructor(
         offsetValue = offsetValue,
         cursorValue = if (setCursor) cursorValue else this.cursorValue,
         includeTotalValue = includeTotalValue,
+        computedFields = computedFields,
     )
 }
 
 internal fun tryBuildQueryGetParams(request: QueryRequest): List<Pair<String, String>>? {
+    if (!request.computed.isNullOrEmpty() || !request.orderBy.isNullOrEmpty()) {
+        return null
+    }
     val include = encodeSimpleIncludes(request.include)
     if (include == UNREPRESENTABLE) {
         return null

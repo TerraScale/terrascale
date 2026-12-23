@@ -11,9 +11,9 @@ from collections.abc import (
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from .canonical import to_include_spec, to_sort_spec
+from .canonical import to_include_spec, to_select_entry, to_sort_spec
 from .errors import TerraScaleError
-from .filter import combine, comparison, resolve_filter
+from .filter import combine, comparison, resolve_filter, to_expression
 from .live import AsyncQueryWatch, LiveTarget, QueryWatch
 from .models import CachedReadResult, QueryResponse, StoredDocument
 from .transport import AsyncTransport, RequestOptions, SyncTransport
@@ -25,9 +25,9 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class QueryState:
     where: dict[str, Any] | None = None
-    sort: tuple[dict[str, str], ...] = ()
+    sort: tuple[dict[str, Any], ...] = ()
     include: tuple[dict[str, Any], ...] = ()
-    select: tuple[str, ...] | None = None
+    select: tuple[str | dict[str, Any], ...] | None = None
     limit: int | None = None
     offset: int | None = None
     cursor: str | None = None
@@ -175,8 +175,16 @@ class _BaseQueryBuilder:
             spec = to_sort_spec({"field": normalized_field, "direction": direction})
         return self._with(sort=(*self._state.sort, spec))
 
-    def select(self, *fields: str) -> Self:
-        return self._with(select=tuple(fields))
+    def sort_expr(self, expr: Mapping[str, Any], direction: str | None = None) -> Self:
+        spec = to_sort_spec({"expr": to_expression(expr), "direction": direction or "asc"})
+        return self._with(sort=(*self._state.sort, spec))
+
+    def select(self, *fields: str | Mapping[str, Any]) -> Self:
+        return self._with(select=tuple(to_select_entry(field) for field in fields))
+
+    def select_expr(self, as_: str, expr: Mapping[str, Any]) -> Self:
+        entry = to_select_entry({"as": as_, "expr": expr})
+        return self._with(select=(*(self._state.select or ()), entry))
 
     def limit(self, value: int) -> Self:
         return self._with(limit=value)

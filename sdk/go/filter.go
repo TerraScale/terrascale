@@ -206,6 +206,7 @@ func cloneFilter(n *FilterNode) FilterNode {
 		inner := cloneFilter(n.RelationFilter)
 		out.RelationFilter = &inner
 	}
+	out.Args = cloneExprs(n.Args)
 	return out
 }
 

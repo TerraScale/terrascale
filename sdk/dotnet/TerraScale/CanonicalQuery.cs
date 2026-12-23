@@ -25,7 +25,8 @@ internal static class CanonicalQuery
 
     public static string? TryBuildQueryGetPath(string documentsPath, QueryRequest request)
     {
-        if (!TryEncodeIncludes(request.Include, out var include)
+        if (request.Computed is { Count: > 0 }
+            || !TryEncodeIncludes(request.Include, out var include)
             || !TryEncodeSorts(request.Sort, out var sort)
             || !TryEncodeSelect(request.Select, out var select))
         {
@@ -178,7 +179,10 @@ internal static class CanonicalQuery
             for (var i = 0; i < sort.Count; i++)
             {
                 ArgumentNullException.ThrowIfNull(sort[i], nameof(options));
-                ArgumentException.ThrowIfNullOrEmpty(sort[i].Field, nameof(options));
+                if (sort[i].Expr is null)
+                {
+                    ArgumentException.ThrowIfNullOrEmpty(sort[i].Field, nameof(options));
+                }
             }
         }
         if (options.Include is { Count: > 0 } include)
@@ -263,7 +267,7 @@ internal static class CanonicalQuery
         for (var i = 0; i < sorts.Count; i++)
         {
             var spec = sorts[i];
-            if (spec is null || !IsSimpleToken(spec.Field) || spec.Field[0] is '-' or '+')
+            if (spec is null || spec.Expr is not null || !IsSimpleToken(spec.Field) || spec.Field[0] is '-' or '+')
             {
                 encoded = null;
                 return false;
@@ -280,6 +284,15 @@ internal static class CanonicalQuery
     private static void WriteFilterNode(Utf8JsonWriter writer, FilterNode node)
     {
         writer.WriteStartObject();
+        if (node.Args is { } args)
+        {
+            writer.WriteStartArray("args"u8);
+            for (var i = 0; i < args.Count; i++)
+            {
+                WriteCanonicalExpr(writer, args[i]);
+            }
+            writer.WriteEndArray();
+        }
         if (node.Children is { } children)
         {
             writer.WriteStartArray("children"u8);
@@ -318,6 +331,44 @@ internal static class CanonicalQuery
             WriteCanonicalFilterValue(writer, value);
         }
         writer.WriteEndObject();
+    }
+
+    private static void WriteCanonicalExpr(Utf8JsonWriter writer, ExprNode node)
+    {
+        switch (node.Kind)
+        {
+            case ExprKind.Field:
+                writer.WriteStartObject();
+                writer.WriteString("field"u8, node.Field);
+                writer.WriteEndObject();
+                break;
+            case ExprKind.Value:
+                writer.WriteStartObject();
+                if (node.Type is { } type)
+                {
+                    writer.WriteString("type"u8, ExprNodeJsonConverter.TypeName(type));
+                }
+                writer.WritePropertyName("value"u8);
+                WriteCanonicalFilterValue(writer, node.Value ?? FilterValue.Null);
+                writer.WriteEndObject();
+                break;
+            case ExprKind.Call:
+                writer.WriteStartObject();
+                writer.WriteStartArray("args"u8);
+                foreach (var arg in node.Args ?? [])
+                {
+                    WriteCanonicalExpr(writer, arg);
+                }
+                writer.WriteEndArray();
+                writer.WriteString("op"u8, ExprNodeJsonConverter.FunctionName(node.Function ?? ExprFunction.Add));
+                writer.WriteEndObject();
+                break;
+            case ExprKind.Condition:
+                WriteFilterNode(writer, node.Condition!);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(node), node.Kind, "Unknown expression kind.");
+        }
     }
 
     private static void WriteCanonicalFilterValue(Utf8JsonWriter writer, FilterValue value)
@@ -388,6 +439,8 @@ internal static class CanonicalQuery
         FilterOperator.IContains => "IContains"u8,
         FilterOperator.ArrayContains => "ArrayContains"u8,
         FilterOperator.Exists => "Exists"u8,
+        FilterOperator.Between => "Between"u8,
+        FilterOperator.IsEmpty => "IsEmpty"u8,
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unknown filter operator."),
     };
 }
