@@ -35,7 +35,7 @@ public sealed record EndpointRow(
 
     public EndpointLatency Latency => LatencySamples switch
     {
-        >= PercentileSamples when P95Ms > 0 => new EndpointLatency(AnalyticsRoutes.Milliseconds(P95Ms), "p95 latency", false),
+        >= PercentileSamples when P95Ms > 0 => new EndpointLatency(AnalyticsRoutes.Milliseconds(P95Ms), "95% of the answers are faster than this", false),
         > 0 and < PercentileSamples => new EndpointLatency(
             AnalyticsRoutes.Milliseconds(AvgMs) + " avg",
             string.Create(CultureInfo.InvariantCulture, $"Average of {LatencySamples} timed {(LatencySamples == 1 ? "request" : "requests")}; p95 needs at least {PercentileSamples}"),
