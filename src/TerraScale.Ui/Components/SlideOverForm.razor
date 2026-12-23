@@ -16,7 +16,7 @@
     </button>
 }
 
-<dialog class="@DialogClasses" tabindex="-1" data-preserve-attr="open" id="@Id" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(HasDescription ? DescId : null)"
+<dialog class="@DialogClasses" tabindex="-1" data-preserve-attr="open" id="@Id" role="dialog" aria-modal="true" aria-labelledby="@TitleId" aria-describedby="@(HasDescription ? DescId : null)"
         data-dialog data-dialog-guard="@(ConfirmDiscard ? string.Empty : null)" data-dialog-initial-focus="@(InitialFocus is { Length: > 0 } ? InitialFocus : null)" data-dialog-close-on-success="@(CloseOnSuccess ? string.Empty : null)" data-init="@(OpenOnRender ? OpenScript : null)">
     <div class="ts-dialog-frame ts-slideover-panel">
         <DialogHeader TitleId="@TitleId"
