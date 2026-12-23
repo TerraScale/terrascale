@@ -1,0 +1,70 @@
+import { equal, obj, ok, str, type JsonObject } from "../assert.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus } from "../http.ts";
+import type { Step } from "../runner.ts";
+
+const proLimits = {
+  maxProjects: 20,
+  maxDatabasesPerProject: -1,
+  maxBucketsPerProject: 20,
+  maxStorageBytes: 53_687_091_200,
+  maxMonthlyRequests: 100_000_000,
+  maxRegionsPerDatabase: 3,
+};
+
+const limitsOf = (body: JsonObject, label: string): number[] => {
+  const limits = obj(body["limits"], label);
+  return Object.keys(proLimits).map((key) => Number(limits[key] ?? 0));
+};
+
+export async function projectPlanProStep(ctx: Context, step: Step, token: string): Promise<void> {
+  const { http } = ctx;
+  await step("a Pro override holds one platform owner project to exactly the Pro limits without billing", async () => {
+    const pOpen = str(expectJson(await http.post("/projects", { name: "owner_open" }, { token }), 201, "owner creates an open project")["id"], "pOpen id");
+    const pPro = str(expectJson(await http.post("/projects", { name: "owner_pro" }, { token }), 201, "owner creates the Pro team project")["id"], "pPro id");
+    const saved = expectJson(await http.send("PUT", `/billing/project-plans/${pPro}`, { token, json: { planSlug: "pro", note: "e2e pro" } }), 200, "assign pro to pPro");
+    equal([saved["planSlug"], saved["planName"]], ["pro", "Pro"], "pro override saved");
+    equal(limitsOf(saved, "saved pro limits"), Object.values(proLimits), "override reports the Pro limits");
+
+    const usage = expectJson(await http.get(`/projects/${pPro}/usage`, { token }), 200, "pPro usage");
+    equal([usage["effectivePlanSlug"], usage["planOverride"], usage["subscriptionStatus"]], ["pro", true, "active"], "pPro runs on Pro");
+    equal(limitsOf(usage, "pPro limits"), Object.values(proLimits), "pPro usage shows the Pro limits");
+    const open = expectJson(await http.get(`/projects/${pOpen}/usage`, { token }), 200, "pOpen usage");
+    equal([open["effectivePlanSlug"], open["planOverride"]], ["platform", false], "other owner projects stay unrestricted");
+
+    for (let i = 1; i <= 20; i += 1) {
+      expectJson(await http.post(`/projects/${pPro}/buckets`, { name: `pro_b_${i}` }, { token }), 201, `pPro bucket ${i}`);
+    }
+    const bucketRefused = expectJson(await http.post(`/projects/${pPro}/buckets`, { name: "pro_b_21" }, { token }), 402, "pPro 21st bucket refused");
+    equal(bucketRefused["code"], "plan_limit_exceeded", "Pro bucket cap is 20");
+    ok(str(bucketRefused["message"], "bucket refusal").includes("'pro' plan allows 20 buckets"), "bucket refusal names the Pro cap");
+    expectJson(await http.post(`/projects/${pOpen}/buckets`, { name: "open_b_21" }, { token }), 201, "pOpen keeps unrestricted buckets");
+
+    for (let i = 1; i <= 11; i += 1) {
+      expectJson(await http.post(`/projects/${pPro}/databases`, { name: `pro_db_${i}` }, { token }), 201, `pPro database ${i} beyond the Hobby cap`);
+    }
+
+    const invite = expectJson(await http.post(`/projects/${pPro}/members/invite`, { email: "pro-member@example.com", role: "member" }, { token }), 201, "pPro invites a collaborator");
+    ok(typeof invite["token"] === "string", "Pro allows team invites");
+
+    const sub = expectJson(await http.get("/billing/subscription", { token }), 200, "owner subscription with a Pro override");
+    equal([sub["planSlug"], sub["checkoutBlocked"], sub["supportsMeteredUsage"]], ["platform", true, false], "the override creates no subscription");
+    const account = expectJson(await http.get("/billing/usage", { token }), 200, "owner billing usage with a Pro override");
+    equal([account["effectivePlanSlug"], account["estimatedMonthlyCostCents"] ?? null], ["platform", null], "the override creates no charge");
+    equal(expectJson(await http.post("/billing/checkout", { planSlug: "pro", successUrl: `${http.baseUrl}/app/billing`, cancelUrl: `${http.baseUrl}/app/billing` }, { token }), 409, "owner checkout stays blocked")["code"], "platform_owner", "no checkout for the owner");
+    const pMore = str(expectJson(await http.post("/projects", { name: "owner_more" }, { token }), 201, "owner keeps unrestricted project creation")["id"], "pMore id");
+
+    const tabHeaders = { cookie: `ts_session=${token}`, "datastar-request": "true" };
+    const usagePage = await http.get(`/app/_/tabs/usage?projectId=${pPro}`, { headers: tabHeaders });
+    expectStatus(usagePage, 200, "usage tab for pPro");
+    ok(usagePage.text.includes('id="usage-project-override"') && usagePage.text.includes("assigned Pro plan override without billing"), "console explains the Pro override");
+    ok(usagePage.text.includes("/ 100M"), "console shows the Pro operation cap");
+    expectStatus(await http.get("/app/admin", { headers: { cookie: `ts_session=${token}` } }), 200, "owner keeps Admin");
+
+    expectStatus(await http.delete(`/billing/project-plans/${pPro}`, { token }), 204, "clear pPro override");
+    equal(expectJson(await http.get(`/projects/${pPro}/usage`, { token }), 200, "pPro restored")["effectivePlanSlug"], "platform", "clearing restores unrestricted access");
+    for (const id of [pPro, pOpen, pMore]) {
+      expectStatus(await http.delete(`/projects/${id}`, { token }), 200, `delete ${id}`);
+    }
+  });
+}

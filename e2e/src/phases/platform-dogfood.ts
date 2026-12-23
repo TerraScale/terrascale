@@ -5,6 +5,7 @@ import { expectJson, expectStatus } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { invoiceEvent, postStripe } from "./files-billing.ts";
+import { projectPlanProStep } from "./project-plan-pro.ts";
 import { PLATFORM_OWNER_EMAIL } from "../server.ts";
 
 const projectId = "00000000000000000000000001";
@@ -358,6 +359,8 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.delete(`/projects/${pCap}`, { token }), 200, "delete pCap");
     expectStatus(await http.delete(`/projects/${pFree}`, { token }), 200, "delete pFree");
   });
+
+  await projectPlanProStep(ctx, step, token);
 
   await step("outsiders and delegation are denied and platform resources are protected", async () => {
     const outsiderEmail = `outsider-${randomUUID().slice(0, 8)}@example.com`;
