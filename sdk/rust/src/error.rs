@@ -96,6 +96,7 @@ pub const fn categorize(kind: ErrorKind, status: Option<u16>) -> ErrorCategory {
     }
 }
 
+pub const REDIRECTED: &str = "redirected";
 pub const CONNECTION_FAILED: &str = "connection_failed";
 pub const EVENT_TOO_LARGE: &str = "event_too_large";
 pub const INVALID_CURSOR: &str = "invalid_cursor";
@@ -248,7 +249,13 @@ impl SdkError {
         let maybe_applied = !never_sent
             && (matches!(self.kind, ErrorKind::Timeout | ErrorKind::Network) || matches!(self.status, Some(502..=504)));
         self.retryable = !blocked && (never_sent || rate_limited || (idempotent && maybe_applied));
-        self.outcome_unknown = !idempotent && !blocked && maybe_applied;
+        let followed = self.code == REDIRECTED && self.outcome_unknown;
+        self.outcome_unknown = followed || (!idempotent && !blocked && maybe_applied);
+        self
+    }
+
+    pub(crate) fn with_outcome_unknown(mut self, outcome_unknown: bool) -> Self {
+        self.outcome_unknown = outcome_unknown;
         self
     }
 

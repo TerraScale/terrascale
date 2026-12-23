@@ -10,5 +10,6 @@ mod live_session;
 mod projects;
 mod query;
 mod realtime;
+mod redirect;
 mod server;
 mod sse;

@@ -17,6 +17,7 @@ use crate::models::{Page, PageEnvelope};
 use crate::path::{append_query, trim_trailing_slashes};
 use crate::progress::{guarded, millis, read_tracked, stalled, tracked_bytes, tracked_stream, Guard, Progress};
 use crate::read_token::{is_inferred_project_path, resolve_files_url, CachedReadToken, ReadTokenCache, READ_TOKEN_HEADER};
+use crate::redirect::{is_write, redirect_error, KEEP_ADDRESS};
 use crate::region_hint::{database_route_key, is_pin_fallback_error, RegionHintCache, REGIONS_HEADER};
 use crate::token::{TokenProvider, TokenSource};
 
@@ -123,6 +124,7 @@ pub fn default_http_client() -> SdkResult<reqwest::Client> {
         .tcp_nodelay(true)
         .connect_timeout(CONNECT_TIMEOUT)
         .http2_adaptive_window(true)
+        .redirect(crate::redirect::policy())
         .build()
         .map_err(|e| SdkError::invalid_request(format!("Failed to build HTTP client: {e}")))
 }
@@ -360,6 +362,7 @@ impl Transport {
         } else {
             prepared.headers.clone()
         };
+        let write = is_write(&prepared.method, &prepared.path_with_query);
         let response = match &self.shared.backend {
             Backend::Reqwest(client) => {
                 let mut builder = client.request(prepared.method.clone(), prepared.url.as_str()).headers(headers);
@@ -375,7 +378,8 @@ impl Transport {
                         });
                     }
                 }
-                Reply::Http(builder.send().await.map_err(|e| SdkError::from_reqwest(&e))?)
+                let sent = KEEP_ADDRESS.scope(write, builder.send()).await;
+                Reply::Http(sent.map_err(|e| SdkError::from_reqwest(&e))?)
             }
             Backend::Custom(handler) => {
                 let body = match &prepared.payload {
@@ -390,6 +394,11 @@ impl Transport {
         };
         if let Some(progress) = progress {
             progress.touch();
+        }
+        if write {
+            if let Some(error) = redirect_error(&response, &prepared.url, &prepared.path_with_query) {
+                return Err(error);
+            }
         }
         if let Some(raw) = response.headers().get(BOOKMARK_HEADER).and_then(|v| v.to_str().ok()) {
             self.bookmarks.observe_for(prepared.db_key.as_deref(), raw);
