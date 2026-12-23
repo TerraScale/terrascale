@@ -114,7 +114,6 @@ public sealed record TransferContents(
     int WebhookHosts,
     int OAuthClients,
     int SignInClients,
-    int SocialConnections,
     long StorageBytes,
     bool UsesContainers,
     bool UsesRegistry);

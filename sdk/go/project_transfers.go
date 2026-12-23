@@ -105,7 +105,6 @@ type TransferContents struct {
 	WebhookHosts             int   `json:"webhookHosts"`
 	OAuthClients             int   `json:"oAuthClients"`
 	SignInClients            int   `json:"signInClients"`
-	SocialConnections        int   `json:"socialConnections"`
 	StorageBytes             int64 `json:"storageBytes"`
 	UsesContainers           bool  `json:"usesContainers"`
 	UsesRegistry             bool  `json:"usesRegistry"`

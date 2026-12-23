@@ -103,7 +103,6 @@ pub struct TransferContents {
     #[serde(rename = "oAuthClients")]
     pub oauth_clients: i32,
     pub sign_in_clients: i32,
-    pub social_connections: i32,
     pub storage_bytes: i64,
     pub uses_containers: bool,
     pub uses_registry: bool,

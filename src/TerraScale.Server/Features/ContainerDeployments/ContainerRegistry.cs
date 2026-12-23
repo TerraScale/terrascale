@@ -59,6 +59,9 @@ internal sealed class ContainerRegistry : IDisposable
         return repositories.GetOrAdd(name, _ => new ImageRepository(Path.Combine(directory, entry.ProjectId, entry.Service), entry.Repository, limit));
     }
 
+    internal bool Hosts(AllowedContainer entry) =>
+        string.Equals(entry.Repository, $"{host}/ts/{entry.ProjectId.ToLowerInvariant()}/{entry.Service}", StringComparison.Ordinal);
+
     public void Dispose() => writer.Dispose();
 }
 

@@ -32,7 +32,9 @@ internal static class TransferRegistration
             sp.GetService<AppService>(),
             sp.GetService<AppMerchantDirectory>(),
             sp.GetService<ContainerAllowlist>(),
-            sp.GetService<AppDomainStore>()));
+            sp.GetService<AppDomainStore>(),
+            sp.GetService<AppAuthClients>(),
+            sp.GetService<ContainerRegistry>()));
         services.AddSingleton<TransferGate>();
         services.AddSingleton<TransferService>();
         services.AddSingleton<TransferSwitch>();

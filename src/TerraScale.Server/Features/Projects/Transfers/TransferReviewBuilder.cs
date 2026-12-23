@@ -75,6 +75,11 @@ public sealed class TransferReviewBuilder(
         };
     }
 
+    private static int WebhookHosts(WebhookRecordsOutcome records) =>
+        records is IReadOnlyList<WebhookRecord> list
+            ? list.Select(static hook => Uri.TryCreate(hook.Url, UriKind.Absolute, out var uri) ? uri.IdnHost : hook.Url).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+            : 0;
+
     public async ValueTask<TransferContentsOutcome> ContentsAsync(ProjectInfo project, string senderId, CancellationToken cancellationToken)
     {
         var usage = await billing.GetProjectUsageAsync(project.Id, project.OwnerId, cancellationToken);
@@ -87,14 +92,33 @@ public sealed class TransferReviewBuilder(
         var invites = await team.ListPendingInvitesAsync(project.Id, cancellationToken);
         var senderKeys = await systemStore.ListApiKeysCreatedByAsync(project.Id, senderId, cancellationToken);
         var hooks = await webhooks.CountWebhooksAsync(project.Id, cancellationToken);
+        var hookRecords = await webhooks.GetProjectWebhooksAsync(project.Id, cancellationToken);
         var clients = await authStore.ListOAuthClientsAsync(project.Id, new PageRequest(CursorPagination.MaxLimit, 0), cancellationToken);
         var apps = await fit.HostedAppNamesAsync(project.Id, cancellationToken);
         var tenants = await systemStore.CountTenantsAsync(project.Id, cancellationToken);
         var domainCount = await fit.CustomDomainCountAsync(project.Id, cancellationToken);
-        if (tenants is null || domainCount is null)
+        var signInClients = apps is IReadOnlyList<string> appNames ? await fit.SignInClientCountAsync(project.Id, appNames, cancellationToken) : 0;
+        var containerUse = fit.ContainerUse(project.Id);
+        if (tenants is null || domainCount is null || signInClients is null)
         {
-            return new SystemStorageError("Could not count the project's tenants and domains.");
+            return new SystemStorageError("Could not count the project's tenants, domains and sign-in clients.");
         }
+
+        if (containerUse is SystemStorageError containerFailure)
+        {
+            return containerFailure;
+        }
+
+        if (hooks is WebhookStorageFailure hookFailure)
+        {
+            return new SystemStorageError(hookFailure.Message);
+        }
+
+        if (hookRecords is WebhookStorageFailure hookListFailure)
+        {
+            return new SystemStorageError(hookListFailure.Message);
+        }
+
         var failure = members switch { SystemStorageError s => s, IReadOnlyList<ProjectMemberInfo> => (SystemStorageError?)null }
             ?? invites switch { SystemStorageError s => s, IReadOnlyList<ProjectInviteInfo> => (SystemStorageError?)null }
             ?? senderKeys switch { SystemStorageError s => s, IReadOnlyList<ApiKeyInfo> => (SystemStorageError?)null }
@@ -123,17 +147,12 @@ public sealed class TransferReviewBuilder(
             inviteList.Count(invite => string.Equals(invite.InvitedBy, senderId, StringComparison.Ordinal)),
             projectUsage.ApiKeysCount,
             senderKeys is IReadOnlyList<ApiKeyInfo> k ? k.Count : 0,
-            hooks switch
-            {
-                long count => (int)count,
-                WebhookStorageFailure => 0,
-            },
-            0,
+            hooks is long hookCount ? (int)hookCount : 0,
+            WebhookHosts(hookRecords),
             clients is ItemPage<OAuthClientInfo> page ? page.Items.Count : 0,
-            0,
-            0,
+            signInClients.Value,
             projectUsage.StorageBytes,
-            false,
-            false);
+            containerUse is ProjectContainerUse { Containers: true },
+            containerUse is ProjectContainerUse { Registry: true });
     }
 }

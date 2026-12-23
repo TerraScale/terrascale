@@ -89,7 +89,6 @@ export interface TransferContents {
   readonly webhookHosts: number;
   readonly oAuthClients: number;
   readonly signInClients: number;
-  readonly socialConnections: number;
   readonly storageBytes: number;
   readonly usesContainers: boolean;
   readonly usesRegistry: boolean;
