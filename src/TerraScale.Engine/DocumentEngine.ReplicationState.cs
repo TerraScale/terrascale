@@ -8,6 +8,9 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    private const string OpLogStatsSql =
+        "SELECT COALESCE((SELECT MAX(seq) FROM _ts_oplog), 0), COALESCE((SELECT MAX(hlc) FROM _ts_oplog), 0);";
+
     private static async ValueTask<PeerCursorOutcome> RunGetPeerCursorAsync(
         SqliteConnection conn,
         string peerNode,
@@ -398,7 +401,7 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            ReplicationSchema.StatsSql,
+            OpLogStatsSql,
             [],
             static reader => new OpLogStats(reader.GetInt64(0), reader.GetInt64(1)),
             cancellationToken).ConfigureAwait(false);
