@@ -45,6 +45,12 @@ public sealed record LauncherOptions(
     public long ContainerMemoryLimitBytes { get; init; }
 
     public double MemoryPressureShare { get; init; } = 0.85;
+
+    public TimeSpan BackgroundCpuAllowance { get; init; } = TimeSpan.FromMilliseconds(500);
+
+    public TimeSpan IdleCpuWindow { get; init; } = TimeSpan.FromSeconds(5);
+
+    public TimeSpan IdleCpuAllowance { get; init; } = TimeSpan.FromMilliseconds(500);
 }
 
 public enum LauncherIsolation

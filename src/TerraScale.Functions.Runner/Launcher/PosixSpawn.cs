@@ -4,7 +4,7 @@ namespace TerraScale.Functions.Runner.Launcher;
 
 internal readonly union SpawnResult(SpawnedProcess, SpawnFailed);
 
-internal sealed record SpawnedProcess(int Pid, int Socket);
+internal sealed record SpawnedProcess(int Pid, int Socket, int ErrorPipe);
 
 internal sealed record SpawnFailed(string Reason);
 
@@ -74,12 +74,23 @@ internal static unsafe partial class PosixSpawn
     [LibraryImport("libc", EntryPoint = "close")]
     private static partial int Close(int descriptor);
 
+    [LibraryImport("libc", EntryPoint = "pipe2", SetLastError = true)]
+    private static partial int Pipe(int* descriptors, int flags);
+
     public static SpawnResult Start(string path, IReadOnlyList<string> arguments, IReadOnlyList<string> environment, string workingDirectory)
     {
         var sockets = stackalloc int[2];
         if (SocketPair(AddressFamilyUnix, SocketStream | SocketCloseOnExec, 0, sockets) != 0)
         {
             return new SpawnFailed($"socketpair failed (errno {Marshal.GetLastPInvokeError()})");
+        }
+
+        var errors = stackalloc int[2];
+        if (Pipe(errors, SocketCloseOnExec) != 0)
+        {
+            _ = Close(sockets[0]);
+            _ = Close(sockets[1]);
+            return new SpawnFailed($"pipe2 failed (errno {Marshal.GetLastPInvokeError()})");
         }
 
         var actions = stackalloc byte[ActionsBytes];
@@ -93,18 +104,18 @@ internal static unsafe partial class PosixSpawn
         {
             if (ActionsOpen(actions, 0, "/dev/null", OpenReadWrite, 0) != 0
                 || ActionsOpen(actions, 1, "/dev/null", OpenReadWrite, 0) != 0
-                || ActionsOpen(actions, 2, "/dev/null", OpenReadWrite, 0) != 0
+                || ActionsDuplicate(actions, errors[1], 2) != 0
                 || ActionsDuplicate(actions, sockets[1], ChildDescriptor) != 0
                 || ActionsChangeDirectory(actions, workingDirectory) != 0)
             {
-                return Fail(sockets, "the spawn file actions could not be set");
+                return Fail(sockets, errors, "the spawn file actions could not be set");
             }
 
             _ = FillSignals(all);
             _ = EmptySignals(none);
             if (AttributesSignalDefault(attributes, all) != 0 || AttributesSignalMask(attributes, none) != 0 || AttributesFlags(attributes, SetSignalDefault | SetSignalMask) != 0)
             {
-                return Fail(sockets, "the spawn signal attributes could not be set");
+                return Fail(sockets, errors, "the spawn signal attributes could not be set");
             }
 
             var argv = Strings(strings, [path, .. arguments]);
@@ -115,11 +126,12 @@ internal static unsafe partial class PosixSpawn
             var result = Spawn(&pid, file, actions, attributes, argv, envp);
             if (result != 0)
             {
-                return Fail(sockets, $"posix_spawn failed (error {result})");
+                return Fail(sockets, errors, $"posix_spawn failed (error {result})");
             }
 
             _ = Close(sockets[1]);
-            return new SpawnedProcess(pid, sockets[0]);
+            _ = Close(errors[1]);
+            return new SpawnedProcess(pid, sockets[0], errors[0]);
         }
         finally
         {
@@ -146,10 +158,12 @@ internal static unsafe partial class PosixSpawn
 
     public static void KillNow(int pid) => _ = Kill(pid, SignalKill);
 
-    private static SpawnFailed Fail(int* sockets, string reason)
+    private static SpawnFailed Fail(int* sockets, int* errors, string reason)
     {
         _ = Close(sockets[0]);
         _ = Close(sockets[1]);
+        _ = Close(errors[0]);
+        _ = Close(errors[1]);
         return new SpawnFailed(reason);
     }
 
