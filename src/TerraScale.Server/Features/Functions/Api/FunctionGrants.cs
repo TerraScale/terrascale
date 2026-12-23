@@ -49,6 +49,12 @@ public static class FunctionGrants
         return accepted;
     }
 
+    public static bool MayMapDatabases(FunctionCaller caller)
+    {
+        const ApiKeyScopes both = ApiKeyScopes.DbRead | ApiKeyScopes.DbWrite;
+        return caller.KeyScopes is not { } scopes || (scopes & both) == both;
+    }
+
     private static string? Invalid(GrantRecord grant) => grant.Kind switch
     {
         "database" or "queue" when grant.Access is not ("read" or "write") => $"A {grant.Kind} grant has access read or write.",

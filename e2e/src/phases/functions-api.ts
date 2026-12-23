@@ -201,6 +201,28 @@ export async function functionsApiPhase(ctx: Context, step: Step): Promise<void>
       ok(arr(detail["logs"], "logs").some((line) => obj(line, "line")["message"] === "round trip"), "the log line is in the history");
     });
 
+    await step("functions api: a key that cannot use the project's databases cannot point a function at another one", async () => {
+      expectJson(await http.post(`${p}/databases`, { name: "private" }, { token: team.userToken }), 201, "create private");
+      expectJson(await http.post(`${p}/databases/private/collections`, { name: "notes", mode: "Schemaless" }, { token: team.key }), 201, "create private notes");
+      expectJson(await http.post(`${p}/databases/private/collections/notes/documents`, { id: "n1", text: "kept private" }, { token: team.key }), 201, "write private n1");
+      const environment = `${p}/function-environments/production`;
+      const mapped = { settings: { databases: { main: "private" } } };
+      for (const [name, scopes] of [["fn-map-none", ["functions:invoke", "functions:manage"]], ["fn-map-read", ["db:read", "functions:invoke", "functions:manage"]]] as const) {
+        const key = await createKey(http, team, name, scopes);
+        const refused = await http.send("PATCH", environment, { token: key.secret, json: mapped });
+        equal([refused.status, code(refused)], [403, "grant_exceeds_caller"], `${name} cannot map main to private: ${refused.text}`);
+        const answer = await call(http, key.secret, team.projectId, fn, "roundTrip", { database: "main", collection: "notes", id: "n1" });
+        ok(!answer.text.includes("kept private"), "the function still reads main");
+      }
+      const both = await createKey(http, team, "fn-map-both", ["db:read", "db:write", "functions:manage"]);
+      expectJson(await http.send("PATCH", environment, { token: both.secret, json: mapped }), 200, "a key with read and write maps main to private");
+      const manager = await createKey(http, team, "fn-map-values", ["functions:manage"]);
+      expectJson(await http.send("PATCH", environment, { token: manager.secret, json: { settings: { databases: { main: "private" }, values: { MODE: "test" } } } }), 200, "other settings change while the mapping stays the same");
+      const back = await http.send("PATCH", environment, { token: manager.secret, json: { settings: { databases: {} } } });
+      equal([back.status, code(back)], [403, "grant_exceeds_caller"], "removing a mapping also needs the rights");
+      expectJson(await http.send("PATCH", environment, { token: team.userToken, json: { settings: { databases: {}, values: {} } } }), 200, "an Admin removes the mapping");
+    });
+
     await step("functions api: a gradual rollout splits calls, activating finishes it, and an older version rolls back", async () => {
       v2 = await deployReady(http, team.userToken, team.projectId, fn, roundTripHandlers);
       expectJson(await http.send("PATCH", `${p}/functions/${fn}/environments/production`, { token: team.userToken, json: { candidate: { version: v2.id, percent: 50 } } }), 200, "start a 50 percent rollout");

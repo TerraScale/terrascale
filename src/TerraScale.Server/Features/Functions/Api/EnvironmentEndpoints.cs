@@ -137,7 +137,7 @@ public sealed class PatchEnvironmentEndpoint(FunctionsAccess access, FunctionDep
     {
         Patch("/projects/{projectId}/function-environments/{environment}");
         Alias("/function-environments/{environment}");
-        Document("Change a function environment", "Replaces the environment's settings: databases maps the names functions use to the project's databases (so staging can read a copy), values holds up to 100 plain settings, and allowInsecureHttp lets fetch reach plain http URLs. Requires Admin, or functions:manage for API keys.");
+        Document("Change a function environment", "Replaces the environment's settings: databases maps the names functions use to the project's databases (so staging can read a copy), values holds up to 100 plain settings, and allowInsecureHttp lets fetch reach plain http URLs. An API key changes the database mapping only when it can read and write the project's databases itself; otherwise the answer is 403 grant_exceeds_caller. Requires Admin, or functions:manage for API keys.");
         Accepts<PatchEnvironmentRequest>("application/json");
         Produces<EnvironmentInfo>();
     }
@@ -150,7 +150,7 @@ public sealed class PatchEnvironmentEndpoint(FunctionsAccess access, FunctionDep
             return Refused(body);
         }
 
-        return await deployments.PatchEnvironmentAsync(caller.ProjectId, RouteValue("environment"), request.Settings, cancellationToken) switch
+        return await deployments.PatchEnvironmentAsync(caller.ProjectId, RouteValue("environment"), request.Settings, FunctionGrants.MayMapDatabases(caller), cancellationToken) switch
         {
             EnvironmentRecord updated => await view.InfoAsync(caller.ProjectId, [updated], cancellationToken) switch
             {

@@ -99,7 +99,7 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
         }
     }
 
-    public async ValueTask<FunctionResult<EnvironmentRecord>> PatchEnvironmentAsync(string projectId, string name, EnvironmentSettings? settings, CancellationToken cancellationToken)
+    public async ValueTask<FunctionResult<EnvironmentRecord>> PatchEnvironmentAsync(string projectId, string name, EnvironmentSettings? settings, bool mayMapDatabases, CancellationToken cancellationToken)
     {
         var current = await EnvironmentAsync(projectId, name, cancellationToken);
         if (current is not EnvironmentRecord record)
@@ -118,6 +118,15 @@ public sealed class FunctionDeployments(FunctionStore store, FunctionService fun
             {
                 return FunctionProblem.Invalid($"The database mapping {alias} to {database} names an invalid database.");
             }
+        }
+
+        if (!mayMapDatabases && settings.Databases is { } mapped
+            && (mapped.Count != record.Databases.Count || mapped.Any(pair => !record.Databases.TryGetValue(pair.Key, out var database) || database != pair.Value)))
+        {
+            return new FunctionProblem(
+                StatusCodes.Status403Forbidden,
+                "grant_exceeds_caller",
+                "This API key cannot change which databases functions reach, because it cannot read and write the project's databases itself.");
         }
 
         var values = settings.Values ?? record.Settings;
