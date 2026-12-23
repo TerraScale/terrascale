@@ -69,10 +69,12 @@
     el.hidden = false;
     if (focus) el.querySelector('#explorer-inspector-title')?.focus({ preventScroll: true });
     if (window.matchMedia('(min-width: 1101px)').matches) {
-      const box = el.getBoundingClientRect();
-      if (box.top < 0 || box.top > window.innerHeight) el.scrollIntoView({ block: 'nearest' });
+      requestAnimationFrame(() => {
+        const box = el.getBoundingClientRect();
+        if (box.top < 0 || box.bottom > window.innerHeight) el.scrollIntoView({ block: box.height > window.innerHeight ? 'start' : 'nearest' });
+      });
     } else {
-      row.scrollIntoView({ block: 'nearest' });
+      requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest' }));
     }
   }
 
@@ -95,7 +97,7 @@
     const next = all[index + delta];
     if (index < 0 || !next) return;
     open(next, false);
-    next.scrollIntoView({ block: 'nearest' });
+    requestAnimationFrame(() => next.scrollIntoView({ block: 'nearest' }));
   }
 
   function sync() {

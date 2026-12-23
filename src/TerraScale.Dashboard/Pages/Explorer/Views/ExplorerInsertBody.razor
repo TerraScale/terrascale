@@ -1,11 +1,11 @@
 <div class="stack" id="@State.InsertBodyId(ProjectId)" data-ignore-morph>
     <JsonCodeEditor Name="json"
                     Id="@InputId"
-                    Label="@($"JSON body · {StorageText.ModeLabel(Definition.Mode)}")"
+                    Label="Document JSON"
                     Value="@SampleJson"
                     Rows="12"
                     Required="true"
-                    Hint="Omit id to auto-generate · Tab indents · Shift+Tab exits." />
+                    Hint="@Hint" />
     <div class="row">
         <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@FillSample">
             @UiIcons.Svg("Refresh", 13)
@@ -27,6 +27,13 @@
 
     [Parameter, EditorRequired]
     public CollectionDefinition Definition { get; set; } = default!;
+
+    private string Hint => (Definition.Mode == CollectionMode.Schema
+            ? $"Must match the {Definition.Name} schema. "
+            : Definition.Mode == CollectionMode.Hybrid
+                ? $"Fields in the {Definition.Name} schema must match it; other fields are free. "
+                : "Any JSON object. ")
+        + "Leave out id and one is created for you. Tab indents, Shift+Tab moves on.";
 
     private string InputId => $"{State.InsertBodyId(ProjectId)}-input";
 

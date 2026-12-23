@@ -160,8 +160,9 @@ else
                         Size="DialogSize.Panel"
                         SubmitLabel="Add tenant"
                         BusyLabel="Adding tenant…"
-                        SubmitDisabled="@AllTypesBlocked"
-                        DisabledReason="@(AllTypesBlocked ? CapacityWarning(Model.Tenancy.Types[0]) : null)"
+                        SubmitDisabled="@Blocked(FirstTypeDefinition)"
+                        SubmitDisabledExpression="@BlockedExpression"
+                        DisabledReasonExpression="@BlockedReasonExpression"
                         SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("tenants/ensure"))">
             <div class="ts-stack" data-signals__ifmissing="@TypeSignal">
                 @if (Model.Tenancy.Types.Count > 1)
@@ -239,9 +240,17 @@ else
 
     private long? FreeSlots => Model.Capacity.DatabaseLimit is { } limit && Model.Capacity.Known ? Math.Max(0, limit - Model.Capacity.Databases) : null;
 
-    private bool Blocked(TenantTypeDefinition type) => FreeSlots is { } free && type.Databases is { Count: > 0 } databases && databases.Count > free;
+    private bool Blocked(TenantTypeDefinition? type) => type is not null && FreeSlots is { } free && type.Databases is { Count: > 0 } databases && databases.Count > free;
 
-    private bool AllTypesBlocked => Model.Tenancy.Types.Count > 0 && Model.Tenancy.Types.All(Blocked);
+    private TenantTypeDefinition? FirstTypeDefinition => Model.Tenancy.Types.FirstOrDefault();
+
+    private string BlockedExpression => Model.Tenancy.Types.Where(Blocked).Select(static type => type.Key).ToList() is { Count: > 0 } keys
+        ? $"[{string.Join(", ", keys.Select(DashboardJson.JsString))}].includes($_tenantType)"
+        : "false";
+
+    private string BlockedReasonExpression => Model.Tenancy.Types.Where(Blocked).ToList() is { Count: > 0 } blocked
+        ? $"({{{string.Join(", ", blocked.Select(type => $"{DashboardJson.JsString(type.Key)}: {DashboardJson.JsString(CapacityWarning(type) ?? string.Empty)}"))}}})[$_tenantType] || ''"
+        : "''";
 
     private string? CapacityWarning(TenantTypeDefinition type)
     {

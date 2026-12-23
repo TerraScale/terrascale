@@ -107,6 +107,10 @@
         _ => "Your backend passes this key when it adds a tenant. If you change it, update your code first: calls with the old key fail.",
     };
 
+    private const string FieldsExample = "email email required\nplan text";
+
+    private const string DatabasesExample = "main\nanalytics env=production service=reporting";
+
     private static string RemoveMessage(TenantTypeDefinition type) =>
         $"You can no longer add {type.Label} tenants, from the console or the SDK. Existing {type.Label} tenants and their databases stay.";
 
@@ -133,6 +137,7 @@
                                TriggerClass="@(type is null ? "ts-btn ts-btn-secondary ts-btn-sm" : "ts-btn ts-btn-ghost ts-btn-sm")"
                                Action="@action"
                                Size="DialogSize.Panel"
+                               CloseOnSuccess="@(type is not null)"
                                SubmitLabel="@(type is null ? "Add type" : "Save type")"
                                BusyLabel="@(type is null ? "Adding type…" : "Saving type…")"
                                SubmitExpression="@ConsoleActions.Submit(action)">
@@ -153,10 +158,10 @@
                        data-on:input="@(type is null ? "el.dataset.edited = '1'" : null)" />
             </FormField>
             <FormField Label="Details to keep" For="@($"{id}-fields-input")" Hint="@($"Optional. One per line: name, type, and required if it must be filled in. Types: {string.Join(", ", TenancyForms.FieldTypes)}.")">
-                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-fields-input")" name="fields" rows="3" spellcheck="false" placeholder="email email required&#10;plan text">@TenancyForms.FieldsText(type?.Fields)</textarea>
+                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-fields-input")" name="fields" rows="3" spellcheck="false" placeholder="@FieldsExample">@TenancyForms.FieldsText(type?.Fields)</textarea>
             </FormField>
             <FormField Label="Databases each tenant gets" For="@($"{id}-databases")" Hint="Optional. One database name per line. Add env=, service=, schema=name@version or regions= to change the defaults (production, app, no schema, plan regions).">
-                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-databases")" name="databases" rows="3" spellcheck="false" placeholder="main&#10;analytics env=production service=reporting">@TenancyForms.DatabasesText(type?.Databases)</textarea>
+                <textarea class="ts-input input mono ts-db-lines" id="@($"{id}-databases")" name="databases" rows="3" spellcheck="false" placeholder="@DatabasesExample">@TenancyForms.DatabasesText(type?.Databases)</textarea>
             </FormField>
             @if (Model.Capacity.DatabaseRatio is >= 0.8 && Model.Capacity.DatabaseHint is { } hint)
             {
