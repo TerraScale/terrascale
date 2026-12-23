@@ -190,6 +190,31 @@
 <p>Compound query in canonical and shorthand form:</p>
 <DocsCodeGroup Id="querying-cg-compound" AriaLabel="Compound query canonical vs shorthand" Tabs="@CompoundCompareTabs" />
 
+<DocsHeadingAnchor Level="2" Id="expressions" Text="Expressions" />
+<p>Filters, computed <code>select</code> values, <code>sort</code>, aggregate groups and metrics take one expression form. A node is a field <code>{ "field": "qty" }</code>, a value <code>{ "value": 5 }</code> with an optional <code>"type"</code> (<code>Text</code>, <code>Whole</code>, <code>Real</code>, <code>Bool</code> or <code>DateTime</code>), or a call <code>{ "op": "Mul", "args": [...] }</code>. Every filter operator also takes <code>args</code> in place of <code>field</code> and <code>value</code>, so a filter can compare two fields:</p>
+<CodeSnippet Title="Request: rows where qty is above cap" Language="JSON" Code="@ExpressionSnippets.FieldAgainstField" Id="querying-code-expr-01" />
+<p>In the console, choose <strong>Compare with: Another field</strong> in the filter row to build the same filter.</p>
+<ApiParameterTable Caption="Expression functions" Headers="@PropertyNotesShortHeaders">
+    <tr><td>Numbers</td><td><code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code> (always <code>Real</code>), <code>IntDiv</code>, <code>Mod</code>, <code>Neg</code>, <code>Abs</code>, <code>Round</code> (optional digits 0 to 15), <code>Floor</code>, <code>Ceil</code>, <code>Least</code>, <code>Greatest</code></td></tr>
+    <tr><td>Logic</td><td><code>If(condition, then, else)</code>, <code>Coalesce</code>, and every filter operator, which gives a <code>Bool</code></td></tr>
+    <tr><td>Text</td><td><code>Concat</code> (a <code>null</code> counts as empty text), <code>Length</code>, <code>Substring(text, start, length?)</code>, <code>Trim</code></td></tr>
+    <tr><td>Time</td><td><code>Year</code>, <code>Month</code>, <code>Day</code>, <code>Hour</code>, <code>Minute</code>, <code>Weekday</code> (1 is Monday), each with an optional zone; <code>DateTrunc(value, unit, zone?)</code>; <code>DateAdd(value, amount, unit)</code>; <code>DateDiff(from, to, unit)</code> in whole units; <code>Now()</code></td></tr>
+    <tr><td>JSON</td><td><code>Size</code> (items of a list, keys of an object, characters of text) and <code>TypeOf</code>, which answers <code>missing</code>, <code>null</code>, <code>text</code>, <code>whole</code>, <code>real</code>, <code>bool</code>, <code>array</code> or <code>object</code></td></tr>
+</ApiParameterTable>
+<ul>
+    <li>Arithmetic on whole numbers is exact over 64 bits. A result outside that range fails the request with <code>422 expression_overflow</code> instead of returning a rounded number.</li>
+    <li>A zone is <code>"UTC"</code>, a fixed offset such as <code>"-03:00"</code>, or an IANA name such as <code>"America/Sao_Paulo"</code>; daylight saving changes are applied for each value.</li>
+    <li>Answers that use <code>Now()</code> are never cached, and live queries refuse <code>Now()</code> with <code>live_clock_expression</code>.</li>
+    <li>Two values of different types, such as text with a number, fail with <code>400 validation_error</code> and a message naming the place in the request.</li>
+    <li><code>Between</code> takes <code>"value": [low, high]</code> or three <code>args</code> and includes both ends. <code>IsEmpty</code> matches <code>[]</code>, <code>{}</code> and <code>""</code>, but not a missing field or <code>null</code>.</li>
+    <li>A node takes the short form (<code>field</code>, <code>value</code>, <code>children</code>) or <code>args</code>, never both.</li>
+</ul>
+<p>To tell a JSON <code>null</code> from a missing key, compare <code>TypeOf</code> with <code>"null"</code> or <code>"missing"</code>:</p>
+<CodeSnippet Title="Request: rows where meta.note is JSON null" Language="JSON" Code="@ExpressionSnippets.NullOrMissing" Id="querying-code-expr-02" />
+<DocsHeadingAnchor Level="3" Id="computed-select" Text="Computed select and sort" />
+<p>In a <code>POST .../query</code> body, a <code>select</code> entry <code>{ "as": "revenue", "expr": ... }</code> adds a computed value to each document under <code>as</code>, and a <code>sort</code> entry takes <code>expr</code> in place of <code>field</code>. Cursors work as with field sorts. Add <code>"*"</code> to <code>select</code> to keep every stored field next to the computed values. The name in <code>as</code> starts with a lowercase letter and cannot be a declared field or relation. Up to 32 computed values per query; search, export, single-document reads and live queries do not take them.</p>
+<CodeSnippet Title="Request: revenue per line, highest first" Language="JSON" Code="@ExpressionSnippets.ComputedSelect" Id="querying-code-expr-03" />
+
 <DocsHeadingAnchor Level="2" Id="relations" Text="Relations" />
 <DocsHeadingAnchor Level="3" Id="include" Text="Include" />
 <p>An include is either a relation name string, such as <code>"author"</code>, or an <code>IncludeSpec</code>:</p>
@@ -224,9 +249,19 @@
     <tr><td><code>metrics[].as</code></td><td>Output key matching <code>^[a-z][a-z0-9_]{0,62}$</code></td></tr>
     <tr><td><code>metrics[].function</code></td><td><code>Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> or <code>Max</code></td></tr>
     <tr><td><code>metrics[].field</code></td><td>Required for everything except <code>Count</code>. <code>Count</code> without a field counts rows</td></tr>
+    <tr><td><code>groupBy[]</code> as expression</td><td><code>{ "as": "month", "expr": ... }</code> groups by a computed value, such as a month in a time zone</td></tr>
+    <tr><td><code>metrics[].expr</code></td><td>An expression in place of <code>field</code>, such as <code>Sum</code> of <code>qty * price</code></td></tr>
+    <tr><td><code>having</code></td><td>A filter over the output names (groups and metrics), applied after grouping</td></tr>
+    <tr><td><code>sort</code></td><td>Output names with <code>direction</code>; ties are broken by the groups in order</td></tr>
+    <tr><td><code>limit</code></td><td>Rows per page, 1 to 10,000</td></tr>
+    <tr><td><code>cursor</code></td><td>The <code>nextCursor</code> of the previous answer. The answer holds <code>nextCursor</code> only when more rows follow</td></tr>
     <tr><td><code>explain</code></td><td>Optional <code>true</code>. Adds a <code>plan</code> object to the answer that says how the aggregate reads the collection</td></tr>
     <tr><td><code>numbers</code></td><td><code>Json</code> (default) or <code>Text</code>. With <code>Text</code>, metrics with a whole-number result (<code>Count</code>, and <code>Sum</code>, <code>Min</code> and <code>Max</code> of whole numbers) are returned as strings, so values above 2<sup>53</sup> stay exact in JavaScript. <code>Avg</code> and results over <code>Real</code> fields stay numbers, and <code>groupBy</code> keys keep their type. The answer then holds <code>"numbers": "Text"</code></td></tr>
 </ApiParameterTable>
+<p>Revenue per month in São Paulo time, for months with more than one order, highest first:</p>
+<CodeSnippet Title="Request: monthly revenue in a time zone" Language="JSON" Code="@ExpressionSnippets.MonthlyAggregate" Id="querying-code-expr-04" />
+<CodeSnippet Title="Response: first page" Language="JSON" Code="@ExpressionSnippets.MonthlyAnswer" Id="querying-code-expr-05" />
+<p>Servers older than this release ignore <code>having</code>, <code>sort</code>, <code>limit</code> and <code>cursor</code> and return every group.</p>
 <DocsHeadingAnchor Level="3" Id="fast-aggregates" Text="Fast aggregates" />
 <p>An aggregate reads every matching document unless an index holds all the fields it needs. Declare one index whose fields come in this order:</p>
 <ol>

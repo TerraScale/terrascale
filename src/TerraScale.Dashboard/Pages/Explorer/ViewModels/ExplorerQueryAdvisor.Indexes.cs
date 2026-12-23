@@ -345,7 +345,9 @@ public static partial class ExplorerQueryAdvisor
 
         if (state.FilterField.Length > 0)
         {
-            parts.Add($"filter: {state.FilterField} ({state.FilterOp})");
+            parts.Add(state.IsFieldComparison
+                ? $"filter: {state.FilterField} ({state.FilterOp}) field {state.FilterValue}"
+                : $"filter: {state.FilterField} ({state.FilterOp})");
         }
 
         if (!state.IsSearch)

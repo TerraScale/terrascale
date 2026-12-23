@@ -78,6 +78,11 @@ public static class ExplorerQuery
 
         var field = state.FilterField;
         var text = state.FilterValue;
+        if (state.IsFieldComparison)
+        {
+            return Filter.CompareFields(ComparisonOperator(state.FilterOp), field, text);
+        }
+
         var type = field == "id" ? FieldType.Text
             : field is "createdAt" or "updatedAt" ? FieldType.DateTime
             : definition?.Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal))?.Type;
@@ -97,12 +102,27 @@ public static class ExplorerQuery
             : Filter.Eq(field, Value(text, type));
     }
 
+    private static FilterOperator ComparisonOperator(string op) => op switch
+    {
+        "neq" => FilterOperator.Neq,
+        "gt" => FilterOperator.Gt,
+        "gte" => FilterOperator.Gte,
+        "lt" => FilterOperator.Lt,
+        "lte" => FilterOperator.Lte,
+        _ => FilterOperator.Eq,
+    };
+
     public static string? ValidationProblem(ExplorerState state, CollectionDefinition? definition)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (state.FilterField.Length == 0 || state.IsNullOp)
         {
             return null;
+        }
+
+        if (state.IsFieldComparison)
+        {
+            return state.FilterValue.Length == 0 ? "Choose the field to compare with." : null;
         }
 
         var op = state.FilterOp;

@@ -473,7 +473,7 @@
   .ts-grid-cell-num { text-align: right; font-family: var(--ts-font-mono); font-variant-numeric: tabular-nums; }
   .ts-grid-cell-null { color: var(--ts-muted); font-style: italic; }
   .ts-filter-triple {
-    grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1.2fr) 92px minmax(0, 1.2fr); align-items: end;
+    grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1.2fr) 92px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end;
     gap: 10px;
   }
   #explorer-grid-table th, #explorer-grid-table td { padding: 8px 10px; font-size: var(--ts-t-label); }

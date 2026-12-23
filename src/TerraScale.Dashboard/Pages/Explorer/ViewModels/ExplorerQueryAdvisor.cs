@@ -48,7 +48,7 @@ public static partial class ExplorerQueryAdvisor
                 out planSummary,
                 out matchedIndex);
         }
-        else if (state.FilterField.Length == 0)
+        else if (state.FilterField.Length == 0 || state.IsFieldComparison)
         {
             AnalyzeBrowse(
                 spec,
@@ -76,6 +76,11 @@ public static partial class ExplorerQueryAdvisor
                 out pathTone,
                 out planSummary,
                 out matchedIndex);
+        }
+
+        if (!state.IsSearch && state.IsFieldComparison)
+        {
+            planSummary = $"Comparing '{state.FilterField}' with '{state.FilterValue}' checks each row in sort order; an index cannot narrow a comparison between two fields of the same document. {planSummary}";
         }
 
         AnalyzeIncludes(spec, definition, collections, recommendations);
@@ -153,6 +158,7 @@ public static partial class ExplorerQueryAdvisor
         }
 
         if (state.FilterField.Length > 0
+            && !state.IsFieldComparison
             && IsSargableOp(state.FilterOp)
             && !IsRootJsonField(definition, state.FilterField)
             && FindLeadingIndex(effectiveIndexes, state.FilterField) is null)

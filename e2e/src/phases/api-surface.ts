@@ -420,8 +420,9 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     } finally {
       live.close();
     }
-    const [download, overviewTab, analyticsTab, serviceTab, databasesTab] = await Promise.all([
+    const [download, fieldDownload, overviewTab, analyticsTab, serviceTab, databasesTab] = await Promise.all([
       http.get(`/app/_/explorer/export?${query}&field=status&op=eq&value=open&format=ndjson`, { headers: { cookie } }),
+      http.get(`/app/_/explorer/export?${query}&field=status&op=gt&value=sku&against=field&format=ndjson`, { headers: { cookie } }),
       http.get(`/app/_/tabs/overview?projectId=${projectId}`, { headers: { cookie } }),
       http.get(`/app/_/tabs/metrics?projectId=${projectId}&db=${db}&range=7d&sort=errors`, { headers: { cookie } }),
       http.get("/app/_/tabs/health", { headers: { cookie } }),
@@ -440,6 +441,8 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(download, 200, "GET /app/_/explorer/export");
     ok((download.headers.get("content-disposition") ?? "").startsWith("attachment"), `explorer export must be an attachment (got ${download.headers.get("content-disposition")})`);
     equal(download.text.split("\n").filter((line) => line.length > 0).length, 2, "explorer export honors the explorer filter");
+    expectStatus(fieldDownload, 200, "GET /app/_/explorer/export against a field");
+    equal(fieldDownload.text.split("\n").filter((line) => line.length > 0).length, 3, "explorer filter compares status with the sku field, not with the text sku");
     expectStatus(overviewTab, 200, "GET /app/_/tabs/overview");
     const topEndpoints = /id="overview-endpoints"[^]*?<\/section>/.exec(overviewTab.text)?.[0] ?? "";
     ok(topEndpoints.includes("ts-overview-endpoint-route") && !/>\s*(other|unknown|misc)\s*</i.test(topEndpoints), "Top endpoints names every row and shows its route");

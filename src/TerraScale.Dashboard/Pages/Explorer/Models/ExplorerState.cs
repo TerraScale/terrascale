@@ -79,6 +79,16 @@ public sealed record ExplorerState(
 
     public bool IsNullOp => FilterOp is "isNull" or "isNotNull";
 
+    public const string AgainstQuery = "against";
+
+    public const string AgainstField = "field";
+
+    public static bool CanCompareFields(string op) => op is "eq" or "neq" or "gt" or "gte" or "lt" or "lte";
+
+    public bool CompareField { get; init; }
+
+    public bool IsFieldComparison => CompareField && FilterField.Length > 0 && CanCompareFields(FilterOp);
+
     public bool IsFirstPage => Offset == 0;
 
     public const int MaxIncludes = 8;
@@ -126,6 +136,12 @@ public sealed record ExplorerState(
             problems.Add(FieldPaths.Rule);
         }
 
+        var compareField = string.Equals(view[AgainstQuery], AgainstField, StringComparison.Ordinal);
+        if (compareField && field.Length > 0 && CanCompareFields(FilterOps.Any(o => string.Equals(o.Value, view["op"], StringComparison.Ordinal)) ? view["op"] : "eq") && view["value"].Length > 0 && !FieldPaths.IsValid(view["value"]))
+        {
+            problems.Add($"Compared field '{view["value"]}' is not a valid field path.");
+        }
+
         var search = view["q"];
         if (search.Length > MaxSearchLength)
         {
@@ -146,6 +162,7 @@ public sealed record ExplorerState(
             view[ExplorerRoutes.FeedQuery] == "1")
         {
             InputError = problems.Count > 0 ? string.Join(" ", problems) : null,
+            CompareField = compareField,
             Tenant = view[DatabaseTargets.DatabaseQuery].Length > 0 ? view[DatabaseTargets.TenantQuery] : string.Empty,
             Cards = string.Equals(view[ExplorerRoutes.ViewQuery], ExplorerRoutes.CardsView, StringComparison.Ordinal),
         };
@@ -192,6 +209,7 @@ public sealed record ExplorerState(
             ("field", FilterField),
             ("op", FilterField.Length > 0 ? FilterOp : null),
             ("value", FilterField.Length > 0 ? FilterValue : null),
+            (AgainstQuery, IsFieldComparison ? AgainstField : null),
             (ExplorerRoutes.FeedQuery, Feed ? "1" : null),
             (ExplorerRoutes.ViewQuery, Cards ? ExplorerRoutes.CardsView : null));
 

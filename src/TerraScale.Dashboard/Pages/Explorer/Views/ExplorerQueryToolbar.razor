@@ -153,9 +153,16 @@
                     }
                 </select>
             </label>
+            <label class="ts-field field" data-show="@ComparableOp" style="@(ExplorerState.CanCompareFields(Model.State.FilterOp) ? null : "display: none")">
+                <span class="ts-label field-label">Compare with</span>
+                <select class="ts-select select" name="@ExplorerState.AgainstQuery" data-bind="@ExplorerRoutes.FilterAgainstSignal" disabled="@(!ExplorerState.CanCompareFields(Model.State.FilterOp))" data-attr:disabled="@($"!({ComparableOp})")">
+                    <option value="" selected="@(!Model.State.CompareField)">A value</option>
+                    <option value="@ExplorerState.AgainstField" selected="@Model.State.CompareField">Another field</option>
+                </select>
+            </label>
             <label class="ts-field field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)">
-                <span class="ts-label field-label">Value</span>
-                <input class="ts-input input" name="value" value="@Model.State.FilterValue" placeholder="Match value" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" />
+                <span class="ts-label field-label" data-text="@($"{AgainstFieldOn} ? 'Other field' : 'Value'")">@(Model.State.IsFieldComparison ? "Other field" : "Value")</span>
+                <input class="ts-input input" name="value" value="@Model.State.FilterValue" placeholder="@(Model.State.IsFieldComparison ? FieldHint(Definition) : "Match value")" data-attr:placeholder="@($"{AgainstFieldOn} ? {DashboardJson.JsString(FieldHint(Definition))} : 'Match value'")" list="@(Model.State.IsFieldComparison ? "explorer-fields" : null)" data-attr:list="@($"{AgainstFieldOn} ? 'explorer-fields' : null")" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" />
             </label>
         </div>
 
@@ -219,7 +226,11 @@
 
     private string QueryBusy => ExplorerRoutes.Busy(Model.ProjectId, "query");
 
-    private string FilterOpSignals => $"{{{ExplorerRoutes.FilterOpSignal}: {DashboardJson.JsString(Model.State.FilterOp)}}}";
+    private string FilterOpSignals => $"{{{ExplorerRoutes.FilterOpSignal}: {DashboardJson.JsString(Model.State.FilterOp)}, {ExplorerRoutes.FilterAgainstSignal}: {DashboardJson.JsString(Model.State.CompareField ? ExplorerState.AgainstField : string.Empty)}}}";
+
+    private const string ComparableOp = $"['eq','neq','gt','gte','lt','lte'].includes(${ExplorerRoutes.FilterOpSignal})";
+
+    private const string AgainstFieldOn = $"(${ExplorerRoutes.FilterAgainstSignal} === 'field' && {ComparableOp})";
 
     private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
 
