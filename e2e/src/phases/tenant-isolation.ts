@@ -88,7 +88,7 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
       "register tenant dialogs owner",
     );
     const token = str(registered["token"], "tenant dialogs token");
-    const projectId = str(expectJson(await http.post("/projects", { name: "tenant-dialogs" }, { token }), 201, "POST tenant dialogs project")["id"], "project.id");
+    const projectId = str(expectJson(await http.post("/projects", { name: "tenant_dialogs" }, { token }), 201, "POST tenant dialogs project")["id"], "project.id");
     const base = `/projects/${projectId}`;
     const organization = { key: "organization", label: "Organization", fields: [{ name: "billing_email", type: "email", required: true }], databases: [{ name: "main" }, { name: "files" }] };
     expectJson(await http.send("PUT", `${base}/tenancy`, { token, json: { personalDatabases: false, types: [organization] } }), 200, "PUT tenancy");
