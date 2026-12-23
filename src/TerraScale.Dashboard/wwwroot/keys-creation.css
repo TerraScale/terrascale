@@ -749,3 +749,26 @@
     }
   }
 }
+
+@layer surface {
+  .ts-modal.ts-secret-modal .ts-secret-header { align-items: flex-start; }
+  .ts-secret-once { align-items: flex-start; gap: 12px; padding: 14px 16px; }
+  .ts-secret-once-title { color: var(--ts-ink); font-weight: var(--ts-w-medium); }
+  .ts-secret-value-actions { display: flex; flex: none; gap: 8px; }
+  .ts-secret-copied { min-height: 1.4em; margin: 0; color: var(--ts-ok); font-size: var(--ts-t-label); }
+  .ts-secret-copied:empty { min-height: 0; }
+  .ts-secret-details { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 0; }
+  .ts-secret-detail { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .ts-secret-detail dd { margin: 0; }
+  .ts-modal.ts-secret-modal .ts-secret-message { color: var(--ts-muted); font-size: var(--ts-t-label); }
+
+  @media (max-width: 640px) {
+    .ts-modal-backdrop:has(> .ts-secret-modal) { align-items: flex-end; padding: 0; }
+    .ts-modal.ts-secret-modal { width: 100%; max-height: 85svh; border-bottom: 0; border-radius: var(--ts-r-frame) var(--ts-r-frame) 0 0; }
+    .ts-secret-value-actions,
+    .ts-secret-footer { width: 100%; }
+    .ts-secret-value-actions .ts-btn,
+    .ts-secret-footer .ts-btn { flex: 1; min-height: 44px; }
+    .ts-modal.ts-secret-modal .ts-secret-header .ts-btn-icon { min-width: 44px; min-height: 44px; }
+  }
+}
