@@ -33,11 +33,12 @@ public sealed class FrameChannel(Stream stream) : IDisposable
         var runner = BinaryPrimitives.ReadUInt32LittleEndian(prefix.AsSpan(8));
         var id = BinaryPrimitives.ReadInt64LittleEndian(prefix.AsSpan(12));
         var header = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(20));
-        var max = FrameLimits.MaxBodyBytes(kind);
-        if (max == 0)
+        if (!Enum.IsDefined(kind))
         {
             return new FrameViolation($"unknown frame kind {(ushort)kind}");
         }
+
+        var max = FrameLimits.MaxBodyBytes(kind);
 
         if (body < 0 || body > max || header < 0 || header > body || header > FrameLimits.MaxHeaderBytes)
         {
@@ -131,7 +132,7 @@ public sealed class FrameChannel(Stream stream) : IDisposable
     private static (byte[]? Buffer, int Length) Encode(Frame frame)
     {
         var body = frame.Header.Length + frame.Payload.Length;
-        if (body > FrameLimits.MaxBodyBytes(frame.Kind) || frame.Header.Length > FrameLimits.MaxHeaderBytes)
+        if (!Enum.IsDefined(frame.Kind) || body > FrameLimits.MaxBodyBytes(frame.Kind) || frame.Header.Length > FrameLimits.MaxHeaderBytes)
         {
             return (null, 0);
         }

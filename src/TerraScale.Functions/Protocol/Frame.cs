@@ -76,7 +76,7 @@ public static class FrameLimits
     {
         FunctionLanguage.JavaScript => MaxJavaScriptCodeBytes,
         FunctionLanguage.CSharp => MaxCSharpCodeBytes,
-        _ => 0,
+        _ => throw new ArgumentOutOfRangeException(nameof(language)),
     };
 
     public static int MaxBodyBytes(FrameKind kind) => kind switch
@@ -87,6 +87,6 @@ public static class FrameLimits
         FrameKind.Hello or FrameKind.Spawn or FrameKind.Spawned or FrameKind.Exited or FrameKind.Ready or FrameKind.Prepare
             or FrameKind.Cancel or FrameKind.Measured or FrameKind.Canary or FrameKind.CanaryResult or FrameKind.Status
             or FrameKind.Stop => MaxHeaderBytes,
-        _ => 0,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 }

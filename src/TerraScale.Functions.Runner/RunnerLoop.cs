@@ -148,7 +148,8 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
         }
 
         var cancel = new CancellationTokenSource();
-        current = new CurrentWork(id, cancel);
+        var job = new CurrentWork(id, cancel);
+        current = job;
         return work.TryAdd(() =>
         {
             try
@@ -157,7 +158,7 @@ internal sealed partial class RunnerLoop(FrameChannel channel, IFunctionEngine e
             }
             finally
             {
-                current = null;
+                _ = Interlocked.CompareExchange(ref current, null, job);
                 cancel.Dispose();
             }
         });

@@ -61,7 +61,12 @@ public sealed record ChangeTrigger(
     int BatchSize,
     TimeSpan MaxWait,
     int Concurrency,
-    ChangeFailureMode OnFailure);
+    ChangeFailureMode OnFailure,
+    ChangeConsistency Consistency,
+    ChangeDeliveryMode Mode,
+    ChangeEpochMode OnEpochChange,
+    bool IncludeOwnWrites,
+    int MaxAttempts);
 
 public sealed record QueueTrigger(string Queue, int Concurrency);
 
@@ -91,5 +96,23 @@ public enum ScheduleCatchUp
 public enum ChangeFailureMode
 {
     Skip,
+    Block,
+}
+
+public enum ChangeConsistency
+{
+    Available,
+    Strict,
+}
+
+public enum ChangeDeliveryMode
+{
+    All,
+    Latest,
+}
+
+public enum ChangeEpochMode
+{
+    Resync,
     Block,
 }

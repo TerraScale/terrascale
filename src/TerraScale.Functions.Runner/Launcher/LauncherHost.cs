@@ -12,7 +12,9 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
 
     private readonly ConcurrentDictionary<uint, RunnerProcess> runners = new();
     private readonly CancellationTokenSource stopping = new();
-    private readonly SpawnThread spawner = new();
+    private readonly SpawnThread spawner = new(() => options.RunnerUidCount > 0 ? TerraScale.Sandbox.RunnerIdentity.ShareWithChildren() : null);
+    private readonly Lock uidGate = new();
+    private readonly HashSet<int> uidsInUse = [];
     private FrameChannel? server;
     private uint nextId;
     private string? problem;
@@ -21,6 +23,12 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopping.Token);
         var token = linked.Token;
+        if (await spawner.Prepared.ConfigureAwait(false) is { } refused)
+        {
+            log("launcher refused: " + refused);
+            return;
+        }
+
         var watch = Task.Run(() => WatchAsync(token), token);
         while (!token.IsCancellationRequested)
         {
@@ -46,7 +54,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             log("launcher: server disconnected, stopping every runner");
             foreach (var runner in runners.Values)
             {
-                Kill(runner, null);
+                Kill(runner, KillReason.Stopped);
             }
         }
 
@@ -102,19 +110,30 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         }
     }
 
-    private static async Task<bool> HandshakeAsync(FrameChannel channel, CancellationToken token)
+    private async Task<bool> HandshakeAsync(FrameChannel channel, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
             var read = await channel.ReadAsync(timeout.Token).ConfigureAwait(false);
-            if (read is not Frame { Kind: FrameKind.Hello } frame || frame.Read<HelloMessage>() is not FrameHeaderValue<HelloMessage> { Value: { Version: ProtocolVersion, Role: "server" } })
+            if (read is not Frame { Kind: FrameKind.Hello } frame || frame.Read<HelloMessage>() is not FrameHeaderValue<HelloMessage> { Value: { Version: ProtocolVersion, Role: "server" } hello })
             {
                 return false;
             }
 
-            return await channel.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(ProtocolVersion, "launcher")), token).ConfigureAwait(false);
+            if (!await channel.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(ProtocolVersion, "launcher", BuildIdentity.Current, options.Isolation == LauncherIsolation.Gvisor ? "gvisor" : "runc", options.RoundTripEngine, options.RunnerUidCount > 0)), token).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            if (!string.Equals(hello.Build, BuildIdentity.Current, StringComparison.Ordinal))
+            {
+                log($"launcher: refused a server of build {hello.Build}; this launcher is build {BuildIdentity.Current}");
+                return false;
+            }
+
+            return true;
         }
         catch (OperationCanceledException)
         {
@@ -162,7 +181,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             case FrameKind.Stop:
                 if (runners.TryGetValue(frame.Runner, out var stopped))
                 {
-                    Kill(stopped, null);
+                    Kill(stopped, KillReason.Stopped);
                 }
 
                 return;
@@ -207,7 +226,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         runner.LastActivity = now;
         if (!await runner.Channel.WriteAsync(frame.WithRunner(0), token).ConfigureAwait(false))
         {
-            Kill(runner, null);
+            Kill(runner, KillReason.Stopped);
         }
     }
 
@@ -277,7 +296,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             return null;
         }
 
-        var arguments = new List<string> { canary ? "canary" : "run", "--language", language.ToString().ToLowerInvariant() };
+        var arguments = new List<string> { canary ? "canary" : "run", "--language", language.ToString().ToLowerInvariant(), "--isolation", options.Isolation == LauncherIsolation.Gvisor ? "gvisor" : "runc" };
         if (options.RoundTripEngine)
         {
             arguments.Add("--round-trip-engine");
@@ -297,19 +316,32 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             environment.Add("DOTNET_ROOT=" + root);
         }
 
-        var spawned = await spawner.StartAsync(() => PosixSpawn.Start(options.RunnerPath, arguments, environment, AppContext.BaseDirectory)).ConfigureAwait(false);
-        RunnerProcess runner;
-        switch (spawned)
+        var uid = 0;
+        if (options.RunnerUidCount > 0)
         {
-            case SpawnedProcess process:
-                runner = new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest };
-                break;
-            case SpawnFailed failed:
-                problem = "launcher: " + failed.Reason;
+            uid = TakeUid();
+            if (uid == 0)
+            {
+                problem = "launcher: every runner uid is in use";
                 log(problem);
                 return null;
-            default:
-                return null;
+            }
+
+            arguments.AddRange(["--uid", uid.ToString(CultureInfo.InvariantCulture), "--gid", uid.ToString(CultureInfo.InvariantCulture)]);
+        }
+
+        var spawned = await spawner.StartAsync(() => PosixSpawn.Start(options.RunnerPath, arguments, environment, AppContext.BaseDirectory)).ConfigureAwait(false);
+        RunnerProcess? started = spawned switch
+        {
+            SpawnedProcess process => new RunnerProcess(Interlocked.Increment(ref nextId), language, process.Pid, process.Socket, time.GetTimestamp()) { Canary = canary, CanaryRequest = canaryRequest, Uid = uid },
+            SpawnFailed => null,
+        };
+        if (started is not { } runner)
+        {
+            ReleaseUid(uid);
+            problem = "launcher: " + (spawned is SpawnFailed failed ? failed.Reason : "the runner could not be started");
+            log(problem);
+            return null;
         }
 
         runners[runner.Id] = runner;
@@ -328,7 +360,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
 
         if (ready is null)
         {
-            Kill(runner, null);
+            Kill(runner, KillReason.Stopped);
             return null;
         }
 
@@ -352,7 +384,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             }
         }
 
-        Kill(runner, null);
+        Kill(runner, KillReason.Stopped);
     }
 
     private async Task<bool> RouteFromRunnerAsync(RunnerProcess runner, Frame frame, CancellationToken token)
@@ -363,6 +395,14 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
                 if (ready.Value.Problem is { } refused)
                 {
                     problem = "sandbox refused: " + refused;
+                    log("launcher: " + problem);
+                    _ = runner.Ready.TrySetResult(null);
+                    return false;
+                }
+
+                if (runner.Uid > 0 && TerraScale.Sandbox.RunnerIdentity.OwnerOf(runner.Pid) != runner.Uid)
+                {
+                    problem = $"sandbox refused: runner {runner.Pid} does not run as its own uid {runner.Uid}";
                     log("launcher: " + problem);
                     _ = runner.Ready.TrySetResult(null);
                     return false;
@@ -418,7 +458,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         var targetsWithSocket = new CanaryMessage(targets.DataFiles, pids, [.. targets.Addresses, "unix:" + options.SocketPath]);
         if (!await canary.Channel.WriteAsync(Frame.Create(FrameKind.Canary, 0, request.Id, targetsWithSocket), token).ConfigureAwait(false))
         {
-            Kill(canary, null);
+            Kill(canary, KillReason.Stopped);
         }
     }
 
@@ -448,6 +488,8 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
                 Check(runner, now);
             }
 
+            RelieveMemoryPressure();
+
             if (time.GetElapsedTime(lastStatus) >= options.StatusInterval)
             {
                 lastStatus = now;
@@ -455,6 +497,29 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
                 var spares = runners.Values.Count(runner => runner.State == RunnerState.Spare);
                 await SendAsync(Frame.Create(FrameKind.Status, 0, 0, new StatusMessage(runners.Count, spares, resident, problem)), token).ConfigureAwait(false);
             }
+        }
+    }
+
+    private void RelieveMemoryPressure()
+    {
+        if (options.ContainerMemoryLimitBytes <= 0)
+        {
+            return;
+        }
+
+        var living = runners.Values.Where(static runner => runner.State != RunnerState.Gone && runner.KilledFor is null).ToList();
+        var total = living.Sum(static runner => runner.Resident);
+        if (total <= (long)(options.ContainerMemoryLimitBytes * options.MemoryPressureShare))
+        {
+            return;
+        }
+
+        var victim = living.Where(static runner => runner.Active is null && runner.State != RunnerState.Starting).MaxBy(static runner => runner.Resident)
+            ?? living.MaxBy(static runner => runner.Resident);
+        if (victim is not null)
+        {
+            log($"launcher: runners use {total >> 20} MiB of the {options.ContainerMemoryLimitBytes >> 20} MiB container limit; stopping runner {victim.Id} ({victim.Resident >> 20} MiB)");
+            Kill(victim, KillReason.Pressure);
         }
     }
 
@@ -467,15 +532,16 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
 
         if (runner.State == RunnerState.Starting && time.GetElapsedTime(runner.StartedAt, now) > options.StartTimeout + options.KillGrace)
         {
-            Kill(runner, null);
+            Kill(runner, KillReason.Stopped);
             return;
         }
 
         var resident = ProcessClock.ResidentBytes(runner.Pid);
+        runner.Resident = Math.Max(0, resident);
         runner.PeakResident = Math.Max(runner.PeakResident, resident);
         if (resident > options.RunnerResidentLimitBytes)
         {
-            Kill(runner, "memory");
+            Kill(runner, KillReason.Memory);
             return;
         }
 
@@ -487,15 +553,15 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
             var cpu = TimeSpan.FromTicks(active.LastCpu / 100);
             if (wall > active.Wall + options.KillGrace)
             {
-                Kill(runner, "wall_clock");
+                Kill(runner, KillReason.WallClock);
             }
             else if (cpu > (active.Cpu * 1.5) + options.KillGrace)
             {
-                Kill(runner, "cpu");
+                Kill(runner, KillReason.Cpu);
             }
             else if (active.CancelledAt is { } cancelled && time.GetElapsedTime(cancelled, now) > options.CancelGrace)
             {
-                Kill(runner, null);
+                Kill(runner, KillReason.Stopped);
             }
 
             return;
@@ -510,15 +576,58 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         var age = time.GetElapsedTime(runner.StartedAt, now);
         if (idle > options.IdleTimeout)
         {
-            Kill(runner, "idle");
+            Kill(runner, KillReason.Idle);
         }
         else if (runner.Invocations >= options.MaxInvocations || age > options.MaxLifetime)
         {
-            Kill(runner, "recycled");
+            Kill(runner, KillReason.Recycled);
         }
     }
 
-    private static void Kill(RunnerProcess runner, string? reason)
+    private int TakeUid()
+    {
+        lock (uidGate)
+        {
+            for (var offset = 0; offset < options.RunnerUidCount; offset++)
+            {
+                var candidate = options.FirstRunnerUid + offset;
+                if (uidsInUse.Add(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return 0;
+        }
+    }
+
+    private void ReleaseUid(int uid)
+    {
+        if (uid == 0)
+        {
+            return;
+        }
+
+        lock (uidGate)
+        {
+            _ = uidsInUse.Remove(uid);
+        }
+    }
+
+    private static (string Reason, string? KilledFor) Describe(KillReason? reason) => reason switch
+    {
+        null => ("exited", null),
+        KillReason.Stopped => ("killed", null),
+        KillReason.Memory => ("killed", "memory"),
+        KillReason.WallClock => ("killed", "wall_clock"),
+        KillReason.Cpu => ("killed", "cpu"),
+        KillReason.Idle => ("idle", null),
+        KillReason.Recycled => ("recycled", null),
+        KillReason.Pressure => ("pressure", null),
+        _ => throw new ArgumentOutOfRangeException(nameof(reason)),
+    };
+
+    private static void Kill(RunnerProcess runner, KillReason reason)
     {
         lock (runner)
         {
@@ -527,7 +636,7 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
                 return;
             }
 
-            runner.KilledFor = reason ?? "stopped";
+            runner.KilledFor = reason;
         }
 
         PosixSpawn.KillNow(runner.Pid);
@@ -550,19 +659,13 @@ public sealed class LauncherHost(LauncherOptions options, TimeProvider time, Act
         _ = runners.TryRemove(runner.Id, out _);
         _ = runner.Ready.TrySetResult(null);
         runner.Dispose();
+        ReleaseUid(runner.Uid);
         if (previous == RunnerState.Assigned && !runner.Canary)
         {
-            var killedFor = runner.KilledFor is "memory" or "cpu" or "wall_clock" ? runner.KilledFor : null;
-            var reason = runner.KilledFor switch
-            {
-                null => "exited",
-                "idle" => "idle",
-                "recycled" => "recycled",
-                _ => "killed",
-            };
+            var (reason, killedFor) = Describe(runner.KilledFor);
             await SendAsync(Frame.Create(FrameKind.Exited, runner.Id, runner.Active?.Id ?? 0, new ExitedMessage(reason, killedFor, exitCode, runner.Active?.LastCpu ?? 0, runner.Active?.PeakResident ?? runner.PeakResident)), token).ConfigureAwait(false);
         }
-        else if (runner.Canary && runner.KilledFor is not "stopped")
+        else if (runner.Canary && runner.KilledFor is not KillReason.Stopped)
         {
             await SendAsync(Frame.Create(FrameKind.CanaryResult, 0, runner.CanaryRequest, new CanaryResultMessage([new CanaryProbe("canary runner", false, $"the canary runner exited with code {exitCode}")], false)), token).ConfigureAwait(false);
         }

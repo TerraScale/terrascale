@@ -4,6 +4,7 @@
     <AssemblyName>ts-fn-runner</AssemblyName>
     <RootNamespace>TerraScale.Functions.Runner</RootNamespace>
     <IsPackable>false</IsPackable>
+    <PublishReadyToRun>true</PublishReadyToRun>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>

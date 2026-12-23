@@ -59,13 +59,28 @@ internal sealed class RunnerProcess(uint id, FunctionLanguage language, int pid,
 
     public long PeakResident { get; set; }
 
+    public long Resident { get; set; }
+
     public ActiveWork? Active { get; set; }
 
-    public string? KilledFor { get; set; }
+    public KillReason? KilledFor { get; set; }
+
+    public int Uid { get; init; }
 
     public bool Canary { get; init; }
 
     public long CanaryRequest { get; init; }
 
     public void Dispose() => Channel.Dispose();
+}
+
+internal enum KillReason
+{
+    Stopped,
+    Memory,
+    WallClock,
+    Cpu,
+    Idle,
+    Recycled,
+    Pressure,
 }

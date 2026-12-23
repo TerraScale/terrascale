@@ -6,7 +6,7 @@ using TerraScale.Functions.Runtime;
 
 namespace TerraScale.Functions.Runner;
 
-public sealed partial class LauncherLink(string socketPath, int socketOwner, TimeProvider time, ILogger<LauncherLink> logger) : IAsyncDisposable
+public sealed partial class LauncherLink(string socketPath, int socketOwner, bool production, TimeProvider time, ILogger<LauncherLink> logger) : IAsyncDisposable
 {
     private static readonly TimeSpan MinimumBackoff = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaximumBackoff = TimeSpan.FromSeconds(5);
@@ -178,11 +178,19 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, Tim
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            if (await candidate.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(FrameLimits.ProtocolVersion, "server")), timeout.Token).ConfigureAwait(false)
-                && await candidate.ReadAsync(timeout.Token).ConfigureAwait(false) is Frame { Kind: FrameKind.Hello } hello
-                && hello.Read<HelloMessage>() is FrameHeaderValue<HelloMessage> { Value: { Version: FrameLimits.ProtocolVersion, Role: "launcher" } })
+            if (await candidate.WriteAsync(Frame.Create(FrameKind.Hello, 0, 0, new HelloMessage(FrameLimits.ProtocolVersion, "server", BuildIdentity.Current)), timeout.Token).ConfigureAwait(false)
+                && await candidate.ReadAsync(timeout.Token).ConfigureAwait(false) is Frame { Kind: FrameKind.Hello } reply
+                && reply.Read<HelloMessage>() is FrameHeaderValue<HelloMessage> { Value: { Version: FrameLimits.ProtocolVersion, Role: "launcher" } hello })
             {
-                return candidate;
+                var refusal = Refusal(hello);
+                if (refusal is null)
+                {
+                    return candidate;
+                }
+
+                candidate.Dispose();
+                Problem = refusal;
+                return null;
             }
         }
         catch (OperationCanceledException)
@@ -192,6 +200,28 @@ public sealed partial class LauncherLink(string socketPath, int socketOwner, Tim
         candidate.Dispose();
         Problem = "the functions container did not answer the hello";
         return null;
+    }
+
+    private string? Refusal(HelloMessage hello)
+    {
+        if (!string.Equals(hello.Build, BuildIdentity.Current, StringComparison.Ordinal))
+        {
+            return $"the functions container runs build {hello.Build} and this server runs build {BuildIdentity.Current}; functions stay unavailable until both run the same build";
+        }
+
+        if (!production)
+        {
+            return null;
+        }
+
+        if (hello.TestEngine)
+        {
+            return "the functions container runs the test engine, which a production server refuses";
+        }
+
+        return hello is { Isolation: "gvisor", RunnerUids: true }
+            ? null
+            : $"the functions container runs with {hello.Isolation ?? "unknown"} isolation{(hello.RunnerUids ? "" : " without per-runner uids")}; a production server needs gvisor with per-runner uids";
     }
 
     private async Task ReadLoopAsync(FrameChannel current, CancellationToken token)

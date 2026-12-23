@@ -35,4 +35,20 @@ public sealed record LauncherOptions(
     public string? DotnetRoot { get; init; }
 
     public bool RoundTripEngine { get; init; }
+
+    public LauncherIsolation Isolation { get; init; } = LauncherIsolation.Gvisor;
+
+    public int FirstRunnerUid { get; init; }
+
+    public int RunnerUidCount { get; init; }
+
+    public long ContainerMemoryLimitBytes { get; init; }
+
+    public double MemoryPressureShare { get; init; } = 0.85;
+}
+
+public enum LauncherIsolation
+{
+    Gvisor,
+    Runc,
 }
