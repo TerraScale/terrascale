@@ -5,7 +5,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { assertDialogContract, assertSharedConfirm } from "../dialog-contract.ts";
+import { assertDialogContract, assertSharedConfirm, dialogMarkup } from "../dialog-contract.ts";
 import { createKey, createTenant, type Tenant } from "../tenant.ts";
 
 type Person = {
@@ -176,6 +176,61 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     assertDialogContract(await page("/app/keys"), "keys-api-form", { kind: "form", size: "panel" });
     assertDialogContract(database, "databases-create-slideover", { kind: "form", size: "panel" });
     assertSharedConfirm(database);
+  });
+
+  await step("projects, team, audit and account dialogs name what they act on and refuse a wrong typed name", async () => {
+    if (owner === undefined || viewer === undefined) {
+      throw new Error("team setup missing");
+    }
+    const projectId = owner.projectId;
+    const decode = (html: string): string => html.replaceAll("&quot;", "\"").replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+    const consoleHeaders = (sessionToken: string) => ({ cookie: `ts_session=${sessionToken}`, "datastar-request": "true", origin: http.baseUrl });
+    const headers = consoleHeaders(owner.userToken);
+    const tab = async (name: string): Promise<string> => {
+      const res = await http.get(`/app/_/tabs/${name}?projectId=${projectId}`, { headers });
+      expectStatus(res, 200, `${name} tab`);
+      return res.text;
+    };
+
+    const projects = await tab("projects");
+    const deleteId = `project-delete-${projectId}`;
+    assertDialogContract(projects, deleteId, { kind: "confirm", size: "compact", confirmText: "team_owner", busyLabel: "Deleting project…" });
+    const deleteMarkup = dialogMarkup(projects, deleteId);
+    ok(deleteMarkup.includes("ts-dialog-target-name\">team_owner<"), "delete project names the project on its own line");
+    ok(!deleteMarkup.includes(`(${projectId})`), "delete project message shows no raw project id");
+    assertDialogContract(projects, `project-rename-${projectId}`, { kind: "form", size: "compact", busyLabel: "Renaming project…" });
+    const deleteUrl = `/app/_/projects/delete?projectId=${projectId}`;
+    const mistyped = await http.form(deleteUrl, { target: projectId, confirmName: "team_ownr" }, { headers });
+    expectStatus(mistyped, 200, "console delete with a wrong typed name");
+    ok(decode(mistyped.text).includes("does not match 'team_owner'. Nothing was deleted."), `a wrong typed name is refused with the reason: ${mistyped.text.slice(0, 300)}`);
+    const untyped = await http.form(deleteUrl, { target: projectId, confirmName: "" }, { headers });
+    ok(decode(untyped.text).includes("Type the project name to confirm the deletion."), `an empty typed name is refused with the reason: ${untyped.text.slice(0, 300)}`);
+    expectJson(await http.get(`/projects/${projectId}`, { token: owner.userToken }), 200, "the project survives both refused deletes");
+
+    assertDialogContract(await tab("team"), "team-invite-drawer", { kind: "form", size: "panel", busyLabel: "Inviting member…" });
+
+    const audit = await tab("audit");
+    const inspector = dialogMarkup(audit, "audit-event-inspector");
+    const opening = inspector.slice(0, inspector.indexOf(">") + 1);
+    ok(opening.includes("ts-dialog ts-dialog-panel") && opening.includes("data-dialog") && opening.includes('data-preserve-attr="open"'), `audit inspector uses the shared panel dialog: ${opening}`);
+    ok(!/style="[^"]*(width|inset)/.test(inspector), "audit inspector sets no fixed width or position, so it fits a phone screen");
+    ok(inspector.includes("data-dialog-cancel") && inspector.includes("data-dialog-body"), "audit inspector focuses Close first and scrolls its body");
+    ok(decode(audit).includes("window.tsDialogs.open(dlg)") && !decode(audit).includes("dlg.showModal(); dlg.querySelector"), "audit inspector opens through the shared dialog script");
+    ok(decode(audit).includes('[data-tab="audit"][data-project]') && audit.includes(`data-project="${projectId}"`), "audit inspector payload reads the project id from the page");
+
+    const person = await register(http, "mfa-dialog");
+    const setup = await http.form("/app/_/account/mfa/setup", {}, { headers: consoleHeaders(person.token) });
+    expectStatus(setup, 200, "console two-factor setup");
+    const setupHtml = decode(setup.text);
+    ok(setupHtml.includes('id="ts-mfa-setup"') && setupHtml.includes("guard: 'always'"), "two-factor setup asks before Escape, close or Cancel throws the key away");
+    ok(setupHtml.includes('data-dialog-discard-label="Stop setup"') && setupHtml.includes("remove it from your authenticator app"), "two-factor setup explains what stopping loses");
+    const codes = [...setupHtml.matchAll(/<li class="ts-recovery-code"><code class="mono">([^<]+)<\/code><\/li>/g)].map((match) => match[1] ?? "");
+    equal(codes.length, 8, "two-factor setup shows 8 recovery codes");
+    const secret = /data-copy-value="([A-Z2-7]{16,})"/.exec(setupHtml)?.[1] ?? "";
+    ok(secret.length >= 16, "two-factor setup shows the setup key");
+    const account = await http.get("/app/_/tabs/account", { headers: consoleHeaders(person.token) });
+    expectStatus(account, 200, "account tab after setup");
+    ok(!account.text.includes(secret) && codes.every((code) => !account.text.includes(code)), "the setup key and recovery codes are not shown again outside the setup dialog");
   });
 
   await step("member export lists memberships; removal revokes their keys by default and lists them; governance audit", async () => {
