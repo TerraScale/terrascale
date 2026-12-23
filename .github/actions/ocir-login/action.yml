@@ -1,5 +1,5 @@
 name: OCIR login
-description: Exchange this job's GitHub OIDC token for an OCI UPST of ts-ci-ocir and log ORAS in to each region's OCIR.
+description: Exchange this job's GitHub OIDC token for an OCI UPST of ts-ci-ocir and store a registry credential for each region's OCIR.
 inputs:
   regions:
     description: Space-separated OCI region names, such as "sa-saopaulo-1 eu-frankfurt-1 us-sanjose-1".
@@ -98,7 +98,8 @@ runs:
             echo "OCIR token exchange returned an anonymous token for $host" >&2
             exit 1
           fi
-          printf '%s' "$token" | flock "$work/login.lock" oras login "$host" -u BEARER_TOKEN --password-stdin
+          printf 'BEARER_TOKEN:%s' "$token" | base64 -w0 | jq -Rc --arg host "$host" '{auths: {($host): {auth: .}}}' > "$work/$host.auth"
+          echo "Authenticated to $host"
         }
 
         pids=()
@@ -112,3 +113,8 @@ runs:
           wait "$pid" || failed=1
         done
         (( ${#pids[@]} > 0 && failed == 0 ))
+        config="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+        install -d -m 700 "$(dirname "$config")"
+        [[ -s "$config" ]] || echo '{}' > "$config"
+        (umask 077 && jq -s 'reduce .[] as $entry ({}; . * $entry)' "$config" "$work"/*.auth > "$work/config.json")
+        install -m 600 "$work/config.json" "$config"
