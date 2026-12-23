@@ -115,6 +115,7 @@ public sealed partial class AnalyticsCluster
                 RecordedFrom = recordedFrom,
             },
             RetiredRoute retired => new RouteBreakdownItem(RouteKinds.Retired, "Endpoint from another server version", null, null, null, retired.Group, totals.Requests, totals.Errors, p95, avg, timed, totals.BytesOut),
+            SummarizedArea summarized => new RouteBreakdownItem(RouteKinds.Summarized, "Summarized for this database", null, null, summarized.Group is { } area ? EndpointGroups.AreaOf(area) : null, summarized.Group ?? EndpointGroups.Other, totals.Requests, totals.Errors, p95, avg, timed, totals.BytesOut),
         };
     }
 

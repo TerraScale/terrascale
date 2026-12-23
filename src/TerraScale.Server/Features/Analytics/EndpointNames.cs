@@ -18,7 +18,9 @@ public readonly record struct NotRecorded(string Group);
 
 public readonly record struct RetiredRoute(string Key, string Group);
 
-public readonly union StoredEndpoint(NamedRoute, UnknownAddress, UnsupportedMethod, NotRecorded, RetiredRoute);
+public readonly record struct SummarizedArea(string? Group);
+
+public readonly union StoredEndpoint(NamedRoute, UnknownAddress, UnsupportedMethod, NotRecorded, RetiredRoute, SummarizedArea);
 
 public sealed class EndpointNames
 {
@@ -29,6 +31,10 @@ public sealed class EndpointNames
     public const char MethodPrefix = '!';
 
     public const char GroupSeparator = '.';
+
+    public const char SummaryPrefix = '~';
+
+    public const string WholeProject = "*";
 
     private const string ProjectPrefix = "/projects/{projectId}";
 
@@ -154,11 +160,16 @@ public sealed class EndpointNames
             return new UnknownAddress(key[1..]);
         }
 
+        if (key[0] == SummaryPrefix)
+        {
+            return new SummarizedArea(key.Length > 1 ? key[1..] : null);
+        }
+
         return key[0] == MethodPrefix ? new UnsupportedMethod(key[1..]) : new NotRecorded(key);
     }
 
     public static bool IsLegacy(string key) =>
-        key.Length == 0 || key[0] is not (RoutePrefix or UnknownPrefix or MethodPrefix);
+        key.Length == 0 || key[0] is not (RoutePrefix or UnknownPrefix or MethodPrefix or SummaryPrefix);
 
     public static string KeyOf(string group, string method, string relative)
     {

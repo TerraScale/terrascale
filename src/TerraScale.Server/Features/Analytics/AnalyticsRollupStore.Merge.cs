@@ -39,7 +39,10 @@ public sealed partial class AnalyticsRollupStore
 
     private RollupWrite Write(ClosedRollup rollup, string id, CellMap before, CellMap fresh)
     {
+        var floor = FoldOf(before);
+        fresh = Folded(fresh, Max(floor, FoldOf(fresh)));
         MergePublished(fresh, before);
+        fresh = Fit(fresh, floor);
         return Same(fresh, before)
             ? new RollupWrite(rollup, id, null)
             : new RollupWrite(rollup, id, Payload(rollup.ProjectId, rollup.Step, rollup.BucketEpoch, fresh));
@@ -66,7 +69,12 @@ public sealed partial class AnalyticsRollupStore
         foreach (var hour in day.Hours)
         {
             var local = Cells(hour.Cells);
-            if (byHour.TryGetValue(hour.BucketEpoch, out var known)) { MergePublished(local, known); }
+            if (byHour.TryGetValue(hour.BucketEpoch, out var known))
+            {
+                local = Folded(local, Max(FoldOf(known), FoldOf(local)));
+                MergePublished(local, known);
+            }
+
             byHour[hour.BucketEpoch] = local;
         }
 
@@ -75,7 +83,7 @@ public sealed partial class AnalyticsRollupStore
         {
             foreach (var (key, values) in hour)
             {
-                AddInto(total, key, values);
+                SumInto(total, key, values);
             }
         }
 

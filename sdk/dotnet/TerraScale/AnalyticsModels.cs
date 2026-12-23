@@ -90,6 +90,8 @@ public sealed record AnalyticsRouteStat(
 
     public const string RetiredKind = "retired";
 
+    public const string SummarizedKind = "summarized";
+
     public DateTimeOffset? RecordedFrom { get; init; }
 }
 

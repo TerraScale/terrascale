@@ -58,6 +58,8 @@ public static class RouteKinds
 
     public const string NotRecorded = "not_recorded";
 
+    public const string Summarized = "summarized";
+
     public const string Retired = "retired";
 }
 

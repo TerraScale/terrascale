@@ -230,6 +230,7 @@ const (
 	AnalyticsRouteKindUnsupportedMethod = "unsupported_method"
 	AnalyticsRouteKindNotRecorded       = "not_recorded"
 	AnalyticsRouteKindRetired           = "retired"
+	AnalyticsRouteKindSummarized        = "summarized"
 )
 
 type AnalyticsRouteStat struct {

@@ -666,7 +666,7 @@ export interface AnalyticsEndpointStat {
   readonly avgMs?: number;
 }
 
-export type AnalyticsRouteKind = "route" | "unknown_address" | "unsupported_method" | "not_recorded" | "retired";
+export type AnalyticsRouteKind = "route" | "unknown_address" | "unsupported_method" | "not_recorded" | "retired" | "summarized";
 
 export interface AnalyticsRouteStat {
   readonly kind: AnalyticsRouteKind | (string & {});

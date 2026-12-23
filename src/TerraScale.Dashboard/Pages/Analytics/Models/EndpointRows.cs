@@ -143,7 +143,7 @@ public static class EndpointRows
         var from = members.Select(static member => member.RecordedFrom).Where(static value => value is not null).Max();
         var parts = members
             .OrderByDescending(static member => member.Requests)
-            .Select(static member => new EndpointPart(member.Area ?? AreaWithoutName, null, null, member.Requests, member.Errors))
+            .Select(member => new EndpointPart(member.Area ?? (kind == AnalyticsRouteStat.SummarizedKind ? "All areas" : AreaWithoutName), null, null, member.Requests, member.Errors))
             .ToArray();
         (string Name, string? Hint) text = kind switch
         {
@@ -152,11 +152,12 @@ public static class EndpointRows
                 : "A server that does not record endpoint names yet counted these requests by area only. Their names appear once every server runs the current version."),
             AnalyticsRouteStat.UnknownAddressKind => ("Unknown address", "Requests to an address that matches no API route, such as a mistyped path or a scanner."),
             AnalyticsRouteStat.UnsupportedMethodKind => ("Unsupported method", "Requests that used an HTTP method the address does not accept."),
+            AnalyticsRouteStat.SummarizedKind => ("Summarized for this database", "In this period the project had too many active databases to keep each endpoint per database, so this database shows its requests per area. The project view keeps every endpoint."),
             AnalyticsRouteStat.RetiredKind => ("Endpoint from another server version", "A server running a different version counted an endpoint this version does not serve. Its name shows again once every server runs the same version."),
             var other => (other, null),
         };
         return new EndpointRow(kind, text.Name, null, null, null, requests, errors, p95, avg, samples, bytesOut, text.Hint,
-            kind == AnalyticsRouteStat.NotRecordedKind ? parts : []);
+            kind is AnalyticsRouteStat.NotRecordedKind or AnalyticsRouteStat.SummarizedKind ? parts : []);
     }
 
     private static AnalyticsRouteStat FromGroup(AnalyticsEndpointStat group) => new(

@@ -184,18 +184,18 @@ public sealed partial class AnalyticsCluster
             var daysTask = rollups.ReadRollupsAsync(projectId, AnalyticsStore.DayStep, window.StartEpoch, lastDay, null, database, cancellationToken).AsTask();
             var hoursTask = rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, firstHour, lastHour, null, database, cancellationToken).AsTask();
             await Task.WhenAll(daysTask, hoursTask);
-            if (AddPublished(await daysTask, true, published, accumulator, nodes) is { } failure)
+            if (AddPublished(await daysTask, true, published, accumulator, nodes, database is null) is { } failure)
             {
                 return failure;
             }
 
-            return AddPublished(await hoursTask, false, published, accumulator, nodes);
+            return AddPublished(await hoursTask, false, published, accumulator, nodes, database is null);
         }
 
         if (readDays)
         {
             var days = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.DayStep, window.StartEpoch, lastDay, null, database, cancellationToken);
-            if (AddPublished(days, true, published, accumulator, nodes) is { } failure)
+            if (AddPublished(days, true, published, accumulator, nodes, database is null) is { } failure)
             {
                 return failure;
             }
@@ -203,7 +203,7 @@ public sealed partial class AnalyticsCluster
 
         if (!readHours) { return null; }
         var hours = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, firstHour, lastHour, null, database, cancellationToken);
-        return AddPublished(hours, false, published, accumulator, nodes);
+        return AddPublished(hours, false, published, accumulator, nodes, database is null);
     }
 
     private static AnalyticsStorageFailure? AddPublished(
@@ -211,7 +211,8 @@ public sealed partial class AnalyticsCluster
         bool days,
         IReadOnlyDictionary<string, NodeWatermark> published,
         MetricsRollup accumulator,
-        SortedDictionary<string, AnalyticsNodeCoverage> nodes)
+        SortedDictionary<string, AnalyticsNodeCoverage> nodes,
+        bool wholeProject)
     {
         (IReadOnlyList<RollupDocument> Documents, AnalyticsStorageFailure? Failure) outcome = read switch
         {
@@ -229,6 +230,11 @@ public sealed partial class AnalyticsCluster
 
             foreach (var cell in document.Cells)
             {
+                if (wholeProject && cell.EndpointGroup.StartsWith(EndpointNames.SummaryPrefix))
+                {
+                    continue;
+                }
+
                 accumulator.Add(document.BucketEpoch, cell.EndpointGroup, cell.Totals);
             }
 
