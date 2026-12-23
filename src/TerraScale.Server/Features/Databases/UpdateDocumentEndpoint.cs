@@ -58,7 +58,13 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             {
                 var commit = coordinator.BeginCommitScope();
                 var fast = await engine.UpdateDocumentUtf8WithBookmarkAsync(db.EngineKey, collection, id, body.Memory, partial: true, cancellationToken);
-                var bookmark = fast.FormattedBookmark ?? (fast.HasBookmark ? fast.Bookmark.Format() : commit.Resolve(db.EngineKey)?.Format());
+                var bookmark = fast.FormattedBookmark ?? (fast.HasBookmark ? fast.Bookmark.Format() : null);
+                if (bookmark is null && fast.Outcome is StoredDocument && ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+                {
+                    var own = await engine.FindWriteBookmarkAsync(db.EngineKey, collection, id, cancellationToken) ?? commit.Resolve(db.EngineKey);
+                    bookmark = own?.Format();
+                }
+
                 return MapWriteOutcome(db, collection, fast.Outcome, bookmark);
             }
 

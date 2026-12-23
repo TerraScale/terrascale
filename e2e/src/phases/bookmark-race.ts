@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { equal, ok, str } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
@@ -13,6 +14,36 @@ const bookmarkHeader = "x-terrascale-bookmark";
 const statusHeader = "x-terrascale-bookmark-status";
 const writers = 8;
 const rounds = 15;
+const ownBatches = 4;
+
+type Marked = { readonly label: string; readonly id: string; readonly bookmark: string };
+
+function positions(dataDir: string, database: string): Map<string, number[]> {
+  const files = fs.readdirSync(dataDir, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(`_${database}.db`));
+  equal(files.length, 1, `files of ${database} under ${dataDir}`);
+  const db = new DatabaseSync(path.join(dataDir, files[0] ?? ""), { readOnly: true });
+  try {
+    const found = new Map<string, number[]>();
+    for (const row of db.prepare("SELECT doc_id AS id, seq FROM _ts_oplog WHERE doc_id IS NOT NULL ORDER BY seq").all()) {
+      const id = str(row["id"], "op document id");
+      found.set(id, [...(found.get(id) ?? []), Number(row["seq"])]);
+    }
+    return found;
+  } finally {
+    db.close();
+  }
+}
+
+function misplaced(node: string, marked: readonly Marked[], seqs: ReadonlyMap<string, readonly number[]>): string[] {
+  const ends = [...new Set(marked.map(({ bookmark }) => Number(bookmark.split(":")[1])))].sort((a, b) => a - b);
+  return marked.flatMap(({ label, id, bookmark }) => {
+    const [origin, seq] = bookmark.split(":");
+    const end = Number(seq);
+    const start = ends[ends.indexOf(end) - 1] ?? 0;
+    const own = seqs.get(id) ?? [];
+    return origin === node && own.some((at) => at > start && at <= end) ? [] : [`${label}: at ${own.join(",")}, given ${bookmark} after ${start}`];
+  });
+}
 
 export async function bookmarkRacePhase(_ctx: Context, step: Step): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-bookmark-race-"));
@@ -65,19 +96,22 @@ async function runBookmarkRace(root: string, nodes: ClusterNode[], step: Step): 
   let token = "";
   let project = "";
   const docs = (database: string): string => `/projects/${project}/databases/${database}/collections/c/documents`;
+  const waitForCollection = async (database: string): Promise<void> => {
+    for (const http of both) {
+      const deadline = Date.now() + 15_000;
+      while ((await http.get(`/projects/${project}/databases/${database}/collections/c`, { token })).status !== 200) {
+        ok(Date.now() < deadline, `collection reaches ${http.baseUrl}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  };
   await step("parallel writes on both nodes, each read at once on the other with its bookmark, never answer reached without the write", async () => {
     const email = `race-${randomBytes(4).toString("hex")}@example.com`;
     token = str(expectJson(await h1.post("/auth/register", { email, password: "correct-horse-battery-staple", name: "Race" }), 201, "register")["token"], "token");
     project = str(expectJson(await h1.post("/projects", { name: "race" }, { token }), 201, "create project")["id"], "project id");
     expectJson(await h1.post(`/projects/${project}/databases`, { name: "race" }, { token }), 201, "create database");
     expectJson(await h1.post(`/projects/${project}/databases/race/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create collection");
-    for (const http of both) {
-      const deadline = Date.now() + 15_000;
-      while ((await http.get(`/projects/${project}/databases/race/collections/c`, { token })).status !== 200) {
-        ok(Date.now() < deadline, `collection reaches ${http.baseUrl}`);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
+    await waitForCollection("race");
     const wrong: string[] = [];
     let reached = 0;
     await Promise.all(Array.from({ length: writers }, async (_, writer) => {
@@ -100,6 +134,33 @@ async function runBookmarkRace(root: string, nodes: ClusterNode[], step: Step): 
     }));
     ok(wrong.length === 0, `no read said reached without the write, and none said lost (${wrong.join("; ")})`);
     ok(reached > (writers * rounds) / 2, `most reads reached their bookmark (${reached} of ${writers * rounds})`);
+  });
+
+  await step("parallel creates and updates on both nodes each carry the bookmark of their own commit, not of a later one", async () => {
+    const wrong: string[] = [];
+    for (let batch = 0; batch < ownBatches; batch++) {
+      const database = `own${batch}`;
+      expectJson(await h1.post(`/projects/${project}/databases`, { name: database }, { token }), 201, `create ${database}`);
+      expectJson(await h1.post(`/projects/${project}/databases/${database}/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, `create ${database} collection`);
+      await waitForCollection(database);
+      const marked = [[], []] as const satisfies readonly [Marked[], Marked[]];
+      await Promise.all(Array.from({ length: writers * 2 }, async (_, writer) => {
+        const http = writer % 2 === 0 ? h1 : h2;
+        const mine: Marked[] = writer % 2 === 0 ? marked[0] : marked[1];
+        for (let round = 0; round < rounds; round++) {
+          const label = `${batch}/${writer}/${round}`;
+          const created = await http.post(docs(database), { writer, round }, { token });
+          const id = str(expectJson(created, 201, `create ${label}`)["id"], "document id");
+          mine.push({ label: `create ${label}`, id, bookmark: created.headers.get(bookmarkHeader) ?? "" });
+          const updated = await http.send("PATCH", `${docs(database)}/${id}`, { token, json: { writer: -1 } });
+          expectJson(updated, 200, `update ${label}`);
+          mine.push({ label: `update ${label}`, id, bookmark: updated.headers.get(bookmarkHeader) ?? "" });
+        }
+      }));
+      wrong.push(...misplaced("gru-1", marked[0], positions(n1.spec.dataDir, database)), ...misplaced("gru-2", marked[1], positions(n2.spec.dataDir, database)));
+      expectJson(await h1.send("DELETE", `/projects/${project}/databases/${database}`, { token }), 200, `delete ${database}`);
+    }
+    ok(wrong.length === 0, `every write carries its own commit (${wrong.length} wrong: ${wrong.slice(0, 5).join("; ")})`);
   });
 
   await step("a bookmark from another database, a new database or a project change, sent with any later request, is never lost and is reached on the node that made it", async () => {

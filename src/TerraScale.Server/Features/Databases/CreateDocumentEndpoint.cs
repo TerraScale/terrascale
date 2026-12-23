@@ -54,7 +54,10 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
                 if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
                 {
                     var bookmark = res.FormattedBookmark
-                        ?? (res.HasBookmark ? res.Bookmark.Format() : engine.TryGetFormattedLocalBookmark(db.EngineKey));
+                        ?? (res.HasBookmark
+                            ? res.Bookmark.Format()
+                            : (await engine.FindWriteBookmarkAsync(db.EngineKey, collection, doc.Id, cancellationToken))?.Format()
+                                ?? engine.TryGetFormattedLocalBookmark(db.EngineKey));
                     if (bookmark is not null)
                     {
                         HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
