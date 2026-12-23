@@ -213,8 +213,9 @@
                         {
                             <p class="ts-hint field-hint">Showing @ExplorerRoutes.MaxGridColumns of @gridColumnCount columns. Inspect a row to see all of it.</p>
                         }
+                        <ScrollHint Text="Swipe to see every field" />
                         <div class="ts-explorer-split">
-                        <div class="ts-table-wrap table-wrap">
+                        <div class="ts-table-wrap table-wrap ts-table-scroll" role="region" tabindex="0" aria-label="@($"Documents in {definition.Name}")">
                             <table class="ts-table table" id="explorer-grid-table" tabindex="-1">
                                 <caption class="sr-only">Documents in @definition.Name</caption>
                                 <thead>

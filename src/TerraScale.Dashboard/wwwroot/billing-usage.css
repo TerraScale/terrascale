@@ -411,6 +411,8 @@
     min-width: 140px;
   }
 
+  .ts-bu-plan-name .ts-hint { font-weight: var(--ts-w-body); text-align: left; }
+
   .ts-bu-plan-name strong {
     color: var(--ts-ink);
     font-size: var(--ts-t-ui);

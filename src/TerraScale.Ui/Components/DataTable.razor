@@ -6,6 +6,11 @@
 }
 else
 {
+    if (Phone == TablePhoneLayout.Scroll)
+    {
+        <ScrollHint />
+    }
+
     <div class="@WrapClass" id="@Id" role="region" tabindex="0" aria-label="@RegionLabel">
         <table class="@TableClass">
             @if (!string.IsNullOrWhiteSpace(Caption))
@@ -62,6 +67,9 @@ else
     [Parameter]
     public string? Class { get; set; }
 
+    [Parameter]
+    public TablePhoneLayout Phone { get; set; } = TablePhoneLayout.Cards;
+
     private string RegionLabel => string.IsNullOrWhiteSpace(Caption) ? "Data table" : Caption;
 
     private string WrapClass
@@ -70,7 +78,13 @@ else
         {
             var flush = Flush ? " ts-table-wrap-flush" : string.Empty;
             var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
-            return $"table-wrap ts-table-wrap{flush}{extra}";
+            var phone = Phone switch
+            {
+                TablePhoneLayout.Cards => " ts-table-cards",
+                TablePhoneLayout.Scroll => " ts-table-scroll",
+                _ => string.Empty,
+            };
+            return $"table-wrap ts-table-wrap{flush}{phone}{extra}";
         }
     }
 

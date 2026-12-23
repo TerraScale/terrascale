@@ -222,7 +222,7 @@
                                 }
                                 else
                                 {
-                                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Uploaded images for {service.Service}")">
+                                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Uploaded images for {service.Service}")">
                                         <table class="table ts-table ts-table-compact">
                                             <caption class="sr-only">@($"Uploaded images for {service.Service}")</caption>
                                             <thead>
@@ -245,7 +245,7 @@
                                     {
                                         <details class="ts-stack-sm">
                                             <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">@($"Show {DashboardFormat.Count(registry.Tags.Count - ContainersTabModel.RegistryPreviewTags)} more of {DashboardFormat.Count(registry.Tags.Count)} tags")</summary>
-                                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Additional images for {service.Service}")">
+                                            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Additional images for {service.Service}")">
                                                 <table class="table ts-table ts-table-compact">
                                                     <caption class="sr-only">@($"Additional images for {service.Service}")</caption>
                                                     <thead>
@@ -360,7 +360,7 @@
                                 }
                                 else
                                 {
-                                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="@($"Release history for {service.Service}")">
+                                    <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-table-cards" role="region" tabindex="0" aria-label="@($"Release history for {service.Service}")">
                                         <table class="table ts-table ts-table-compact">
                                             <caption class="sr-only">@($"Release history for {service.Service}")</caption>
                                             <thead>

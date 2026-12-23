@@ -172,8 +172,6 @@
     #admin-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @container (max-width: 490px) {
-    #admin-gate-list :is(th, td):nth-child(3),
-    #admin-gate-list .admin-gate-name > span { display: none; }
     #admin-gate-list .ts-switch-copy { position: absolute; clip-path: inset(50%); }
     #admin-gate-list .ts-switch { min-height: 44px; }
   }

@@ -50,7 +50,8 @@
 
         @if (Model.SelfServePlans.Count > 0 || Model.EnterprisePlan is not null)
         {
-            <div class="ts-table-wrap">
+            <ScrollHint Text="Swipe to compare limits and regions" />
+            <div class="ts-table-wrap ts-table-scroll" role="region" tabindex="0" aria-label="Plan comparison">
                 <table class="ts-bu-plan-table" aria-label="Plans">
                     <thead>
                         <tr>

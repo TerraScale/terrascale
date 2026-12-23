@@ -162,7 +162,7 @@
                 }
                 else
                 {
-                    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files" Flush="true"
+                    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files" Flush="true" Phone="TablePhoneLayout.Own"
                                EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
                         <EmptyActions>
                             @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)

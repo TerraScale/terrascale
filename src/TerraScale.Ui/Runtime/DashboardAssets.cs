@@ -13,7 +13,7 @@ public sealed partial class DashboardAssets(IServiceProvider services)
     [
         "tokens.css", "core.css", "app.css", "components.css", "components-navigation.css",
         "components-settings.css", "components-metrics.css", "components-auth.css", "components-feedback.css",
-        "components-dialog.css",
+        "components-dialog.css", "components-lists.css",
     ]);
 
     public const string Datastar = "vendor/datastar/datastar.js";

@@ -1,0 +1,190 @@
+@layer utilities {
+  .ts-scroll-hint {
+    display: none;
+  }
+
+  @media (max-width: 640px) {
+    .ts-table-cards {
+      overflow: visible;
+    }
+
+    .ts-table-cards > table,
+    .ts-table-cards > table > tbody {
+      display: block;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .ts-table-cards > table > thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .ts-table-cards > table > tbody > tr {
+      display: block;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--ts-line);
+    }
+
+    .ts-table-cards > table > tbody > tr:last-child {
+      border-bottom: 0;
+    }
+
+    .ts-table-cards > table > tbody > tr > :is(td, th) {
+      position: relative;
+      display: block;
+      width: auto;
+      min-width: 0;
+      max-width: none;
+      height: auto;
+      min-height: 32px;
+      padding: 5px 0 5px 120px;
+      border: 0;
+      color: var(--ts-ink-body);
+      line-height: 22px;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .ts-table-cards > table > tbody > tr > [data-label]::before {
+      content: attr(data-label);
+      position: absolute;
+      top: 5px;
+      left: 0;
+      width: 108px;
+      color: var(--ts-muted);
+      font-family: var(--ts-font-sans);
+      font-size: var(--ts-t-label);
+      font-weight: var(--ts-w-body);
+      line-height: 22px;
+    }
+
+    .ts-table-cards > table > tbody > tr > :has(.ts-switch, .ts-select, .ts-copy-pill)::before {
+      line-height: 44px;
+    }
+
+    .ts-table-cards .ts-copy-pill {
+      min-height: 44px;
+    }
+
+    .ts-table-cards .badge {
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .ts-table-cards > table > tbody > tr > :is([data-card="title"], [data-card="full"]) {
+      padding-left: 0;
+    }
+
+    .ts-table-cards > table > tbody > tr > [data-card="title"] {
+      color: var(--ts-ink);
+      font-weight: var(--ts-w-medium);
+    }
+
+    .ts-table-cards > table > tbody > tr > [data-card="actions"] {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 0 0;
+    }
+
+    .ts-table-cards > table > tbody > tr > [data-card="empty"] {
+      display: none;
+    }
+
+    .ts-table-cards > table > tbody > tr.selectable.active {
+      box-shadow: inset 2px 0 0 var(--ts-accent);
+      padding-inline: 12px;
+    }
+
+    .ts-table-cards > table > tbody > tr.selectable.active > :is(td, th) {
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .ts-table-cards .ts-row-actions {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 8px;
+    }
+
+    .ts-table-cards [data-card="actions"] .ts-btn {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .ts-scroll-hint:has(+ [data-scroll="start"], + * > [data-scroll="start"]) {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      padding: 8px 0;
+      color: var(--ts-muted);
+      font-size: var(--ts-t-label);
+    }
+
+    .ts-table-scroll {
+      --ts-row: var(--ts-bg);
+    }
+
+    .ts-table-scroll > table {
+      width: max-content;
+      min-width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+    }
+
+    .ts-table-scroll > table > tbody > tr {
+      background: var(--ts-row);
+    }
+
+    .ts-table-scroll > table > tbody > tr:hover {
+      --ts-row: color-mix(in oklab, var(--ts-ink) 5%, var(--ts-bg));
+    }
+
+    .ts-table-scroll > table > tbody > tr.is-current {
+      --ts-row: color-mix(in oklab, var(--ts-ok) 6%, var(--ts-bg));
+    }
+
+    .ts-table-scroll > table > tbody > tr.is-recommended {
+      --ts-row: color-mix(in oklab, var(--ts-accent) 6%, var(--ts-bg));
+    }
+
+    .ts-table-scroll > table > tbody > tr > td {
+      max-width: 168px;
+    }
+
+    .ts-table-scroll .ts-matrix-role-col {
+      width: 116px;
+      min-width: 116px;
+      padding-inline: 6px;
+    }
+
+    .ts-table-scroll .ts-bu-plan-cadence {
+      white-space: normal;
+    }
+
+    .ts-table-scroll > table > :is(thead, tbody) > tr > :first-child {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      width: 156px;
+      min-width: 156px;
+      max-width: 156px;
+      padding-left: 0;
+      background: var(--ts-row);
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+    }
+
+    .ts-table-scroll:is([data-scroll="middle"], [data-scroll="end"]) > table > :is(thead, tbody) > tr > :first-child {
+      box-shadow: 1px 0 0 var(--ts-line-strong), 8px 0 12px -8px var(--ts-line-strong);
+    }
+  }
+}
