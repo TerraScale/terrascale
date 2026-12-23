@@ -20,6 +20,7 @@ internal static unsafe partial class PosixSpawn
     private const int SignalKill = 9;
     private const int SignalStop = 19;
     private const int SignalContinue = 18;
+    private const int NoSuchProcess = 3;
     private const int ChildDescriptor = 3;
     private const int ActionsBytes = 128;
     private const int AttributesBytes = 512;
@@ -158,11 +159,13 @@ internal static unsafe partial class PosixSpawn
         return (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f);
     }
 
-    public static void KillNow(int pid) => _ = Kill(pid, SignalKill);
+    public static int KillNow(int pid) => Sent(Kill(pid, SignalKill));
 
-    public static void Pause(int pid) => _ = Kill(pid, SignalStop);
+    public static int Pause(int pid) => Sent(Kill(pid, SignalStop));
 
-    public static void Resume(int pid) => _ = Kill(pid, SignalContinue);
+    public static int Resume(int pid) => Sent(Kill(pid, SignalContinue));
+
+    private static int Sent(int result) => result == 0 || Marshal.GetLastPInvokeError() is var error && error == NoSuchProcess ? 0 : Marshal.GetLastPInvokeError();
 
     private static SpawnFailed Fail(int* sockets, int* errors, string reason)
     {
