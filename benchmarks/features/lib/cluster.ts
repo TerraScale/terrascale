@@ -112,6 +112,7 @@ export class BenchCluster {
       TS_AUTH_RATE_LIMIT_PER_MINUTE: "10000",
       TS_MAX_OBJECT_BYTES: "10485760",
       TS_OIDC_ISSUER: "https://bench.terrascale.local",
+      TS_TENANCY_AUTHORITY_NODE: "gru-1",
     };
 
     const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
