@@ -23,6 +23,7 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     public const string SecretEncryptionContext = "terrascale:secret-enc:v1";
     public const string ConsentSigningContext = "terrascale:oauth-consent:v1";
     public const string OAuthTokenEncryptionContext = "terrascale:oauth-token-enc:v1";
+    public const string OAuthCodeContext = "terrascale:oauth-code:v1";
 
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -37,6 +38,7 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
     private readonly byte[] _secretEncryptionKey = DeriveSubkey(config.MasterKey, SecretEncryptionContext);
     private readonly byte[] _consentSigningKey = DeriveSubkey(config.MasterKey, ConsentSigningContext);
     private readonly byte[] _oauthTokenEncryptionKey = DeriveSubkey(config.MasterKey, OAuthTokenEncryptionContext);
+    private readonly byte[] _oauthCodeKey = DeriveSubkey(config.MasterKey, OAuthCodeContext);
 
     public CryptoService(ServerConfig config) : this(config, new PasswordHasher())
     {
@@ -104,6 +106,8 @@ public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHa
             ArrayPool<byte>.Shared.Return(rented);
         }
     }
+
+    public byte[] SignOAuthCode(ReadOnlySpan<byte> payload) => HMACSHA256.HashData(_oauthCodeKey, payload);
 
     public byte[] SignConsent(ReadOnlySpan<byte> payload) => HMACSHA256.HashData(_consentSigningKey, payload);
 

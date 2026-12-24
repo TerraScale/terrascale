@@ -81,31 +81,34 @@ public sealed partial class ReplicationCoordinator
 
     public static readonly TimeSpan RequestCatchUpLimit = TimeSpan.FromSeconds(10);
 
-    public async ValueTask<bool> PullSystemFromPeerAsync(string peerNode, CancellationToken cancellationToken)
+    public ValueTask<bool> PullSystemFromPeerAsync(string peerNode, CancellationToken cancellationToken) =>
+        PullPlatformStoreFromPeerAsync(peerNode, SystemStore.SystemDb, RequestCatchUpLimit, cancellationToken);
+
+    public async ValueTask<bool> PullPlatformStoreFromPeerAsync(string peerNode, string databaseKey, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        if (_discovery.Find(peerNode) is not { } peer || RefusesPlatformPull(peer, SystemStore.SystemDb))
+        if (_discovery.Find(peerNode) is not { } peer || RefusesPlatformPull(peer, databaseKey))
         {
             return false;
         }
 
-        using var limit = new CancellationTokenSource(RequestCatchUpLimit, _timeProvider);
+        using var limit = new CancellationTokenSource(timeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
-        var stage = "waiting for another copy of the System database from this peer to finish";
+        var stage = "waiting for another copy of this store from this peer to finish";
         try
         {
-            await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{SystemStore.SystemDb}", linked.Token);
-            stage = "pulling the System database";
-            return (await PullDatabaseLockedAsync(peer, SystemStore.SystemDb, highWaterHint: -1, linked.Token)).CaughtUp;
+            await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{databaseKey}", linked.Token);
+            stage = "pulling it";
+            return (await PullDatabaseLockedAsync(peer, databaseKey, highWaterHint: -1, linked.Token)).CaughtUp;
         }
         catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            LogRequestCatchUpTimedOut(_logger, peerNode, RequestCatchUpLimit.TotalSeconds, stage);
+            LogRequestCatchUpTimedOut(_logger, databaseKey, peerNode, timeout.TotalSeconds, stage);
             return false;
         }
     }
 
-    [LoggerMessage(EventId = 7193, Level = LogLevel.Warning, Message = "A request stopped waiting for the System database from peer {Node} after {Seconds} s while {Stage}; it answers as not caught up and background replication continues")]
-    private static partial void LogRequestCatchUpTimedOut(ILogger logger, string node, double seconds, string stage);
+    [LoggerMessage(EventId = 7193, Level = LogLevel.Warning, Message = "A request stopped waiting for platform store {DatabaseKey} from peer {Node} after {Seconds} s while {Stage}; it answers as not caught up and background replication continues")]
+    private static partial void LogRequestCatchUpTimedOut(ILogger logger, string databaseKey, string node, double seconds, string stage);
 
     private async ValueTask<IReadOnlyList<PeerDescriptor>> FilterPeersForDatabaseAsync(
         string databaseKey,

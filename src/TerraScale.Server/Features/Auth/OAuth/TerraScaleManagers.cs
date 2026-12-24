@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using OpenIddict.Abstractions;
 using OpenIddict.Core;
 using TerraScale.Server.Infrastructure;
+using static OpenIddict.Abstractions.OpenIddictConstants;
 
 namespace TerraScale.Server.Features.Auth.OAuth;
 
@@ -31,9 +32,22 @@ public sealed class TerraScaleTokenManager(
     ILogger<OpenIddictTokenManager<OAuthToken>> logger,
     IOptionsMonitor<OpenIddictCoreOptions> options,
     IOpenIddictTokenStore<OAuthToken> store,
-    OAuthGrantStore grants)
+    OAuthGrantStore grants,
+    OAuthIssuerNode issuer)
     : OpenIddictTokenManager<OAuthToken>(cache, logger, options, store)
 {
+    public override ValueTask UpdateAsync(OAuthToken token, OpenIddictTokenDescriptor descriptor, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(descriptor);
+        if (token is { ReferenceId: null, Type: TokenTypeIdentifiers.Private.AuthorizationCode } && descriptor.ReferenceId is not null)
+        {
+            descriptor.ReferenceId = issuer.CreateCode();
+        }
+
+        return base.UpdateAsync(token, descriptor, cancellationToken);
+    }
+
     public override async ValueTask<bool> TryRedeemAsync(OAuthToken token, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(token);

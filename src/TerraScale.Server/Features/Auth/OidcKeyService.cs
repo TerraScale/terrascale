@@ -20,6 +20,7 @@ public sealed class OidcKeyService(
     AuthStore authStore,
     OAuthGrantStore grants,
     AuthLedger ledger,
+    OAuthIssuerNode issuer,
     IOptionsMonitorCache<OpenIddictServerOptions> serverOptions,
     CryptoService crypto,
     ServerConfig config,
@@ -139,7 +140,7 @@ public sealed class OidcKeyService(
         var authorizationId = tokenClaims.GetValueOrDefault(AuthorizationIdClaim) as string;
         if (authorizationId is { Length: > 0 })
         {
-            var authorization = await grants.FindAuthorizationAsync(authorizationId, cancellationToken);
+            var authorization = await FindAuthorizationAsync(authorizationId, result, cancellationToken);
             if (authorization is not OAuthGrantMissing)
             {
                 return authorization switch
@@ -169,6 +170,18 @@ public sealed class OidcKeyService(
             bool => new ValidatedOidcToken(subject, clientId, scope, family),
             SystemStorageError failure => failure,
         };
+    }
+
+    private async ValueTask<OAuthAuthorizationLookup> FindAuthorizationAsync(string id, TokenValidationResult token, CancellationToken cancellationToken)
+    {
+        var found = await grants.FindAuthorizationAsync(id, cancellationToken);
+        return found is OAuthGrantMissing
+            && token.SecurityToken is JsonWebToken jwt
+            && jwt.TryGetPayloadValue<string>(OAuthIssuerNode.Claim, out var node)
+            && issuer.IsRecent(jwt.IssuedAt)
+            && await issuer.CatchUpAsync(node, cancellationToken)
+                ? await grants.FindAuthorizationAsync(id, cancellationToken)
+                : found;
     }
 
     internal async ValueTask ReloadIfStaleAsync(CancellationToken cancellationToken)

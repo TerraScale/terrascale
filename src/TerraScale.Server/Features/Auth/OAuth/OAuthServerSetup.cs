@@ -19,6 +19,7 @@ public static class OAuthServerSetup
     {
         ArgumentNullException.ThrowIfNull(config);
         services.AddSingleton<OAuthGrantStore>();
+        services.AddSingleton<OAuthIssuerNode>();
         services.AddSingleton<IServerInitializer>(static sp => sp.GetRequiredService<OAuthGrantStore>());
         services.AddSingleton<IConfigureOptions<OpenIddictServerOptions>, OAuthServerCredentials>();
         services.AddAuthentication();
@@ -77,6 +78,7 @@ public static class OAuthServerSetup
                             context.Token.Contains('.') && context.Transaction.GetHttpRequest() is { } request
                                 ? request.HttpContext.RequestServices.GetRequiredService<OidcKeyService>().RefreshTokenKeysAsync(context.Token, context.CancellationToken)
                                 : ValueTask.CompletedTask))
+                    .AddEventHandler(FetchCodeFromIssuer.Descriptor)
                     .AddEventHandler(ReadLegacyGrant.Descriptor)
                     .AddEventHandler(ExtractConsentDecision.Descriptor)
                     .AddEventHandler(AlignTokenIssuer.Descriptor)

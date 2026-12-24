@@ -191,7 +191,7 @@ public sealed class ExtractConsentDecision(OAuthConsentTokens consentTokens) : I
     }
 }
 
-public sealed class AlignTokenIssuer(ServerConfig config, OAuthGrantStore grants, AuthLedger ledger, CryptoService crypto) : IOpenIddictServerHandler<ProcessSignInContext>
+public sealed class AlignTokenIssuer(ServerConfig config, OAuthGrantStore grants, AuthLedger ledger, CryptoService crypto, OAuthIssuerNode issuer) : IOpenIddictServerHandler<ProcessSignInContext>
 {
     public static OpenIddictServerHandlerDescriptor Descriptor { get; } =
         OpenIddictServerHandlerDescriptor.CreateBuilder<ProcessSignInContext>()
@@ -219,6 +219,7 @@ public sealed class AlignTokenIssuer(ServerConfig config, OAuthGrantStore grants
 
             var binding = crypto.GenerateUrlSafeToken(16);
             access.SetClaim("fid", id);
+            access.SetClaim(OAuthIssuerNode.Claim, issuer.NodeId);
             access.SetClaim("fhlc", grant.IssuedHlc.ToString(System.Globalization.CultureInfo.InvariantCulture));
             access.SetClaim("ts_binding", binding);
             access.SetClaim("cfp", ledger.BindCredential(binding, grant.CredentialFingerprint));

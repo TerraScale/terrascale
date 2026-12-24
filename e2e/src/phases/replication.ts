@@ -1,4 +1,4 @@
-import { checkOAuthRevocation, oauthLogin } from "./oauth.ts";
+import { checkFreshGrantElsewhere, checkOAuthRevocation, oauthLogin } from "./oauth.ts";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -343,6 +343,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }, 50);
   };
 
+  const relink = (content: string): Promise<void> => setPeers("[]", 0).then(() => setPeers(content, linkedPeers));
+  await step("a fresh code and access token of gru-1 work on fra-1 before gru-1 has pushed them", () => checkFreshGrantElsewhere({ issuer: h1, issuerUrl: n1.url, other: h2, token, clientsPath: `${dbBase.slice(0, dbBase.lastIndexOf("/databases/"))}/oauth/clients`, losePushes: () => relink(linked.replace(`:${i2}`, ":9")), restorePushes: () => relink(linked) }));
   await step("refresh token redeemed on gru-1 and fra-1 ends with its family revoked on both", async () => {
     const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
     const redirectUri = "https://app.example.com/callback";
