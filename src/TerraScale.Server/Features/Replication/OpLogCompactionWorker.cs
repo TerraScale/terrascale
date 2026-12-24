@@ -79,9 +79,18 @@ public sealed partial class OpLogCompactionWorker(
     {
         DisposeSubscriptions();
         await base.StopAsync(cancellationToken);
-        if (config.Enabled)
+        if (!config.Enabled)
+        {
+            return;
+        }
+
+        try
         {
             await FlushHoldsAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            LogHoldsFlushFailed(logger, OpLogHolds.FileName, "The server ran out of time to stop.");
         }
     }
 

@@ -21,7 +21,7 @@ public static partial class PlatformStorage
 
     private readonly record struct DatabaseAbsentLocally;
 
-    private readonly union DatabaseState(DatabasePresent, DatabaseAbsentLocally, SystemStorageError);
+    private readonly union DatabaseState(DatabasePresent, DatabaseAbsentLocally);
 
     private readonly union RowCount(long, SystemStorageError);
 
@@ -89,12 +89,10 @@ public static partial class PlatformStorage
 
     private static async ValueTask<PlatformLayoutOutcome> ConfirmRecordedSplitAsync(DocumentEngine engine, string source, CancellationToken cancellationToken)
     {
-        var auth = await LocalDatabaseStateAsync(engine, AuthDbKey, cancellationToken);
-        return auth switch
+        return LocalDatabaseState(engine, AuthDbKey) switch
         {
             DatabasePresent => await ConfirmAuthMarkerAsync(engine, source, cancellationToken),
             DatabaseAbsentLocally => new PlatformLayoutRefused("The split platform layout is recorded but the auth database is missing; restore it before starting."),
-            SystemStorageError s => s,
         };
     }
 
@@ -139,8 +137,7 @@ public static partial class PlatformStorage
 
     private static async ValueTask<PlatformLayoutOutcome> ProvisionUnclaimedAuthAsync(DocumentEngine engine, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
-        var auth = await LocalDatabaseStateAsync(engine, AuthDbKey, cancellationToken);
-        return auth switch
+        return LocalDatabaseState(engine, AuthDbKey) switch
         {
             DatabasePresent => await WhenEmptyAsync(
                 engine,
@@ -150,7 +147,6 @@ public static partial class PlatformStorage
                 () => RecordFreshAsync(engine, timeProvider, cancellationToken),
                 cancellationToken),
             DatabaseAbsentLocally => await RecordFreshAsync(engine, timeProvider, cancellationToken),
-            SystemStorageError s => s,
         };
     }
 
@@ -304,17 +300,8 @@ public static partial class PlatformStorage
         };
     }
 
-    private static async ValueTask<DatabaseState> LocalDatabaseStateAsync(DocumentEngine engine, string databaseKey, CancellationToken cancellationToken)
-    {
-        var checkedDb = await engine.CheckIntegrityAsync(databaseKey, cancellationToken);
-        return checkedDb switch
-        {
-            DatabaseIntegrityOk => new DatabasePresent(),
-            DatabaseIntegrityMissing => new DatabaseAbsentLocally(),
-            DatabaseIntegrityCorrupt corrupt => new SystemStorageError($"Database '{databaseKey}' failed its integrity check: {corrupt.Detail}"),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
+    private static DatabaseState LocalDatabaseState(DocumentEngine engine, string databaseKey) =>
+        File.Exists(engine.ResolveDatabasePath(databaseKey)) ? new DatabasePresent() : new DatabaseAbsentLocally();
 
     private static async ValueTask<RowCount> CountAsync(DocumentEngine engine, string databaseKey, string collection, CancellationToken cancellationToken)
     {

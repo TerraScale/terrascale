@@ -358,7 +358,7 @@ internal static partial class OpLogApplier
                   AND NOT EXISTS (
                       SELECT 1 FROM _ts_oplog n
                       WHERE n.collection = o.collection AND n.doc_id = o.doc_id
-                        AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))
+                        AND (n.hlc, n.origin_node) > (o.hlc, o.origin_node)
                         AND {InCurrentIncarnationSql("n")})
                   AND NOT EXISTS (
                       SELECT 1 FROM _ts_doc_versions v

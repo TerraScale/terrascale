@@ -20,6 +20,8 @@ public sealed partial class MetricsFlushWorker(
 
     private static readonly TimeSpan BillableMicroFlushInterval = TimeSpan.FromMilliseconds(250);
 
+    private static readonly TimeSpan BillingMeterInterval = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan WalCheckpointInterval = TimeSpan.FromSeconds(30);
 
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
@@ -34,6 +36,7 @@ public sealed partial class MetricsFlushWorker(
     private long _flushes;
     private long _billingFailures;
     private long _lastWalCheckpointTick;
+    private long _lastMeterTick;
     private bool _walDirty;
 
     public long Flushes => Interlocked.Read(ref _flushes);
@@ -105,7 +108,11 @@ public sealed partial class MetricsFlushWorker(
             {
                 case AnalyticsFlushed flushed when flushed.ProjectRequests.Count > 0:
                     _walDirty = true;
-                    await MeterBillingAsync(cancellationToken);
+                    if (_lastMeterTick == 0 || timeProvider.GetElapsedTime(_lastMeterTick) >= BillingMeterInterval)
+                    {
+                        await MeterBillingAsync(cancellationToken);
+                    }
+
                     await CheckpointWalIfDueAsync(cancellationToken);
                     break;
                 case AnalyticsFlushed:
@@ -229,6 +236,7 @@ public sealed partial class MetricsFlushWorker(
             return;
         }
 
+        _lastMeterTick = timeProvider.GetTimestamp();
         while (true)
         {
             var failures = BillingFailures;

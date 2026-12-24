@@ -133,7 +133,7 @@ internal static partial class DefaultIndexes
             $"AND NOT EXISTS (SELECT 1 FROM {table} t WHERE t.id = o.doc_id) " +
             "AND json_valid(o.payload) " +
             $"AND {OpLogApplier.InCurrentIncarnationSql("o")} " +
-            $"AND NOT EXISTS (SELECT 1 FROM _ts_oplog n WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND {OpLogApplier.InCurrentIncarnationSql("n")} AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node))) " +
+            $"AND NOT EXISTS (SELECT 1 FROM _ts_oplog n WHERE n.collection = o.collection AND n.doc_id = o.doc_id AND {OpLogApplier.InCurrentIncarnationSql("n")} AND (n.hlc, n.origin_node) > (o.hlc, o.origin_node)) " +
             $"AND NOT EXISTS (SELECT 1 FROM _ts_doc_versions v WHERE v.collection = o.collection AND v.doc_id = o.doc_id AND (v.hlc > o.hlc OR (v.hlc = o.hlc AND v.origin_node > o.origin_node))){notBeaten};";
     }
 
