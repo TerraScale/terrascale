@@ -13,7 +13,7 @@ public sealed record BulkCreateCollectionsRequest(
 
 public sealed record BulkCreateCollectionsResponse(IReadOnlyList<CollectionDefinition> Created, IReadOnlyList<CollectionDefinition> Existing);
 
-public sealed class BulkCreateCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : Endpoint<BulkCreateCollectionsRequest, IResult>
+public sealed class BulkCreateCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, DatabaseCatchUp catchUp, AuditStore audit) : Endpoint<BulkCreateCollectionsRequest, IResult>
 {
     public override void Configure()
     {
@@ -40,6 +40,11 @@ public sealed class BulkCreateCollectionsEndpoint(DatabaseAccess dbAccess, Docum
 
     private async ValueTask<IResult> CreateAsync(AuthorizedDatabase db, BulkCreateCollectionsRequest request, CancellationToken cancellationToken)
     {
+        if (await catchUp.FindReferencedAsync(db.EngineKey, request.Collections, cancellationToken) is { } undecided)
+        {
+            return DatabaseCatchUp.Refusal(HttpContext, undecided);
+        }
+
         var res = await engine.CreateCollectionsAsync(db.EngineKey, request.Collections ?? [], request.SkipExisting, cancellationToken);
         return res switch
         {

@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : Endpoint<AddRelationRequest, IResult>
+public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, DatabaseCatchUp catchUp, AuditStore audit, CloudflarePurgeQueue purgeQueue) : Endpoint<AddRelationRequest, IResult>
 {
     public override void Configure()
     {
@@ -36,6 +36,11 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
         {
             return blocked;
+        }
+
+        if (await catchUp.FindReferencedAsync(db.EngineKey, relation, cancellationToken) is { } undecided)
+        {
+            return DatabaseCatchUp.Refusal(HttpContext, undecided);
         }
 
         var res = await engine.AddRelationAsync(db.EngineKey, collection, relation, cancellationToken);

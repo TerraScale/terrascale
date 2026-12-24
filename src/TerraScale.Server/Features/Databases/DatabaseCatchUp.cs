@@ -50,6 +50,63 @@ public sealed class DatabaseCatchUp(SystemStore systemStore, DocumentEngine engi
             };
     }
 
+    public ValueTask<PeersUndecided?> FindReferencedAsync(string databaseKey, IReadOnlyList<CreateCollectionRequest>? requests, CancellationToken cancellationToken)
+    {
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        var referenced = new List<string>();
+        foreach (var request in requests ?? [])
+        {
+            if (request?.Name is not { } name)
+            {
+                continue;
+            }
+
+            known.Add(name);
+            Collect(request.Fields?.Select(static field => field?.RefCollection));
+            Collect(request.Relations?.Select(static relation => relation?.TargetCollection));
+        }
+
+        return referenced.Count == 0 ? ValueTask.FromResult<PeersUndecided?>(null) : FindAllAsync(databaseKey, referenced, cancellationToken);
+
+        void Collect(IEnumerable<string?>? names)
+        {
+            foreach (var target in names ?? [])
+            {
+                if (target is not null && known.Add(target))
+                {
+                    referenced.Add(target);
+                }
+            }
+        }
+    }
+
+    public ValueTask<PeersUndecided?> FindReferencedAsync(string databaseKey, FieldDefinition? field, CancellationToken cancellationToken) =>
+        FindOneAsync(databaseKey, field?.RefCollection, cancellationToken);
+
+    public ValueTask<PeersUndecided?> FindReferencedAsync(string databaseKey, RelationDefinition? relation, CancellationToken cancellationToken) =>
+        FindOneAsync(databaseKey, relation?.TargetCollection, cancellationToken);
+
+    private ValueTask<PeersUndecided?> FindOneAsync(string databaseKey, string? target, CancellationToken cancellationToken) =>
+        target is null ? ValueTask.FromResult<PeersUndecided?>(null) : FindAllAsync(databaseKey, [target], cancellationToken);
+
+    private async ValueTask<PeersUndecided?> FindAllAsync(string databaseKey, List<string> collections, CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < collections.Count; i++)
+        {
+            switch (await FindCollectionAsync(databaseKey, collections[i], cancellationToken))
+            {
+                case PeersUndecided undecided:
+                    return undecided;
+                case false:
+                    return null;
+                case true:
+                    break;
+            }
+        }
+
+        return null;
+    }
+
     public static IResult Refusal(HttpContext context, PeersUndecided undecided)
     {
         ArgumentNullException.ThrowIfNull(context);

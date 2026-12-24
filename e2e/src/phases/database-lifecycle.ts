@@ -141,6 +141,11 @@ async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: St
         const fresh = `late${round}`;
         expectJson(await at(first).post(`${url}/collections`, { name: fresh, mode: "Schemaless" }, { token }), 201, `create ${name}.${fresh}`);
         expectJson(await at(first + 1).post(`${url}/transactions`, { operations: [{ op: "Create", collection: fresh, data: { a: 1 } }, { op: "Create", collection: "c0", data: { a: 2 } }] }, { token }), 200, `transaction in ${name}`);
+        expectJson(await at(first).post(`${url}/collections`, { name: "parent", mode: "Schema", fields: [{ name: "title", type: "Text" }] }, { token }), 201, `create ${name}.parent`);
+        const child = (called: string) => ({ name: called, mode: "Schema", fields: [{ name: "parent_id", type: "Ref", refCollection: "parent" }] });
+        expectJson(await at(first + 1).post(`${url}/collections`, child("child"), { token }), 201, `create ${name}.child elsewhere`);
+        expectJson(await at(first).post(`${url}/collections`, { name: "other", mode: "Schemaless" }, { token }), 201, `create ${name}.other`);
+        expectJson(await at(first + 2).post(`${url}/collections/bulk/create`, { collections: [{ ...child("many"), fields: [{ name: "other_id", type: "Ref", refCollection: "other" }] }, { name: "last", mode: "Schemaless" }] }, { token }), 201, `bulk create in ${name} elsewhere`);
         await remove(at(first + 2), url, `delete ${name}`);
       }
     }));

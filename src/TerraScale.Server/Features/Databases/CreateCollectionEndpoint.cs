@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : Endpoint<CreateCollectionRequest, IResult>
+public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, DatabaseCatchUp catchUp, AuditStore audit) : Endpoint<CreateCollectionRequest, IResult>
 {
     public override void Configure()
     {
@@ -31,6 +31,11 @@ public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
 
     private async ValueTask<IResult> CreateAsync(AuthorizedDatabase db, CreateCollectionRequest request, CancellationToken cancellationToken)
     {
+        if (await catchUp.FindReferencedAsync(db.EngineKey, [request], cancellationToken) is { } undecided)
+        {
+            return DatabaseCatchUp.Refusal(HttpContext, undecided);
+        }
+
         var res = await engine.CreateCollectionAsync(db.EngineKey, request, cancellationToken);
         return res switch
         {

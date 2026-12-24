@@ -7,6 +7,7 @@ namespace TerraScale.Server.Features.Databases;
 public sealed class CollectionVisibilityMiddleware(RequestDelegate next, DocumentEngine engine, DatabaseRouteAccess routeAccess, DatabaseCatchUp catchUp)
 {
     private const string Marker = "/collections/";
+    private const string BulkCreate = "bulk/create";
 
     public Task InvokeAsync(HttpContext context)
     {
@@ -41,6 +42,11 @@ public sealed class CollectionVisibilityMiddleware(RequestDelegate next, Documen
         }
 
         rest = rest[Marker.Length..];
+        if (rest.TrimEnd('/').Equals(BulkCreate, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
         var end = rest.IndexOf('/');
         var name = end < 0 ? rest : rest[..end];
         return name.IsEmpty ? null : name.ToString();

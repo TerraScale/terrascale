@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : Endpoint<AddFieldRequest, IResult>
+public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, DatabaseCatchUp catchUp, AuditStore audit, CloudflarePurgeQueue purgeQueue) : Endpoint<AddFieldRequest, IResult>
 {
     public override void Configure()
     {
@@ -36,6 +36,11 @@ public sealed class AddFieldEndpoint(DatabaseAccess dbAccess, DocumentEngine eng
         if (PlatformGuards.CheckCoreSchemaMutation(db, collection) is { } blocked)
         {
             return blocked;
+        }
+
+        if (await catchUp.FindReferencedAsync(db.EngineKey, field, cancellationToken) is { } undecided)
+        {
+            return DatabaseCatchUp.Refusal(HttpContext, undecided);
         }
 
         var res = await engine.AddFieldAsync(db.EngineKey, collection, field, cancellationToken);
