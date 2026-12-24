@@ -253,14 +253,14 @@ public sealed partial class SystemStore
         var found = await engine.GetDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken: cancellationToken);
         if (found is StoredDocument doc && GetString(doc, "project_id") == projectId)
         {
-            if (await RecordKeyRevocationAsync(RevokedEntryId(keyId), keyId, cancellationToken) is { } revocationFailure)
-            {
-                return revocationFailure;
-            }
-
             if (await RecordKeyRevocationAsync(GoneHashEntryId(GetString(doc, "key_hash")), keyId, cancellationToken) is { } goneFailure)
             {
                 return goneFailure;
+            }
+
+            if (await RecordKeyRevocationAsync(RevokedEntryId(keyId), keyId, cancellationToken) is { } revocationFailure)
+            {
+                return revocationFailure;
             }
 
             var del = await engine.DeleteDocumentAsync(SystemDb, ApiKeysCol, keyId, cancellationToken);

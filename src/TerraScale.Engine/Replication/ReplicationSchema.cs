@@ -271,7 +271,7 @@ internal static class ReplicationSchema
               AND COALESCE(n.epoch_hlc, -1) = COALESCE(o.epoch_hlc, -1)
               AND COALESCE(n.epoch_origin, '') = COALESCE(o.epoch_origin, '')
               AND n.kind IN (@insert, @update, @upsert)
-              AND (n.hlc > o.hlc OR (n.hlc = o.hlc AND n.origin_node > o.origin_node)))
+              AND (n.hlc, n.origin_node) > (o.hlc, o.origin_node))
         """;
 
     public const string CompactionRemovableSql = $"""

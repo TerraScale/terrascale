@@ -14,6 +14,7 @@ import { functionsCapacityPhase } from "./src/phases/functions-capacity.ts";
 import { functionsApiPhase } from "./src/phases/functions-api.ts";
 import { functionsJavaScriptPhase } from "./src/phases/functions-javascript.ts";
 import { functionsRuntimeCallsPhase, functionsRuntimePhase } from "./src/phases/functions-runtime.ts";
+import { hotRowsPhase } from "./src/phases/hot-rows.ts";
 import { livePhase } from "./src/phases/live.ts";
 import { localServerPhase } from "./src/phases/local-server.ts";
 import { mcpPhase } from "./src/phases/mcp.ts";
@@ -59,6 +60,7 @@ const phases = {
   replication: replicationPhase,
   bookmark_race: bookmarkRacePhase,
   retirement: retirementPhase,
+  hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
   slow_uploads: slowUploadsPhase,
   app_payments: appPaymentsPhase,
@@ -73,7 +75,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 

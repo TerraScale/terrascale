@@ -30,6 +30,8 @@ public sealed class TerraScaleStartupService(
     IHostApplicationLifetime lifetime,
     ILoggerFactory loggerFactory) : IHostedLifecycleService
 {
+    private static readonly TimeSpan SlowStep = TimeSpan.FromSeconds(1);
+
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         var engine = services.GetRequiredService<DocumentEngine>();
@@ -47,9 +49,27 @@ public sealed class TerraScaleStartupService(
             StartupLog.OptionalSecretIgnored(startupLogger, warning);
         }
 
+        foreach (var databaseKey in (string[])[PlatformStorage.SystemDb, PlatformStorage.AuthDbKey])
+        {
+            var file = new FileInfo(engine.ResolveDatabasePath(databaseKey));
+            if (file.Exists)
+            {
+                var wal = new FileInfo($"{file.FullName}-wal");
+                StartupLog.OpeningPlatformStore(startupLogger, databaseKey, file.Length, wal.Exists ? wal.Length : 0);
+            }
+        }
+
+        var timeProvider = services.GetRequiredService<TimeProvider>();
         foreach (var initializer in initializers.OrderBy(static item => item.Order))
         {
+            var started = timeProvider.GetTimestamp();
             var outcome = await initializer.InitializeServerAsync(cancellationToken);
+            var elapsed = timeProvider.GetElapsedTime(started);
+            if (elapsed >= SlowStep)
+            {
+                StartupLog.SlowStep(startupLogger, initializer.GetType().Name, (long)elapsed.TotalMilliseconds);
+            }
+
             var failure = outcome switch
             {
                 StartupReady => null,

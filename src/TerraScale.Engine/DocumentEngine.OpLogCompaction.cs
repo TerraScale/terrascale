@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -45,8 +46,9 @@ public sealed partial class DocumentEngine
         WHERE o.seq IN (
                 SELECT w.seq FROM _ts_oplog w WHERE w.seq > @scanned AND w.seq <= @horizon
                 UNION
-                SELECT p.seq FROM _ts_oplog r JOIN _ts_oplog p ON p.collection = r.collection AND p.doc_id = r.doc_id
-                WHERE r.seq > @scanned AND r.doc_id IS NOT NULL AND p.seq <= @scanned)
+                SELECT p.seq FROM (SELECT DISTINCT r.collection, r.doc_id FROM _ts_oplog r WHERE r.seq > @scanned AND r.doc_id IS NOT NULL) t
+                JOIN _ts_oplog p ON p.collection = t.collection AND p.doc_id = t.doc_id
+                WHERE p.seq <= @scanned)
           AND o.seq <= @horizon
           AND o.created_at < @cutoff
           AND o.doc_id IS NOT NULL
@@ -115,6 +117,8 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
+            var db = SqliteRaw.GetHandle(conn);
+            await using var stop = cancellationToken.Register(static state => raw.sqlite3_interrupt((sqlite3)state!), db);
             await using var tx = conn.BeginTransaction(deferred: true);
             var state = await ReadCompactionStateAsync(conn, tx, cancellationToken).ConfigureAwait(false);
             var survey = state switch
