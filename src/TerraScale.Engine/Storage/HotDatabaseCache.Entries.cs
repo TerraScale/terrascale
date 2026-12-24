@@ -105,7 +105,6 @@ public sealed partial class DbLeaseSlot
     private ConcurrentDictionary<string, DatabaseTombstone>? _tombstones;
     private long _tombstoneVersion;
     private CleanHydratedBaseline? _cleanHydrated;
-    private byte[]? _restartedLog;
 
     internal readonly ConcurrentQueue<PendingGroupWrite> GroupWrites = new();
 
@@ -195,11 +194,6 @@ public sealed partial class DbLeaseSlot
     internal bool IsGroupLeaderActive => Volatile.Read(ref _counters.GroupLeaderActive) != 0;
 
     internal long LastWriteTick => Volatile.Read(ref _counters.LastWriteTick);
-
-    internal byte[]? RestartedLog { set => Volatile.Write(ref _restartedLog, value); }
-
-    internal bool IsLogUnchangedSinceRestart() =>
-        Volatile.Read(ref _restartedLog) is { } restarted && LogMark.Read(Path) is { } current && restarted.AsSpan().SequenceEqual(current);
 
     internal void TouchWrite() => Volatile.Write(ref _counters.LastWriteTick, Environment.TickCount64);
 
@@ -374,7 +368,6 @@ public sealed partial class DbLeaseSlot
         ClearTombstones();
         Volatile.Write(ref _collectionHistories, null);
         Volatile.Write(ref _cleanHydrated, null);
-        Volatile.Write(ref _restartedLog, null);
         Volatile.Write(ref _counters.LastWriteTick, 0);
         Volatile.Write(ref _counters.LastGroupBatchTick, 0);
         Volatile.Write(ref _counters.LastGroupBatchSize, 0);
