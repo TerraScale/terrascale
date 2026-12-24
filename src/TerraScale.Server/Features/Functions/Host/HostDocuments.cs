@@ -49,12 +49,12 @@ public sealed partial class FunctionHost
             return new HostCallRefusal(HostAnswers.Denied("database", $"{logical}:{scope}", $"The database {name} is internal to TerraScale."));
         }
 
-        return await services.System.GetDatabaseByNameAsync(context.ProjectId, name, cancellationToken) switch
+        return await services.CatchUp.FindDatabaseAsync(context.ProjectId, name, cancellationToken) switch
         {
             DatabaseInfo { Tenant: null } database => new ResolvedDatabase(logical, database.Name, SystemStore.ResolveEngineKey(context.ProjectId, database.Name)),
             DatabaseInfo => new HostCallRefusal(HostAnswers.Invalid($"The database {name} is a tenant database, which functions cannot reach yet.")),
             SystemNotFound => new HostCallRefusal(HostAnswers.Invalid($"The database {name} does not exist in this project.")),
-            SystemStorageError => new HostCallRefusal(HostAnswers.Unavailable("The project's databases could not be read right now.")),
+            SystemStorageError or Replication.PeersUndecided => new HostCallRefusal(HostAnswers.Unavailable("The project's databases could not be read right now.")),
         };
     }
 

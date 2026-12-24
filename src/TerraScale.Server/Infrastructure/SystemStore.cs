@@ -31,9 +31,13 @@ public sealed partial class SystemStore(
 
     private readonly KeyedGatePool _ownerProjectGates = new();
     private readonly KeyedGatePool _projectDatabaseGates = new();
+    private readonly KeyedGatePool _databaseLifecycleGates = new();
 
-    internal ValueTask<GateLease> AcquireDatabaseLifecycleGateAsync(string projectId, CancellationToken cancellationToken) =>
+    internal ValueTask<GateLease> AcquireProjectDatabasesGateAsync(string projectId, CancellationToken cancellationToken) =>
         _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+
+    internal ValueTask<GateLease> AcquireDatabaseLifecycleGateAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
+        _databaseLifecycleGates.AcquireAsync(ProjectDbKey(projectId, databaseName), cancellationToken);
 
     internal ValueTask<LedgerDenyOutcome> IsUserDeletedAsync(string userId, CancellationToken cancellationToken) =>
         authLedger.IsUserDeletedAsync(userId, cancellationToken);
@@ -42,6 +46,7 @@ public sealed partial class SystemStore(
     {
         _ownerProjectGates.Dispose();
         _projectDatabaseGates.Dispose();
+        _databaseLifecycleGates.Dispose();
     }
 
     public const string SystemDb = PlatformStorage.SystemDb;

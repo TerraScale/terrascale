@@ -28,9 +28,12 @@ public sealed class HostServices(
     BillingStore billing,
     PlatformEventBus events,
     FunctionEgress egress,
+    Databases.DatabaseCatchUp catchUp,
     TimeProvider time)
 {
     public FunctionEgress Egress { get; } = egress;
+
+    public Databases.DatabaseCatchUp CatchUp { get; } = catchUp;
 
     public DocumentEngine Engine { get; } = engine;
 

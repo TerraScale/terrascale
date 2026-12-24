@@ -361,7 +361,7 @@ public sealed class TenantCatalog(
         CancellationToken cancellationToken)
     {
         using var quotaGate = await billingStore.AcquireOwnerQuotaGateAsync(project.OwnerId, cancellationToken);
-        using var projectGate = await systemStore.AcquireDatabaseLifecycleGateAsync(project.Id, cancellationToken);
+        using var projectGate = await systemStore.AcquireProjectDatabasesGateAsync(project.Id, cancellationToken);
 
         TenantInfo? existingTenant = null;
         if (candidate is { } wanted)

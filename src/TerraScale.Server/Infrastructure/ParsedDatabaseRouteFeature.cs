@@ -191,6 +191,8 @@ internal sealed class ParsedDatabaseRouteFeature
 
     public ReadOnlySpan<char> DatabaseSpan => HasDatabase ? PathValue.AsSpan(1)[_databaseRange] : ReadOnlySpan<char>.Empty;
 
+    public ReadOnlySpan<char> AfterDatabase => HasDatabase ? PathValue.AsSpan(1)[_databaseRange.End..] : ReadOnlySpan<char>.Empty;
+
     internal static ParsedDatabaseRouteFeature? GetOrParse(HttpContext context)
     {
         var pathValue = context.Request.Path.Value;

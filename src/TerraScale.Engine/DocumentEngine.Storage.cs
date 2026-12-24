@@ -363,13 +363,13 @@ public sealed partial class DocumentEngine
 
     private readonly record struct ExclusiveSlot(bool Acquired, DbLeaseSlot? Slot, int ActiveReaders);
 
-    private async ValueTask<ExclusiveSlot> BeginExclusiveAsync(string databaseKey, CancellationToken cancellationToken)
+    private async ValueTask<ExclusiveSlot> BeginExclusiveAsync(string databaseKey, CancellationToken cancellationToken, bool discard = false)
     {
         var waitedMs = 0;
         var delayMs = 1;
         while (true)
         {
-            if (_hot.TryBeginEvict(databaseKey, out var slot))
+            if (_hot.TryBeginEvict(databaseKey, out var slot, discard))
             {
                 return new ExclusiveSlot(true, slot, 0);
             }

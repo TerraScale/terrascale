@@ -193,6 +193,11 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
                     case SnapshotMutated:
                         AbortLoad(projectId);
                         released = true;
+                        if (attempt == MaxSnapshotAttempts - 1)
+                        {
+                            return total;
+                        }
+
                         break;
                     case BillingStorageError error:
                         return error;
@@ -253,6 +258,11 @@ public sealed partial class ProjectDatabaseCounters : IDisposable
                     case SnapshotMutated:
                         AbortLoad(projectId);
                         released = true;
+                        if (attempt == MaxSnapshotAttempts - 1)
+                        {
+                            return counts;
+                        }
+
                         break;
                     case BillingStorageError error:
                         return error;

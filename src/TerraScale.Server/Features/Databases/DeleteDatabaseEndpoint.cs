@@ -8,8 +8,7 @@ public sealed class DeleteDatabaseEndpoint(
     DatabaseAccess dbAccess,
     SystemStore systemStore,
     AuditStore audit,
-    TenantDatabaseActivation activation,
-    CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
+    TenantDatabaseActivation activation) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -18,7 +17,7 @@ public sealed class DeleteDatabaseEndpoint(
         AuthenticateInHandler();
         Tags("Databases");
         Summary("Delete database");
-        Description("Permanently deletes a database and all of its collections. Requires the admin scope for API keys.");
+        Description("Permanently deletes a database and all of its collections. The database is gone when the answer arrives; its storage is freed in the background. Requires the admin scope for API keys.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
@@ -35,7 +34,8 @@ public sealed class DeleteDatabaseEndpoint(
 
     private async ValueTask<IResult> DeleteAsync(DatabaseInfo database, CancellationToken cancellationToken)
     {
-        var res = await systemStore.DeleteDatabaseCheckedAsync(database.ProjectId, database.Name, cancellationToken);
+        var entry = await audit.EntryAsync(HttpContext, database.ProjectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database.Name);
+        var res = await systemStore.DeleteDatabaseCheckedAsync(database.ProjectId, database.Name, cancellationToken, entry);
         return res switch
         {
             bool => await CompleteDeleteAsync(database),
@@ -48,9 +48,7 @@ public sealed class DeleteDatabaseEndpoint(
 
     private async ValueTask<IResult> CompleteDeleteAsync(DatabaseInfo database)
     {
-        purgeQueue.EnqueueDatabase(database.ProjectId, database.Name);
         await activation.ForgetAsync(database, CancellationToken.None);
-        await audit.RecordAsync(HttpContext, database.ProjectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database.Name);
         return Results.Json(new DeletedResponse(database.Name), ServerJson.Options);
     }
 }

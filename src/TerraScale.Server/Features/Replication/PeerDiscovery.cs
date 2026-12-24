@@ -88,6 +88,16 @@ public sealed partial class PeerDiscovery : IDisposable
         }
     }
 
+    public bool IsSilentFor(string node, TimeSpan limit)
+    {
+        lock (_gate)
+        {
+            return _health.TryGetValue(node, out var health)
+                && !health.Reachable
+                && (health.LastSuccessAt is not { } heard || _timeProvider.GetUtcNow() - heard > limit);
+        }
+    }
+
     public DateTimeOffset? FirstContactAt(string node)
     {
         lock (_gate)

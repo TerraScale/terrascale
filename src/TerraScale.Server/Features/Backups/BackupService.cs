@@ -307,7 +307,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         BackupInsertOutcome inserted;
         await using (var lifecycleGate = _system is null
             ? null
-            : await _system.AcquireDatabaseLifecycleGateAsync(target.ProjectId, CancellationToken.None))
+            : await _system.AcquireDatabaseLifecycleGateAsync(target.ProjectId, target.DatabaseName, CancellationToken.None))
         {
             if (target.DatabaseId is { } expectedDatabaseId)
             {

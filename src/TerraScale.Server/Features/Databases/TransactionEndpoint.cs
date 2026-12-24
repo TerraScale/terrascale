@@ -2,11 +2,12 @@ using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<TransactionRequest, IResult>
+public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue, DatabaseCatchUp catchUp) : Endpoint<TransactionRequest, IResult>
 {
     public override void Configure()
     {
@@ -44,7 +45,12 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return BatchReservation.Exceeded();
         }
 
-        var res = await engine.ExecuteTransactionAsync(db.EngineKey, request, cancellationToken);
+        var (res, refused) = await RunAsync(db.EngineKey, request, cancellationToken);
+        if (refused is { } undecided)
+        {
+            return DatabaseCatchUp.Refusal(HttpContext, undecided);
+        }
+
         return res switch
         {
             TransactionResponse resp => Committed(db, resp, batch),
@@ -55,6 +61,27 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
+    }
+
+    private async ValueTask<(TransactionOutcome Outcome, PeersUndecided? Refused)> RunAsync(string databaseKey, TransactionRequest request, CancellationToken cancellationToken)
+    {
+        var outcome = await engine.ExecuteTransactionAsync(databaseKey, request, cancellationToken);
+        HashSet<string>? sought = null;
+        while (outcome is CollectionNotFound missing && (sought ??= new HashSet<string>(StringComparer.Ordinal)).Add(missing.Name))
+        {
+            switch (await catchUp.FindCollectionAsync(databaseKey, missing.Name, cancellationToken))
+            {
+                case PeersUndecided undecided:
+                    return (outcome, undecided);
+                case true:
+                    outcome = await engine.ExecuteTransactionAsync(databaseKey, request, cancellationToken);
+                    break;
+                case false:
+                    break;
+            }
+        }
+
+        return (outcome, null);
     }
 
     private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, BatchReservation batch)

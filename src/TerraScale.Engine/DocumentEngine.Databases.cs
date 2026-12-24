@@ -25,6 +25,11 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
+        if (await SettleOwnDeleteAsync(databaseKey, cancellationToken).ConfigureAwait(false) is { } unsettled)
+        {
+            return unsettled;
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var path = DatabasePath(databaseKey);
         if (_hot.IsHot(databaseKey) || File.Exists(path))
@@ -92,7 +97,7 @@ public sealed partial class DocumentEngine
         long hlc;
         await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
         {
-            var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken, discard: true).ConfigureAwait(false);
             if (!exclusive.Acquired)
             {
                 return new DatabaseBusy(databaseKey, exclusive.ActiveReaders);

@@ -269,7 +269,7 @@ public sealed class HotDatabaseCache
         return slot;
     }
 
-    public bool TryBeginEvict(string databaseKey, out DbLeaseSlot? slot)
+    public bool TryBeginEvict(string databaseKey, out DbLeaseSlot? slot, bool discard = false)
     {
         lock (_lock)
         {
@@ -284,6 +284,7 @@ public sealed class HotDatabaseCache
             }
 
             slot.State = HotState.Evicting;
+            slot.Discarding = discard;
             ClearLastSlot(slot);
             slot.DrainLivePool();
             slot.CancelPendingGroupWrites();
@@ -298,6 +299,7 @@ public sealed class HotDatabaseCache
             if (slot.State == HotState.Evicting && _slots.TryGetValue(slot.DatabaseKey, out var current) && ReferenceEquals(current, slot))
             {
                 slot.State = HotState.Hot;
+                slot.Discarding = false;
                 slot.CancelEvicting();
             }
         }

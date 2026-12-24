@@ -202,6 +202,11 @@ public sealed partial class DocumentEngine
             restoreEpoch = Math.Max(restoreEpoch, snapshotEpoch + 1);
         }
 
+        if (await SettleOwnDeleteAsync(databaseKey, cancellationToken).ConfigureAwait(false) is { } unsettled)
+        {
+            return unsettled;
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         if (!exclusive.Acquired)

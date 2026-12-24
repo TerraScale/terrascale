@@ -1,10 +1,17 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationBacklogWorker(
     DocumentEngine engine,
+    ReplicationCoordinator coordinator,
+    PeerDiscovery discovery,
+    OpLogCompactionConfig compaction,
+    DatabaseCatchUp catchUp,
+    SystemStore systemStore,
     TimeProvider timeProvider,
     ILogger<ReplicationBacklogWorker> logger) : BackgroundService
 {
@@ -19,7 +26,7 @@ public sealed partial class ReplicationBacklogWorker(
     private string? _persistFailure;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(TickLoopAsync(stoppingToken), DrainRequestLoopAsync(stoppingToken));
+        Task.WhenAll(TickLoopAsync(stoppingToken), DrainRequestLoopAsync(stoppingToken), RemoveDeletedLoopAsync(stoppingToken), PruneDeletedLoopAsync(stoppingToken));
 
     private async Task TickLoopAsync(CancellationToken stoppingToken)
     {

@@ -280,6 +280,14 @@ internal static partial class SqliteAdapter
         }
     }
 
+    internal static void SkipCheckpointOnClose(sqlite3 handle)
+    {
+        if (handle is { IsInvalid: false, IsClosed: false })
+        {
+            _ = raw.sqlite3_db_config(handle, raw.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, out _);
+        }
+    }
+
     public static void ClearPool(string path)
     {
         var key = Path.GetFullPath(path);

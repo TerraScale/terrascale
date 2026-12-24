@@ -14,7 +14,9 @@ public sealed class DatabaseRegionProxyMiddleware(
     PeerDiscovery discovery,
     PeerAuth peerAuth,
     ReplicationCoordinator coordinator,
-    RegionProxyClient proxyClient)
+    RegionProxyClient proxyClient,
+    DatabaseRouteAccess routeAccess,
+    DatabaseCatchUp catchUp)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
 
@@ -105,6 +107,19 @@ public sealed class DatabaseRegionProxyMiddleware(
         CancellationToken cancellationToken)
     {
         var db = await FinishLookupDatabaseAsync(context, projectId, databaseName, lookup, cancellationToken);
+        if (db is null && lookup is not SystemStorageError && await routeAccess.DenialAsync(context, projectId, databaseName, null, cancellationToken) is null)
+        {
+            var asked = await catchUp.FindDatabaseAsync(projectId, databaseName, cancellationToken);
+            if (asked is PeersUndecided undecided)
+            {
+                ClearLocalBillingState(context);
+                await DatabaseCatchUp.Refusal(context, undecided).ExecuteAsync(context);
+                return;
+            }
+
+            db = asked is DatabaseInfo elsewhere ? elsewhere : null;
+        }
+
         if (db is null)
         {
             await next(context);
@@ -127,7 +142,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         DatabaseInfo db,
         CancellationToken cancellationToken)
     {
-        if (await AuthorizeForWrongRegionAsync(context, projectId, db, cancellationToken) is { } denied)
+        if (await routeAccess.DenialAsync(context, projectId, db.Name, db, cancellationToken) is { } denied)
         {
             ClearLocalBillingState(context);
             ReadCacheHeaders.ApplyNoStore(context.Response);
@@ -290,55 +305,6 @@ public sealed class DatabaseRegionProxyMiddleware(
             UnauthorizedCaller => null,
         };
 
-    private async ValueTask<AccessDenied?> AuthorizeForWrongRegionAsync(
-        HttpContext context,
-        string projectId,
-        DatabaseInfo db,
-        CancellationToken cancellationToken)
-    {
-        var tenantBound = db.Tenant is not null;
-        if (edgeReadToken.IsConfigured && ParsedDatabaseRouteFeature.IsEligibleEdgeRead(context))
-        {
-            if (context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
-                && edgeAuthValues.Count > 0)
-            {
-                if (edgeAuthValues.Count != 1)
-                {
-                    return new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("malformed_edge_auth", "Edge auth header is malformed."));
-                }
-
-                return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, EdgeReadToken.RawRequestPath(context)) switch
-                {
-                    EdgeAuthVerified when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
-                    EdgeAuthVerified => null,
-                    EdgeAuthInvalid invalid => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(invalid.Code, invalid.Reason)),
-                };
-            }
-
-            if (RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
-            {
-                return edgeReadToken.VerifyToken(bearer, projectId, EdgeReadToken.ReadScope) switch
-                {
-                    EdgeReadTokenClaims when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
-                    EdgeReadTokenClaims => null,
-                    EdgeReadTokenInvalid invalid => new AccessDenied(
-                        invalid.Code is "project_mismatch" or "insufficient_scope"
-                            ? StatusCodes.Status403Forbidden
-                            : StatusCodes.Status401Unauthorized,
-                        new ApiError(invalid.Code, invalid.Reason)),
-                };
-            }
-        }
-
-        var access = await auth.DecideProjectAccessAsync(context, projectId, cancellationToken);
-        return access switch
-        {
-            AuthorizedProjectAccess granted when tenantBound => await AuthorizeTenantForWrongRegionAsync(context, granted.Project, db, cancellationToken),
-            AuthorizedProjectAccess => await auth.ProjectDatabaseDenialAsync(context, db.Name, cancellationToken),
-            AccessDenied denied => denied,
-        };
-    }
-
     private static void ClearLocalBillingState(HttpContext context)
     {
         RequestAuth.ClearAuthorizedProject(context);
@@ -351,20 +317,6 @@ public sealed class DatabaseRegionProxyMiddleware(
                 allowance.Release(1);
             }
         }
-    }
-
-    private async ValueTask<AccessDenied?> AuthorizeTenantForWrongRegionAsync(
-        HttpContext context,
-        ProjectInfo project,
-        DatabaseInfo db,
-        CancellationToken cancellationToken)
-    {
-        var tenant = await auth.AuthorizeTenantDatabaseAsync(context, project, db, cancellationToken);
-        return tenant switch
-        {
-            TenantAccessGranted => null,
-            AccessDenied denied => denied,
-        };
     }
 
     private List<PeerDescriptor> SelectTargetPeers(IReadOnlyList<string> regions)

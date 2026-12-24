@@ -95,7 +95,7 @@ public sealed partial class BackupService
     {
         if (_system is not null)
         {
-            await using var lifecycleGate = await _system.AcquireDatabaseLifecycleGateAsync(info.ProjectId, cancellationToken);
+            await using var lifecycleGate = await _system.AcquireDatabaseLifecycleGateAsync(info.ProjectId, info.DatabaseName, cancellationToken);
             return await ApplyLockedAsync(info, raw, expectedDatabaseId, cancellationToken);
         }
 

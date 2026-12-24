@@ -349,6 +349,18 @@ public sealed partial class DbLeaseSlot
         }
     }
 
+    internal void RemoveTombstone(string databaseKey, long hlc)
+    {
+        lock (_tombstoneLock)
+        {
+            _tombstoneVersion++;
+            if (_tombstones is { } map && map.TryGetValue(databaseKey, out var existing) && existing.Hlc <= hlc)
+            {
+                map.TryRemove(databaseKey, out _);
+            }
+        }
+    }
+
     internal void ClearTombstones()
     {
         lock (_tombstoneLock)
@@ -458,10 +470,41 @@ public sealed partial class DbLeaseSlot
         ExitReader();
     }
 
+    internal bool Discarding { get; set; }
+
+    private void Close(LiveConnectionEntry? entry)
+    {
+        if (entry is null)
+        {
+            return;
+        }
+
+        if (Discarding)
+        {
+            SqliteAdapter.SkipCheckpointOnClose(entry.Handle);
+        }
+
+        entry.Connection.Dispose();
+    }
+
+    private void Close(RawHotEntry? entry)
+    {
+        if (entry is null)
+        {
+            return;
+        }
+
+        if (Discarding)
+        {
+            SqliteAdapter.SkipCheckpointOnClose(entry.Handle);
+        }
+
+        entry.Dispose();
+    }
+
     internal void DrainLivePool()
     {
-        var fast = Interlocked.Exchange(ref _fastLive, null);
-        fast?.Connection.Dispose();
+        Close(Interlocked.Exchange(ref _fastLive, null));
 
         while (true)
         {
@@ -478,15 +521,15 @@ public sealed partial class DbLeaseSlot
                 _overflowPool[idx] = null;
             }
 
-            entry?.Connection.Dispose();
+            Close(entry);
         }
 
         for (var i = 0; i < _rawPool.Length; i++)
         {
-            Interlocked.Exchange(ref _rawPool[i], null)?.Dispose();
+            Close(Interlocked.Exchange(ref _rawPool[i], null));
         }
 
-        Interlocked.Exchange(ref _rawWriter, null)?.Dispose();
+        Close(Interlocked.Exchange(ref _rawWriter, null));
     }
 
     internal RawHotEntry? TakeDedicatedWriter()

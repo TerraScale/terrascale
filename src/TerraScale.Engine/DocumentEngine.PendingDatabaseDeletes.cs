@@ -73,7 +73,7 @@ public sealed partial class DocumentEngine
     private readonly union PendingSettleOutcome(PendingSettled, StorageFailure);
 
     public ValueTask<RetryPendingDatabaseDeletesOutcome> RetryPendingDatabaseDeletesAsync(CancellationToken cancellationToken = default) =>
-        RunPendingDatabaseDeletePassAsync(cancellationToken);
+        RunPendingDatabaseDeletePassAsync(cancellationToken, waitForRunningPass: true);
 
     private void TrackAppliedDatabaseDelete(OpLogEntry entry)
     {
@@ -133,10 +133,10 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<RetryPendingDatabaseDeletesOutcome> RunPendingDatabaseDeletePassAsync(CancellationToken cancellationToken)
+    private async ValueTask<RetryPendingDatabaseDeletesOutcome> RunPendingDatabaseDeletePassAsync(CancellationToken cancellationToken, bool waitForRunningPass = false)
     {
         var totals = new PendingDatabaseDeletesRetried(0, 0, 0, 0, 0);
-        if (!DatabaseExists(SystemDatabaseKey) || !await _pendingDeletesGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        if (!DatabaseExists(SystemDatabaseKey) || !await _pendingDeletesGate.WaitAsync(waitForRunningPass ? Timeout.Infinite : 0, cancellationToken).ConfigureAwait(false))
         {
             return totals;
         }
@@ -242,18 +242,25 @@ public sealed partial class DocumentEngine
         RemoteDeleteVerdict verdict;
         await using (await _gates.AcquireAsync(pending.DatabaseKey, cancellationToken).ConfigureAwait(false))
         {
-            var local = await EnsureLocalForRemoteDeleteLockedAsync(pending.DatabaseKey, pending.Seeded, cancellationToken).ConfigureAwait(false);
-            verdict = local switch
+            if (IsOwnDelete(pending))
             {
-                LocalReady => await DecideRemoteDeleteLockedAsync(pending.DatabaseKey, pending.Hlc, pending.Seeded, cancellationToken).ConfigureAwait(false),
-                NothingLocal => pending.Seeded ? new RemoteDeleteSettled() : new RemoteDeleteApplied(),
-                StorageFailure failure => failure,
-            };
+                verdict = await RemoveOwnDeletedLockedAsync(pending, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var local = await EnsureLocalForRemoteDeleteLockedAsync(pending.DatabaseKey, pending.Seeded, cancellationToken).ConfigureAwait(false);
+                verdict = local switch
+                {
+                    LocalReady => await DecideRemoteDeleteLockedAsync(pending.DatabaseKey, pending.Hlc, pending.Seeded, cancellationToken).ConfigureAwait(false),
+                    NothingLocal => pending.Seeded ? new RemoteDeleteSettled() : new RemoteDeleteApplied(),
+                    StorageFailure failure => failure,
+                };
+            }
         }
 
         if (verdict is RemoteDeleteApplied)
         {
-            RaiseDatabaseDeleted(new DatabaseDeletedEvent(pending.DatabaseKey, pending.Hlc, Remote: true));
+            RaiseDatabaseDeleted(new DatabaseDeletedEvent(pending.DatabaseKey, pending.Hlc, Remote: !IsOwnDelete(pending)));
         }
 
         return verdict;
@@ -312,7 +319,7 @@ public sealed partial class DocumentEngine
             return preview;
         }
 
-        var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var exclusive = await BeginExclusiveAsync(databaseKey, cancellationToken, discard: true).ConfigureAwait(false);
         if (!exclusive.Acquired)
         {
             return new RemoteDeleteBusy(exclusive.ActiveReaders);

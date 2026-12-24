@@ -49,15 +49,25 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         string targetId,
         IReadOnlyDictionary<string, string>? metadata = null)
     {
+        var (actorType, actorId, actorLabel) = await ActorAsync(context);
+        await InsertAsync(context, projectId, action, targetType, targetId, metadata, actorType, actorId, actorLabel);
+    }
+
+    public async ValueTask<JsonElement> EntryAsync(HttpContext context, string projectId, string action, string targetType, string targetId)
+    {
+        var (actorType, actorId, actorLabel) = await ActorAsync(context);
+        return BuildEntry(context, projectId, action, targetType, targetId, null, actorType, actorId, actorLabel);
+    }
+
+    private async ValueTask<(string Type, string Id, string Label)> ActorAsync(HttpContext context)
+    {
         ArgumentNullException.ThrowIfNull(context);
-        var caller = await auth.ResolveCallerAsync(context, CancellationToken.None);
-        var (actorType, actorId, actorLabel) = caller switch
+        return await auth.ResolveCallerAsync(context, CancellationToken.None) switch
         {
             AuthenticatedUser user => (AuditActors.User, user.UserId, user.Email),
             AuthenticatedApiKey key => (AuditActors.ApiKey, key.KeyId, AuditActors.KeyLabel(key.Name)),
             UnauthorizedCaller => (AuditActors.System, AuditActors.System, AuditActors.System),
         };
-        await InsertAsync(context, projectId, action, targetType, targetId, metadata, actorType, actorId, actorLabel);
     }
 
     internal async ValueTask<IResult> RecordedOperatorAsync(
@@ -73,7 +83,7 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
         return result;
     }
 
-    private async ValueTask InsertAsync(
+    private JsonElement BuildEntry(
         HttpContext context,
         string projectId,
         string action,
@@ -105,10 +115,24 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             values["ip_address"] = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : ip.ToString();
         }
 
+        return SystemDocuments.BuildJson(values);
+    }
+
+    private async ValueTask InsertAsync(
+        HttpContext context,
+        string projectId,
+        string action,
+        string targetType,
+        string targetId,
+        IReadOnlyDictionary<string, string>? metadata,
+        string actorType,
+        string actorId,
+        string actorLabel)
+    {
         var inserted = await engine.InsertDocumentAsync(
             SystemStore.SystemDb,
             Collection,
-            SystemDocuments.BuildJson(values),
+            BuildEntry(context, projectId, action, targetType, targetId, metadata, actorType, actorId, actorLabel),
             cancellationToken: CancellationToken.None);
         var failure = inserted switch
         {

@@ -126,6 +126,11 @@ public sealed partial class DocumentEngine
                 return StalledResult(entries, $"A delete of '{databaseKey}' was recorded while this batch waited for the database; the batch is retried from the same cursor.");
             }
 
+            if (tombstoneHlc > 0 && !DatabaseExists(databaseKey) && AllTombstoned(entries, tombstoneHlc))
+            {
+                return TombstonedResult(entries, tombstoneHlc);
+            }
+
             if (tombstoneHlc == 0 && entries.Count is > 0 and <= MaxCleanBatchOps && _hot.TryEnterReader(databaseKey) is { } hotSlot)
             {
                 try

@@ -1,0 +1,209 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { arr, equal, obj, ok, str } from "../assert.ts";
+import { ClusterNode } from "../cluster.ts";
+import type { Context } from "../context.ts";
+import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
+import type { Step } from "../runner.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary, serverLimits, startLimitMs } from "../server.ts";
+import { upgradeToPro } from "./files-billing.ts";
+
+const places = [["gru-1", "gru"], ["gru-2", "gru"], ["fra-1", "fra"]] as const;
+const workers = 4;
+const rounds = 6;
+const collections = 3;
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function eventually(label: string, timeoutMs: number, probe: () => string | undefined, meanwhile: () => Promise<void> = () => delay(200)): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let last = probe();
+  while (last !== undefined) {
+    ok(Date.now() < deadline, `${label}: ${last}`);
+    await meanwhile();
+    last = probe();
+  }
+}
+
+const filesOf = (node: ClusterNode, part: string): string[] =>
+  fs.readdirSync(path.join(node.spec.dataDir, "dbs"), { recursive: true, encoding: "utf8" }).filter((file) => path.basename(file).includes(part));
+
+function countInSystem(node: ClusterNode, sql: string): number {
+  const db = new DatabaseSync(path.join(node.spec.dataDir, "dbs", "_system.db"), { readOnly: true });
+  try {
+    return Number(db.prepare(sql).get()?.["n"]);
+  } finally {
+    db.close();
+  }
+}
+
+export async function databaseLifecyclePhase(_ctx: Context, step: Step): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-database-lifecycle-"));
+  const nodes: ClusterNode[] = [];
+  try {
+    await runDatabaseLifecycle(root, nodes, step);
+  } finally {
+    await Promise.all(nodes.map((node) => node.stop()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+async function runDatabaseLifecycle(root: string, nodes: ClusterNode[], step: Step): Promise<void> {
+  const { ports } = await reservePorts(places.length * 2);
+  const port = (index: number): number => {
+    const found = ports[index];
+    ok(found !== undefined, `reserved port ${index}`);
+    return found;
+  };
+  const peersFile = path.join(root, "peers.json");
+  fs.writeFileSync(peersFile, JSON.stringify(places.map(([nodeId, region], i) => ({ nodeId, region, host: "127.0.0.1", internalHttpPort: port(i * 2 + 1) }))));
+  const shared = {
+    TS_MASTER_KEY: randomBytes(24).toString("hex"),
+    TS_PEER_SECRET: randomBytes(24).toString("hex"),
+    TS_INTERNAL_BIND: "127.0.0.1",
+    TS_PEERS_FILE: peersFile,
+    TS_OIDC_ISSUER: "http://database-lifecycle.test",
+    TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
+    TS_TENANCY_AUTHORITY_NODE: "gru-1",
+    TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+    TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
+    TS_OPLOG_RETENTION_SECONDS: "1",
+    TS_OPLOG_PEER_HOLD_BOUND_SECONDS: "8",
+    TS_OPLOG_COMPACTION_INTERVAL_SECONDS: "1",
+    TS_DELETED_DATABASE_RETENTION_SECONDS: "1",
+  };
+  places.forEach(([name, region], i) => {
+    const dataDir = path.join(root, name);
+    fs.mkdirSync(dataDir, { recursive: true });
+    nodes.push(new ClusterNode(resolveServerBinary(), resolveDotnetRoot(), { name, region, port: port(i * 2), internalPort: port(i * 2 + 1), dataDir, env: { ...shared, TS_INTERNAL_PORT: String(port(i * 2 + 1)) } }));
+  });
+  const http = nodes.map((node) => new HttpClient(node.url));
+  const at = (index: number): HttpClient => {
+    const found = http[index % http.length];
+    ok(found !== undefined, "a server to call");
+    return found;
+  };
+  const node = (index: number): ClusterNode => {
+    const found = nodes[index];
+    ok(found !== undefined, `node ${index}`);
+    return found;
+  };
+
+  let token = "";
+  let project = "";
+  let base = "";
+  await step("boot three servers in two regions", async () => {
+    nodes.forEach((each) => each.start());
+    await Promise.all(nodes.map((each) => each.waitReady(startLimitMs)));
+    const registered = expectJson(await at(0).post("/auth/register", { email: `life-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Life" }), 201, "register");
+    const session = str(registered["token"], "session");
+    await upgradeToPro(at(0), str(obj(registered["user"], "user")["id"], "user id"));
+    project = str(expectJson(await at(0).post("/projects", { name: "life" }, { token: session }), 201, "create project")["id"], "project id");
+    const key = expectJson(await at(0).post(`/projects/${project}/keys`, { name: "life", scopes: ["read", "write", "admin"] }, { token: session }), 201, "create key");
+    token = str(key["secret"], "api key");
+    base = `/projects/${project}/databases`;
+    for (const each of http) {
+      const deadline = Date.now() + 60_000;
+      for (let seen = await each.get(base, { token }); seen.status !== 200; seen = await each.get(base, { token })) {
+        ok(Date.now() < deadline, `key reaches ${each.baseUrl}: ${seen.status} ${seen.text}`);
+        await delay(100);
+      }
+    }
+  });
+
+  const deletes: number[] = [];
+  const remove = async (client: HttpClient, url: string, label: string): Promise<void> => {
+    const started = performance.now();
+    expectStatus(await client.delete(url, { token }), 200, label);
+    deletes.push(performance.now() - started);
+  };
+
+  await step("a database and its collections work on every server right after the answer, also for delete", async () => {
+    await Promise.all(Array.from({ length: workers }, async (_, worker) => {
+      for (let round = 0; round < rounds; round++) {
+        const name = `t${worker}_${round}`;
+        const first = worker + round;
+        const url = round % 2 === 0 ? `${base}/${name}` : `/databases/${name}`;
+        const regions = round % 3 === 0 ? ["gru"] : ["gru", "fra"];
+        expectJson(await at(regions.length === 1 ? first % 2 : first).post(base, { name, regions }, { token }), 201, `create ${name}`);
+        if (round === rounds - 1) {
+          await remove(at(first + 1), url, `delete ${name} at once elsewhere`);
+          continue;
+        }
+        for (let c = 0; c < collections; c++) {
+          expectJson(await at(first + c + 1).post(`${url}/collections`, { name: `c${c}`, mode: "Schemaless" }, { token }), 201, `create ${name}.c${c}`);
+          expectJson(await at(first + c + 2).post(`${url}/collections/c${c}/documents`, { n: c }, { token }), 201, `insert into ${name}.c${c}`);
+          expectJson(await at(first + c + 3).get(`${url}/collections/c${c}`, { token }), 200, `read ${name}.c${c}`);
+        }
+        const fresh = `late${round}`;
+        expectJson(await at(first).post(`${url}/collections`, { name: fresh, mode: "Schemaless" }, { token }), 201, `create ${name}.${fresh}`);
+        expectJson(await at(first + 1).post(`${url}/transactions`, { operations: [{ op: "Create", collection: fresh, data: { a: 1 } }, { op: "Create", collection: "c0", data: { a: 2 } }] }, { token }), 200, `transaction in ${name}`);
+        await remove(at(first + 2), url, `delete ${name}`);
+      }
+    }));
+  });
+
+  await step("a delete answers in well under half a second", async () => {
+    deletes.sort((a, b) => a - b);
+    const median = deletes[deletes.length >> 1] ?? Number.POSITIVE_INFINITY;
+    ok(median < 500, `median delete took ${median.toFixed(0)} ms (slowest ${deletes.at(-1)?.toFixed(0)} ms)`);
+  });
+
+  await step("what does not exist is 404 on every server", async () => {
+    expectJson(await at(0).post(base, { name: "real", regions: ["gru", "fra"] }, { token }), 201, "create real");
+    for (const each of http) {
+      const missing: HttpResponse = await each.get(`${base}/never`, { token });
+      equal(expectJson(missing, 404, "unknown database")["code"], "database_not_found", "unknown database code");
+      equal(expectJson(await each.get(`${base}/real/collections/never`, { token }), 404, "unknown collection")["code"], "collection_not_found", "unknown collection code");
+    }
+  });
+
+  await step("a name created again at once starts empty", async () => {
+    for (let round = 0; round < 3; round++) {
+      const url = `${base}/again`;
+      expectJson(await at(0).post(base, { name: "again", regions: ["gru", "fra"] }, { token }), 201, `create again ${round}`);
+      equal(arr(expectJson(await at(0).get(`${url}/collections`, { token }), 200, "list collections")["items"], "items").length, 0, `collections of round ${round}`);
+      expectJson(await at(0).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create c");
+      expectJson(await at(0).post(`${url}/collections/c/documents`, { round }, { token }), 201, "insert");
+      expectStatus(await at(0).delete(url, { token }), 200, "delete again");
+    }
+  });
+
+  await step("a server killed right after the answer finishes the delete when it starts again", async () => {
+    const url = `${base}/crash`;
+    expectJson(await at(0).post(base, { name: "crash", regions: ["gru", "fra"] }, { token }), 201, "create crash");
+    expectJson(await at(0).post(`${url}/collections`, { name: "c", mode: "Schemaless" }, { token }), 201, "create c");
+    expectStatus(await at(0).delete(url, { token }), 200, "delete crash");
+    await node(0).kill();
+    node(0).start();
+    await node(0).waitReady(startLimitMs);
+    expectStatus(await at(0).get(url, { token }), 404, "crash is gone after the restart");
+  });
+
+  await step("nothing of a deleted database stays on disk, in the system database or in its op log", async () => {
+    expectStatus(await at(1).delete(`${base}/real`, { token }), 200, "delete real");
+    for (const each of nodes) {
+      await eventually(`files on ${each.spec.name}`, 20_000, () => filesOf(each, project).length === 0 ? undefined : filesOf(each, project).join(", "));
+    }
+    let writes = 0;
+    const keepWriting = async (): Promise<void> => {
+      expectStatus(await at(writes).post(base, { name: `later${writes++}`, regions: ["gru"] }, { token }), 201, "later write");
+      await delay(1_000);
+    };
+    for (const each of nodes) {
+      await eventually(`records on ${each.spec.name}`, 60_000, () => {
+        const left = {
+          pending: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_pending_db_deletes"),
+          markers: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_db_tombstones"),
+          deletes: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_oplog WHERE (collection = 'databases' AND kind = 'doc_delete') OR kind = 'db_delete'"),
+          creates: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_oplog WHERE collection = 'databases' AND kind = 'doc_insert' AND doc_id NOT IN (SELECT id FROM col_databases)"),
+          versions: countInSystem(each, "SELECT COUNT(*) AS n FROM _ts_doc_versions WHERE collection = 'databases' AND deleted = 1"),
+        };
+        return Object.values(left).every((count) => count === 0) ? undefined : JSON.stringify(left);
+      }, keepWriting);
+    }
+  });
+}

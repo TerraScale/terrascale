@@ -254,6 +254,11 @@ public sealed partial class SystemStore
 
         foreach (var database in databases)
         {
+            if (await engine.SettleOwnDeleteAsync(ProjectDbKey(projectId, database.Name), cancellationToken) is { } unsettled)
+            {
+                return new SystemStorageError(unsettled.Detail);
+            }
+
             var cleared = await ClearRestoreEpochAsync(ProjectDbKey(projectId, database.Name), cancellationToken);
             if (cleared is SystemStorageError failure)
             {

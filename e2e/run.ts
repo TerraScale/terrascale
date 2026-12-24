@@ -8,6 +8,7 @@ import { authPhase } from "./src/phases/auth.ts";
 import { bookmarkRacePhase } from "./src/phases/bookmark-race.ts";
 import { consoleDataDialogsPhase } from "./src/phases/console-data-dialogs.ts";
 import { containersPhase } from "./src/phases/containers.ts";
+import { databaseLifecyclePhase } from "./src/phases/database-lifecycle.ts";
 import { enginePhase } from "./src/phases/engine.ts";
 import { filesBillingPhase } from "./src/phases/files-billing.ts";
 import { functionsCapacityPhase } from "./src/phases/functions-capacity.ts";
@@ -59,6 +60,7 @@ const phases = {
   functions_capacity: functionsCapacityPhase,
   replication: replicationPhase,
   bookmark_race: bookmarkRacePhase,
+  database_lifecycle: databaseLifecyclePhase,
   retirement: retirementPhase,
   hot_rows: hotRowsPhase,
   upload_budget: uploadBudgetPhase,
@@ -75,7 +77,7 @@ const allPhases = Object.keys(phases) as PhaseName[];
 
 const isPhase = (name: string): name is PhaseName => Object.hasOwn(phases, name);
 
-const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
+const isolatedLanes: readonly (readonly PhaseName[])[] = [["replication", "bookmark_race", "database_lifecycle"], ["hot_rows"], ["retirement", "upload_budget", "slow_uploads", "app_payments"], ["usage_alerts"], ["rolling_upgrade"], ["local_server"]];
 
 const phasesBesideTheLiveServer: readonly PhaseName[] = ["rolling_upgrade"];
 

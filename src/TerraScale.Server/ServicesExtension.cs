@@ -244,6 +244,8 @@ public static partial class ServicesExtension
             services.AddSingleton<TenantDatabaseActivation>();
             services.AddSingleton<TenantReadView>();
             services.AddSingleton<DatabaseAccess>();
+            services.AddSingleton<DatabaseRouteAccess>();
+            services.AddSingleton<DatabaseCatchUp>();
             services.TryAddSingleton<DiscoverySnapshotCache>();
             services.AddSingleton<StartupWarmup>();
             services.AddHostedService(static sp => sp.GetRequiredService<StartupWarmup>());
@@ -600,6 +602,7 @@ public static partial class ServicesExtension
                 app.UseMiddleware<RegistryMiddleware>();
             }
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
+            app.UseMiddleware<CollectionVisibilityMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();
             app.UseMiddleware<ThresholdCompressionMiddleware>();

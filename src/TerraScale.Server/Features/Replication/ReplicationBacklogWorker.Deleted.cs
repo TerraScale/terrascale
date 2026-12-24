@@ -1,0 +1,148 @@
+using System.Globalization;
+using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Replication;
+
+public sealed partial class ReplicationBacklogWorker
+{
+    public const string DeletedRetentionVariable = "TS_DELETED_DATABASE_RETENTION_SECONDS";
+
+    private static readonly TimeSpan DefaultDeletedRetention = TimeSpan.FromDays(7);
+
+    private static readonly TimeSpan LongestPrunePause = TimeSpan.FromHours(1);
+
+    private static readonly TimeSpan ShortestPrunePause = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan LeftoverAge = TimeSpan.FromMinutes(1);
+
+    private string? _pruneFailure;
+
+    private async Task RemoveDeletedLoopAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                await RemoveDeletedAsync(stoppingToken);
+                await engine.WaitForOwnDatabaseDeleteAsync(stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async ValueTask RemoveDeletedAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (await engine.RetryPendingDatabaseDeletesAsync(cancellationToken) is PendingDatabaseDeletesRetried { Attempted: > 0 })
+            {
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            LogTickCrashed(logger, exception);
+        }
+    }
+
+    private async Task PruneDeletedLoopAsync(CancellationToken stoppingToken)
+    {
+        var retention = ReadDeletedRetention(compaction.DeletedRetention);
+        var pause = retention < LongestPrunePause ? retention : LongestPrunePause;
+        pause = pause < ShortestPrunePause ? ShortestPrunePause : pause;
+        try
+        {
+            using var timer = new PeriodicTimer(pause, timeProvider);
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                await DiscardLeftoversAsync(stoppingToken);
+                await PruneDeletedAsync(retention, stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async ValueTask DiscardLeftoversAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            foreach (var databaseKey in await engine.ListDeletedDatabasesStillHereAsync(timeProvider.GetUtcNow() - LeftoverAge, cancellationToken))
+            {
+                if (TieredStorageService.TryParseDatabaseKey(databaseKey, out var projectId, out var database)
+                    && !PlatformIdentity.IsPlatformProject(projectId)
+                    && await catchUp.FindDatabaseAsync(projectId, database, cancellationToken) is SystemNotFound
+                    && await systemStore.DiscardLeftoverAsync(projectId, database, cancellationToken))
+                {
+                    LogLeftoverDiscarded(logger, databaseKey);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            LogTickCrashed(logger, exception);
+        }
+    }
+
+    private async ValueTask PruneDeletedAsync(TimeSpan retention, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var peers = discovery.GetPeers();
+            var resolved = coordinator.OpLogHolds.Resolve(
+                SystemStore.SystemDb,
+                [.. peers.Select(static peer => peer.Node)],
+                engine.GetCachedRestoreEpoch(SystemStore.SystemDb),
+                compaction.PeerHoldBound);
+            if (resolved.Stale.Count > 0)
+            {
+                return;
+            }
+
+            var pruned = await engine.PruneDeletedDatabasesAsync(SystemStore.DatabasesCol, resolved.Holds, timeProvider.GetUtcNow() - retention, cancellationToken);
+            switch (pruned)
+            {
+                case DeletedDatabasesPruned done:
+                    _pruneFailure = null;
+                    if (done.Databases + done.Records > 0)
+                    {
+                        LogDeletedPruned(logger, done.Databases, done.Records);
+                    }
+
+                    break;
+                case StorageFailure failure when !string.Equals(_pruneFailure, failure.Detail, StringComparison.Ordinal):
+                    _pruneFailure = failure.Detail;
+                    LogPruneFailed(logger, failure.Detail);
+                    break;
+                case StorageFailure:
+                    break;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            LogTickCrashed(logger, exception);
+        }
+    }
+
+    private static TimeSpan ReadDeletedRetention(TimeSpan peerRetention)
+    {
+        var configured = long.TryParse(Environment.GetEnvironmentVariable(DeletedRetentionVariable), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
+            ? TimeSpan.FromSeconds(seconds)
+            : DefaultDeletedRetention;
+        return configured > peerRetention ? configured : peerRetention;
+    }
+
+    [LoggerMessage(EventId = 7184, Level = LogLevel.Information, Message = "Dropped what the system database still kept of {Databases} deleted database(s) and {Records} record(s), which every peer has seen deleted")]
+    private static partial void LogDeletedPruned(ILogger logger, int databases, int records);
+
+    [LoggerMessage(EventId = 7186, Level = LogLevel.Information, Message = "Removed the files of {DatabaseKey}, which was deleted and exists on no server")]
+    private static partial void LogLeftoverDiscarded(ILogger logger, string databaseKey);
+
+    [LoggerMessage(EventId = 7185, Level = LogLevel.Warning, Message = "What is left of deleted databases could not be dropped: {Reason}")]
+    private static partial void LogPruneFailed(ILogger logger, string reason);
+}

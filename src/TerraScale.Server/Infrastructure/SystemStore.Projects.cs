@@ -428,7 +428,13 @@ public sealed partial class SystemStore
             data[FirstDatabaseField] = projectId;
         }
         var payload = BuildJson(data);
-        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+        using var projectLease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+        using var lease = await AcquireDatabaseLifecycleGateAsync(projectId, trimmed, cancellationToken);
+        if (await engine.SettleOwnDeleteAsync(ProjectDbKey(projectId, trimmed), cancellationToken) is not null)
+        {
+            return new SystemConflict($"Database '{trimmed}' was just deleted and its files are still being removed; retry shortly.");
+        }
+
         var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
@@ -545,57 +551,6 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<DatabaseDeleteOutcome> DeleteDatabaseCheckedAsync(string projectId, string name, CancellationToken cancellationToken)
-    {
-        if (PlatformIdentity.IsProtectedDatabase(projectId, name))
-        {
-            return new SystemConflict($"The internal {name} database cannot be deleted.");
-        }
-
-        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
-        var lookup = await GetDatabaseByNameSlowAsync(projectId, name, cancellationToken);
-        return lookup switch
-        {
-            DatabaseInfo info when ProjectDashboard.Managed(info) => new SystemConflict("Project views are managed by the console."),
-            DatabaseInfo info => await RemoveDatabaseAsync(projectId, info, cancellationToken),
-            SystemNotFound nf => nf,
-            SystemStorageError s => s,
-        };
-    }
-
-    private async ValueTask<DatabaseDeleteOutcome> RemoveDatabaseAsync(string projectId, DatabaseInfo info, CancellationToken cancellationToken)
-    {
-        var dropped = await engine.DeleteDatabaseAsync(ProjectDbKey(projectId, info.Name), cancellationToken);
-        return dropped switch
-        {
-            DatabaseDeleted => await RemoveDatabaseRecordAsync(info, CancellationToken.None),
-            DatabaseBusy busy => new SystemBusy(
-                $"Database '{info.Name}' is busy with {busy.ActiveReaders} active reader(s); retry the delete shortly."),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
-
-    private async ValueTask<DatabaseDeleteOutcome> RemoveDatabaseRecordAsync(DatabaseInfo info, CancellationToken cancellationToken)
-    {
-        var del = await engine.DeleteDocumentAsync(SystemDb, DatabasesCol, info.Id, cancellationToken);
-        return del switch
-        {
-            DocumentDeleted => await CompleteDatabaseRemovalAsync(info, cancellationToken),
-            DocumentNotFound => await CompleteDatabaseRemovalAsync(info, cancellationToken),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
-
-    private async ValueTask<DatabaseDeleteOutcome> CompleteDatabaseRemovalAsync(DatabaseInfo info, CancellationToken cancellationToken)
-    {
-        _ = await engine.DeleteDocumentAsync(SystemDb, Features.Backups.BackupStore.RestoreEpochsCollection, ProjectDbKey(info.ProjectId, info.Name), cancellationToken);
-        purgeQueue.EnqueueDatabase(info.ProjectId, info.Name);
-        events.Publish(new DatabaseDeletedEvent(info.ProjectId, info.Name, timeProvider.GetUtcNow()));
-        return true;
-    }
-
     private async ValueTask<DatabaseDeleteOutcome> DeleteProjectDatabasesAsync(string projectId, CancellationToken cancellationToken)
     {
         while (true)
@@ -632,7 +587,7 @@ public sealed partial class SystemStore
         for (var i = 0; i < page.Items.Count; i++)
         {
             var removed = await RemoveDatabaseAsync(projectId, ToDatabaseInfo(page.Items[i]), cancellationToken);
-            if (removed is not bool)
+            if (removed is not (bool or SystemNotFound))
             {
                 return removed;
             }
