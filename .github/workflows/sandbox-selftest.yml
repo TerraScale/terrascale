@@ -36,7 +36,7 @@ jobs:
       - name: Run the probe in the production image with the production container options
         run: |
           set -euo pipefail
-          base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
+          base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile | sort -u)
           status=0
           for layers in "" "--without landlock" "--without seccomp"; do
             echo "::group::runtime ${layers:-all layers}"

@@ -12,6 +12,6 @@ for file in /etc/subuid /etc/subgid; do
     printf '%s:100000:65536\n' "$USER" | sudo tee -a "$file" >/dev/null
   fi
 done
-base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile)
+base=$(awk '$1 == "FROM" && $2 ~ /^mcr[.]microsoft[.]com\/dotnet\/aspnet:/ {print $2}' Dockerfile | sort -u)
 [[ $base =~ @sha256:[0-9a-f]{64}$ ]]
 podman pull --quiet --platform "linux/$arch" "$base"
