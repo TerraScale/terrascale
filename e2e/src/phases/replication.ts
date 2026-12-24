@@ -1,4 +1,5 @@
 import { checkFreshGrantElsewhere, checkOAuthRevocation, oauthLogin } from "./oauth.ts";
+import { checkInternalProjects } from "../internal-projects.ts";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -239,11 +240,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     ok(!audit.text.includes(secret) && !audit.text.includes(newSecret), "audit excludes secrets");
     const events = arr(expectJson(audit, 200, "operator audit")["items"], "audit entries")
       .map((entry) => obj(entry, "audit entry")).filter((entry) => entry["targetId"] === clientId);
-    equal(events.map((event) => [event["action"], event["actorType"], event["actorLabel"]]), [
-      ["oauth_client.deleted", "system", "orchestrator"],
-      ["oauth_client.secret_rotated", "system", "orchestrator"],
-      ["oauth_client.created", "system", "deploy-01"],
-    ], "bounded operator attribution");
+    equal(events.map((event) => [event["action"], event["actorType"], event["actorLabel"]]), [["oauth_client.deleted", "system", "orchestrator"], ["oauth_client.secret_rotated", "system", "orchestrator"], ["oauth_client.created", "system", "deploy-01"]], "bounded operator attribution");
+    await checkInternalProjects(h1, internal, peerAuth, email, ownerToken);
   });
 
   await step("containers open only after the platform owner allows the account, and both regions share one release", async () => {

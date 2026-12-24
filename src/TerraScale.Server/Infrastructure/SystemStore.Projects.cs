@@ -90,6 +90,24 @@ public sealed partial class SystemStore
     public ValueTask<ProjectPageOutcome> ListProjectsAsync(string ownerId, PageRequest page, CancellationToken cancellationToken) =>
         ListAccessibleProjectsAsync(ownerId, System.Collections.Frozen.FrozenDictionary<string, string>.Empty, page, cancellationToken);
 
+    public async ValueTask<ProjectPageOutcome> ListAllProjectsAsync(PageRequest page, CancellationToken cancellationToken)
+    {
+        var res = await engine.QueryAsync(
+            SystemDb,
+            ProjectsCol,
+            new QueryRequest(Sort: [new SortSpec("name"), new SortSpec("id")], Limit: page.Limit, Offset: page.Offset),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => new ItemPage<ProjectInfo>(
+                r.Items.Select(ToProjectInfo).ToArray(),
+                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     public async ValueTask<ProjectPageOutcome> ListAccessibleProjectsAsync(
         string userId,
         IReadOnlyDictionary<string, string> memberRoles,

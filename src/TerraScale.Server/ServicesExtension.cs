@@ -300,6 +300,7 @@ public static partial class ServicesExtension
 
         public IServiceCollection AddTerraScaleProjects()
         {
+            services.AddSingleton<Features.Projects.InternalProjectHelper>();
             services.AddServerInitializer<ProjectTeamStore>();
             services.AddServerInitializer<AuditStore>();
             return services;
